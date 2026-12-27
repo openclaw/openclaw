@@ -229,7 +229,10 @@ class ChatControllerStreamReplayTest {
             .isEmpty(),
         )
         controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 2, null, " $full"))
-        tool("first", "edit-1")
+        controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"tool","data":{"phase":"start","name":"edit","toolCallId":"edit-1"}}""",
+        )
         assertTrue(send("followup"))
         text("followup")
         assertEquals(listOf("first", full, "followup", "Original output"), visible())
@@ -345,6 +348,29 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun sessionToolSealsRestoredTailBeforeAnotherAssistantUpdate() =
+    runTest {
+      withPendingRunReplay {
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","defaults":{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}},"inFlightRun":{"runId":"first","text":"Starting."},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first"]},"messages":[{"role":"user","content":"first","timestamp":1000}]}""",
+        )
+        controller.refresh()
+        runCurrent()
+        controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"tool","data":{"phase":"start","name":"edit","toolCallId":"edit-1"}}""",
+        )
+        assertTrue(send("followup"))
+        val live = checkNotNull(controller.streamingAssistant.value)
+        val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
+        assertEquals(listOf("first", "Starting.", "followup"), rows.map { it.content.first().text })
+        assertEquals("", live.text)
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun toolBoundariesAreSpecificToClaudeAndKeepTheirOrderUntilHistoryArrives() =
     runTest {
       for (provider in listOf("gemini-cli", "claude-cli", "anthropic")) {
@@ -385,7 +411,12 @@ class ChatControllerStreamReplayTest {
               .getValue("two")
               .message.id
           val gate = CompletableDeferred<Unit>()
+          var firstRead = provider == "anthropic"
           gateway.respond("chat.history") {
+            if (firstRead) {
+              firstRead = false
+              return@respond historyResponse("session-concurrent", emptyList())
+            }
             gate.await()
             """{"sessionId":"session-concurrent","messages":[{"role":"assistant","runId":"b","content":[{"type":"text","text":"Other."},{"type":"toolCall","id":"two","name":"edit","arguments":{}}]}]}"""
           }

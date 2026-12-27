@@ -56,12 +56,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -4272,7 +4274,7 @@ class ChatController internal constructor(
             handleSessionObserverEvent(payloadJson)
           }
 
-          "agent" -> {
+          "agent", "session.tool" -> {
             handleAgentEvent(payloadJson)
           }
 
@@ -7100,7 +7102,8 @@ class ChatController internal constructor(
         runLifecycleOwner?.let {
           it.awaitingCanonicalTerminal && it.identity.runId == runId && it.identity.owner == currentChatComposerRoutingOwner()
         } == true
-      val isOwned = isPending || ownsDiagnostic || (runId != null && unresolvedRepliesByRunId.containsKey(runId))
+      val finishing = runId != null && refreshingRepliesState.value.any { it.notes.isNotEmpty() && it.run == liveRunOwner(runId) }
+      val isOwned = isPending || ownsDiagnostic || finishing || (runId != null && unresolvedRepliesByRunId.containsKey(runId))
 
       when (state) {
         "delta" -> {
@@ -7801,7 +7804,7 @@ class ChatController internal constructor(
       val previous = cliStreams[owner] ?: streamingAssistantState.value?.takeIf { it.owner == owner }
       val runtime = currentSelectedSession()?.agentRuntimeId ?: historyWindow?.history?.defaultRuntimeId
       val provider = runtime ?: (_selectedModelRef.value ?: _defaultModelRef.value)?.substringBefore('/')
-      val cli = previous?.cli == true || (cumulative && provider.equals("claude-cli", ignoreCase = true))
+      val cli = previous?.cli == true || ((cumulative || history != null) && provider.equals("claude-cli", ignoreCase = true))
 
       val local = previous?.sealedPrefix.orEmpty()
       val saved =
@@ -8520,7 +8523,17 @@ class ChatController internal constructor(
       return
     }
     if (finalReply != null) refreshingRepliesState.update { it + finalReply }
-    val job = scope.launch { refresh() }
+    val job =
+      scope.launch {
+        refresh()
+        if (finalReply != null && finalReply.notes.isNotEmpty()) {
+          withTimeoutOrNull(pendingRunTimeoutMs) {
+            _messages.first { rows ->
+              historyLoadGeneration.get() != generation || finalReply.notes.all { note -> rows.any { it.id == note.message.id } }
+            }
+          }
+        }
+      }
     if (finalReply != null) job.invokeOnCompletion { refreshingRepliesState.update { it - finalReply } }
   }
 
