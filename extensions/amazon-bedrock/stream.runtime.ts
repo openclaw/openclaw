@@ -418,7 +418,7 @@ function streamBedrock(
         });
       }
 
-      let sawMessageStop = false;
+      let messageStopAt: number | undefined;
       for await (const item of { [Symbol.asyncIterator]: () => responseIterator }) {
         notifyLlmRequestActivity(options.signal);
         if (item.messageStart) {
@@ -435,7 +435,7 @@ function streamBedrock(
         } else if (item.contentBlockStop) {
           handleContentBlockStop(item.contentBlockStop);
         } else if (item.messageStop) {
-          sawMessageStop = true;
+          messageStopAt ??= Date.now();
           if ((item.messageStop.stopReason as string | undefined) === "refusal") {
             applyAnthropicRefusal(
               output,
@@ -478,7 +478,7 @@ function streamBedrock(
         }
       }
 
-      if (!sawMessageStop) {
+      if (messageStopAt === undefined) {
         throw new Error("Bedrock stream ended before messageStop");
       }
       if (options.signal?.aborted) {
@@ -496,7 +496,7 @@ function streamBedrock(
       }
       flushPendingBedrockToolCalls();
       refusalBuffer?.flush();
-      stream.push({ type: "done", reason: output.stopReason, message: output });
+      stream.push({ type: "done", reason: output.stopReason, message: output }, messageStopAt);
       stream.end();
     } catch (error) {
       failTransportStream({

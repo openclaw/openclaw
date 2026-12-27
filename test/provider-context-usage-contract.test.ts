@@ -35,7 +35,9 @@ import {
 } from "../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { makeProviderModel } from "../packages/ai/src/providers/provider-model.test-support.js";
 import { registerBuiltInApiProviders } from "../packages/ai/src/providers/register-builtins.js";
+import { createAnthropicMessagesTransportStreamFn } from "../packages/ai/src/transports/anthropic-transport-stream.js";
 import type { Api, AssistantMessage, Model } from "../packages/ai/src/types.js";
+import { onLlmRequestActivity } from "../packages/ai/src/utils/llm-request-activity.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
 import {
@@ -104,6 +106,84 @@ function model<A extends Api>(api: A, provider = "openai", id = "gpt-5.5") {
     baseUrl: "https://api.openai.com/v1",
   });
 }
+
+it.each(["anthropic", "bedrock"] as const)(
+  "stops %s generation at the terminal record but drains the response",
+  async (provider) => {
+    const started = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+    const { signal } = new AbortController();
+    const anthropic = provider === "anthropic";
+    const target = anthropic ? { ...anthropicModel, reasoning: false } : bedrockModel();
+    const times = anthropic ? [20, 40, 100, 110, 140, 160, 810] : [20, 100, 160, 810];
+    const stopClock = onLlmRequestActivity(signal, () => {
+      clock.mockReturnValue(started + (times.shift() ?? 810));
+    });
+    if (anthropic) {
+      respond(
+        createAnthropicResponse([
+          { type: "message_start", message: { id: "msg_stop", usage: { input_tokens: 3 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "reply" } },
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 1 },
+          },
+          { type: "message_stop" },
+          { type: "ping" },
+        ]),
+      );
+    } else {
+      mockStream([
+        startEvent,
+        textDelta("reply"),
+        stopEvent,
+        { metadata: { usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 } } },
+      ]);
+    }
+    const completed: unknown[] = [];
+    const enabled = areDiagnosticsEnabledForProcess();
+    setDiagnosticsEnabledForProcess(true);
+    const unsubscribe = onTrustedInternalDiagnosticEvent((event) => {
+      if (event.type === "model.call.completed" && event.runId === "terminal-record") {
+        completed.push(event);
+      }
+    });
+    try {
+      const call = wrapStreamFnWithDiagnosticModelCallEvents(
+        anthropic
+          ? createAnthropicMessagesTransportStreamFn()
+          : (_model, ctx, request) =>
+              streamBedrockForTest(bedrockModel(), ctx, { ...request, region: "us-east-1" }),
+        {
+          runId: "terminal-record",
+          provider: target.provider,
+          model: target.id,
+          api: target.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => "terminal-call",
+        },
+      );
+      const stream = await call(target, context, { ...options, signal });
+      await Array.fromAsync(stream);
+      expect(await stream.result()).toMatchObject({
+        stopReason: "stop",
+        content: [{ type: "text", text: "reply" }],
+        usage: { output: 1 },
+      });
+      await waitForDiagnosticEventsDrained();
+      expect(completed).toMatchObject([
+        { timeToFirstTokenMs: 100, generationDurationMs: 60, durationMs: 810 },
+      ]);
+    } finally {
+      unsubscribe();
+      stopClock();
+      setDiagnosticsEnabledForProcess(enabled);
+    }
+  },
+);
 
 it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
   "keeps Ollama producer times before delayed EOF when restoring tool aliases (%s)",

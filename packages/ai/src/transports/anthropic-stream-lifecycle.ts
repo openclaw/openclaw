@@ -232,7 +232,7 @@ export async function runAnthropicStreamLifecycle(params: {
       search: true,
     });
     let terminalStopReason: string | undefined;
-    await (async () => {
+    const terminalAt = await (async () => {
       const reducerOptions = prepared.options ?? {};
       const isOAuthToken = prepared.isOAuthToken;
       const toolProjection = built.toolProjection;
@@ -294,8 +294,8 @@ export async function runAnthropicStreamLifecycle(params: {
           text: new Map<number, number>(),
         };
         let sawMessageStart = false;
-        let sawMessageStop = false;
-        let sawStopReason = false;
+        let messageStopAt: number | undefined;
+        let stopReasonAt: number | undefined;
         let sawFallbackBoundary = false;
         let terminalFallbackModel: string | undefined;
         const emitContentEnd = (
@@ -408,7 +408,7 @@ export async function runAnthropicStreamLifecycle(params: {
             continue;
           }
           if (event.type === "message_stop") {
-            sawMessageStop = true;
+            messageStopAt ??= Date.now();
             continue;
           }
           if (event.type === "content_block_start") {
@@ -681,7 +681,7 @@ export async function runAnthropicStreamLifecycle(params: {
             const terminal = typeof stopReason === "string" && stopReason.length > 0;
             observeSearchUsage(usage, terminal);
             if (terminal) {
-              sawStopReason = true;
+              stopReasonAt = Date.now();
               terminalStopReason = stopReason;
               const iteration = Array.isArray(usage?.iterations)
                 ? asOptionalObjectRecord(usage.iterations.at(-1))
@@ -703,7 +703,7 @@ export async function runAnthropicStreamLifecycle(params: {
             }
             applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage, model);
             if (
-              sawStopReason &&
+              stopReasonAt !== undefined &&
               messageStartPromptUsage &&
               typeof usage?.output_tokens === "number"
             ) {
@@ -712,7 +712,10 @@ export async function runAnthropicStreamLifecycle(params: {
             calculateCost(costModel, output.usage);
           }
         }
-        if ((isDirectAnthropicModel(model) || (!managed && refusalBuffer)) && !sawMessageStop) {
+        if (
+          (isDirectAnthropicModel(model) || (!managed && refusalBuffer)) &&
+          messageStopAt === undefined
+        ) {
           throw new Error("Anthropic stream ended before message_stop");
         }
         if (reducerOptions.signal?.aborted) {
@@ -728,7 +731,11 @@ export async function runAnthropicStreamLifecycle(params: {
               : "Provider completed stream with an incomplete tool call",
           );
         }
-        if ((sawMessageStart || blocks.length > 0) && !sawMessageStop && !sawStopReason) {
+        if (
+          (sawMessageStart || blocks.length > 0) &&
+          messageStopAt === undefined &&
+          stopReasonAt === undefined
+        ) {
           throw new Error("Anthropic stream ended before a terminal event");
         }
         finalizeTerminalToolCallArguments(
@@ -775,6 +782,7 @@ export async function runAnthropicStreamLifecycle(params: {
           saveSearchReplay(output, search.entries, model, options);
         }
         refusalBuffer?.flush();
+        return messageStopAt ?? stopReasonAt;
       } finally {
         const unpricedSearch = terminalSearchUsed ?? observedSearch;
         if (
@@ -787,7 +795,7 @@ export async function runAnthropicStreamLifecycle(params: {
         logAnthropicThinkingDrops(inputTransformations);
       }
     })();
-    finalizeTransportStream({ stream, output });
+    finalizeTransportStream({ stream, output, terminalAt });
   } catch (error) {
     failTransportStream({
       stream,
