@@ -71,6 +71,7 @@ export type PluginLoadOptions = {
   stagedArtifacts?: {
     capturing: boolean;
     entries: Map<string, PreparedPluginGenerationArtifact>;
+    sources: Map<string, string>;
   };
   throwOnLoadError?: boolean;
   metadataSnapshot?: PluginMetadataSnapshot;

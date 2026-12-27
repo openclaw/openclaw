@@ -370,6 +370,7 @@ async function verifyInstalledPackageRetention(
       scenario === "selector-mixed" ? { resolvedSpec: "installed-probe@1.0.0" } : {},
     );
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
+    let expectedSourceDigests: Record<string, string> | undefined;
     const reload = async (
       nextConfig = config,
       pluginIds = ["installed-probe"],
@@ -414,6 +415,7 @@ async function verifyInstalledPackageRetention(
             operationId: "installed-package-reload",
             pluginIds,
             reloadGroups: pluginIds.map((id) => [id]),
+            expectedSourceDigests,
           },
           commitRuntime: async (publication) => {
             publication?.publish();
@@ -553,6 +555,19 @@ async function verifyInstalledPackageRetention(
         await expectUntouched();
       }
 
+      const mismatched: string[] = [];
+      preparation.intercept = async (run) => {
+        const prepared = await run();
+        mismatched.push(prepared.artifact.rootDir);
+        return prepared;
+      };
+      expectedSourceDigests = { "installed-probe": "0".repeat(64) };
+      await expect(reload()).rejects.toThrow("source changed; inspect it before reloading");
+      expectedSourceDigests = undefined;
+      expect(mismatched).toHaveLength(1);
+      expect(mismatched.filter((copy) => fs.existsSync(copy))).toEqual([]);
+      await expectUntouched();
+
       const during: unknown[] = [];
       fs.writeFileSync(helperPath, 'module.exports = "copied";');
       preparation.intercept = async (run) => {
@@ -567,6 +582,37 @@ async function verifyInstalledPackageRetention(
       expect(replaced.helper).toBe("copied");
       expect(replaced.instance).not.toBe(first.instance);
       expect(await probe("sibling")).toEqual(sibling);
+
+      const distDir = path.join(packageDir, "dist");
+      const originalDir = path.join(packageDir, "dist-original");
+      const otherDir = path.join(packageDir, "dist-other");
+      const entry = fs.readFileSync(path.join(distDir, "index.js"));
+      fs.cpSync(distDir, otherDir, { recursive: true });
+      fs.writeFileSync(path.join(otherDir, "index.js"), 'throw new Error("changed entry");');
+      let previous = replaced;
+      for (const change of ["remove", "retarget"] as const) {
+        if (change === "retarget") {
+          fs.writeFileSync(path.join(distDir, "index.js"), entry);
+        }
+        const copies: string[] = [];
+        preparation.intercept = async (run) => {
+          const prepared = await run();
+          copies.push(prepared.artifact.rootDir);
+          if (change === "retarget") {
+            fs.renameSync(distDir, originalDir);
+            fs.symlinkSync(otherDir, distDir, "junction");
+          } else {
+            fs.rmSync(path.join(distDir, "index.js"));
+          }
+          return prepared;
+        };
+        await reload();
+        expect(copies).toHaveLength(1);
+        const next = await probe("installed-probe");
+        expect(next.helper).toBe("edited later");
+        expect(next.instance).not.toBe(previous.instance);
+        previous = next;
+      }
       return;
     }
     if (scenario === "selector-mixed") {

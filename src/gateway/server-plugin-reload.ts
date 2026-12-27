@@ -175,6 +175,7 @@ export async function reloadGatewayPlugins(
   const stagedArtifacts: NonNullable<PluginLoadOptions["stagedArtifacts"]> = {
     capturing: true,
     entries: new Map(),
+    sources: new Map(),
   };
   const disposeStagedArtifacts = () =>
     Promise.all(
