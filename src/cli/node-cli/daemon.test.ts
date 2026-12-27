@@ -336,6 +336,8 @@ describe("runNodeDaemonInstall", () => {
     [undefined, undefined],
   ])("selects wrapper %s with managed wrapper %s", async (wrapper, managed) => {
     vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    mocks.gatewayTlsEnabled = true;
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: ["/override/wrapper", "node", "run"],
@@ -357,6 +359,7 @@ describe("runNodeDaemonInstall", () => {
         selected === "" ? NODE_RUNTIME_PATH : path.resolve(selected),
       );
     }
+    expect(installedCommand()).toContain(selected ? "--no-tls" : "--tls");
     expect(installedPlan().env.OPENCLAW_WRAPPER).toBe(selected);
     expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
       selected ? path.resolve(selected) : undefined,

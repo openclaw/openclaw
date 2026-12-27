@@ -364,6 +364,24 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingLauncher = classifyNodeRunLauncher(existingManagedCommand?.programArguments);
+  const unsaved: { path?: string; refusal?: string } =
+    process.env.OPENCLAW_WRAPPER === undefined &&
+    existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
+    opts.restoreServiceCli === undefined
+      ? await resolveUnsavedNodeWrapper(
+          existingLauncher,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        )
+      : {};
+  const installEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
+    OPENCLAW_WRAPPER:
+      process.env.OPENCLAW_WRAPPER ??
+      existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
+      unsaved.path,
+  };
+  const wrapperPath = installEnv.OPENCLAW_WRAPPER?.trim();
   const plannedUrl = gatewayTarget ? undefined : gatewayComparisonUrl({ host, port, contextPath });
   const installedEndpoint = readInstalledGatewayEndpoint(existingManagedCommand?.programArguments);
   const installedForTarget =
@@ -387,7 +405,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               tlsFingerprint: savedForTarget.tlsFingerprint,
             }
           : undefined;
-  let serviceTls = tls ?? recordedTransport?.tls;
+  let serviceTls = tls ?? recordedTransport?.tls ?? (wrapperPath ? false : undefined);
   if (serviceTls === undefined && !gatewayTarget) {
     try {
       serviceTls = defaultNodeHostGatewayTls(
@@ -409,28 +427,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail("Cloudflare Access credentials require --tls for the node Gateway connection");
     return;
   }
-  const unsaved: { path?: string; refusal?: string } =
-    process.env.OPENCLAW_WRAPPER === undefined &&
-    existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
-    opts.restoreServiceCli === undefined
-      ? await resolveUnsavedNodeWrapper(
-          existingLauncher,
-          opts.runtime !== undefined || opts.runtimePath !== undefined,
-        )
-      : {};
-  const installEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
-    OPENCLAW_WRAPPER:
-      process.env.OPENCLAW_WRAPPER ??
-      existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
-      unsaved.path,
-  };
   const containerBlock = existingManagedCommand
     ? undefined
     : await resolveContainerHostServiceBlock({
         service: "node",
-        wrapperPath: installEnv.OPENCLAW_WRAPPER,
+        wrapperPath,
       });
   if (containerBlock) {
     fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
@@ -478,7 +479,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
 
   try {
-    if (!installEnv.OPENCLAW_WRAPPER?.trim() || opts.runtimePath !== undefined) {
+    if (!wrapperPath || opts.runtimePath !== undefined) {
       pinnedRuntimePath = await resolvePinnedDaemonRuntimePath(
         pinnedRuntimePath,
         runtimeRaw,
@@ -554,13 +555,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const recordedRuntime =
     opts.runtime === undefined &&
     !pinnedRuntimePath &&
-    !installEnv.OPENCLAW_WRAPPER?.trim() &&
+    !wrapperPath &&
     (!existingLauncher || existingLauncher.kind === "standalone")
       ? await resolveRecordedDaemonRuntime(existingManagedCommand?.programArguments[0], installEnv)
       : undefined;
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
-  const wrapperPath = installEnv.OPENCLAW_WRAPPER;
   const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
     await resolveDaemonInstallPlanInputs({
       service: "node",
@@ -615,7 +615,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       NODE_USE_SYSTEM_CA:
         resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
         resolveEnvironmentValue(installedCaEnv, "NODE_USE_SYSTEM_CA"),
-      ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
+      ...(wrapperPath ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
     runtime,
