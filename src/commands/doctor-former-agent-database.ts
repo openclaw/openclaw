@@ -441,10 +441,15 @@ async function moveDirectory(source: string, destination: string): Promise<void>
     fs.renameSync(partial, destination);
   }
   await syncTree(destination);
-  await syncDirectoryIfSupported(path.dirname(destination));
+  const published = await syncDirectoryIfSupported(path.dirname(destination));
   const archived = new Set(fingerprint(destination));
   if (fingerprint(source).some((entry) => !archived.has(entry))) {
     throw new Error(`${source} changed after it was copied to ${destination}`);
+  }
+  if (published.status === "unsupported") {
+    throw new Error(
+      `${destination} cannot be flushed to disk, so ${source} was kept next to its copy`,
+    );
   }
   fs.rmSync(source, { recursive: true });
 }

@@ -47,6 +47,19 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+const unflushable = vi.hoisted(() => ({ directory: "" }));
+
+vi.mock("../infra/directory-durability.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/directory-durability.js")>();
+  return {
+    ...actual,
+    syncDirectoryIfSupported: async (directory: string) =>
+      directory === unflushable.directory
+        ? { status: "unsupported" as const }
+        : actual.syncDirectoryIfSupported(directory),
+  };
+});
+
 async function repair() {
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
@@ -200,6 +213,26 @@ it("copies across devices before removing the source", async () => {
     expect(
       sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite")),
     ).toEqual([{ session_key: "agent:scribe:retained" }]);
+  });
+});
+
+it("keeps the source when the copy cannot be flushed", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (from === path.dirname(former)) {
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      }
+      rename(from, to);
+    });
+    unflushable.directory = archiveOf(stateDir, 1);
+    try {
+      const result = await archive(config({ scribe: {} }));
+      expect(result.warnings.join("\n")).toContain("cannot be flushed to disk");
+      expect(fs.existsSync(former)).toBe(true);
+    } finally {
+      unflushable.directory = "";
+    }
   });
 });
 
