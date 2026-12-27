@@ -49,6 +49,7 @@ type GatewayPendingRequest = {
   prepareRetry: () => boolean;
   waitingForResume?: boolean;
   afterHello?: () => void;
+  onHello?: (at: number) => void;
   expireIfDue?: (now: number) => boolean;
 };
 
@@ -89,8 +90,13 @@ export class GatewayPendingRequests {
 
   deadlineNow = () => this.opts.nowMs?.() ?? performance.now();
 
-  isHello(frame: ResponseFrame) {
-    return frame.ok && this.#pending.get(frame.id)?.method === "connect";
+  receiveHello(frame: ResponseFrame, at: number) {
+    if (frame.ok && this.#pending.get(frame.id)?.method === "connect") {
+      this.helloAt = at;
+      const pending = this.#pending;
+      this.settleCursor?.();
+      pending.forEach((request) => request.onHello?.(at));
+    }
   }
 
   setSuspensionPhase(phase: unknown): void {
@@ -197,9 +203,7 @@ export class GatewayPendingRequests {
         reject,
         expectFinal: options?.expectFinal === true,
         onAccepted: options?.onAccepted,
-        get unbounded() {
-          return deadline === undefined;
-        },
+        unbounded: true,
         method,
         startedAtMs: this.nowMs(),
         prepareRetry: () => {
@@ -253,8 +257,9 @@ export class GatewayPendingRequests {
       const mode = options?.initialHistoryResponseWindow;
       const cursorWindow = deferUntilHello === "cursor" && mode !== false;
       const split = cursorWindow || mode === "afterHello" || typeof mode === "object";
-      const armTimeout = (start = this.deadlineNow(), timeoutMs = requestMs) => {
+      const armTimeout = (timeoutMs?: number, start = this.deadlineNow()) => {
         clearTimeout(timeout);
+        pending.unbounded = timeoutMs === undefined;
         if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
           deadline = undefined;
           return;
@@ -283,14 +288,15 @@ export class GatewayPendingRequests {
               reject(error);
             }
           } else if (isPending() && cursorWindow) {
-            armTimeout(this.helloAt);
+            armTimeout(requestMs, this.helloAt);
           }
         };
       }
-      if (deferUntilHello && typeof mode === "object") {
-        armTimeout(undefined, resolveSafeTimeoutDelayMs(mode.beforeHelloMs, { minMs: 0 }));
+      if (this.helloAt === undefined && deferUntilHello && typeof mode === "object") {
+        armTimeout(resolveSafeTimeoutDelayMs(mode.beforeHelloMs, { minMs: 0 }));
+        pending.onHello = cursorWindow ? undefined : (at) => armTimeout(undefined, at);
       } else if (!split) {
-        armTimeout();
+        armTimeout(requestMs);
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
@@ -335,7 +341,7 @@ export class GatewayPendingRequests {
             }
             if (startOnSend) {
               startOnSend = false;
-              armTimeout();
+              armTimeout(requestMs);
             }
             if (!isPending() || pending.expireIfDue?.(this.deadlineNow())) {
               return;

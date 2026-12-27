@@ -174,7 +174,8 @@ it("pipelines only the first cursor subscription on each advertising socket", as
     await vi.advanceTimersToNextTimerAsync();
   }
 });
-function startCursorWindow(supported = true, beforeHelloMs?: number, replyMs: number | null = 10) {
+const helloLimit = { beforeHelloMs: 20 };
+function startCursorWindow(supported = true, cutoff?: typeof helloLimit, ms: number | null = 10) {
   const acceptance = createDeferred();
   const timing = vi.fn();
   const controller = new AbortController();
@@ -190,12 +191,11 @@ function startCursorWindow(supported = true, beforeHelloMs?: number, replyMs: nu
     capabilities: supported ? ["chat-cursor-subscribe-pipeline-v1"] : [],
   });
   const method = "sessions.messages.subscribe";
-  const initialHistoryResponseWindow = beforeHelloMs === undefined ? undefined : { beforeHelloMs };
   const result = client
     .request(
       method,
       { key: "main", initialHistory: { cursor: "saved" } },
-      { timeoutMs: replyMs, signal: controller.signal, initialHistoryResponseWindow },
+      { timeoutMs: ms, signal: controller.signal, initialHistoryResponseWindow: cutoff },
     )
     .catch((error: unknown) => error);
   return { acceptance, client, connection, result, controller, method, timing };
@@ -212,40 +212,39 @@ function receiveAfter(ms: number, skew = 0) {
   });
 }
 it.each([5, 9, 10, 11])("times replies from dispatch to receipt (%i ms)", async (ms) => {
-  const { client, connection } = startProtocolHarness({ connectTimeoutMs: 200 });
-  connection.handlers.open();
+  const { client, connection: socket } = startProtocolHarness({ connectTimeoutMs: 200 });
+  socket.handlers.open();
   const options = { timeoutMs: 10, initialHistoryResponseWindow: "afterHello" } as const;
   const request = () => client.request("sessions.messages.subscribe", { key: "main" }, options);
   const held = request();
   const parked = client.request("sessions.list", {}, options);
   await vi.advanceTimersByTimeAsync(90);
-  receive(connection, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
+  receive(socket, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
   await vi.advanceTimersByTimeAsync(150);
   const snapshot = { suspension: { phase: "draining" } };
-  respond(connection, lastFrame(connection).id, { type: "hello-ok", snapshot });
+  respond(socket, lastFrame(socket).id, { type: "hello-ok", snapshot });
   await vi.advanceTimersByTimeAsync(0);
   const check = async (result: Promise<unknown>) => {
     receiveAfter(ms, ms === 5 ? 1_000 : ms === 11 ? -1_000 : 0);
-    respond(connection, lastFrame(connection).id, "history");
+    respond(socket, lastFrame(socket).id, "history");
     await (ms < 10
       ? expect(result).resolves.toBe("history")
       : expect(result).rejects.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true }));
   };
   await check(held);
   await check(request());
-  const unboundedWhileParked = client.hasUnboundedPendingRequests;
-  const payload = { phase: "accepting" };
-  receive(connection, { type: "event", event: "gateway.suspension", payload });
-  expect(lastFrame(connection).method).toBe("sessions.list");
+  expect.soft(client.hasUnboundedPendingRequests).toBe(true);
+  receive(socket, { type: "event", event: "gateway.suspension", payload: { phase: "accepting" } });
+  expect(lastFrame(socket).method).toBe("sessions.list");
   expect(client.hasUnboundedPendingRequests).toBe(false);
   await check(parked);
-  expect(unboundedWhileParked).toBe(true);
 });
 it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
-  const late = startCursorWindow(pipeline, 20, null);
-  const ready = startCursorWindow(pipeline, 20, null);
+  const late = startCursorWindow(pipeline, helloLimit, null);
+  const ready = startCursorWindow(pipeline, helloLimit, null);
+  receiveAfter(19);
   receiveHello(ready.connection);
-  ready.acceptance.resolve();
+  setTimeout(() => ready.acceptance.resolve(), 21);
   await vi.advanceTimersByTimeAsync(21);
   expect(ready.client.hasUnboundedPendingRequests).toBe(true);
   respond(ready.connection, lastFrame(ready.connection).id, "ok");
@@ -255,26 +254,23 @@ it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
   await expect(late.result).resolves.toMatchObject(timeout);
 });
 it.each([19, 20, "now", "microtask", "decoded"])("cursor at hello: %s", async (when) => {
-  const { connection, result, acceptance, timing, method } = startCursorWindow(true, 20);
+  const { connection, result, acceptance, timing, method } = startCursorWindow(true, helloLimit);
   if (typeof when === "number") {
     await vi.advanceTimersByTimeAsync(when);
+    receiveHello(connection);
   } else {
     receiveAfter(when === "decoded" ? 19 : 21);
-  }
-  receiveHello(connection);
-  if (when === "microtask") {
-    await Promise.resolve();
-  }
-  if (typeof when === "string") {
+    receiveHello(connection);
+    if (when === "microtask") {
+      await Promise.resolve();
+    }
     respond(connection, lastFrame(connection).id, "history");
   }
   await vi.advanceTimersByTimeAsync(9);
-  const calls = timing.mock.calls.filter(([event]) => event.method === method);
-  expect(calls).toHaveLength(when === 19 ? 0 : 1);
+  expect(timing.mock.calls.filter(([e]) => e.method === method)).toHaveLength(when === 19 ? 0 : 1);
   await vi.advanceTimersByTimeAsync(1);
   const timeout = { code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: when === 19 ? 10 : 20 };
-  const expected = when === "decoded" ? "history" : expect.objectContaining(timeout);
-  await expect(result).resolves.toEqual(expected);
+  expect(await result).toEqual(when === "decoded" ? "history" : expect.objectContaining(timeout));
   acceptance.resolve();
 });
 it.each(["reply", "timeout"])(

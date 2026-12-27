@@ -549,9 +549,8 @@ export class GatewayProtocolClient<TPlan> {
     if (!isGatewayResponseFrame(parsed)) {
       return;
     }
-    if (this.#handshake < Handshake.Hello && socket.isOpen() && this.#requests.isHello(parsed)) {
-      this.#requests.helloAt = receivedAt;
-      this.#requests.settleCursor?.();
+    if (this.#requests.helloAt === undefined && socket.isOpen()) {
+      this.#requests.receiveHello(parsed, receivedAt);
       if (!this.#canDeliver(socket, generation)) {
         return;
       }
