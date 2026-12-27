@@ -406,7 +406,7 @@ export async function executeLocalTurn<T>(params: {
       const repositoryWorkspaceId = entry?.repositoryWorkspaceId;
       if (repositoryWorkspaceId) {
         throw new Error(
-          "This repository session needs a cloud worker. Choose a cloud environment and retry.",
+          "Dispatch this repository session to a compatible paired device or a cloud worker before retrying. If the device lacks workspace Git inspection, update the node host and reconnect it.",
         );
       }
     };
