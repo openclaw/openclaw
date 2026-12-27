@@ -305,9 +305,8 @@ async function raceWithReviewerTimeout<T>(
   }
 }
 
-/** Try the native primary, then usable fallbacks. Without a native primary, try the catalog last. */
 async function acquireDefaultReviewer(
-  acquire: typeof prepareModel,
+  runtime: typeof import("./simple-completion-runtime.js"),
   request: Parameters<typeof prepareModel>[0],
 ): ReturnType<typeof prepareModel> {
   const { cfg, agentId } = request;
@@ -320,7 +319,9 @@ async function acquireDefaultReviewer(
       raw: splitTrailingAuthProfile(raw).model,
       defaultProvider: DEFAULT_PROVIDER,
     });
-  const primary = hasPrimary ? await acquire(request) : undefined;
+  const primary = hasPrimary
+    ? await runtime.acquireSimpleCompletionModelForAgent(request)
+    : undefined;
   if (primary) {
     if (!("error" in primary)) {
       return primary;
@@ -349,13 +350,13 @@ async function acquireDefaultReviewer(
   for (const route of resolveIndependentFallbackRoutes({ cfg, agentId })) {
     request.signal?.throwIfAborted();
     const profile = route.configuredFallbackProfileId;
-    const modelRef = `${route.provider}/${route.model}${profile ? `@${profile}` : ""}`;
-    // Some providers throw while preparing credentials; the next fallback may still work.
-    const fallback = await acquire({
-      ...guarded,
-      modelRef,
-      bindAuthOwner: Boolean(profile),
-    }).catch(() => undefined);
+    const selection = { provider: route.provider, modelId: route.model, profileId: profile };
+    const fallback = await runtime
+      .acquireSimpleCompletionModelWithSelection(
+        { ...guarded, bindAuthOwner: Boolean(profile) },
+        () => ({ selection }),
+      )
+      .catch(() => undefined);
     if (fallback && !("error" in fallback)) {
       if (!profile || fallback.auth.profileId === profile) {
         return fallback;
@@ -368,7 +369,11 @@ async function acquireDefaultReviewer(
     return primary;
   }
   const last = resolveDefaultModelForAgent({ cfg, agentId });
-  return acquire({ ...guarded, modelRef: last && `${last.provider}/${last.model}` });
+  return last
+    ? runtime.acquireSimpleCompletionModelWithSelection(guarded, () => ({
+        selection: { provider: last.provider, modelId: last.model },
+      }))
+    : runtime.acquireSimpleCompletionModelForAgent(guarded);
 }
 
 export function createModelExecAutoReviewer(params: {
@@ -424,7 +429,6 @@ export function createModelExecAutoReviewer(params: {
         try {
           const runtime = await import("./simple-completion-runtime.js");
           signal.throwIfAborted();
-          const acquire = runtime.acquireSimpleCompletionModelForAgent;
           const request: Parameters<typeof prepareModel>[0] = {
             cfg,
             agentId,
@@ -434,8 +438,8 @@ export function createModelExecAutoReviewer(params: {
           };
           acquired = await work.track(() =>
             modelRef || "kind" in input
-              ? acquire(request)
-              : acquireDefaultReviewer(acquire, request),
+              ? runtime.acquireSimpleCompletionModelForAgent(request)
+              : acquireDefaultReviewer(runtime, request),
           );
           preparedResult.resolve({
             prepared: acquired,

@@ -161,9 +161,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         })
         .catch(() => response.destroy());
     });
-    const models = alias
-      ? { "fixture/indirect": { alias: "start" }, "fixture/other": { alias: "indirect" } }
-      : undefined;
+    const models = alias ? { "fixture/other": { alias: "start" } } : undefined;
     const config = completionConfig("fixture", {
       api: "openai-completions",
       apiKey: "fixture-only",

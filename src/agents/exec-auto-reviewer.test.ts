@@ -7,7 +7,11 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { input, preparedModel, response } from "./exec-auto-review.test-support.js";
 import { createModelExecAutoReviewer as createProductionReviewer } from "./exec-auto-reviewer.js";
 import * as completionRuntime from "./simple-completion-runtime.js";
-import { completionConfig, completionModelDefinition } from "./simple-completion.test-support.js";
+import {
+  completionConfig,
+  completionModel,
+  completionModelDefinition,
+} from "./simple-completion.test-support.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
 afterEach(() => {
@@ -378,13 +382,32 @@ describe("createModelExecAutoReviewer", () => {
     { name: "unreadable primary", primary: "fixture/@work" },
     { name: "unreadable primary, catalog last", primary: "fixture/@work", catalog: true },
     { name: "account on a provider without sign-in", account: true },
-    { name: "catalog model as last resort", primary: "acp-worker/chat", acp: true, catalog: true },
+    {
+      name: "literal @prod in a catalog model ID",
+      primary: "acp-worker/chat",
+      acp: true,
+      catalog: true,
+      catalogModelId: "assistant@prod",
+    },
+    {
+      name: "literal @prod in an aliased fallback for ACP",
+      primary: "acp-worker/chat",
+      acp: true,
+      fallbackAlias: true,
+    },
+    {
+      name: "literal @prod in an aliased fallback for CLI",
+      primary: "claude-cli/default",
+      fallbackAlias: true,
+    },
     { name: "CLI primary", primary: "claude-cli/default" },
     { name: "CLI runtime without credentials", primary: keyless, cli: true },
     { name: "missing credentials", primary: keyless, ask: true },
     { name: "provider primary", primary: "fixture/other" },
   ])("selects the reviewer for $name", async (scenario) => {
-    const { primary, acp, shared, catalog, account, cli, ask } = scenario;
+    const { primary, acp, shared, catalog, account, cli, ask, fallbackAlias } = scenario;
+    const catalogModelId = scenario.catalogModelId ?? "other";
+    const aliasModelId = "assistant@prod";
     vi.stubEnv("ANTHROPIC_API_KEY", undefined);
     vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", undefined);
     const cfg = completionConfig("fixture", {
@@ -392,9 +415,13 @@ describe("createModelExecAutoReviewer", () => {
       auth: account ? "none" : undefined,
       apiKey: account ? undefined : "fixture-only",
       baseUrl: "https://example.test",
-      models: [completionModelDefinition({ id: "other" }), completionModelDefinition()],
+      models: [
+        completionModelDefinition({ id: catalogModelId }),
+        completionModelDefinition(),
+        ...(fallbackAlias ? [completionModelDefinition({ id: aliasModelId })] : []),
+      ],
     });
-    const fallbacks = [catalog ? "missing/chat" : "fixture/fixture-model"];
+    const fallbacks = [fallbackAlias ? "safe" : catalog ? "missing/chat" : "fixture/fixture-model"];
     if (account) {
       fallbacks.unshift("fixture/other@fixture:review");
     }
@@ -402,7 +429,11 @@ describe("createModelExecAutoReviewer", () => {
     cfg.agents = {
       defaults: {
         model: shared ? "fixture/other" : undefined,
-        models: cli ? { [keyless]: { agentRuntime: { id: "claude-cli" } } } : undefined,
+        models: fallbackAlias
+          ? { [`fixture/${aliasModelId}`]: { alias: "safe" } }
+          : cli
+            ? { [keyless]: { agentRuntime: { id: "claude-cli" } } }
+            : undefined,
       },
       entries: { main: { runtime: acp ? { type: "acp" } : undefined, model } },
     };
@@ -410,30 +441,52 @@ describe("createModelExecAutoReviewer", () => {
     const complete = vi
       .spyOn(completionRuntime, "completeWithPreparedSimpleCompletionModel")
       .mockResolvedValue(makeAgentAssistantMessage({ content: [{ type: "text", text }] }));
-    const reviewer = createProductionReviewer({ cfg, agentId: "main" });
+    const reviewer = createProductionReviewer({
+      cfg,
+      agentId: "main",
+      reviewer: { timeoutMs: 100_000 },
+    });
     expect((await reviewer(input)).decision).toBe(ask ? "ask" : "allow-once");
+    const expectedModelId =
+      shared || catalog || primary === "fixture/other" ? catalogModelId : "fixture-model";
     expect(complete.mock.calls.map(([call]) => call.model.id)).toEqual(
-      ask ? [] : [shared || catalog || primary === "fixture/other" ? "other" : "fixture-model"],
+      ask ? [] : [fallbackAlias ? aliasModelId : expectedModelId],
     );
   });
 
   it("tries the next fallback when preparing one throws", async () => {
     const prepare = vi
-      .fn(async ({ modelRef }: { modelRef?: string; bindAuthOwner?: boolean }) => {
+      .spyOn(completionRuntime, "acquireSimpleCompletionModelWithSelection")
+      .mockImplementation(async (_request, resolve) => {
         const prepared = preparedModel();
-        return { ...prepared, auth: { ...prepared.auth, profileId: modelRef?.split("@")[1] } };
+        return {
+          ...prepared,
+          model: completionModel(),
+          auth: {
+            apiKey: prepared.auth.apiKey,
+            mode: "api-key",
+            source: "fixture",
+            profileId: resolve()?.selection.profileId,
+          },
+        };
       })
       .mockRejectedValueOnce(new Error("token exchange failed"));
     const model = { fallbacks: ["fixture/broken", "fixture/usable@fixture:default"] };
     const reviewer = withCompletion(
-      prepare,
+      vi.fn(),
       vi.fn(async () => response()),
       { cfg: { agents: { defaults: { model } } } },
     );
 
     await expect(reviewer(input)).resolves.toMatchObject({ decision: "allow-once" });
-    expect(prepare.mock.calls.map(([request]) => request.modelRef)).toEqual(model.fallbacks);
-    expect(prepare.mock.calls.map(([request]) => request.bindAuthOwner)).toEqual([false, true]);
+    const attempts = prepare.mock.calls.map(([request, resolve]) => [
+      request.bindAuthOwner,
+      resolve()?.selection,
+    ]);
+    expect(attempts).toEqual([
+      [false, { provider: "fixture", modelId: "broken" }],
+      [true, { provider: "fixture", modelId: "usable", profileId: "fixture:default" }],
+    ]);
   });
 
   it.each([
@@ -444,7 +497,11 @@ describe("createModelExecAutoReviewer", () => {
     const controller = new AbortController();
     const pending = createDeferred<{ error: string }>();
     const parent = new AsyncWorkScope();
-    const prepare = vi.fn((_request: { modelRef?: string }) => pending.promise);
+    const prepare = vi.fn(() => pending.promise);
+    const fallback = vi
+      .spyOn(completionRuntime, "acquireSimpleCompletionModelWithSelection")
+      .mockImplementation(() => pending.promise);
+    const acquire = primary ? prepare : fallback;
     const model = { primary, fallbacks: ["fixture/pending", "fixture/unused"] };
     const reviewer = withCompletion(prepare, undefined, {
       cfg: { agents: { defaults: { model } } },
@@ -453,7 +510,7 @@ describe("createModelExecAutoReviewer", () => {
 
     try {
       const result = parent.track(() => reviewer(input));
-      await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
       controller.abort(new Error("execution cancelled during reviewer preparation"));
 
       await expect(result).rejects.toThrow("execution cancelled during reviewer preparation");
@@ -465,8 +522,9 @@ describe("createModelExecAutoReviewer", () => {
       }
       await parent.drain();
     }
-    expect(prepare).toHaveBeenCalledOnce();
-    expect(prepare.mock.calls[0]?.[0].modelRef).toBe(primary ? undefined : "fixture/pending");
+    expect(prepare).toHaveBeenCalledTimes(primary ? 1 : 0);
+    expect(fallback).toHaveBeenCalledTimes(primary ? 0 : 1);
+    expect(fallback.mock.calls[0]?.[1]()?.selection.modelId).toBe(primary ? undefined : "pending");
   });
 
   it("caps oversized reviewer timeouts before scheduling timers", async () => {
