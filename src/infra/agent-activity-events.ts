@@ -4,11 +4,14 @@ import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harn
 import type { AgentActivityItem } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import {
   formatSubagentProgressReference,
-  isProcessPollResultDetails,
   projectAgentActivityItem,
   resolveCompletedActivityWrappers,
 } from "../agents/agent-activity-presentation.js";
-import { readDispatchedCommand, unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
+import {
+  isProcessPollResultDetails,
+  readDispatchedCommand,
+  unwrapToolCallForDisplay,
+} from "../agents/tool-display-call.js";
 import { isCommandBearingToolCall, resolveToolDisplay } from "../agents/tool-display.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { ToolCallIdentity } from "../chat/tool-call-grouping.js";

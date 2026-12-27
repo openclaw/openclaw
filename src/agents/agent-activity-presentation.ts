@@ -48,19 +48,6 @@ export function resolveCompletedActivityWrappers<
   return wrappers;
 }
 
-export function isProcessPollResultDetails(details: Record<string, unknown> | undefined): boolean {
-  return Boolean(
-    details &&
-    (details.status === "running" || details.status === "completed") &&
-    ((details.persistedDetailsTruncated === true && details.nativeOperation === "process.poll") ||
-      (typeof details.sessionId === "string" &&
-        (typeof details.aggregated === "string" ||
-          (details.persistedDetailsTruncated === true &&
-            Array.isArray(details.originalDetailKeys) &&
-            details.originalDetailKeys.includes("aggregated"))))),
-  );
-}
-
 export function isFailedCommandExit(details: Record<string, unknown> | undefined): boolean {
   return (
     details?.status === "completed" &&

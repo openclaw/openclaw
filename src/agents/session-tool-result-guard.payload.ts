@@ -15,7 +15,7 @@ import {
   truncateToolResultMessage,
 } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentMessage } from "./runtime/index.js";
-import { compactCommandResultDetails } from "./tool-display-call.js";
+import { compactCommandResultDetails, isToolCallDispatcherName } from "./tool-display-call.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
 export function resolveMaxToolResultChars(opts?: { maxToolResultChars?: number }): number {
@@ -161,7 +161,11 @@ function enforcePersistedDetailsByteCap(
     : buildPersistedDetailsFallback(undefined, originalSize, sanitizedBytes);
 }
 
-function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: string): unknown {
+function sanitizeToolResultDetailsForPersistence(
+  details: unknown,
+  toolName: string,
+  paired: boolean,
+): unknown {
   if (details === undefined || details === null) {
     return details;
   }
@@ -222,7 +226,9 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
     maxChars: MAX_PERSISTED_DETAIL_STRING_CHARS,
   });
   copyPersistedResultStateFields(out, src, MAX_PERSISTED_DETAIL_STRING_CHARS);
-  Object.assign(out, compactCommandResultDetails(toolName, { details: src }));
+  if (paired || isToolCallDispatcherName(toolName)) {
+    Object.assign(out, compactCommandResultDetails(toolName, { details: src }));
+  }
   if (typeof src.tail === "string") {
     out.tail = truncatePersistedDetailString(src.tail, MAX_PERSISTED_DETAIL_STRING_CHARS);
   }
@@ -237,7 +243,11 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
   return enforcePersistedDetailsByteCap(out, src, originalSize);
 }
 
-export function capToolResultForPersistence(msg: AgentMessage, maxChars: number): AgentMessage {
+export function capToolResultForPersistence(
+  msg: AgentMessage,
+  maxChars: number,
+  pendingCalls?: ReadonlyMap<string, string | undefined>,
+): AgentMessage {
   const withCompletion = preserveCollectedSubagentCompletions(msg);
   const capped =
     withCompletion.role === "toolResult"
@@ -247,7 +257,11 @@ export function capToolResultForPersistence(msg: AgentMessage, maxChars: number)
     return capped;
   }
   const details = capped.details;
-  const sanitizedDetails = sanitizeToolResultDetailsForPersistence(details, capped.toolName);
+  const sanitizedDetails = sanitizeToolResultDetailsForPersistence(
+    details,
+    capped.toolName,
+    !pendingCalls || pendingCalls.get(capped.toolCallId) === capped.toolName,
+  );
   if (sanitizedDetails === details) {
     return capped;
   }

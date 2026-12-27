@@ -197,6 +197,37 @@ describe("session persistence hooks", () => {
     }
   });
 
+  it("retains a matched command exit through the asynchronous session guard", async () => {
+    const session = createGuardedSession();
+    await session.appendMessageAsync(
+      makeAgentAssistantMessage({
+        content: [
+          { type: "toolCall", id: "matched", name: "process", arguments: { action: "poll" } },
+        ],
+      }),
+    );
+    await session.appendMessageAsync({
+      ...makeTextToolResult("matched", "process", "check complete", false, 2),
+      details: {
+        status: "completed",
+        sessionId: "job",
+        exitCode: 2,
+        exitReason: "exit",
+        aggregated: "x".repeat(20_000),
+      },
+    });
+    const saved = requirePersistedToolResult(session);
+    expect(saved.details).toMatchObject({
+      exitCode: 2,
+      exitReason: "exit",
+      persistedDetailsTruncated: true,
+    });
+    expect(saved.details).not.toHaveProperty("aggregated");
+    expect(
+      projectAgentHistoryActivity([{ messageId: "completed", message: saved }])[0]?.items,
+    ).toMatchObject([{ name: "process", status: "failed" }]);
+  });
+
   it("preserves direct command exit reasons without retaining oversized output", () => {
     const aggregated = "line".repeat(9_000);
     for (const [name, exitReason, status] of [

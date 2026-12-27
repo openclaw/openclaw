@@ -220,7 +220,7 @@ export function installSessionToolResultGuard(
       const step = next.value;
       next = operation.next(
         "bound" in step
-          ? { bounded: capToolResultForPersistence(step.bound, maxToolResultChars) }
+          ? { bounded: capToolResultForPersistence(step.bound, maxToolResultChars, pending) }
           : { receipt: appendRequest(step.append, originalAppendWithTranscriptAnchor) },
       );
     }
@@ -236,7 +236,7 @@ export function installSessionToolResultGuard(
             ? await boundSessionToolResult(sessionManager, step.bound)
             : step.bound;
         next = operation.next({
-          bounded: capToolResultForPersistence(bounded, maxToolResultChars),
+          bounded: capToolResultForPersistence(bounded, maxToolResultChars, pending),
         });
         continue;
       }
@@ -531,7 +531,11 @@ export function installSessionToolResultGuard(
         id ?? undefined,
       );
       const persistedToolResult = persistMessage(normalizedToolResult, context);
-      const compacted = capToolResultForPersistence(persistedToolResult, Number.POSITIVE_INFINITY);
+      const compacted = capToolResultForPersistence(
+        persistedToolResult,
+        Number.POSITIVE_INFINITY,
+        pending,
+      );
       const transformed = persistToolResult(compacted, {
         toolCallId: id ?? undefined,
         toolName,

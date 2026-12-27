@@ -2,7 +2,6 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { isProcessPollResultDetails } from "./agent-activity-presentation.js";
 
 export function execNodeLabel(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.trim()) {
@@ -47,6 +46,19 @@ export function readDispatchedCommand(name: string, result: unknown) {
     return undefined;
   }
   return { id, name: command, result: details?.result };
+}
+
+export function isProcessPollResultDetails(details: Record<string, unknown> | undefined): boolean {
+  return Boolean(
+    details &&
+    (details.status === "running" || details.status === "completed") &&
+    ((details.persistedDetailsTruncated === true && details.nativeOperation === "process.poll") ||
+      (typeof details.sessionId === "string" &&
+        (typeof details.aggregated === "string" ||
+          (details.persistedDetailsTruncated === true &&
+            Array.isArray(details.originalDetailKeys) &&
+            details.originalDetailKeys.includes("aggregated"))))),
+  );
 }
 
 export function compactCommandResultDetails(
