@@ -6,6 +6,7 @@ import {
   formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
+import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
@@ -15,11 +16,13 @@ import {
 } from "../../config/sessions/context-token-provenance.js";
 import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
+import { runWithExportedDiagnosticTraceContext } from "../../infra/diagnostic-trace-propagation.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
+import { learningReportError } from "../conversation-learning.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
   createCronRunDiagnosticsFromError,
@@ -294,6 +297,19 @@ export async function finalizeCronRun(params: {
   if (hasFatalErrorPayload && hasTerminalToolFailure) {
     summary = embeddedRunError = formatMcpCatalogMissMessage(terminalToolFailure);
   }
+  if (
+    prepared.deliveryRequested &&
+    !hasFatalErrorPayload &&
+    deliveryDisposition.kind === "visible" &&
+    keepsLearning(prepared.input.job)
+  ) {
+    const error = learningReportError(summary, learningProgress.getStore() ?? {});
+    if (error) {
+      hasFatalErrorPayload = true;
+      embeddedRunError = summary = outputText = synthesizedText = error;
+      deliveryPayloads = [{ text: error }];
+    }
+  }
   const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",
   });
@@ -444,7 +460,7 @@ export async function finalizeCronRun(params: {
   }
   params.markCronRunSessionCleanupHandled();
   const { dispatchCronDelivery } = await loadCronDeliveryRuntime();
-  const deliveryResult = await dispatchCronDelivery({
+  const deliveryParams: Parameters<typeof dispatchCronDelivery>[0] = {
     cfgWithAgentDefaults: prepared.cfgWithAgentDefaults,
     deps: prepared.input.deps,
     job: prepared.input.job,
@@ -489,7 +505,11 @@ export async function finalizeCronRun(params: {
     abortSignal: prepared.input.abortSignal ?? prepared.input.signal,
     isAborted: params.isAborted,
     abortReason: params.abortReason,
-  });
+  };
+  const deliveryResult = await runWithExportedDiagnosticTraceContext(
+    finalRunResult.diagnosticTrace,
+    () => dispatchCronDelivery(deliveryParams),
+  );
   const deliveryTrace = buildCronDeliveryTrace({
     deliveryPlan: prepared.deliveryPlan,
     resolvedDelivery: prepared.resolvedDelivery,

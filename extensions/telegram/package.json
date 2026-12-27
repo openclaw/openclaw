@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/telegram",
-  "version": "2026.12.20",
+  "version": "2026.12.21",
   "private": true,
   "description": "OpenClaw Telegram channel plugin",
   "type": "module",
@@ -18,7 +18,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.20"
+    "openclaw": ">=2026.12.21"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -27,7 +27,7 @@
   },
   "openclaw": {
     "compat": {
-      "pluginApi": ">=2026.12.20"
+      "pluginApi": ">=2026.12.21"
     },
     "extensions": [
       "./index.ts"
@@ -75,6 +75,7 @@
       "markdownCapable": true,
       "doctorCapabilities": {
         "dmAllowFromMode": "topOnly",
+        "dmSupportsPairing": true,
         "groupModel": "sender",
         "groupAllowFromFallbackToAllowFrom": true,
         "warnOnEmptyGroupSenderAllowlist": true

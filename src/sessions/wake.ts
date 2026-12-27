@@ -64,7 +64,7 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext" | "recoverQueuedInput">;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -90,9 +90,6 @@ type Waiting = Omit<OwedWake, "admit"> & {
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
-  /** The chat already shows why a turn failed, so a retry must not send it again. */
-  failureShown?: true;
-  noticeShown?: true;
   cancelTurn?: () => boolean;
 };
 
@@ -259,10 +256,6 @@ async function wakeOnce(
       // For example, the chat was archived.
       return await end(waiting, head, "failed");
     }
-    if (outcome.delivered) {
-      head.failureShown = true;
-    }
-    head.noticeShown ||= outcome.errorNoticeShown;
     throw new Error(outcome.error ?? "the turn did not start");
   } catch (error) {
     const cause = resolvePendingInputEndCause(undefined, error);
@@ -385,6 +378,7 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    options?.resumesRunId,
     owed.originFacts?.mcpTask,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);
@@ -393,8 +387,6 @@ function sharesTurn(first: Waiting, next: Waiting): boolean {
   const owners = new Set(readExecRequestOwners(first.options ?? {}));
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
-    !first.options?.recoverQueuedInput &&
-    !next.options?.recoverQueuedInput &&
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))
@@ -417,8 +409,6 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             sourceRunId: owed.originFacts?.sourceRunId,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: true,
-            suppressErrorDelivery: item.failureShown,
-            suppressErrorNotice: item.noticeShown,
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,

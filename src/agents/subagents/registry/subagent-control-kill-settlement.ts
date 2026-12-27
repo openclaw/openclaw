@@ -47,6 +47,7 @@ type SubagentKillSettlementOwnerParams = {
   stateContext: OpenClawStateWorkerContext;
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean };
   suppressTaskDelivery?: boolean;
+  keepUndeliveredResults?: boolean;
   withdrawQueuedReservation: () => void;
 };
 
@@ -118,6 +119,7 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
         {
           requesterNotified: params.suppressTaskDelivery,
           retirePendingDelivery: params.suppressTaskDelivery,
+          keepUndeliveredResult: params.keepUndeliveredResults,
           retirementBatch: params.retirementBatch,
         },
       );

@@ -603,7 +603,7 @@ suite.define(() => {
     );
     expect(paneEmphasis).toEqual([
       { active: true, boxShadow: "none", filter: "none", opacity: "1" },
-      { active: false, boxShadow: "none", filter: "saturate(0.45)", opacity: "1" },
+      { active: false, boxShadow: "none", filter: "none", opacity: "1" },
     ]);
 
     const lastPane = page.locator(".chat-split-view__pane").last();

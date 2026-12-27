@@ -1,20 +1,11 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
-import type {
-  SessionsGoalClearParams,
-  SessionsGoalMutationResult,
-  SessionsGoalUpdateParams,
-} from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+import type { SessionsGoalMutationResult } from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionGoal } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsOptionalEnglish } from "../../i18n/locales/en-chat-goals-optional.ts";
-import type { ChatGoalMutationAction } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import {
-  isSessionsGoalClearParams,
-  isSessionsGoalUpdateParams,
-} from "../../lib/protocol-validators.generated/session-input.js";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
@@ -22,6 +13,7 @@ import {
   currentChatGoalSession,
   mutateChatGoal,
   rejectGoalOperation,
+  type GoalParams,
 } from "./chat-goals.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -36,34 +28,14 @@ export async function executeChatGoalOperation(
   host: ChatHost,
   operation: {
     client: NonNullable<ChatHost["client"]>;
-    action: ChatGoalMutationAction;
-    identity: SessionsGoalClearParams & { sessionId: string };
+    params: GoalParams;
+    sessionKey: string;
+    sessionId: string;
     rowAgentId: string | undefined;
     targetIsCurrent: () => boolean;
   },
 ): Promise<boolean> {
-  const { client, action, identity, rowAgentId, targetIsCurrent } = operation;
-  const { sessionKey, sessionId } = identity;
-  let params: SessionsGoalUpdateParams | SessionsGoalClearParams = identity;
-  if (action.action === "replace") {
-    params = {
-      ...identity,
-      action: "replace",
-      objective: action.objective,
-      expectedRunId: action.expectedRunId,
-      expectedGoalUpdatedAt: action.expectedGoalUpdatedAt,
-    };
-  } else if (action.action === "edit") {
-    params = { ...identity, action: "edit", objective: action.objective };
-  } else if (action.action !== "clear") {
-    const note = action.action === "resume" ? action.note : undefined;
-    params = { ...identity, action: action.action, ...(note ? { note } : {}) };
-  }
-  const validate =
-    action.action === "clear" ? isSessionsGoalClearParams : isSessionsGoalUpdateParams;
-  if (!validate(params)) {
-    return targetIsCurrent() && rejectGoalOperation(host, t("chat.goals.invalidRequest"));
-  }
+  const { client, params, sessionKey, sessionId, rowAgentId, targetIsCurrent } = operation;
   const request = () =>
     client.request<SessionsGoalMutationResult>(
       "action" in params ? "sessions.goal.update" : "sessions.goal.clear",

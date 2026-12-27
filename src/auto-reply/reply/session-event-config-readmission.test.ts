@@ -32,6 +32,8 @@ import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
+import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
+import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../../infra/system-events.js";
 import { bindPluginGatewayAccessPolicy } from "../../plugins/gateway-access-policy-registration.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
@@ -41,8 +43,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { chatRef } from "../../sessions/chat-ref.js";
-import { owe } from "../../sessions/owed.js";
+import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -433,9 +434,10 @@ it("finalizes a failed-before-reply event after its visitor policy scope closes"
   );
 });
 
-const execScenarios = ["published-deny", "retained-ceiling", "allow-control"] as const;
-const readmissionScenarios = [
-  ...execScenarios,
+it.for([
+  "published-deny",
+  "retained-ceiling",
+  "allow-control",
   "revoked-producer",
   "publication-storm",
   "scheduled-control",
@@ -450,14 +452,9 @@ const readmissionScenarios = [
   "scheduled-failure-transport",
   "scheduled-failure-agent",
   "scheduled-failure-context-overflow",
-] as const;
-
-it.for([
-  ...readmissionScenarios.map((scenario) => ({ scenario, stored: false })),
-  ...execScenarios.map((scenario) => ({ scenario, stored: true })),
-])(
-  "re-admits accepted deferred work after a config publication: $scenario (stored: $stored)",
-  async ({ scenario, stored }, { signal }) => {
+] as const)(
+  "re-admits accepted deferred work after a config publication: %s",
+  async (scenario, { signal }) => {
     await withOpenClawTestState(
       { label: "session-event-config-readmission", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
@@ -611,6 +608,9 @@ it.for([
         const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
           operatorAuthority,
         });
+        const gateway = createGatewayRequestContext(makeContextParams());
+        gateway.resolveGatewayContext = () => gateway;
+        bindGatewayContextResolver(target, gateway.resolveGatewayContext);
         const first = failure
           ? undefined
           : enqueueSessionEventForHost("First admitted work", {
@@ -643,21 +643,11 @@ it.for([
             ...(explicitScheduledModel ? { model: `${scheduledProvider}/gpt-5.6-sol` } : {}),
             ...(scenario === "scheduled-model-malformed" ? { model: "openai/" } : {}),
           };
-          const resultId = "exec:readmission-process";
-          if (stored) {
-            await owe({
-              id: resultId,
-              to: chatRef({ ...scope, storePath: expectDefined(target.storePath, "store path") }),
-              kind: "exec",
-              text: payload.message,
-            });
-          }
-          completion = enqueueSessionEventForHost(payload.message, {
+          completion = enqueueSessionEventForHost("Background exec completed", {
             ...scope,
             source: failure ? "cron" : "exec",
             deliver: failure ? transport : undefined,
-            sourceTurnId: failure ? undefined : resultId,
-            execResultStored: stored || undefined,
+            sourceTurnId: failure ? undefined : "exec:readmission-process",
             deliveryContext: failure ? route : undefined,
             expectedTarget:
               scenario === "retained-ceiling" ? { ...target, toolsAllow: ["read"] } : target,
@@ -843,10 +833,10 @@ it.for([
           );
           if (scenario === "allow-control") {
             await fs.writeFile(filePath, "retained after completion\n");
-            replay = enqueueSessionEventForHost(payload.message, {
+            replay = enqueueSessionEventForHost("Background exec completed", {
               ...scope,
               source: "exec",
-              sourceTurnId: resultId,
+              sourceTurnId: "exec:readmission-process",
               expectedTarget: await captureSessionEventTargetForHost(
                 scope.agentId,
                 scope.sessionKey,

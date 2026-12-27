@@ -222,15 +222,33 @@ public enum OpenClawChatTheme {
     }
 
     #if os(iOS)
-    /// Quiet link ink for prose on the canvas and on the tinted user bubble; not a control tint.
-    static var messageLink: Color {
-        self.adaptiveColor(
-            light: UIColor(red: 131 / 255.0, green: 72 / 255.0, blue: 68 / 255.0, alpha: 1),
-            dark: UIColor(red: 215 / 255.0, green: 160 / 255.0, blue: 156 / 255.0, alpha: 1))
+    static func messageLink(in scheme: ColorScheme, accent: Color?) -> Color {
+        let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+        let ink = Color(uiColor: OpenClawIOSBrand.text.resolvedColor(with: traits))
+        let isBrand = accent.map { UIColor($0) == OpenClawIOSBrand.accent } ?? true
+        let base = isBrand && scheme == .dark ? self.desktopAccent(in: scheme) : accent ?? self.accent
+        let surfaces = [
+            self.userBubbleSurface(in: scheme, accent: accent),
+            self.resourceSurface(in: scheme, accent: accent),
+            Color(uiColor: scheme == .dark ? IOSPalette.darkRaisedSurface : IOSPalette.lightMutedSurface),
+            OpenClawChatParticipantColors.lowestContrastBubble(scheme: scheme),
+        ]
+        var link = base
+        for share in stride(from: 0.2, through: 0.95, by: 0.05) {
+            link = base.mix(with: ink, by: share, in: .device)
+            if surfaces.allSatisfy({ self.contrast(link, $0) >= 4.5 }) { break }
+        }
+        return link
     }
 
-    static var resourceAccentSurface: Color {
-        self.adaptiveColor(light: .white, dark: IOSPalette.darkRaisedSurface)
+    static func resourceSurface(in scheme: ColorScheme, accent: Color?) -> Color {
+        (scheme == .dark ? Color(uiColor: IOSPalette.darkMutedSurface) : .white)
+            .mix(with: accent ?? self.accent, by: scheme == .dark ? 0.08 : 0.1, in: .device)
+    }
+
+    private static func contrast(_ first: Color, _ second: Color) -> Double {
+        let luminances = [self.relativeLuminance(of: first), self.relativeLuminance(of: second)].sorted()
+        return (luminances[1] + 0.05) / (luminances[0] + 0.05)
     }
 
     static var placeholder: Color {

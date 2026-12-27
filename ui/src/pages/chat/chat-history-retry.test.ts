@@ -8,7 +8,7 @@ import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/sr
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   getLatestWebSocket,
-  MockWebSocket,
+  HealthRespondingWebSocket,
   stubWindowGlobals,
 } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
@@ -93,7 +93,7 @@ function queuedPair() {
 
 async function connectHistoryClient({ holdOwn = false } = {}) {
   stubWindowGlobals();
-  vi.stubGlobal("WebSocket", MockWebSocket);
+  vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
   vi.stubGlobal("crypto", { randomUUID: () => "history-read-fixture" });
   const timing = vi.fn();
   const client = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789", onRequestTiming: timing });
@@ -108,9 +108,6 @@ async function connectHistoryClient({ holdOwn = false } = {}) {
       socket.emitMessage(
         gatewaySuccessFrame(frame.id, { sessionId: "s", pendingInputs: { items: [], total: 0 } }),
       );
-    }
-    if (frame.method === "health") {
-      socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} });
     }
   });
   socket.emitOpen();
