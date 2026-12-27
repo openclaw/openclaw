@@ -13,6 +13,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { hasSessionRightDock, rightDockWidthWithBrowser } from "../lib/right-dock-width.ts";
 import { sectionListsItems } from "../lib/section-navigation.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import { SESSION_NAVIGATION_KEY_PARAM } from "../lib/sessions/route-navigation.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
@@ -302,7 +303,9 @@ export function readShellView(host: ShellViewHost) {
       sessionRoute &&
       !host.routeState.routeFailed &&
       host.routeState.renderedSessionKey === undefined &&
-      !host.routeState.location?.search
+      [...new URLSearchParams(host.routeState.location?.search).keys()].every(
+        (key) => key === SESSION_NAVIGATION_KEY_PARAM,
+      )
         ? host.routeState.location?.pathname
         : undefined,
     sessionKey: sessionRoute ? (host.routeState.renderedSessionKey ?? "") : host.activeSessionKey,

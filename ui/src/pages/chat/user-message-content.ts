@@ -98,7 +98,7 @@ export function buildLocalUserMessage(
     if (attachment.mimeType.startsWith("image/")) {
       content.push({
         type: "image",
-        ...payloads.get(attachment.id)?.imageSize,
+        ...(payloads.get(attachment.id)?.imageSize ?? attachment.imageSize),
         url: previewUrl,
         ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
         source: { type: "url", url: previewUrl },

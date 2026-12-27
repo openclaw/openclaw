@@ -3,6 +3,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { payloads } from "./attachment-payload-lifecycle.ts";
 import {
   cloneChatAttachmentsForIndependentOwner,
   getChatAttachmentDataUrl,
@@ -98,7 +99,11 @@ it.each(["pasted", "restored"])("sends the decoded size of a %s image", async (o
   expect(sentImage()).not.toHaveProperty("width");
   image.dispatchEvent(new Event("load"));
   expect(sentImage()).toMatchObject({ type: "image", width: 720, height: 1280 });
-  const copies = cloneChatAttachmentsForIndependentOwner([attachment]);
+  const retained = payloads.size;
+  const copies = cloneChatAttachmentsForIndependentOwner(
+    cloneChatAttachmentsForIndependentOwner([attachment]),
+  );
+  expect(payloads.size).toBe(retained);
   onTestFinished(() => releaseChatAttachmentPayloads(copies));
   expect(sentImage(copies)).toMatchObject({ type: "image", width: 720, height: 1280 });
   register();

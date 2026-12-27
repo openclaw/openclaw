@@ -8,6 +8,7 @@ import { GatewayBrowserClient, type GatewayBrowserClientOptions } from "../api/g
 import { pathForRoute } from "../app-route-paths.ts";
 import * as settingsSidebar from "../components/settings-sidebar-shell.tsx";
 import { reserveRightDock } from "../lib/right-dock-width.ts";
+import { SESSION_NAVIGATION_KEY_PARAM } from "../lib/sessions/route-navigation.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { ChatRouteData } from "../pages/chat/session-route-data.ts";
 import "../plugins/control-ui-view.solid.tsx";
@@ -1081,6 +1082,9 @@ it("highlights only the pending chat link while the route has no resolved sessio
     sessionUrlPending: false,
   };
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("");
+  expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBe(pathname);
+  const hint = `?${SESSION_NAVIGATION_KEY_PARAM}=agent%3Amain%3Adashboard%3Anext`;
+  owner.routeState = { ...owner.routeState, location: { pathname, search: hint, hash: "" } };
   expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBe(pathname);
   owner.routeState = { ...owner.routeState, routeFailed: true };
   expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBeUndefined();

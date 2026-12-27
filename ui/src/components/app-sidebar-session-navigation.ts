@@ -537,11 +537,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         if (this.sidebarAgentsMode === "roster") {
           this.expandAgent(agentId);
         }
-        const { pathname, search } = target.options;
-        const hasKeyHint = new URLSearchParams(search).has(SESSION_NAVIGATION_KEY_PARAM);
-        this.prepareSessionNavigation(sessionKey, pathname);
-        this.onNavigate?.(face, resolvedRow && hasKeyHint ? { pathname } : target.options);
-        if (!hasKeyHint) {
+        this.prepareSessionNavigation(sessionKey, target.options.pathname);
+        this.onNavigate?.(face, target.options);
+        if (!new URLSearchParams(target.options.search ?? "").has(SESSION_NAVIGATION_KEY_PARAM)) {
           this.setApplicationSession(sessionKey, agentId);
         }
         return true;

@@ -241,20 +241,23 @@ it("highlights the destination link without activating a still-loading session",
   expect(findAll(".sidebar-recent-session--active")).toHaveLength(0);
 });
 
-it("opens a sidebar conversation at its clean link without exposing the session key", async () => {
-  const key = "agent:main:dashboard:00000002-0000-4000-8000-000000000000";
-  const { sidebar, find, onNavigate, setSessionKey } = await mountNavigation(
-    createSessions("main", [MAIN, key]),
+it("keeps the identity of sidebar conversations that share one link", async () => {
+  const id = "00000002-0000-4000-8000-000000000000";
+  const keys = [`agent:main:thread:${id}`, `agent:main:dashboard:${id}`];
+  const { sidebar, find, onNavigate } = await mountNavigation(createSessions("main", keys));
+  await sidebar.updateComplete;
+  const links = keys.map((key) =>
+    find<HTMLAnchorElement>(`[data-session-key="${key}"] .sidebar-recent-session__link`)!,
   );
-  sidebar.sessionKey = MAIN;
-  await sidebar.updateComplete;
-  const link = find<HTMLAnchorElement>(
-    `[data-session-key="${key}"] .sidebar-recent-session__link`,
-  )!;
-  link.click();
-  await sidebar.updateComplete;
-  expect(onNavigate).toHaveBeenCalledExactlyOnceWith("chat", { pathname: link.pathname });
-  expect(setSessionKey).not.toHaveBeenCalled();
+  expect(links[0]!.pathname).toBe(links[1]!.pathname);
+  for (const [index, key] of keys.entries()) {
+    links[index]!.click();
+    await sidebar.updateComplete;
+    expect(onNavigate).toHaveBeenLastCalledWith("chat", {
+      pathname: links[index]!.pathname,
+      search: `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(key)}`,
+    });
+  }
 });
 
 it("qualifies unscoped session rows with the selected agent", async () => {
