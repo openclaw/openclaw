@@ -544,9 +544,33 @@ describe("queued inputs across maintenance on the same database", () => {
     });
   }
 
-  it.each(["completed", "cancelled"] as const)(
-    "keeps a %s helper request terminal on same-ID retry",
-    async (reason) => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function loseWorker() {
+    const database = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope)));
+    const initial = getOpenClawAgentDatabaseValidationForTransfer(database);
+    assert(initial);
+    const terminate = captureCommandWorker("session.archivePruning.reclaimPages");
+    await withSqliteSessionPageReclamation(
+      { agentId: scope.agentId, path: database.path },
+      async (reclaim) => {
+        await reclaim(8);
+      },
+    );
+    expect(hasRevokedOpenClawAgentDatabaseValidation(database.path, initial)).toBe(false);
+    await terminate();
+    expect(hasRevokedOpenClawAgentDatabaseValidation(database.path, initial)).toBe(true);
+    expect(getOpenClawAgentDatabaseValidationForTransfer(database)).toBeUndefined();
+  }
+
+  it.each([
+    { reason: "completed", exit: false },
+    { reason: "cancelled", exit: false },
+    { reason: "completed", exit: true },
+    { reason: "cancelled", exit: true },
+  ] as const)(
+    "keeps a $reason helper request terminal on same-ID retry (worker exit: $exit)",
+    async ({ reason, exit }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
         setRuntimeConfigSnapshot({});
         await upsertEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
@@ -572,8 +596,12 @@ describe("queued inputs across maintenance on the same database", () => {
         try {
           await receipt.runAsync(() => appendMessage(scope, { message: receipt.message }));
           expect(receipt.state).toBe("consumed");
-          invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
-          refreshOpenClawAgentDatabaseSchema(database, () => {});
+          if (exit) {
+            await loseWorker();
+          } else {
+            invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
+            refreshOpenClawAgentDatabaseSchema(database, () => {});
+          }
           const outcome = buildAgentRunTerminalOutcome(
             reason === "cancelled" ? { status: "error", stopReason: "rpc" } : { status: "ok" },
           );
@@ -591,20 +619,7 @@ describe("queued inputs across maintenance on the same database", () => {
 
   it("keeps a queued Stop terminal after the database worker exits between requests", () =>
     withQueuedInput(async (receipt) => {
-      const database = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope)));
-      const initial = getOpenClawAgentDatabaseValidationForTransfer(database);
-      assert(initial);
-      const terminate = captureCommandWorker("session.archivePruning.reclaimPages");
-      await withSqliteSessionPageReclamation(
-        { agentId: scope.agentId, path: database.path },
-        async (reclaim) => {
-          await reclaim(8);
-        },
-      );
-      expect(hasRevokedOpenClawAgentDatabaseValidation(database.path, initial)).toBe(false);
-      await terminate();
-      expect(hasRevokedOpenClawAgentDatabaseValidation(database.path, initial)).toBe(true);
-      expect(getOpenClawAgentDatabaseValidationForTransfer(database)).toBeUndefined();
+      await loseWorker();
       receipt.finish("cancelled", "user-stop");
       await receipt.settled?.();
       expect((await listInputs(scope)).items).toMatchObject([
@@ -612,20 +627,27 @@ describe("queued inputs across maintenance on the same database", () => {
       ]);
     }));
 
-  it("consumes a waiting message once", () =>
-    withQueuedInput(async (receipt, renew) => {
-      assert(receipt.runAsync);
-      expect(receipt.state).toBe("queued");
-      renew();
-      await receipt.runAsync(() => appendMessage(scope, { message: receipt.message }));
-      expect(receipt.state).toBe("consumed");
-      expect(
-        (await readTranscript(scope)).filter(
-          (event) => isRecord(event) && event.type === "message",
-        ),
-      ).toHaveLength(1);
-      expect((await listInputs(scope)).items).toEqual([]);
-    }));
+  it.each(["maintenance", "worker exit"] as const)(
+    "consumes a waiting message once after %s",
+    (transition) =>
+      withQueuedInput(async (receipt, renew) => {
+        assert(receipt.runAsync);
+        expect(receipt.state).toBe("queued");
+        if (transition === "worker exit") {
+          await loseWorker();
+        } else {
+          renew();
+        }
+        await receipt.runAsync(() => appendMessage(scope, { message: receipt.message }));
+        expect(receipt.state).toBe("consumed");
+        expect(
+          (await readTranscript(scope)).filter(
+            (event) => isRecord(event) && event.type === "message",
+          ),
+        ).toHaveLength(1);
+        expect((await listInputs(scope)).items).toEqual([]);
+      }),
+  );
 
   it.each(["overflow", "policy-refused"] as const)("settles a queued %s cancellation", (cause) =>
     withQueuedInput(async (receipt, renew) => {

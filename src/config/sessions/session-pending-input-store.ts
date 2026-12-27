@@ -137,7 +137,7 @@ export async function preparePendingInputStore(
       throw new Error("Pending input database owner has closed");
     }
   };
-  const prepareCancellation = async () => {
+  const prepareExistingWorker = async () => {
     const assertOwner = () => {
       assertLifetimeCurrent();
       assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
@@ -189,7 +189,7 @@ export async function preparePendingInputStore(
   };
   return {
     sessionActor: undefined,
-    preparePendingClaim: readTarget.preparePendingClaim,
+    preparePendingClaim: () => readTarget.preparePendingClaim(prepareExistingWorker),
     assertCurrent: assertOpen,
     assertReadCurrent() {
       assertLifetimeCurrent();
@@ -282,8 +282,9 @@ export async function preparePendingInputStore(
             input.kind === "stage"
               ? undefined
               : readTarget.preparePendingSettlement(
-                  input.kind === "finish" && input.disposition === "cancelled"
-                    ? prepareCancellation
+                  input.kind === "complete" ||
+                    (input.kind === "finish" && input.disposition === "cancelled")
+                    ? prepareExistingWorker
                     : undefined,
                 );
           const renewed = renewal && (await renewal);

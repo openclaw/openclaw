@@ -114,8 +114,8 @@ export async function captureSessionStoreReadTarget(
       return {
         options,
         identity,
-        preparePendingClaim: () =>
-          replacement()?.then((next) => {
+        preparePendingClaim: (prepare: () => Promise<void>) =>
+          replacement(prepare)?.then((next) => {
             next.assertCurrent();
             current = next;
           }),
