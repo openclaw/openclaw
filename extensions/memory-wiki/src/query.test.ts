@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { MemoryWikiPluginConfig } from "./config.js";
-import type { WikiClaim } from "./markdown.js";
+import { scanWikiPageSummary, type WikiClaim } from "./markdown.js";
+import { toWikiSearchResult } from "./query-scoring.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { registerSessionlessAgentScopeQueryTests } from "./query.session-scope.test-support.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -419,11 +420,25 @@ describe("searchMemoryWiki", () => {
     },
   );
 
-  it("keeps an early exact match before a long decomposed suffix", async () => {
-    const { search, writeNote } = await createQueryVault();
-    const line = "needle " + "cafe\u0301 ".repeat(20_000);
-    await writeNote("entities/status.md", "Report", line);
-    expect((await search("needle"))[0]?.snippet).toBe(line.slice(0, 700));
+  it.each(["needle", "needle ready"])("skips the decomposed gap when previewing %s", (query) => {
+    const raw = "needle " + "cafe\u0301 ".repeat(2_000) + "ready";
+    const relativePath = "entities/status.md";
+    const scan = scanWikiPageSummary({
+      raw,
+      relativePath,
+      absolutePath: path.resolve(relativePath),
+    });
+    if (scan.status !== "valid") {
+      throw new Error("Expected a valid wiki page");
+    }
+    const page = { ...scan.page, raw, parsed: scan.parsed };
+    const normalize = vi.spyOn(String.prototype, "normalize");
+    try {
+      expect(toWikiSearchResult(page, query, "auto").snippet).toBe(raw.slice(0, 700));
+      expect(normalize.mock.calls.filter(([form]) => form === "NFD").length).toBeLessThan(700);
+    } finally {
+      normalize.mockRestore();
+    }
   });
 
   it("counts decomposed characters against the original preview length", async () => {

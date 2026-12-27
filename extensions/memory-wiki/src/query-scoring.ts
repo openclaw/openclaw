@@ -166,7 +166,6 @@ function* snippetOffsets(text: string, starts: number[], ends: number[]) {
         }
         starts.push(first);
         ends.push(end);
-        // Keep both UTF-16 units of a supplementary character on the same source span.
         if (char.length === 2) {
           starts.push(first);
           ends.push(end);
@@ -177,13 +176,56 @@ function* snippetOffsets(text: string, starts: number[], ends: number[]) {
   }
 }
 
+function createSnippetLookup(text: string) {
+  const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text);
+  const blocks: {
+    start: number;
+    end: number;
+    offset: number;
+    starts: number[];
+    ends: number[];
+    offsets?: ReturnType<typeof snippetOffsets>;
+  }[] = [];
+  let start = 0;
+  let offset = 0;
+  return (index: number) => {
+    while (offset <= index && start < text.length) {
+      const boundary = segments.containing(start + 255);
+      const end = boundary ? boundary.index + boundary.segment.length : text.length;
+      blocks.push({ start, end, offset, starts: [], ends: [] });
+      offset += text.slice(start, end).toLowerCase().normalize("NFC").length;
+      start = end;
+    }
+    let low = 0;
+    let high = blocks.length;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (blocks[mid]!.offset <= index) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    const block = blocks[low]!;
+    const local = index - block.offset;
+    block.offsets ??= snippetOffsets(text.slice(block.start, block.end), block.starts, block.ends);
+    while (block.starts.length <= local) {
+      if (block.offsets.next().done) {
+        break;
+      }
+    }
+    return {
+      first: block.start + (block.starts[local] ?? local),
+      end: block.start + (block.ends[local] ?? local + 1),
+    };
+  };
+}
+
 function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
   const lower = text.toLowerCase();
   const normalized = lower.normalize("NFC");
   const needsMapping = lower.length !== text.length || lower !== normalized;
-  const starts: number[] = [];
-  const ends: number[] = [];
-  const offsets = needsMapping ? snippetOffsets(text, starts, ends) : undefined;
+  const offsets = needsMapping ? createSnippetLookup(text) : undefined;
   function findHit(term: string, from: number, minStart = 0) {
     if (!term || (!needsMapping && term.length > limit)) {
       return undefined;
@@ -193,16 +235,12 @@ function findSnippetRange(text: string, phrase: string, tokens: string[], limit:
       let first = index;
       let end = index + term.length;
       if (offsets) {
-        while (starts.length < end) {
-          if (offsets.next().done) {
-            break;
-          }
-        }
         first = text.length;
         end = 0;
         for (let i = index; i < index + term.length; i++) {
-          first = Math.min(first, starts[i] ?? index);
-          end = Math.max(end, ends[i] ?? index + term.length);
+          const span = offsets(i);
+          first = Math.min(first, span.first);
+          end = Math.max(end, span.end);
           if (end - first > limit) {
             break;
           }
