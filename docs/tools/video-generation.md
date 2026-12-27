@@ -194,7 +194,9 @@ Unsupported settings are normalized where possible, otherwise ignored and report
 (`details.ignoredOverrides`). `details.normalization` shows requested and applied values. Hard
 limits, such as too many reference inputs, fail before submission.
 
-Generated-video downloads block private-network URLs, including redirects.
+Generated-video downloads block private-network URLs, including redirects. MiniMax
+video and music result downloads follow the same rule: `request.allowPrivateNetwork`
+trusts the configured MiniMax endpoint, not the URLs its responses return.
 
 #### Fallback and typed options
 
