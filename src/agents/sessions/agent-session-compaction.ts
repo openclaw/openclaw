@@ -36,6 +36,8 @@ import { estimateContextTokens, type CompactionResult } from "../runtime/index.j
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
+  agentSessionAnnounceCompaction,
+  type AnnouncedCompaction,
   agentSessionRecoverPreparedCompaction,
   agentSessionDeferredToolNames,
   agentSessionRunWarmCompaction,
@@ -839,6 +841,27 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     return { status: "completed", result: reported, tokensAfter };
   }
 
+  [agentSessionAnnounceCompaction](hooksHandled: boolean): AnnouncedCompaction {
+    const itemId = generateSessionEntryId();
+    const event = {
+      reason: "threshold",
+      itemId,
+      ...(hooksHandled ? { hooksHandled } : {}),
+    } as const;
+    this.emit({ type: "compaction_start", ...event });
+    const announced: AnnouncedCompaction = {
+      itemId,
+      open: true,
+      [Symbol.dispose]: () => {
+        if (announced.open) {
+          announced.open = false;
+          this.emit({ type: "compaction_end", ...event, outcome: { status: "aborted" } });
+        }
+      },
+    };
+    return announced;
+  }
+
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
     options: {
@@ -849,6 +872,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       tokensBefore?: number;
+      announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
@@ -858,10 +882,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       ? { hooksHandled: true }
       : {};
 
-    const itemId = generateSessionEntryId();
+    const announced = options.announced?.open ? options.announced : undefined;
+    const itemId = announced?.itemId ?? generateSessionEntryId();
     let started = false;
     const start = () => {
       started = true;
+      if (announced) {
+        announced.open = false;
+        return;
+      }
       this.emit({ type: "compaction_start", reason, itemId, ...hooksHandled });
     };
     const end = (outcome: Extract<AgentSessionEvent, { type: "compaction_end" }>["outcome"]) => {

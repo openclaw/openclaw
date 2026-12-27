@@ -37,6 +37,8 @@ import {
 import type { StreamFn } from "../../runtime/index.js";
 import type { WarmCheckpointSummary } from "../../sessions/agent-session-compaction.js";
 import {
+  agentSessionAnnounceCompaction,
+  type AnnouncedCompaction,
   agentSessionRunWarmCompaction,
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
@@ -312,6 +314,7 @@ export function createRequestBoundaryCompaction(params: {
       source: {
         precomputed?: PromptCacheIdleCompaction;
         tokensBefore?: number;
+        announced?: AnnouncedCompaction;
         transport?: CompactionTransportBudget;
       },
     ): Promise<Error | undefined> => {
@@ -373,7 +376,7 @@ export function createRequestBoundaryCompaction(params: {
       }
     };
     const manager = params.session.sessionManager;
-    const settleEarlySummary = async () => {
+    const settleEarlySummary = async (): Promise<AnnouncedCompaction | undefined> => {
       const early = idleKey ? promptCacheKeepWarmState.early.get(idleKey) : undefined;
       if (early && early.route.provider === model.provider && early.route.model === model.id) {
         if (
@@ -382,13 +385,21 @@ export function createRequestBoundaryCompaction(params: {
           !isIdleSummaryDisabled(params.postCompaction?.config)
         ) {
           const waitedFrom = Date.now();
+          const announced = params.session[agentSessionAnnounceCompaction](
+            Boolean(params.hookContext),
+          );
           let settled = false;
-          while (early.sent && !settled) {
-            settled = await racePromiseWithAbortSignal(
-              Promise.race([early.done.then(() => true), early.sent.ended.then(() => false)]),
-              requestOptions.signal,
-            );
-            assertActive();
+          try {
+            while (early.sent && !settled) {
+              settled = await racePromiseWithAbortSignal(
+                Promise.race([early.done.then(() => true), early.sent.ended.then(() => false)]),
+                requestOptions.signal,
+              );
+              assertActive();
+            }
+          } catch (error) {
+            announced[Symbol.dispose]();
+            throw error;
           }
           // A rewrite can queue behind another chat's summary, so this request writes its own.
           if (!settled) {
@@ -398,13 +409,18 @@ export function createRequestBoundaryCompaction(params: {
             sessionKeyHash: redactIdentifier(sessionKey),
             waitMs: Date.now() - waitedFrom,
           });
-        } else {
-          early.cancel();
+          return announced;
         }
+        early.cancel();
       }
+      return undefined;
     };
     let heldSummaryTried = false;
-    const applyHeldSummary = async (active: boolean, transport?: CompactionTransportBudget) => {
+    const applyHeldSummary = async (
+      active: boolean,
+      transport?: CompactionTransportBudget,
+      announced?: AnnouncedCompaction,
+    ) => {
       const idle = idleKey
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
         : undefined;
@@ -527,6 +543,7 @@ export function createRequestBoundaryCompaction(params: {
           const unapplied = await compact(undefined, {
             precomputed: idle,
             transport,
+            announced,
             ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
           });
           if (unapplied) {
@@ -656,9 +673,10 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    if (boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried) {
-      await settleEarlySummary();
-      await applyHeldSummary(true, transportBudget);
+    const mayUseHeldSummary = boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried;
+    using announced = mayUseHeldSummary ? await settleEarlySummary() : undefined;
+    if (mayUseHeldSummary) {
+      await applyHeldSummary(true, transportBudget, announced);
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
@@ -710,7 +728,7 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
-      { transport: transportBudget },
+      { transport: transportBudget, announced },
     );
     const fallbackFailure =
       onFallbackRequested && compactionError

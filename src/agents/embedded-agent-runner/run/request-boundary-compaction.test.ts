@@ -2778,6 +2778,7 @@ describe("idle summary held by keep-warm", () => {
         end: () => {},
       },
       cancel,
+      cancelIfReplaced: () => {},
       done: new Promise<boolean>(() => {}),
     });
     try {
@@ -2830,6 +2831,7 @@ describe("idle summary held by keep-warm", () => {
         end: () => {},
       },
       cancel: vi.fn(),
+      cancelIfReplaced: () => {},
       done: new Promise<boolean>(() => {}),
     });
     try {

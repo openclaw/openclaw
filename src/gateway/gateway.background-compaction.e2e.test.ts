@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
@@ -75,7 +76,14 @@ const write = (response: ServerResponse, text: string, promptTokens: number) => 
   response.end();
 };
 
+const compactionPhases: unknown[] = [];
+
 const chat = createChatFixture("background-compaction", {
+  onEvent: ({ payload }) => {
+    if (isRecord(payload) && payload.stream === "compaction" && isRecord(payload.data)) {
+      compactionPhases.push(payload.data.phase);
+    }
+  },
   configure: (config, model) => ({
     ...config,
     agents: {
@@ -211,6 +219,7 @@ beforeEach(async () => {
   retention = "short";
   requests.length = 0;
   answers.length = 0;
+  compactionPhases.length = 0;
   held.length = 0;
 }, 120_000);
 let running: string | undefined;
@@ -361,10 +370,11 @@ it("waits for the running summary instead of writing a second one", async () => 
   await fill(key, ABOVE_TRIGGER);
   await until(() => expect(held).toHaveLength(1));
   const next = send(key, "Asked at the trigger", 5_000);
-  await sleep(1_000);
+  await until(() => expect(compactionPhases).toEqual(["start"]));
   expect(requests).toEqual(["answer", "summary"]);
   held.shift()?.();
   await next;
+  expect(compactionPhases).toEqual(["start", "end"]);
   expect(requests).toEqual(["answer", "summary", "answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
@@ -818,6 +828,8 @@ it("saves no early notes for a chat that started over during the summary", async
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(held).toHaveLength(1));
   await chat.client.request("sessions.reset", { key });
+  await settled();
+  expect(held).toHaveLength(1);
   requests.length = 0;
   await send(key, "A new start", 5_000);
   await sleep(2_000);

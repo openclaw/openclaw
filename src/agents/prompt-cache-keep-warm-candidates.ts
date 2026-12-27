@@ -44,6 +44,8 @@ export type EarlySummary = {
   /** The summary request now at the provider; absent while one is queued. */
   sent?: SummaryRequest;
   cancel: () => void;
+  /** Cancels the summary when its chat was reset or deleted. */
+  cancelIfReplaced: () => void;
   done: Promise<boolean>;
 };
 
@@ -237,10 +239,22 @@ export function notePromptCacheKeepWarmChange(
   change: SessionRowChange,
   now: number,
 ): number | undefined {
-  if ("all" in change || change.scope !== "transcript" || !change.storePath) {
+  if ("all" in change) {
     return undefined;
   }
-  const { sessionKey, storePath } = change;
+  const { sessionKey, storePath, facts } = change;
+  if (
+    facts?.kind === "removed" ||
+    (facts && "lifecycleChanged" in facts && facts.lifecycleChanged)
+  ) {
+    const agentId = change.agentId ?? resolveAgentIdFromSessionKey(sessionKey);
+    promptCacheKeepWarmState.early
+      .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
+      ?.cancelIfReplaced();
+  }
+  if (change.scope !== "transcript" || !storePath) {
+    return undefined;
+  }
   if (!isPromptCacheKeepWarmSessionKey(sessionKey)) {
     return undefined;
   }

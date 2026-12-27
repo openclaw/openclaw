@@ -66,7 +66,10 @@ import {
   resolvePromptCacheLifetimeMs,
   resolveReplayCacheLifetimeMs,
 } from "./embedded-agent-runner/cache-ttl.js";
-import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-safety-timeout.js";
+import {
+  compactionDeadlineAt,
+  resolveCompactionTimeoutMs,
+} from "./embedded-agent-runner/compaction-safety-timeout.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import {
@@ -923,7 +926,8 @@ async function summarizeIdleSession(params: {
           model,
           workspaceDir: params.workspaceDir,
           requester: params.requester,
-          timeoutMs: resolveCompactionTimeoutMs(cfg),
+          // The run's own watchdog stops a silent model; this only bounds one that keeps writing.
+          timeoutMs: compactionDeadlineAt(resolveCompactionTimeoutMs(cfg)) - Date.now(),
           cachedReply: true,
           sourceTarget: params.target,
           abortSignal: requestSignal,
@@ -1669,6 +1673,15 @@ export async function startEarlySummary(
   const early: EarlySummary = {
     route: model,
     cancel: () => cancelled.abort(),
+    cancelIfReplaced: () => {
+      void readCandidateSession({ ...candidate, dueAtMs: 0 }, work)
+        .then((current) => {
+          if (current?.entry.lifecycleRevision !== session.entry.lifecycleRevision) {
+            cancelled.abort();
+          }
+        })
+        .catch(() => {});
+    },
     done,
   };
   if (idleSummary) {

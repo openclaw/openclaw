@@ -1749,6 +1749,7 @@ describe("keep-warm eligibility", () => {
               ? { sent: { throughEntryId: anchorEntryId, ended: Promise.resolve(), end: () => {} } }
               : {}),
             cancel: cancelEarly,
+            cancelIfReplaced: () => {},
             done: Promise.resolve(false),
           });
         }
