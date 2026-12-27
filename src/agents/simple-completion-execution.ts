@@ -222,6 +222,7 @@ async function executePreparedModel(
       nextCallId: () => requestId,
       suppressPluginHooks: true,
       suppressRunStatusEvents: true,
+      suppressSessionActivity: true,
       priority,
       ...(maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
@@ -233,6 +234,7 @@ async function executePreparedModel(
         capturePromptStats,
         captureByteStats,
         suppressPluginHooks: true,
+        suppressSessionActivity: true,
       }),
   });
   try {

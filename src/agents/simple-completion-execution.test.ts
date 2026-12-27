@@ -21,7 +21,11 @@ import {
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
 import type { Model, SimpleStreamOptions } from "../llm/types.js";
-import { activityByRunId } from "../logging/diagnostic-run-activity-state.js";
+import {
+  activityByRef,
+  activityByRunId,
+  clearDiagnosticSessionActivity,
+} from "../logging/diagnostic-run-activity-state.js";
 import {
   closeDiagnosticEmbeddedRunOwner,
   createDiagnosticEmbeddedRunOwner,
@@ -411,35 +415,54 @@ it.each([false, true])(
   },
 );
 
-it("bounds host-attributed auxiliary run indexes while preserving lifecycle telemetry", async () => {
-  const sessionKey = "agent:main:completion";
-  const foreground = { sessionKey, sessionId: "foreground-session", runId: "foreground-run" };
-  const owner = createDiagnosticEmbeddedRunOwner(foreground);
-  const events: DiagnosticEventPayload[] = [];
-  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
-  resetDiagnosticRunActivityForTest();
-  setDiagnosticsEnabledForProcess(true);
-  startDiagnosticRunActivityTracking();
-  const stop = onInternalDiagnosticEvent((event) => events.push(event), {
-    include: ["model.call.started", "model.call.completed", "model.call.error", "run.completed"],
-  });
-  const assistant = makeAssistantMessageFixture({ stopReason: "stop" });
-  const error = new Error("auxiliary completion failed");
-  try {
-    for (const owned of [false, true]) {
-      if (owned) {
+it.each([false, true])(
+  "preserves auxiliary telemetry without changing session activity (foreground owner: %s)",
+  async (owned) => {
+    const sessionKey = "agent:main:completion";
+    const foreground = { sessionKey, sessionId: "foreground-session", runId: "foreground-run" };
+    const owner = owned ? createDiagnosticEmbeddedRunOwner(foreground) : undefined;
+    const events: DiagnosticEventPayload[] = [];
+    const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+    resetDiagnosticRunActivityForTest();
+    setDiagnosticsEnabledForProcess(true);
+    startDiagnosticRunActivityTracking();
+    const stop = onInternalDiagnosticEvent((event) => events.push(event), {
+      include: [
+        "model.call.started",
+        "model.call.completed",
+        "model.call.error",
+        "run.progress",
+        "run.completed",
+      ],
+    });
+    const assistant = makeAssistantMessageFixture({ stopReason: "stop" });
+    const error = new Error("auxiliary completion failed");
+    function expectUnchangedActivity() {
+      const snapshot = getDiagnosticSessionActivitySnapshot({ sessionKey });
+      if (owner) {
+        expect([...activityByRunId.keys()]).toEqual([foreground.runId]);
+        expect(snapshot).toMatchObject({
+          activeWorkKind: "embedded_run",
+          lastProgressReason: "embedded_run:started",
+        });
+      } else {
+        expect(activityByRef.size).toBe(0);
+        expect(activityByRunId.size).toBe(0);
+        expect(snapshot).toEqual({});
+      }
+    }
+    try {
+      if (owner) {
         markDiagnosticEmbeddedRunStarted({ ...foreground, owner });
       }
-      for (let index = 0; index < 4; index++) {
-        const runId = `auxiliary-${owned}-${index}`;
+      for (const fails of [false, true]) {
+        const runId = fails ? "auxiliary-error" : "auxiliary-success";
         const requestId = `call-${runId}`;
-        const fails = index % 2 === 1;
+        const identity = { sessionKey, runId, callId: requestId };
         mocks.complete.mockImplementationOnce(async () => {
           await waitForDiagnosticEventsDrained();
-          expect([...activityByRunId.keys()]).toEqual([owned ? foreground.runId : runId]);
-          expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBe(
-            owned ? "embedded_run" : "model_call",
-          );
+          expect(events).toMatchObject([{ type: "model.call.started", ...identity }]);
+          expectUnchangedActivity();
           if (fails) {
             throw error;
           }
@@ -457,30 +480,26 @@ it("bounds host-attributed auxiliary run indexes while preserving lifecycle tele
         }
         await waitForDiagnosticEventsDrained();
         expect(events).toMatchObject([
-          { type: "model.call.started", sessionKey, runId, callId: requestId },
-          {
-            type: fails ? "model.call.error" : "model.call.completed",
-            sessionKey,
-            runId,
-            callId: requestId,
-          },
+          { type: "model.call.started", ...identity },
+          { type: fails ? "model.call.error" : "model.call.completed", ...identity },
         ]);
-        expect([...activityByRunId.keys()]).toEqual(owned ? [foreground.runId] : []);
-        expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBe(
-          owned ? "embedded_run" : undefined,
-        );
+        expectUnchangedActivity();
       }
+      if (owner) {
+        closeDiagnosticEmbeddedRunOwner(owner);
+      }
+      clearDiagnosticSessionActivity(owner?.sessionId ?? "fresh-session-id");
+      await waitForDiagnosticEventsDrained();
+      expect(activityByRef.size).toBe(0);
+      expect(activityByRunId.size).toBe(0);
+      expect(getDiagnosticSessionActivitySnapshot({ sessionKey })).toEqual({});
+    } finally {
+      stop();
+      resetDiagnosticRunActivityForTest();
+      setDiagnosticsEnabledForProcess(diagnosticsEnabled);
     }
-    closeDiagnosticEmbeddedRunOwner(owner);
-    await waitForDiagnosticEventsDrained();
-    expect(activityByRunId.size).toBe(0);
-    expect(getDiagnosticSessionActivitySnapshot({ sessionKey }).activeWorkKind).toBeUndefined();
-  } finally {
-    stop();
-    resetDiagnosticRunActivityForTest();
-    setDiagnosticsEnabledForProcess(diagnosticsEnabled);
-  }
-});
+  },
+);
 
 it.each([
   "src/agents/host-prepared-isolated-completion.ts",

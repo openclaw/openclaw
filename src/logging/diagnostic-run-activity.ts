@@ -46,7 +46,6 @@ import {
   activityByRef,
   activityByRunId,
   embeddedRunIndex,
-  releaseIdleRunId,
   resolveSessionActivity,
   sessionRefs,
   touchSessionActivity,
@@ -224,6 +223,9 @@ function recordModelStarted(
   provenance?: CoreModelRequestLifecycleProvenance,
   coreRequestForTest = false,
 ): void {
+  if (provenance?.phase === "auxiliary") {
+    return;
+  }
   const registration = provenance ? activeDiagnosticOwners.get(provenance.generation) : undefined;
   if (
     provenance &&
@@ -232,9 +234,6 @@ function recordModelStarted(
       registration.owner.runId !== event.runId ||
       registration.owner.sessionId !== event.sessionId)
   ) {
-    return;
-  }
-  if (!provenance && !coreRequestForTest && hasDiagnosticOwnerForRefs(event)) {
     return;
   }
   const activity = registration?.activity ?? resolveSessionActivity({ ...event, create: true });
@@ -277,18 +276,19 @@ function recordModelEnded(
   event: Extract<DiagnosticEventPayload, { type: "model.call.completed" | "model.call.error" }>,
   provenance?: CoreModelRequestLifecycleProvenance,
 ): void {
+  if (provenance?.phase === "auxiliary") {
+    return;
+  }
   const registration = provenance ? activeDiagnosticOwners.get(provenance.generation) : undefined;
   if (provenance && (provenance.phase !== "ended" || !registration)) {
     return;
   }
-  const activity =
-    registration?.activity ?? resolveSessionActivity({ ...event, registerRunId: false });
+  const activity = registration?.activity ?? resolveSessionActivity(event);
   if (!activity) {
     return;
   }
   if (!provenance && hasDiagnosticActivityOwner(activity)) {
     activity.activeModelCalls.delete(modelCallKey(event));
-    releaseIdleRunId(activity, event.runId);
     return;
   }
   if (provenance?.phase === "ended" && registration) {
@@ -303,7 +303,6 @@ function recordModelEnded(
     return;
   }
   activity.activeModelCalls.delete(modelCallKey(event));
-  releaseIdleRunId(activity, event.runId);
   touchSessionActivity(activity, "model_call:ended");
 }
 

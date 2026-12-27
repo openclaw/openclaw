@@ -42,25 +42,6 @@ export type DiagnosticOwnerRegistration = {
 export const activityByRef = new Map<string, SessionActivity>();
 export const activityByRunId = new Map<string, SessionActivity>();
 
-export function releaseIdleRunId(activity: SessionActivity, runId: string | undefined): void {
-  if (!runId || activityByRunId.get(runId) !== activity) {
-    return;
-  }
-  for (const markers of [
-    activity.activeEmbeddedRuns,
-    activity.activeTools,
-    activity.activeModelCalls,
-    ...activity.activeCoreModelCalls.values(),
-  ]) {
-    for (const marker of markers.values()) {
-      if (marker.runId === runId) {
-        return;
-      }
-    }
-  }
-  activityByRunId.delete(runId);
-}
-
 export function clearDiagnosticSessionActivity(sessionId: string): void {
   const retired = activityByRef.get(`id:${sessionId}`);
   if (!retired) {
@@ -117,24 +98,14 @@ export function sessionRefs(params: { sessionId?: string; sessionKey?: string })
 
 function registerSessionActivityRefs(
   activity: SessionActivity,
-  params: {
-    sessionId?: string;
-    sessionKey?: string;
-    runId?: string;
-    seq?: number;
-    registerRunId?: boolean;
-  },
+  params: { sessionId?: string; sessionKey?: string; runId?: string; seq?: number },
 ): void {
   activity.sessionId ??= params.sessionId;
   activity.sessionKey ??= params.sessionKey;
   for (const ref of sessionRefs(params)) {
     activityByRef.set(ref, activity);
   }
-  if (
-    params.registerRunId !== false &&
-    params.runId &&
-    !shouldIgnoreRecoveredOwnerStartEvent(activity, params)
-  ) {
+  if (params.runId && !shouldIgnoreRecoveredOwnerStartEvent(activity, params)) {
     activityByRunId.set(params.runId, activity);
   }
 }
@@ -200,7 +171,6 @@ export function resolveSessionActivity(params: {
   runId?: string;
   seq?: number;
   create?: boolean;
-  registerRunId?: boolean;
 }): SessionActivity | undefined {
   let activity = params.runId ? activityByRunId.get(params.runId) : undefined;
   const refs = sessionRefs(params);

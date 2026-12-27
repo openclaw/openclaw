@@ -326,6 +326,7 @@ export function createModelObserver(params: {
   streamContext: ModelCallRequestContext;
   contentCapture?: DiagnosticModelContentCapturePolicy;
   suppressPluginHooks?: boolean;
+  suppressSessionActivity?: boolean;
   capturePromptStats: boolean;
   captureByteStats: boolean;
   measurePromptStats?: ReturnType<typeof createModelPromptStats>;
@@ -355,7 +356,11 @@ export function createModelObserver(params: {
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
       observeModelResponse(state, startedAt, result, "result", params.captureByteStats);
-      if (!state.semanticProgressEmitted && isSemanticModelCallResult(result)) {
+      if (
+        params.suppressSessionActivity !== true &&
+        !state.semanticProgressEmitted &&
+        isSemanticModelCallResult(result)
+      ) {
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(
           {

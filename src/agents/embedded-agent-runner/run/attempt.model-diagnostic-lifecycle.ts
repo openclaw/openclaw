@@ -83,6 +83,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
   suppressPluginHooks?: boolean;
   suppressRunStatusEvents?: boolean;
+  suppressSessionActivity?: boolean;
   requestTimeoutMs?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
@@ -209,7 +210,7 @@ export function createModelLifecycle(params: {
   createObserver: (capturePromptStats: boolean, captureByteStats: boolean) => ModelCallObserver;
 }) {
   const callId = params.ctx.nextCallId();
-  const { suppressRunStatusEvents } = params.ctx;
+  const { suppressRunStatusEvents, suppressSessionActivity } = params.ctx;
   const runContext = getAgentRunContext(params.ctx.runId);
   const transportContext: Parameters<typeof withModelTransportContext>[0] = {
     sessionKey: params.ctx.sessionKey,
@@ -251,18 +252,26 @@ export function createModelLifecycle(params: {
     trace,
   };
   const watchdogAttempt = params.ctx.diagnosticOwner?.watchdogAttempt;
-  const reportStreamProgress = createModelCallStreamProgressReporter({
-    config: params.ctx.config,
-    target: eventBase,
-    recordProgress: watchdogAttempt
-      ? () => watchdogAttempt.progress("transport", "model_call:stream_progress")
-      : undefined,
-  });
+  const reportStreamProgress =
+    suppressSessionActivity === true
+      ? undefined
+      : createModelCallStreamProgressReporter({
+          config: params.ctx.config,
+          target: eventBase,
+          recordProgress: watchdogAttempt
+            ? () => watchdogAttempt.progress("transport", "model_call:stream_progress")
+            : undefined,
+        });
+  const lifecycleOptions =
+    !params.ctx.ownerGeneration && suppressSessionActivity === true
+      ? { auxiliary: true }
+      : undefined;
   emitCoreModelRequestStartedDiagnosticEvent(
     eventBase,
     params.ctx.ownerGeneration,
     params.requestTimeoutMs,
     modelContentPrivateData(observer.modelContent),
+    lifecycleOptions,
   );
   if (params.ctx.suppressPluginHooks !== true) {
     dispatchModelCallHook(eventBase);
@@ -496,6 +505,7 @@ export function createModelLifecycle(params: {
       },
       ownerGeneration,
       modelContentPrivateData(observer.completedContent()),
+      lifecycleOptions,
     );
     if (!observer.state.suppressPluginHooks) {
       dispatchModelCallHook(eventBase, {
@@ -548,7 +558,7 @@ export function createModelLifecycle(params: {
         reportStatus({ phase: "preparing_tool" });
       }
       observer.observeResponseChunk(startedAt, chunk);
-      reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId);
+      reportStreamProgress?.(observer.state.terminalEventEmitted ? undefined : callId);
       if (params.ctx.onOutputDelta && isModelOutputDelta(chunk)) {
         params.ctx.onOutputDelta(chunk.type);
       }

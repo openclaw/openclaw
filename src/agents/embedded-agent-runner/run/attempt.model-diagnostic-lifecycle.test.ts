@@ -29,6 +29,7 @@ import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-co
 import { registerDiagnosticTracePropagationBridge } from "../../../infra/diagnostic-trace-propagation.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { getModelTransportContext } from "../../../llm/model-transport-context.js";
+import { activityByRef, activityByRunId } from "../../../logging/diagnostic-run-activity-state.js";
 import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
@@ -276,6 +277,42 @@ describe("model diagnostic lifecycle", () => {
       { maxRetryDelayMs: 500, timeoutMs: 1_500 },
     ]);
   });
+
+  it.each(["stop", "error"] as const)(
+    "emits correlated %s diagnostics without registering auxiliary session activity",
+    async (stopReason) => {
+      const sessionKey = "agent:main:auxiliary";
+      const message = makeAssistantMessageFixture({
+        stopReason,
+        content: [{ type: "text", text: "ok" }],
+      });
+      const source = createAssistantMessageEventStream();
+      source.push({ type: "text_delta", contentIndex: 0, delta: "ok", partial: message });
+      const wrapped = wrap(() => source, { sessionKey, suppressSessionActivity: true });
+      const progress = vi.fn();
+      onInternalDiagnosticEvent(progress, { include: ["run.progress"] });
+      const diagnostics = await collect(async () => {
+        const stream = await wrapped(responsesModel(), { messages: [] });
+        const iterator = stream[Symbol.asyncIterator]();
+        expect(await iterator.next()).toMatchObject({ value: { type: "text_delta", delta: "ok" } });
+        await waitForDiagnosticEventsDrained();
+        expect(progress).not.toHaveBeenCalled();
+        expect(activityByRef.size).toBe(0);
+        expect(activityByRunId.size).toBe(0);
+        source.end(message);
+        expect((await iterator.next()).done).toBe(true);
+        expect(await stream.result()).toBe(message);
+      });
+      const identity = { sessionKey, runId: "run-1", callId: "call-1" };
+      expect(diagnostics).toMatchObject([
+        { type: "model.call.started", ...identity },
+        { type: stopReason === "stop" ? "model.call.completed" : "model.call.error", ...identity },
+      ]);
+      expect(progress).not.toHaveBeenCalled();
+      expect(activityByRef.size).toBe(0);
+      expect(activityByRunId.size).toBe(0);
+    },
+  );
 
   it.each(["stop", "error"] as const)(
     "suppresses run status for a session request ending in %s while preserving diagnostics",

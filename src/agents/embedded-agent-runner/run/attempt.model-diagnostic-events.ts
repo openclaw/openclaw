@@ -154,6 +154,7 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
           streamContext,
           contentCapture: ctx.contentCapture,
           suppressPluginHooks: ctx.suppressPluginHooks,
+          suppressSessionActivity: ctx.suppressSessionActivity,
           capturePromptStats,
           captureByteStats,
           measurePromptStats,

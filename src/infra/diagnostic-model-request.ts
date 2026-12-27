@@ -27,6 +27,7 @@ export function emitCoreModelRequestStartedDiagnosticEvent(
   generation?: CoreModelRequestOwnerGeneration,
   requestTimeoutMs?: number,
   privateData?: DiagnosticEventPrivateData,
+  options?: { auxiliary?: boolean },
 ): void {
   if (generation) {
     activeDiagnosticOwners.get(generation)?.owner.watchdogAttempt?.requestEvent({
@@ -47,7 +48,9 @@ export function emitCoreModelRequestStartedDiagnosticEvent(
           phase: "started",
           ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}),
         })
-      : startedEvent,
+      : options?.auxiliary
+        ? markCoreModelRequestLifecycleDiagnosticEvent(startedEvent, { phase: "auxiliary" })
+        : startedEvent,
     privateData,
   );
 }
@@ -61,6 +64,7 @@ export function emitCoreModelRequestEndedDiagnosticEvent(
   event: CoreModelRequestEndedEventInput,
   generation?: CoreModelRequestOwnerGeneration,
   privateData?: DiagnosticEventPrivateData,
+  options?: { auxiliary?: boolean },
 ): void {
   if (generation) {
     activeDiagnosticOwners
@@ -70,7 +74,9 @@ export function emitCoreModelRequestEndedDiagnosticEvent(
   emitTrustedDiagnosticEventWithPrivateData(
     generation
       ? markCoreModelRequestLifecycleDiagnosticEvent(event, { generation, phase: "ended" })
-      : event,
+      : options?.auxiliary
+        ? markCoreModelRequestLifecycleDiagnosticEvent(event, { phase: "auxiliary" })
+        : event,
     privateData,
   );
 }

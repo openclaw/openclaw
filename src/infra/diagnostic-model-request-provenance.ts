@@ -24,6 +24,10 @@ export type CoreModelRequestLifecycleProvenance =
   | Readonly<{
       generation: CoreModelRequestOwnerGeneration;
       phase: "ended";
+    }>
+  | Readonly<{
+      generation?: undefined;
+      phase: "auxiliary";
     }>;
 
 export const CORE_MODEL_REQUEST_LIFECYCLE_METADATA_KEY = "coreModelRequestLifecycle";
