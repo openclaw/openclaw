@@ -30,6 +30,7 @@ import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   captureSessionControllerSettlement,
   captureSessionTarget,
+  getCurrentSessionControllerOwner,
 } from "../../sessions/session-controller.lifecycle.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
@@ -41,7 +42,10 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
 import type { AgentGeneratedAttachment } from "../generated-attachments.js";
-import { imageCompletionSteeringOrigin } from "../image-completion-steering.js";
+import {
+  hasSingleImageRequester,
+  imageCompletionSteeringOrigin,
+} from "../image-completion-steering.js";
 import {
   clearGeneratedMediaTaskActivity,
   createMediaGenerationOperation,
@@ -353,7 +357,8 @@ async function createMediaGenerationTaskRun(
         caller?.sessionKey === canonicalKey &&
         caller.agentId === agentId &&
         caller.requesterOrigin?.sessionKey === canonicalKey &&
-        resolveGatewayToolCallerSteerEligible(caller)
+        resolveGatewayToolCallerSteerEligible(caller) &&
+        hasSingleImageRequester(caller.requesterOrigin, getCurrentSessionControllerOwner())
           ? caller.requesterOrigin
           : inheritedSteering,
       requestedThreadOrigin,

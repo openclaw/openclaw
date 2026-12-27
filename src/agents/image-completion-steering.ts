@@ -2,9 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { acceptedSteerOrigins } from "../sessions/reply-operation-steered-input.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
-import type { RequesterOrigin } from "./requester-origin.js";
+import { type RequesterOrigin, resolveRequesterPrincipalKey } from "./requester-origin.js";
 
 type ImageSteering = { origin: RequesterOrigin; sourceSessionKey: string; sessionId: string };
 const storage = resolveGlobalSingleton(
@@ -51,4 +52,18 @@ export function matchesImageSender(
     origin.messageProvider === INTERNAL_MESSAGE_CHANNEL ||
     Boolean(origin.senderId?.trim() && origin.senderId === senderId)
   );
+}
+
+export function hasSingleImageRequester(origin: RequesterOrigin, operation: object | undefined) {
+  for (const incoming of acceptedSteerOrigins(operation)) {
+    const principal = resolveRequesterPrincipalKey({ requesterOrigin: incoming });
+    if (
+      !principal ||
+      principal !== resolveRequesterPrincipalKey({ requesterOrigin: origin }) ||
+      !matchesImageSender(origin, incoming?.senderId)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
