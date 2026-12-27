@@ -112,13 +112,18 @@ export function prepareProjectedConfigWriteValues(
     ) {
       return true;
     }
-    const changed = collectChangedConfigPaths(
-      normalizedStdioLaunch(previous?.servers?.[name]),
-      normalizedStdioLaunch(candidate.mcp?.servers?.[name]),
-    );
-    return changed.paths.some(
-      (path) => getConfigValueAtPath(root, ["mcp", "servers", name, ...path]) !== undefined,
-    );
+    const before = normalizedStdioLaunch(previous?.servers?.[name]);
+    const after = normalizedStdioLaunch(candidate.mcp?.servers?.[name]);
+    return collectChangedConfigPaths(before, after).paths.some((path) => {
+      const authoredValue = getConfigValueAtPath(root, ["mcp", "servers", name, ...path]);
+      if (!Array.isArray(authoredValue)) {
+        return typeof authoredValue === "string";
+      }
+      return authoredValue.some((arg, index) => {
+        const fromEnd = index - authoredValue.length;
+        return typeof arg === "string" && before?.args.at(fromEnd) !== after?.args.at(fromEnd);
+      });
+    });
   };
   const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {
     if (

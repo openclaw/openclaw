@@ -146,7 +146,13 @@ it.each(["replace", "remove", "remove last"] as const)(
   },
 );
 
-it.each(["root", "include", "include with timeout override"] as const)(
+it.each([
+  "root",
+  "include",
+  "include with timeout override",
+  "included args",
+  "included argument",
+] as const)(
   "respects a server declared in the %s when a root variable changes and returns",
   async (owner) => {
     const { listConfiguredMcpServers } = await import("./mcp-config.js");
@@ -159,11 +165,25 @@ it.each(["root", "include", "include with timeout override"] as const)(
     const servers = { local: { ...local, args: ["${MCP_SERVER_SCRIPT}"] } };
     const included = owner !== "root";
     const mixed = owner === "include with timeout override";
-    const override = { $include: "./servers.json5", requestTimeoutMs: 4000 };
+    const directive = { $include: "./servers.json5" };
+    const override = { ...directive, requestTimeoutMs: 4000 };
+    const layout = {
+      root: { servers, contents: undefined },
+      include: { servers: directive, contents: servers },
+      "include with timeout override": { servers: { local: override }, contents: servers.local },
+      "included args": {
+        servers: { local: { ...local, args: directive } },
+        contents: servers.local.args,
+      },
+      "included argument": {
+        servers: { local: { ...local, args: [directive] } },
+        contents: servers.local.args[0],
+      },
+    }[owner];
     const root = {
       env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
       mcp: {
-        servers: mixed ? { local: override } : included ? { $include: "./servers.json5" } : servers,
+        servers: layout.servers,
         traceContextTargets: { local: grant },
       },
       logging: { $include: "./logging.json5" },
@@ -171,7 +191,7 @@ it.each(["root", "include", "include with timeout override"] as const)(
     await withTempHomeConfig(root, async ({ configPath }) => {
       const dir = path.dirname(configPath);
       const file = path.join(dir, "servers.json5");
-      const bytes = JSON.stringify(mixed ? servers.local : servers);
+      const bytes = JSON.stringify(layout.contents);
       await fs.writeFile(path.join(dir, "logging.json5"), "{}");
       if (included) {
         await fs.writeFile(file, bytes);
