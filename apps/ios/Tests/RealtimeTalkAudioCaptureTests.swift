@@ -139,7 +139,7 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
     }
 
     func testOnlyAReplyThatWasNotClearedDuringAnInterruptionShowsSpeakingAfterwards() throws {
-        for (isCleared, phase) in [(false, OpenClawChatTalkPhase.speaking), (true, .listening)] {
+        for (isCleared, isEndReported) in [(false, true), (true, true), (true, false)] {
             let (capture, manager) = try self.startTalkWithoutHardware()
             defer { capture.stop() }
             manager._test_handleRealtimeRelayStatus("Speaking")
@@ -148,10 +148,24 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
             capture.audioEngine.pause()
             if isCleared { manager.isSpeaking = false }
 
-            self.postInterruption(.ended)
-            XCTAssertEqual(manager.chatPhase, phase)
+            if isEndReported { self.postInterruption(.ended) } else { capture.restartAfterConfigurationChange() }
+            XCTAssertEqual(manager.chatPhase, isCleared ? .listening : .speaking)
             XCTAssertEqual(manager.isListening, isCleared)
         }
+    }
+
+    func testRestartWithoutAnInterruptionKeepsTheStateOfAReplyThatWasSpokenOver() throws {
+        let (capture, manager) = try self.startTalkWithoutHardware()
+        defer { capture.stop() }
+        manager._test_handleRealtimeRelayStatus("Speaking")
+        manager.isSpeaking = false
+
+        capture.audioEngine.pause()
+        capture.restartAfterConfigurationChange()
+
+        XCTAssertTrue(capture.audioEngine.isRunning)
+        XCTAssertEqual(manager.phase, .speaking)
+        XCTAssertFalse(manager.isListening)
     }
 
     func testWatchAndLiveActivityStayTheSameDuringAnInterruption() async throws {
@@ -198,7 +212,7 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         let capture = try self.startCaptureWithoutHardware()
         let manager = TalkModeManager(allowSimulatorCapture: true)
         manager.realtimeRelayCapture = capture
-        capture.onEngineRestarted = { manager.handleRealtimeRelayAudioRestarted() }
+        capture.onInterruptionResume = { manager.handleRealtimeRelayInterruptionResume() }
         return (capture, manager)
     }
 

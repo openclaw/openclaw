@@ -39,6 +39,7 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private var onFailure: (@MainActor (String) -> Void)?
     /// Restarting the engine stops attached nodes; the owner of the reply player resumes it.
     var onEngineRestarted: (@MainActor () -> Void)?
+    var onInterruptionResume: (@MainActor () -> Void)?
     var activateAudioSession: (@MainActor () throws -> Void)?
 
     init(voiceProcessing: Bool) {
@@ -166,6 +167,7 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
         for case let player as AVAudioPlayerNode in self.audioEngine.attachedNodes {
             player.pause()
         }
+        self.onInterruptionResume?()
         self.restartEngine()
     }
 

@@ -2799,10 +2799,8 @@ final class TalkModeManager {
         let pcmPlayer: RealtimePCMStreamingAudioPlayer
         if voiceProcessing {
             pcmPlayer = RealtimePCMStreamingAudioPlayer(sharedEngine: audioCapture.audioEngine)
-            audioCapture.onEngineRestarted = { [weak self] in
-                pcmPlayer.resumePlaybackAfterEngineRestart()
-                self?.handleRealtimeRelayAudioRestarted()
-            }
+            audioCapture.onEngineRestarted = { pcmPlayer.resumePlaybackAfterEngineRestart() }
+            audioCapture.onInterruptionResume = { [weak self] in self?.handleRealtimeRelayInterruptionResume() }
             audioCapture.activateAudioSession = { [weak self] in try self?.configureOwnedRealtimeAudioSession() }
         } else {
             pcmPlayer = RealtimePCMStreamingAudioPlayer()
@@ -4343,7 +4341,7 @@ extension TalkModeManager {
         return presentation.phase
     }
 
-    func handleRealtimeRelayAudioRestarted() {
+    func handleRealtimeRelayInterruptionResume() {
         guard self.phase == .speaking, !self.isSpeaking else { return }
         self.isListening = !self.isMicrophoneMuted
         self.phase = .listening
