@@ -184,7 +184,13 @@ describe("update process state", () => {
     );
     const args = ["update", "status", "--timeout", "1", "--json"];
     const before = await snapshotTree(root, true);
-    const status = await runUpdateProcess(root, args, {}, preload);
+    // Stable can also look up release tags in a Git checkout. Keep this fixture offline.
+    const status = await runUpdateProcess(
+      root,
+      args,
+      { GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" },
+      preload,
+    );
     expect(status.code, status.stderr).toBe(0);
     const { activeRun, lastRun, update } = JSON.parse(status.stdout);
     expect([activeRun, lastRun]).toEqual([undefined, undefined]);
