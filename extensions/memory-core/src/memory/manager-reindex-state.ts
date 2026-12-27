@@ -208,7 +208,7 @@ type MemoryIndexIdentityParams = {
   providerRebuildFrom?: MemoryEmbeddingProviderRuntime["indexRebuildFrom"];
   documentPrefix?: string;
   providerKeyKnown?: boolean;
-  providerChosen?: boolean;
+  providerSelection?: "explicit" | "keyword-default";
   configuredSources: MemorySource[];
   configuredScopeHash: string;
   chunkTokens: number;
@@ -255,17 +255,31 @@ function resolveConfigurationIndexIdentityState(
         lexicalCompatible: true,
       };
     }
-    if (
+    const enableEmbeddings =
       params.provider &&
-      params.providerChosen === true &&
+      params.providerSelection === "explicit" &&
       meta.model === "fts-only" &&
-      meta.provider === "none" &&
-      resolveContentScopeIdentityState(params, meta).status === "valid"
-    ) {
-      return {
-        ...openClawIndexMismatch("embedding_weights", "embedding provider configured", "older"),
-        lexicalCompatible: true,
-      };
+      meta.provider === "none";
+    const clearProvider =
+      !params.provider &&
+      params.providerSelection === "keyword-default" &&
+      meta.provider !== "none";
+    if (enableEmbeddings || clearProvider) {
+      const content = resolveContentScopeIdentityState(params, meta);
+      if (content.status === "valid") {
+        return {
+          ...openClawIndexMismatch("embedding_weights", "embedding provider changed", "older"),
+          lexicalCompatible: true,
+        };
+      }
+      if (
+        content.code === "scope" &&
+        meta.scopeHash &&
+        resolveContentScopeIdentityState({ ...params, configuredScopeHash: meta.scopeHash }, meta)
+          .status === "valid"
+      ) {
+        return { ...content, scopeOnly: true };
+      }
     }
     return configuredIndexMismatch(
       "model",

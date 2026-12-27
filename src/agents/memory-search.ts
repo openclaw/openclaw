@@ -45,7 +45,7 @@ export type ResolvedMemorySearchConfig = Omit<
   | "inputType"
   | "local"
   | "outputDimensionality"
-  | "providerChosen"
+  | "providerSelection"
   | "queryInputType"
   | "queryInstruction"
   | "remote"
@@ -58,7 +58,7 @@ export type ResolvedMemorySearchConfig = Omit<
   queryInstruction?: string;
   documentInputType?: string;
   outputDimensionality?: number;
-  providerChosen?: true;
+  providerSelection?: "explicit" | "keyword-default";
   cache: Omit<ProducedMemorySearchConfig["cache"], "maxEntries"> & { maxEntries?: number };
   local: Omit<ProducedMemorySearchConfig["local"], "modelPath"> & {
     modelPath?: string;
@@ -214,11 +214,11 @@ function produceMemorySearchConfig(
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const configuredProvider = resolveConfiguredMemorySearchProvider(cfg, agentId);
-  const provider = resolveMemorySearchProviderId(
+  const requestedProvider =
     configuredProvider ??
-      options.unsetProvider ??
-      (usesImplicitMemoryEmbeddings(cfg) ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined),
-  );
+    options.unsetProvider ??
+    (usesImplicitMemoryEmbeddings(cfg) ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined);
+  const provider = resolveMemorySearchProviderId(requestedProvider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
   const sameProvider = isSameMemorySearchProvider(configuredProvider, defaults?.provider);
   const providerDefaults = sameProvider ? defaults : undefined;
@@ -300,9 +300,12 @@ function produceMemorySearchConfig(
     ...indexConfig,
     multimodal,
     provider,
-    ...(configuredProvider !== undefined && configuredProvider.toLowerCase() !== "none"
-      ? { providerChosen: true as const }
-      : {}),
+    providerSelection:
+      requestedProvider === undefined
+        ? ("keyword-default" as const)
+        : configuredProvider && configuredProvider.toLowerCase() !== "none"
+          ? ("explicit" as const)
+          : undefined,
     remote,
     fallback,
     model,

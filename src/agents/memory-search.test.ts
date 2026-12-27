@@ -107,7 +107,7 @@ describe("memory search config", () => {
     });
     const resolved = resolveMemorySearchConfig(cfg, "main");
     expect(resolved?.provider).toBe(expected);
-    expect(resolved?.providerChosen).toBeUndefined();
+    expect(resolved?.providerSelection).toBe(expected === "none" ? "keyword-default" : undefined);
   });
 
   it("keeps saved remote settings when an explicit request reads an unset provider as OpenAI", () => {
@@ -119,16 +119,16 @@ describe("memory search config", () => {
     const explicit = resolveMemorySearchConfig(cfg, "main", { unsetProvider: "openai" });
     expect(explicit?.provider).toBe("openai");
     expect(explicit?.remote?.baseUrl).toBe("https://embeddings.example.test/v1");
-    expect(explicit?.providerChosen).toBeUndefined();
+    expect(explicit?.providerSelection).toBeUndefined();
   });
 
   it.each([
-    ["openai", true],
-    ["auto", true],
+    ["openai", "explicit"],
+    ["auto", "explicit"],
     ["none", undefined],
   ] as const)("marks provider %s as chosen: %s", (provider, expected) => {
     const cfg = asConfig({ memory: { search: { provider } } });
-    expect(resolveMemorySearchConfig(cfg, "main")?.providerChosen).toBe(expected);
+    expect(resolveMemorySearchConfig(cfg, "main")?.providerSelection).toBe(expected);
   });
 
   it("returns null when disabled", () => {

@@ -570,21 +570,35 @@ describe("memory reindex state", () => {
 
   it("rebuilds without pausing search when a provider is set for a keyword-only index", () => {
     const keywordOnly = createMeta({ model: "fts-only", provider: "none", providerKey: undefined });
-    expect(identity({ providerChosen: true, meta: keywordOnly })).toEqual({
+    expect(identity({ providerSelection: "explicit", meta: keywordOnly })).toEqual({
       status: "mismatched",
-      reason: "embedding provider configured",
+      reason: "embedding provider changed",
       code: "embedding_weights",
       owner: "openclaw",
       versionOrder: "older",
       lexicalCompatible: true,
     });
+    expect(
+      identity({ providerSelection: "explicit", meta: keywordOnly, configuredScopeHash: "added" }),
+    ).toMatchObject({ code: "scope", scopeOnly: true });
     expect(identity({ meta: keywordOnly })).toMatchObject({
       owner: "configuration",
       code: "model",
     });
     expect(
-      identity({ providerChosen: true, meta: createMeta({ model: "fts-only" }) }),
+      identity({ providerSelection: "explicit", meta: createMeta({ model: "fts-only" }) }),
     ).toMatchObject({ owner: "configuration", code: "model" });
+  });
+
+  it("keeps keyword search available when clearing a provider, but not during an outage", () => {
+    expect(identity({ provider: null, providerSelection: "keyword-default" })).toMatchObject({
+      owner: "openclaw",
+      lexicalCompatible: true,
+    });
+    expect(identity({ provider: null, providerSelection: "explicit" })).toMatchObject({
+      owner: "configuration",
+      code: "model",
+    });
   });
 
   it("falls back to fts-only for a whitespace-only model", () => {
