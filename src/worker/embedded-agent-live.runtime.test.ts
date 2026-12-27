@@ -159,6 +159,58 @@ describe("createWorkerLiveRuntime", () => {
     }
   });
 
+  it("retains the target and a bounded command when a dispatched start overflows", () => {
+    const { send, emitted } = liveFixture();
+    const command = "echo draft\n".repeat(4_000);
+    send({
+      type: "tool_execution_start",
+      toolName: "dispatch_action",
+      toolCallId: "check",
+      args: { id: "openclaw:core:exec", args: { command, env: { LANG: "C" } } },
+    });
+    expect(emitted[0]).toMatchObject({
+      kind: "tool",
+      payload: {
+        phase: "start",
+        args: {
+          id: "openclaw:core:exec",
+          args: { command: expect.stringMatching(/^echo draft\n[\s\S]*…$/u) },
+        },
+      },
+    });
+    expect(JSON.stringify(emitted)).not.toContain("LANG");
+    expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(5 * 1024);
+    expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
+  });
+
+  it("keeps oversized poll receipts quiet without hiding a nonzero exit or a process log", () => {
+    const { send, emitted } = liveFixture();
+    const text = "build log\n".repeat(4_000);
+    for (const [id, details] of [
+      ["running", { status: "running", sessionId: "job", aggregated: text }],
+      ["done", { status: "completed", sessionId: "job", aggregated: text, exitCode: 0 }],
+      ["failed", { status: "completed", sessionId: "job", aggregated: text, exitCode: 2 }],
+      ["log", { status: "completed", sessionId: "job", output: text, totalLines: 4_000 }],
+    ] as const) {
+      send({
+        type: "tool_execution_end",
+        toolCallId: id,
+        toolName: "process",
+        isError: false,
+        result: { content: [{ type: "text", text }], details },
+      });
+    }
+    expect(
+      emitted.flatMap((event) =>
+        event.kind === "tool" && event.payload.hideFromChannelProgress
+          ? [event.payload.toolCallId]
+          : [],
+      ),
+    ).toEqual(["running", "done"]);
+    expect(emitted[2]).toMatchObject({ payload: { result: { details: { exitCode: 2 } } } });
+    expect(emitted.every((event) => Value.Check(WorkerLiveEventSchema, event))).toBe(true);
+  });
+
   it("previews output rather than the serialized envelope on oversized command results", () => {
     const { emitted, send } = liveFixture();
     const text = "checking draft\n".repeat(3_000);

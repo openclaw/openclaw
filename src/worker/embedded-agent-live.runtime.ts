@@ -5,6 +5,10 @@ import type {
   WorkerToolAttempt,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
+  isFailedCommandExit,
+  isProcessPollResultDetails,
+} from "../agents/agent-activity-presentation.js";
+import {
   mergeAgentRunAttemptTerminal,
   normalizeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -15,7 +19,7 @@ import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js"
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
-import { readDispatchedCommand } from "../agents/tool-display-call.js";
+import { isToolCallDispatcherName, readDispatchedCommand } from "../agents/tool-display-call.js";
 import { isToolResultError, readToolResultDetails } from "../agents/tool-result-error.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
@@ -66,22 +70,47 @@ function boundLiveValue(value: unknown): unknown {
   }
 }
 
-function boundLiveResult(name: string, result: unknown): unknown {
+function boundLiveArgs(name: string, args: unknown): unknown {
+  const input = asOptionalRecord(args);
+  const dispatched = isToolCallDispatcherName(name);
+  const id = dispatched ? input?.id : name;
+  if (typeof id !== "string" || !/^(?:openclaw:core:)?(?:exec|bash|process)$/u.test(id)) {
+    return boundLiveValue(args);
+  }
+  const source = dispatched ? asOptionalRecord(input?.args) : input;
+  const visible = {
+    ...(typeof source?.command === "string" ? { command: truncateLiveText(source.command) } : {}),
+    ...(typeof source?.action === "string" && source.action.length <= 32
+      ? { action: source.action }
+      : {}),
+  };
+  return dispatched ? { truncated: true, id, args: visible } : { truncated: true, ...visible };
+}
+
+function boundLiveResult(
+  name: string,
+  result: unknown,
+  isError: boolean,
+): { result: unknown; hideFromChannelProgress?: true } {
   const dispatched = readDispatchedCommand(name, result);
-  if (!dispatched && name !== "exec" && name !== "bash" && name !== "process") {
-    return boundLiveValue(result);
+  const target = dispatched?.name ?? name;
+  if (target !== "exec" && target !== "bash" && target !== "process") {
+    return { result: boundLiveValue(result) };
   }
   const command = dispatched?.result ?? result;
   const details = readToolResultDetails(command);
   const output =
     collectTextContentBlocks(asOptionalRecord(command)?.content).join("\n") ||
     (typeof details?.aggregated === "string" ? details.aggregated : undefined);
-  if (!output) {
-    return boundLiveValue(result);
-  }
-  const bounded = { truncated: true, preview: truncateLiveText(output) };
+  const bounded = { truncated: true, ...(output ? { preview: truncateLiveText(output) } : {}) };
+  const quiet =
+    target === "process" &&
+    !isError &&
+    isProcessPollResultDetails(details) &&
+    !isFailedCommandExit(details);
+  const hint = quiet ? { hideFromChannelProgress: true as const } : {};
   if (details?.status !== "completed" || typeof details.exitCode !== "number") {
-    return bounded;
+    return { result: bounded, ...hint };
   }
   const outcome = {
     status: details.status,
@@ -90,15 +119,13 @@ function boundLiveResult(name: string, result: unknown): unknown {
       ? { exitReason: details.exitReason }
       : {}),
   };
-  return {
-    ...bounded,
-    details: dispatched
-      ? {
-          tool: { id: dispatched.id, name: dispatched.name, source: "openclaw" },
-          result: { details: outcome },
-        }
-      : outcome,
-  };
+  const summary = dispatched
+    ? {
+        tool: { id: dispatched.id, name: dispatched.name, source: "openclaw" },
+        result: { details: outcome },
+      }
+    : outcome;
+  return { result: { ...bounded, details: summary }, ...hint };
 }
 
 function redactLiveText(value: string): string {
@@ -140,10 +167,13 @@ function boundLiveEvent(event: WorkerLiveEvent): WorkerLiveEvent {
       payload: {
         ...event.payload,
         ...(event.payload.phase === "start"
-          ? { args: boundLiveValue(event.payload.args), parentToolCallId: undefined }
+          ? {
+              args: boundLiveArgs(event.payload.name, event.payload.args),
+              parentToolCallId: undefined,
+            }
           : event.payload.phase === "update"
             ? { partialResult: boundLiveValue(event.payload.partialResult) }
-            : { result: boundLiveResult(event.payload.name, event.payload.result) }),
+            : boundLiveResult(event.payload.name, event.payload.result, event.payload.isError)),
       },
     };
   } else {

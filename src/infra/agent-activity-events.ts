@@ -4,6 +4,7 @@ import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harn
 import type { AgentActivityItem } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import {
   formatSubagentProgressReference,
+  isProcessPollResultDetails,
   projectAgentActivityItem,
   resolveCompletedActivityWrappers,
 } from "../agents/agent-activity-presentation.js";
@@ -163,19 +164,6 @@ export function projectStandaloneToolActivity(
     return activity;
   }
   return projectAgentActivityItem(activity, { args: invocation.args, result: target.result });
-}
-
-function isProcessPollResultDetails(value: unknown): boolean {
-  const details = asOptionalRecord(value);
-  return Boolean(
-    details &&
-    typeof details.sessionId === "string" &&
-    (details.status === "running" || details.status === "completed") &&
-    (typeof details.aggregated === "string" ||
-      (details.persistedDetailsTruncated === true &&
-        Array.isArray(details.originalDetailKeys) &&
-        details.originalDetailKeys.includes("aggregated"))),
-  );
 }
 
 export type AgentHistoryActivity = { messageId: string; items: AgentActivityItem[] };

@@ -48,6 +48,28 @@ export function resolveCompletedActivityWrappers<
   return wrappers;
 }
 
+export function isProcessPollResultDetails(details: Record<string, unknown> | undefined): boolean {
+  return Boolean(
+    details &&
+    typeof details.sessionId === "string" &&
+    (details.status === "running" || details.status === "completed") &&
+    (typeof details.aggregated === "string" ||
+      (details.persistedDetailsTruncated === true &&
+        Array.isArray(details.originalDetailKeys) &&
+        details.originalDetailKeys.includes("aggregated"))),
+  );
+}
+
+export function isFailedCommandExit(details: Record<string, unknown> | undefined): boolean {
+  return (
+    details?.status === "completed" &&
+    details.exitReason !== "manual-cancel" &&
+    typeof details.exitCode === "number" &&
+    Number.isFinite(details.exitCode) &&
+    details.exitCode !== 0
+  );
+}
+
 export function projectAgentActivityItem<
   Item extends {
     kind?: string;
@@ -69,11 +91,7 @@ export function projectAgentActivityItem<
     item.phase === "end" &&
     item.status === "completed" &&
     (name === "exec" || name === "bash" || name === "process") &&
-    details?.status === "completed" &&
-    details.exitReason !== "manual-cancel" &&
-    typeof details.exitCode === "number" &&
-    Number.isFinite(details.exitCode) &&
-    details.exitCode !== 0
+    isFailedCommandExit(details)
   ) {
     return { ...item, status: "failed" };
   }
