@@ -167,7 +167,9 @@ function findHolder(
   const owned = ARCHIVED_DIRECTORIES.map((name) => path.join(agentRoot, name));
   const identity = (pathname: string) => resolveIdentityPathViaExistingAncestorSync(pathname);
   const uses = (pathname: string) =>
-    owned.some((root) => isPathInside(identity(root), identity(pathname)));
+    owned.some(
+      (root) => isPathInside(root, pathname) || isPathInside(identity(root), identity(pathname)),
+    );
 
   const isLink = (pathname: string) =>
     fs.existsSync(pathname) && fs.lstatSync(pathname).isSymbolicLink();
@@ -291,16 +293,36 @@ function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string 
   }
 }
 
+function needsUpgrade(pathname: string): boolean {
+  try {
+    const { version, agentId } = readSchema(pathname);
+    return (
+      Boolean(agentId) &&
+      version >= AGENT_MEDIA_SCHEMA_VERSION &&
+      version < OPENCLAW_AGENT_SCHEMA_VERSION
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function findFormerAgentDatabasePaths(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): string[] {
   return findCandidates(cfg, env)
     .filter((candidate) => !findHolder(cfg, env, candidate))
-    .map((candidate) => selectDatabase(candidate) ?? candidate.path);
+    .map((candidate) => selectDatabase(candidate) ?? candidate.path)
+    .concat(findArchivedDatabases(env, []));
 }
 
 export function hasFormerAgentDatabaseWork(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): boolean {
+  if (
+    !isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS) &&
+    findArchivedDatabases(env, []).some(needsUpgrade)
+  ) {
+    return true;
+  }
   return findCandidates(cfg, env).some(
     (candidate) =>
       (!candidate.interrupted ||
@@ -562,8 +584,15 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
         fs.rmdirSync(agentRoot);
       }
       changes.push(`Archived former agent folder ${agentRoot} to ${target}.`);
+      const archivedDatabase = movedDatabase(target);
+      const holdsHistory =
+        !fs.existsSync(archivedDatabase) || readSchema(archivedDatabase).version > 0;
       warnings.push(
-        `Chats of agent ${candidate.agentId} stored in ${candidate.path} are no longer shown. The files are kept in ${target}, including any authorization data; delete that folder if you do not need them.`,
+        `Chats of agent ${candidate.agentId} stored in ${candidate.path} are no longer shown. ${
+          holdsHistory
+            ? `The files are kept in ${target}, including any authorization data; delete that folder if you do not need them.`
+            : `Their history is not in this database file but in the configured database engine and stays there. The local files are kept in ${target}; keep them, or that history loses its owner.`
+        }`,
       );
     } catch (error) {
       warnings.push(`Could not archive ${candidate.path}: ${formatErrorMessage(error)}`);

@@ -12,6 +12,10 @@ import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-r
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import {
+  listOpenClawRegisteredAgentDatabases,
+  registerOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db-registry.js";
+import {
   ensureOpenClawAgentDatabaseSchemaSteps,
   ensureOpenClawAgentSchema,
 } from "../state/openclaw-agent-db-schema.js";
@@ -172,6 +176,19 @@ export async function prepareDoctorDatabaseMigrations(
             }
           } finally {
             database.close();
+          }
+          if (
+            listOpenClawRegisteredAgentDatabases({
+              env: params.env,
+              includeIncompatibleSchemaVersions: true,
+            }).some((row) => row.agentId === target.agentId && row.path === target.path)
+          ) {
+            registerOpenClawAgentDatabase({
+              agentId: target.agentId,
+              path: target.path,
+              env: params.env,
+              schemaVersion: migration.supportedVersion,
+            });
           }
           result.changes.push(
             `Upgraded agent database schema in ${target.path}: v${migration.foundVersion} -> v${migration.supportedVersion}.`,

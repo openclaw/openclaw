@@ -26,6 +26,7 @@ import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-su
 import {
   archiveFormerAgentDatabases,
   findFormerAgentDatabasePaths,
+  hasFormerAgentDatabaseWork,
 } from "./doctor-former-agent-database.js";
 
 const { mocks } = await import("../flows/doctor-health.test-support.js");
@@ -590,6 +591,48 @@ it("skips a linked or broken archive entry and carries on", async () => {
     fs.writeFileSync(path.join(broken, "agent"), "");
     await archive(config({ scribe: {} }));
     expect(schemaVersion(linked)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+  });
+});
+
+it("reports an outdated archived database as pending work outside updates", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    const pending = (env: NodeJS.ProcessEnv = {}) =>
+      hasFormerAgentDatabaseWork(config({ scribe: {} }), { ...process.env, ...env });
+    expect(pending()).toBe(false);
+    setSchemaVersion(database, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    expect(pending()).toBe(true);
+    expect(pending({ OPENCLAW_UPDATE_IN_PROGRESS: "1" })).toBe(false);
+  });
+});
+
+it("keeps a folder that holds a linked working directory", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const elsewhere = path.join(stateDir, "elsewhere");
+    fs.mkdirSync(elsewhere);
+    const cwd = path.join(stateDir, "agents", "former", "agent", "work");
+    fs.symlinkSync(elsewhere, cwd, "junction");
+    await archive(config({ scribe: { cwd } }));
+    expect(fs.existsSync(former)).toBe(true);
+    expect(fs.lstatSync(cwd).isSymbolicLink()).toBe(true);
+  });
+});
+
+it("repairs a former store that an older release left behind", async () => {
+  await withFormerStore(async ({ stateDir, current, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    setSchemaVersion(current, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    setSchemaVersion(former, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const shared = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+    shared.exec(`UPDATE agent_databases SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
+    shared.close();
+    await repair();
+    expect(
+      sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite")),
+    ).toEqual([{ session_key: "agent:scribe:retained" }]);
+    expect(registeredPaths()).toEqual([current]);
   });
 });
 
