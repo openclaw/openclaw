@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
+import { prepareCronStreamExecPolicy } from "../tools/cron-tool-write.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
@@ -219,6 +220,29 @@ it("lets a stopped turn leave the wait for an earlier image", async () => {
   expect(await pending(hydrated.catch(() => undefined))).toBe(true);
   controller.abort(new Error("stopped"));
   await expect(hydrated).rejects.toThrow("stopped");
+});
+
+it("saves a stream that runs on the Gateway without waiting for the container", async () => {
+  const { sandbox } = await open();
+  const prepare = (host: "gateway" | "sandbox") =>
+    prepareCronStreamExecPolicy({
+      opts: {
+        agentId: "main",
+        agentSessionKey: "agent:main:main",
+        config: {
+          agents: { defaults: { sandbox: { mode: "all" } } },
+          tools: { exec: { host, security: "full", ask: "off" } },
+        },
+        sandboxed: true,
+        sandboxContext: sandbox,
+      },
+      creatorTools: [{ name: "exec", execOrigin: "openclaw" }],
+      assertConfigCurrent: () => undefined,
+    });
+  expect((await prepare("gateway")).sandboxContext).toBeUndefined();
+  const inSandbox = prepare("sandbox");
+  start.reject(new Error("no space left on device"));
+  await expect(inSandbox).rejects.toThrow("no space left on device");
 });
 
 it("lets a cancelled command stop waiting while the container still starts", async () => {

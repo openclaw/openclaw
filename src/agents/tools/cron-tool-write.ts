@@ -147,12 +147,6 @@ export async function prepareCronStreamExecPolicy(input: {
     input.assertConfigCurrent();
   };
   assertCurrentSource();
-  const sandboxBackend = opts?.sandboxContext?.backend;
-  const sandboxStart = sandboxBackend && getSandboxStart(sandboxBackend);
-  if (sandboxStart) {
-    await sandboxStart(operationSignal);
-    assertCurrentSource();
-  }
   const params = {
     cfg: opts?.config,
     sessionEntry: opts?.execSession,
@@ -188,6 +182,11 @@ export async function prepareCronStreamExecPolicy(input: {
       assertCurrentSource();
       const sandboxContext =
         defaults.effectiveHost === "sandbox" ? opts?.sandboxContext : undefined;
+      const sandboxStart = sandboxContext?.backend && getSandboxStart(sandboxContext.backend);
+      if (sandboxStart) {
+        await sandboxStart(operationSignal);
+        assertCurrentSource();
+      }
       assertCronStreamExecAuthority({
         value: undefined,
         required: true,
