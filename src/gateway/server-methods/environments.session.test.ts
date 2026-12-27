@@ -394,6 +394,16 @@ it("discovers and observes an existing sandbox browser through the session opera
         inspect.State.Running = false;
         await expectWorkerStatusWithoutSandbox();
         inspect.State.Running = true;
+        for (const failure of ["error during connect: example", "context deadline exceeded"]) {
+          const refused = new Error(failure);
+          execute.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+          vi.mocked(context.logGateway.warn).mockClear();
+          await expectWorkerStatusWithoutSandbox();
+          expect(context.logGateway.warn).toHaveBeenLastCalledWith(
+            expect.stringContaining(failure),
+          );
+          await expectObserveRefused("sandbox browser");
+        }
       },
     );
     inspect.State.Paused = true;

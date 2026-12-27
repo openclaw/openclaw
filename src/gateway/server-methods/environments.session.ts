@@ -324,7 +324,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
                   if (error.cause) {
                     warnSandboxBrowserLookupFailed(context, error);
                   }
-                  return true;
+                  return error.offersBrowser;
                 }
                 throw error;
               },

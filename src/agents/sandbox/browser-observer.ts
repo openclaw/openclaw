@@ -18,7 +18,14 @@ import { isNoVncEnabled, NOVNC_PASSWORD_ENV_KEY } from "./novnc-auth.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
 
-export class SandboxBrowserLookupError extends Error {}
+export class SandboxBrowserLookupError extends Error {
+  readonly offersBrowser: boolean;
+
+  constructor(message: string, options?: ErrorOptions & { offersBrowser?: boolean }) {
+    super(message, options);
+    this.offersBrowser = options?.offersBrowser ?? true;
+  }
+}
 
 function describeDockerFailure(causes: unknown[]): string | undefined {
   const messages = causes.flatMap((cause) => (cause instanceof Error ? [cause.message] : []));
@@ -94,9 +101,11 @@ export async function readSandboxBrowserObserverTarget(params: {
   if (!cfg.browser.enabled || !isNoVncEnabled(cfg.browser)) {
     return undefined;
   }
+  let offersBrowser = true;
   try {
     const signal = AbortSignal.timeout(5_000);
     const endpoint = await resolveLocalDockerEndpoint(signal);
+    offersBrowser = endpoint !== undefined;
     const engine = endpoint ? bindDockerEndpoint(endpoint) : DOCKER_SANDBOX_ENGINE;
     const name = buildSandboxContainerName(
       cfg.browser.containerPrefix,
@@ -201,7 +210,7 @@ export async function readSandboxBrowserObserverTarget(params: {
     throw new SandboxBrowserLookupError(
       describeDockerFailure(causes) ??
         "The Gateway could not check the sandbox browser. The cause is in the Gateway log, after `sandbox browser lookup failed`. Correct it, then reopen Desktop.",
-      { cause: error },
+      { cause: error, offersBrowser },
     );
   }
 }
