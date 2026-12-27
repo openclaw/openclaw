@@ -468,6 +468,7 @@ export async function prepareSessionWorktree(params: {
       };
   signal?: AbortSignal;
   commitGuard?: () => void;
+  markEffects?: () => void;
   withSource?: WorktreeSourceStage;
   waitBudget?: WorktreeWaitBudget;
   acceptedSource?: AcceptedWorktreeSource;
@@ -653,6 +654,7 @@ export async function prepareSessionWorktree(params: {
           }
         : {}),
     };
+    params.markEffects?.();
     const {
       record: worktree,
       materialized,
@@ -812,6 +814,7 @@ export async function prepareSessionWorktreeCreation(params: {
   onSetupWarning?: (warning: string) => void;
   signal?: AbortSignal;
   commitGuard: () => void;
+  markEffects?: () => void;
   onTitleError: (error: unknown) => void;
   onTitleStateChanged: () => void;
 }): ReturnType<PrepareGatewaySessionLifecycle> {
@@ -887,6 +890,7 @@ export async function prepareSessionWorktreeCreation(params: {
           branchPrefix: cfg.repositoryBranchPrefix,
           runSetupScript,
           assertCurrent,
+          markEffects: params.markEffects,
         },
       )(lifecycleTarget);
     }
@@ -906,6 +910,7 @@ export async function prepareSessionWorktreeCreation(params: {
         ),
       );
     }
+    params.markEffects?.();
     const workspace = repository.diskAuthority
       ? await params.repositoryMutations!.fork({
           ...options,
@@ -979,6 +984,9 @@ export async function prepareSessionWorktreeCreation(params: {
     params.onSetupWarning?.(repository ? SESSION_SETUP_PENDING : SESSION_SETUP_SKIPPED);
   }
   commitGuard();
+  if (baseRef && !params.deferWorktree) {
+    params.markEffects?.();
+  }
   const resolvedBase =
     typeof workspace === "string" &&
     baseRef &&
@@ -1028,8 +1036,12 @@ export async function prepareSessionWorktreeCreation(params: {
       },
     };
   }
+  const needsTitle = !name && !params.label && lifecycleTarget.titleModelSelection !== null;
+  if (needsTitle && lifecycleTarget.entry) {
+    params.markEffects?.();
+  }
   const title =
-    !name && !params.label && lifecycleTarget.entry && lifecycleTarget.titleModelSelection !== null
+    needsTitle && lifecycleTarget.entry
       ? await generateWorktreeSessionTitle({
           cfg,
           agentId: lifecycleTarget.agentId,
@@ -1070,6 +1082,7 @@ export async function prepareSessionWorktreeCreation(params: {
         : false,
     signal,
     commitGuard,
+    markEffects: params.markEffects,
     withSource,
     waitBudget,
     withRollback: inheritedSource?.withRollback,

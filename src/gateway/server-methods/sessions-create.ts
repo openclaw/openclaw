@@ -502,7 +502,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       prepareLifecycle = async (target) => {
         const caller = await setupCaller();
         const spawn = (await spawnRepositoryOperator)?.authority;
-        options.markSessionCreateEffects?.();
         return prepareSessionRepositoryWorkspace(repository, {
           branchPrefix: cfg.repositoryBranchPrefix,
           runSetupScript: caller
@@ -512,6 +511,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
             commitGuard();
             spawn?.signal?.throwIfAborted();
           },
+          markEffects: options.markSessionCreateEffects,
         })(target);
       };
     }
@@ -556,9 +556,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       prepareLifecycle = async (lifecycleTarget) => {
         const caller = creationParams.worktree === true && (await setupCaller());
         const setup = caller && sessionWorktreeSetupRequest(caller);
-        if (!deferWorktree) {
-          options.markSessionCreateEffects?.();
-        }
         const prepared = await prepareSessionWorktreeCreation({
           cfg,
           target: lifecycleTarget,
@@ -584,6 +581,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           },
           signal,
           commitGuard,
+          markEffects: options.markSessionCreateEffects,
           onTitleError: (error) =>
             sessionLog.warn(`worktree title failed: ${formatErrorMessage(error)}`),
           onTitleStateChanged: () =>

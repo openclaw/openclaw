@@ -602,6 +602,66 @@ test("recovers a create after the original connection closes during profile prep
   }
 });
 
+test("recovers a create after the original connection closes during worktree validation", async ({
+  signal,
+}) => {
+  const { dir } = await createSessionStoreDir();
+  const repo = await initializeRepository(dir, "validate-once");
+  const params = {
+    agentId: "main",
+    cwd: repo,
+    idempotencyKey: "validate-once",
+    worktree: true,
+    worktreeName: "validate-once",
+  };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const git = await import("../agents/worktrees/git.js");
+  const check = git.insideGitCheckout;
+  vi.spyOn(git, "insideGitCheckout").mockImplementationOnce(async (start) => {
+    const inside = await check(start);
+    entered.resolve();
+    await resume.promise;
+    return inside;
+  });
+  const { ws } = await openClient();
+  const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+  let next: typeof ws | undefined;
+  try {
+    await Promise.race([
+      entered.promise,
+      first.then((reply) => {
+        throw new Error(`missed worktree validation: ${JSON.stringify(reply?.error)}`);
+      }),
+    ]);
+    const closed = once(ws, "close");
+    ws.close();
+    await closed;
+    next = (await openClient()).ws;
+    const retry = accepted(rpcReq<{ key: string }>(next, "sessions.create", params, signal));
+    const conflict = await rpcReq(
+      next,
+      "sessions.create",
+      { ...params, worktreeName: "different" },
+      signal,
+    );
+    expect(conflict.error?.code).toBe("INVALID_REQUEST");
+    resume.resolve();
+
+    const { key } = await retry;
+    const { sessions } = await accepted(
+      rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+    );
+    const created = sessions.filter((session) => session.key.includes(":dashboard:"));
+    expect(created.map((session) => session.key)).toEqual([key]);
+  } finally {
+    resume.resolve();
+    await first;
+    ws.close();
+    next?.close();
+  }
+});
+
 test.for([
   { outcome: "succeeds", exitCode: 0 },
   { outcome: "fails", exitCode: 1 },
