@@ -253,14 +253,17 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.client &&
       this.client === snapshot.client &&
       snapshot.phase === "reconnecting" &&
-      snapshot.hello
+      snapshot.hello &&
+      !snapshot.accessLost
     ) {
       this.connectionId = null;
       return;
     }
-    const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
-      ? snapshot.client
-      : null;
+    const client =
+      !snapshot.accessLost &&
+      canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
+        ? snapshot.client
+        : null;
     const connectionId =
       snapshot.phase === "connected" ? (snapshot.hello?.server?.connId ?? "") : null;
     const recoveryScope = readOfflineStorageScope({
