@@ -429,6 +429,7 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
       [{ host: "sandbox", sandbox, elevated, sandboxRequired: true }, false],
       [{ sandbox: { ...sandbox, placement: true as const }, elevated }, false],
       [{ sandbox }, false],
+      [{ sandbox, elevated }, true],
       [{ host: "node" }, false],
     ] satisfies Array<[Parameters<typeof createExecSchema>[0], boolean]>) {
       expect("secretProxy" in createExecSchema(defaults).properties).toBe(offered);

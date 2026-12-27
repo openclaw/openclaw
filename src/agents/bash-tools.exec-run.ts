@@ -166,7 +166,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     agentId,
     resolveHostForParams: (params) => resolveExecHost(params, defaults),
   });
-  const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
+  const tool: AgentToolWithMeta<ReturnType<typeof createExecSchema>, ExecToolDetails> = {
     name: "exec",
     ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",

@@ -4,7 +4,7 @@ import {
   isSecretEgressProxyActive,
   secretEgressProxyRestrictsTraffic,
 } from "../secrets/egress-proxy/registry.js";
-import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
+import { isRequestedExecTargetAllowed, resolveExecHost } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
@@ -99,14 +99,13 @@ function offersSecretProxyOptOut(defaults?: ExecSchemaDefaults): boolean {
   if (!isSecretEgressProxyActive() || secretEgressProxyRestrictsTraffic()) {
     return false;
   }
-  const host = defaults?.host ?? "auto";
-  if (defaults?.sandboxRequired || defaults?.sandbox?.placement || host === "node") {
+  if (defaults?.sandboxRequired) {
     return false;
   }
+  const mayElevate = defaults?.elevated?.enabled === true && defaults.elevated.allowed;
   return (
-    host === "gateway" ||
-    (host === "auto" && !defaults?.sandbox) ||
-    (defaults?.elevated?.enabled === true && defaults.elevated.allowed)
+    resolveExecHost({ elevated: false }, defaults) === "gateway" ||
+    (mayElevate && resolveExecHost({ elevated: true }, defaults) === "gateway")
   );
 }
 
@@ -137,10 +136,12 @@ function buildExecSchemas(defaults?: ExecSchemaDefaults) {
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
   });
-  const standard = offersSecretProxyOptOut(defaults)
-    ? complete
-    : (Type.Omit(complete, ["secretProxy"]) as unknown as typeof complete);
-  return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
+  return offersSecretProxyOptOut(defaults)
+    ? { standard: complete, completion: Type.Omit(complete, ["yieldMs", "background"]) }
+    : {
+        standard: Type.Omit(complete, ["secretProxy"]),
+        completion: Type.Omit(complete, ["secretProxy", "yieldMs", "background"]),
+      };
 }
 
 export const nodeExecSchema = Type.Object({
