@@ -1134,6 +1134,7 @@ test.each([
   ["update", true],
   ["pending update", true],
   ["archive", true],
+  ["device archive", true],
   ["replace", false],
   ["revoke", false],
   ["archive and revoke", false],
@@ -1182,8 +1183,13 @@ test.each([
         return page;
       });
       const context = requestContext(cfg);
-      if (change === "placement refresh") {
+      if (change === "placement refresh" || change === "device archive") {
         context.workerSessionPlacementService = { getMany: () => new Map() };
+        await initializeSessionReadContext(context);
+        await expectDefined(
+          getSessionRowProjection(context),
+          "search projection",
+        ).ensureMaterialized();
       }
       const result = await search(context, identifiedClient(owner), {
         query: "needle",
@@ -1192,7 +1198,7 @@ test.each([
           agentId: "main",
           excludeDock: true,
           configuredAgentsOnly: true,
-          ...(move && { environmentId: "gateway" }),
+          ...((move || change === "device archive") && { environmentId: "gateway" }),
         },
       });
       if (!succeeds) {
