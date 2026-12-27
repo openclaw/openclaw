@@ -352,6 +352,29 @@ impl QuickChatState {
                 "openclawAbort": {"aborted": true, "runId": run_id},
             })]
         };
+        let source_reply_with_outcome = |mut recovered: Vec<Value>, receipt: Option<&Value>| {
+            if let Some(receipt) = receipt.filter(|receipt| receipt["status"] == "error") {
+                if ConfirmedTerminalReply::from_receipt(receipt)
+                    == Some(ConfirmedTerminalReply::Stopped)
+                {
+                    if let Some(last) = recovered.last_mut() {
+                        last["openclawAbort"] =
+                            serde_json::json!({"aborted": true, "runId": run_id});
+                    }
+                    return recovered;
+                }
+                recovered.push(serde_json::json!({
+                    "role": "assistant",
+                    "content": [],
+                    "openclawRunError": {
+                        "runId": run_id,
+                        "summary": receipt["error"].as_str().unwrap_or("The task failed."),
+                    },
+                }));
+            }
+            recovered
+        };
+        let mut run_receipt = None;
         if result.side_question || !result.completed_run() {
             if let Ok(receipt) = tokio::time::timeout_at(
                 deadline.into(),
@@ -371,6 +394,7 @@ impl QuickChatState {
                 {
                     return Ok(stopped_reply());
                 }
+                run_receipt = Some(receipt);
             }
         }
         let mut offset = None;
@@ -409,7 +433,7 @@ impl QuickChatState {
                 return Err("Gateway history exceeded the Quick Chat recovery limit.".to_string());
             }
             let bounds = recovery_page_bounds(&page, offset)?;
-            let current_snapshot = (page.session_id, bounds.source, bounds.total);
+            let current_snapshot = (page.session_id.clone(), bounds.source, bounds.total);
             if snapshot
                 .as_ref()
                 .is_some_and(|previous| previous != &current_snapshot)
@@ -422,15 +446,65 @@ impl QuickChatState {
             let mut older = page.messages;
             older.append(&mut messages);
             messages = older;
+            let run_active = || {
+                !result.completed_run()
+                    && page
+                        .session_info
+                        .as_ref()
+                        .and_then(|row| row.active_run_ids.as_ref())
+                        .is_some_and(|ids| ids.iter().any(|id| id == run_id))
+            };
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
+                Some(HistoryRecovery::SourceReply(recovered)) => {
+                    let history_confirms_delivery = recovered.last().is_some_and(|message| {
+                        message["openclawDeliveryMirror"]["final"] == true
+                            && message["openclawDeliveryMirror"]["sourceTurnId"] == run_id
+                    });
+                    let receipt = match run_receipt.take() {
+                        Some(receipt)
+                            if matches!(receipt["status"].as_str(), Some("ok" | "error")) =>
+                        {
+                            receipt
+                        }
+                        _ if history_confirms_delivery
+                            && result.completed_run()
+                            && !result.aborted_run() =>
+                        {
+                            return Ok(recovered);
+                        }
+                        _ => {
+                            if run_active() {
+                                break;
+                            }
+                            tokio::time::timeout_at(
+                                deadline.into(),
+                                gateway.chat_run_result(
+                                    run_id.to_owned(),
+                                    result.gateway_generation,
+                                    0,
+                                ),
+                            )
+                            .await
+                            .map_err(|_| "Reply recovery timed out.")??
+                        }
+                    };
+                    let terminal = &receipt["terminalReceipt"];
+                    if !matches!(receipt["status"].as_str(), Some("ok" | "error"))
+                        || (result.aborted_run() && receipt["status"] != "error")
+                        || (!history_confirms_delivery
+                            && (terminal["runId"] != run_id
+                                || terminal["sessionId"] != page.session_id
+                                || terminal["sourceReplyDelivered"] != true))
+                    {
+                        break;
+                    }
+                    return Ok(source_reply_with_outcome(recovered, Some(&receipt)));
+                }
                 Some(HistoryRecovery::CheckTerminalReceipt) => {
                     // Other runs can be active in the same session. Only this run's
                     // presence in the history snapshot should defer its receipt check.
-                    let active_ids = page.session_info.and_then(|row| row.active_run_ids);
-                    if !result.completed_run()
-                        && active_ids.is_some_and(|ids| ids.iter().any(|id| id == run_id))
-                    {
+                    if run_active() {
                         break;
                     }
                     match tokio::time::timeout_at(
@@ -804,6 +878,19 @@ fn history_reply_keys(message: &Value) -> [Option<&Value>; 3] {
     ]
 }
 
+fn is_source_reply_history_message(message: &Value, key: &str) -> bool {
+    message["provider"] == "openclaw"
+        && message["api"] == "openclaw-transcript"
+        && message["model"] == "delivery-mirror"
+        && message["__openclaw"]["runId"] == key
+        && message.get("openclawDeliveryMirror").is_none_or(|mirror| {
+            mirror["kind"] == "message-tool-source-reply"
+                && mirror
+                    .get("sourceTurnId")
+                    .is_none_or(|source| source == key)
+        })
+}
+
 fn is_assistant_history_output(message: &Value) -> bool {
     if message["role"] != "assistant" {
         return false;
@@ -916,6 +1003,7 @@ fn allows_terminal_receipt_check(message: &Value, key: &str) -> bool {
 #[derive(Debug)]
 enum HistoryRecovery {
     Complete(Vec<Value>),
+    SourceReply(Vec<Value>),
     CheckTerminalReceipt,
 }
 
@@ -978,7 +1066,8 @@ fn reply_recovery_candidate(
             if abort["runId"] != key || !same_write || !is_completed_history_reply(message) {
                 return Err("Gateway history could not confirm the stopped reply.".into());
             }
-        } else if message["__openclaw"].get("mirrorOrigin").is_some()
+        } else if is_source_reply_history_message(message, key)
+            || message["__openclaw"].get("mirrorOrigin").is_some()
             || keys[1]
                 .or(keys[2])
                 .and_then(Value::as_str)
@@ -1019,13 +1108,28 @@ fn reply_recovery_candidate(
         let content = history_reply_content(message);
         if failed || content != HistoryReplyContent::None {
             has_displayable |= content == HistoryReplyContent::Displayable;
-            recovered.push((*message).clone());
+            let mut recovered_message = (*message).clone();
+            if is_source_reply_history_message(message, key) {
+                recovered_message["quickChatSourceReply"] = Value::Bool(true);
+            } else if let Some(row) = recovered_message.as_object_mut() {
+                row.remove("quickChatSourceReply");
+            }
+            recovered.push(recovered_message);
         }
     }
     if recovered.last().is_some_and(|message| {
         is_completed_history_reply(message) || is_history_failure_notice(message)
     }) {
         return Ok(Some(HistoryRecovery::Complete(recovered)));
+    }
+    if recovered.last().is_some_and(|message| {
+        is_source_reply_history_message(message, key)
+            && message["openclawDeliveryMirror"]["final"] != false
+            && message["stopReason"] == "stop"
+            && message.get("openclawStreamFallback").is_none()
+            && history_reply_content(message) == HistoryReplyContent::Displayable
+    }) {
+        return Ok(Some(HistoryRecovery::SourceReply(recovered)));
     }
     if has_displayable {
         return Ok(None);
@@ -3035,6 +3139,12 @@ mod tests {
     }
 
     async fn assert_anchor_recovery_case(case: &str) {
+        let source_reply = case.starts_with("message-tool");
+        let answer = if source_reply {
+            "Full answer. ".repeat(400)
+        } else {
+            "Saved answer".to_string()
+        };
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
         let mut send = start_send(&state, &fixture, "hello");
@@ -3049,7 +3159,7 @@ mod tests {
             .unwrap();
         let (_, reply) = fixture.request("chat.history").await;
         let anchor = history_anchor(&key, 995);
-        let mut final_message = history_reply(&key, 997, "Saved answer");
+        let mut final_message = history_reply(&key, 997, &answer);
         if case.starts_with("injected") || case.starts_with("stopped") {
             final_message = history_record(
                 json!({
@@ -3074,7 +3184,19 @@ mod tests {
             "two-page" | "source-drift" | "total-drift" | "offset-drift"
         );
         let mut messages = vec![anchor.clone(), commentary.clone(), final_message.clone()];
+        if source_reply {
+            messages[2]["api"] = json!("openclaw-transcript");
+            messages[2]["provider"] = json!("openclaw");
+            messages[2]["model"] = json!("delivery-mirror");
+            messages[2]["idempotencyKey"] = json!("delivered-reply-write");
+            messages[2]["__openclaw"]["idempotencyKey"] = json!("delivered-reply-write");
+        }
         match case {
+            "message-tool-cached" => {
+                messages[2]["openclawDeliveryMirror"] = json!({
+                    "kind": "message-tool-source-reply", "final": true, "sourceTurnId": key,
+                });
+            }
             "cli" | "cli-conflicting-write" | "cli-wrong-run" | "cli-commentary-only" => {
                 messages[1]["__openclaw"]["idempotencyKey"] =
                     json!(format!("cli-assistant:{key}:narration:0"));
@@ -3186,6 +3308,10 @@ mod tests {
             case,
             "recent"
                 | "cli"
+                | "message-tool"
+                | "message-tool-cached"
+                | "message-tool-error"
+                | "message-tool-stop"
                 | "length"
                 | "two-page"
                 | "injected"
@@ -3211,6 +3337,21 @@ mod tests {
             page["nextOffset"] = json!(3);
         }
         reply.send(Ok(page)).unwrap();
+        if source_reply && case != "message-tool-cached" {
+            let (request, reply) = tokio::select! {
+                request = fixture.request("agent.wait") => request,
+                result = &mut send => panic!("{case}: recovery ended before confirming delivery: {result:?}"),
+            };
+            assert_eq!(request["params"]["runId"], key);
+            reply.send(Ok(json!({
+                "runId": key,
+                "status": if case == "message-tool" { "ok" } else { "error" },
+                "stopReason": (case == "message-tool-stop").then_some("rpc"),
+                "error": "The provider connection closed.",
+                "terminalReply": {"disposition": "visible", "text": "Short receipt summary"},
+                "terminalReceipt": {"runId": key, "sessionId": "physical", "sourceReplyDelivered": true},
+            }))).unwrap();
+        }
         if joined {
             let (request, reply) = fixture.request("chat.history").await;
             assert_eq!(request["params"]["offset"], 4, "{case}");
@@ -3242,16 +3383,28 @@ mod tests {
             }
         };
         if success {
-            let recovered = result
+            let mut recovered = result
                 .unwrap_or_else(|error| panic!("{case}: {error}"))
                 .recovered_messages
                 .unwrap();
+            if case == "message-tool-error" {
+                assert_eq!(
+                    recovered.pop().unwrap()["openclawRunError"]["summary"],
+                    "The provider connection closed."
+                );
+            }
             assert_eq!(recovered.len(), 2, "{case}");
             assert_eq!(recovered[0]["content"], "Commentary", "{case}");
+            if source_reply {
+                assert_eq!(recovered[1]["quickChatSourceReply"], true);
+            }
+            if case == "message-tool-stop" {
+                assert_eq!(recovered[1]["openclawAbort"]["aborted"], true);
+            }
             let content = &recovered[1]["content"];
             assert_eq!(
                 content.as_str().or_else(|| content[0]["text"].as_str()),
-                Some("Saved answer"),
+                Some(answer.as_str()),
                 "{case}"
             );
         } else {
@@ -3282,6 +3435,10 @@ mod tests {
         for case in [
             "recent",
             "cli",
+            "message-tool",
+            "message-tool-cached",
+            "message-tool-error",
+            "message-tool-stop",
             "length",
             "two-page",
             "injected",
