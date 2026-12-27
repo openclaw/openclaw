@@ -101,9 +101,8 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
     permissions, explicit sends and approvals still apply. Check `settled`.
 
     For [trusted coordinators](/concepts/session-tool#let-one-agent-start-sessions-as-you),
-    pass the completed assignment's run ID as `workerRevisionAsUser`. One
-    `sessions_send` follow-up to that worker with matching `revisionOf` can use
-    the owner's profile before the result expires. Older hosts ignore this option.
+    you can omit `workerRevisionAsUser`. It is deprecated and ignored, because the
+    coordinator can always message its workers as the owner.
 
     Use `createIfMissing` only for new authorized ingress, not for a completion
     tied to an earlier target. The event source is always the plugin.

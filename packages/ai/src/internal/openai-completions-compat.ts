@@ -1,4 +1,5 @@
 export {
+  canReplayCompletionsTools,
   clearOpenAICompletionsToolFields,
   resolveOpenAICompletionsCompat,
 } from "../transports/openai-completions-compat.js";

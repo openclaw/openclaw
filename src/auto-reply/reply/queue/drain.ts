@@ -302,8 +302,9 @@ async function executeClaim(
       }
     }
     cancellation.dispose();
-    if (!waitForFreshKick && queue.abortController === generation) {
-      queue.dispatchEnabled = true;
+    if (queue.abortController === generation) {
+      queue.stalled = waitForFreshKick;
+      queue.dispatchEnabled ||= !waitForFreshKick;
     }
     releaseSessionControllerClaim(claim);
   }
@@ -320,7 +321,6 @@ export function rememberFollowupDrainCallback(
   }
   mailbox.dispatch = async (claim) => {
     if (isGatewayRestartDraining() && deferSessionControllerClaimBeforeExecution(claim)) {
-      mailbox.dispatchEnabled = false;
       releaseSessionControllerClaim(claim);
       return;
     }

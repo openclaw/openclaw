@@ -15,6 +15,7 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { WizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
 import {
   resolvePreferredOpenClawTmpDir,
@@ -120,13 +121,23 @@ describe("googlechat setup", () => {
     vi.resetModules();
   });
 
-  it("rejects env auth for non-default accounts", () => {
-    expect(
-      googlechatSetupAdapter.validateInput!({
-        accountId: "secondary",
-        input: { useEnv: true },
-      } as never),
-    ).toBe("GOOGLE_CHAT_SERVICE_ACCOUNT env vars can only be used for the default account.");
+  it.each([
+    {
+      name: "env auth for non-default accounts",
+      accountId: "secondary",
+      input: { useEnv: true },
+      message: "GOOGLE_CHAT_SERVICE_ACCOUNT env vars can only be used for the default account.",
+    },
+    {
+      name: "missing service account credentials",
+      accountId: DEFAULT_ACCOUNT_ID,
+      input: {},
+      message:
+        "Google Chat requires a service account. Pass its JSON with --token, or the path to its JSON file with --token-file.",
+    },
+  ])("rejects $name", ({ accountId, input, message }) => {
+    const error = googlechatSetupAdapter.validateInput!({ cfg: {}, accountId, input });
+    expect(redactSensitiveText(error ?? "", { mode: "tools" })).toBe(message);
   });
 
   it.each([

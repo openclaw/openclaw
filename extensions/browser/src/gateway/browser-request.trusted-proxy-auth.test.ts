@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getFreePort } from "../browser/test-port.js";
 import { makeRequest } from "./browser-request.test-support.js";
@@ -60,10 +61,14 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await stopBrowserControlService();
-  await stopBrowserControlServer();
-  vi.unstubAllEnvs();
-  clearRuntimeConfigSnapshot();
+  try {
+    await stopBrowserControlService();
+    await stopBrowserControlServer();
+    await closeOpenClawStateDatabaseAsync();
+  } finally {
+    vi.unstubAllEnvs();
+    clearRuntimeConfigSnapshot();
+  }
   fs.rmSync(root, { recursive: true, force: true });
 });
 

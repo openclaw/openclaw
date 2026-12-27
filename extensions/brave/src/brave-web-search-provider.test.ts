@@ -95,6 +95,31 @@ function createBraveTool(
   return tool;
 }
 
+it("keeps separator-bearing endpoint and query pairs in separate cache entries", async () => {
+  mockFetch.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    return Response.json({
+      web: {
+        results: [
+          {
+            title: `${url.pathname}|${url.searchParams.get("q")}`,
+            url: "https://example.test/result",
+          },
+        ],
+      },
+    });
+  });
+  const first = createBraveTool({ baseUrl: "https://search.example.test/a:b" });
+  const second = createBraveTool({ baseUrl: "https://search.example.test/a" });
+  await first.execute({ query: "c" });
+  const result = await second.execute({ query: "b:c" });
+  expect(result.results).toEqual([
+    expect.objectContaining({ title: expect.stringContaining("/a/res/v1/web/search|b:c") }),
+  ]);
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+  await expectCached(() => second.execute({ query: "b:c" }), result, 2);
+});
+
 it.each([
   [{ apiKey: "" }, {}, "missing_brave_api_key"],
   [{}, { date_after: "2026-03-20", date_before: "2026-03-01" }, "invalid_date_range"],

@@ -18,6 +18,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("admits the free space advertised by its refusal", async () => {
+  await withOpenClawTestState({ label: "update-preflight-space" }, async ({ root, env }) => {
+    const params = {
+      runningRoot: root,
+      prefix: root,
+      target: { kind: "package" as const, spec: "openclaw@1", version: "1" },
+      env,
+    };
+    const refusal = await preflight({ ...params, statfs: async () => ({ bavail: 0, bsize: 1 }) });
+    expect(refusal.ok).toBe(false);
+    if (refusal.ok) {
+      throw new Error("Expected a disk-space refusal");
+    }
+    const amount = refusal.message.match(/([\d.]+) GB/);
+    const gigabytes = amount?.[1];
+    expect(gigabytes).toBeDefined();
+    if (!gigabytes) {
+      throw new Error("Expected a free-space amount in GB");
+    }
+    const bytes = Number(gigabytes) * 1_000_000_000;
+    expect(
+      await preflight({ ...params, statfs: async () => ({ bavail: bytes, bsize: 1 }) }),
+    ).toEqual({
+      ok: true,
+    });
+  });
+});
+
 it.each([
   { install: "npm-global/openclaw", nixMode: undefined, managed: false },
   { install: "npm-global/openclaw", nixMode: "1", managed: true },

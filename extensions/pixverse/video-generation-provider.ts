@@ -344,6 +344,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         submitted.video_id,
         "PixVerse video generation response missing video_id",
       );
+      deadline.label = `PixVerse video generation task ${videoId}`;
       const readResult = (payload: PixVerseEnvelope<PixVerseVideoResultResponse>) =>
         readPixVerseSuccess(payload, "PixVerse video status request failed", headers);
       const completedEnvelope = await pollProviderOperationJson<

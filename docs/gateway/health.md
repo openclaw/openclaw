@@ -33,7 +33,7 @@ a provider can reconnect before any new session row exists.
 - **Sample age:** `ts` is when the report was collected. `ts: 0` means the first one is not ready yet.
 - **WhatsApp creds on disk:** `ls -l ~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (mtime should be recent).
 - **Session store:** `ls -l ~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`.
-- **Relink:** `openclaw channels logout && openclaw channels login --verbose` when status codes 409-515 or `loggedOut` appear in logs.
+- **Relink WhatsApp:** `openclaw channels logout --channel whatsapp && openclaw channels login --channel whatsapp --verbose` when status codes 409-515 or `loggedOut` appear in logs. For a named account, add `--account <id>` to both commands.
 - **Stability history:** `openclaw gateway stability` shows recent memory, CPU, and queue problems. After a crash, use `openclaw gateway stability --bundle latest`. See [Diagnostics export](/gateway/diagnostics#stability-recorder).
 - **Bug reports:** run `openclaw gateway diagnostics export` and attach the zip. See [Diagnostics Export](/gateway/diagnostics) for its contents and redaction.
 
@@ -157,7 +157,7 @@ In BetterStack, UptimeRobot, or any HTTP monitor, set the URL to
 
 ## When something fails
 
-- `logged out` or status 409-515 -> relink with `openclaw channels logout` then `openclaw channels login`.
+- WhatsApp `logged out` or status 409-515 -> relink with `openclaw channels logout --channel whatsapp` then `openclaw channels login --channel whatsapp`. For a named account, add `--account <id>` to both commands.
 - Gateway unreachable -> start it: `openclaw gateway --port 18789` (use `--force` if the port is busy).
 - No inbound messages -> confirm the linked phone is online and the sender is allowed (`channels.whatsapp.allowFrom`); for group chats, check that allowlist + mention rules match (`channels.whatsapp.groups`, `agents.entries.*.groupChat.mentionPatterns`).
 

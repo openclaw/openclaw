@@ -139,6 +139,12 @@ export const modelsHandlers: GatewayRequestHandlers = {
             const request = {
               agentId: resolved.agentId,
               params,
+              ...(hasGatewayClientCap(
+                client?.connect.caps,
+                GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REFRESH_WAIT,
+              )
+                ? { waitForCatalogRefresh: true as const }
+                : {}),
               includeManualSelection,
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,

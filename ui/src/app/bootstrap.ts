@@ -4,7 +4,7 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { isSettingsTakeover } from "../app-navigation.ts";
-import { sameRouteLocation } from "../app-route-paths.ts";
+import { navigationUsesSessionRoster, sameRouteLocation } from "../app-route-paths.ts";
 import {
   createApplicationRouter,
   locationForRoute,
@@ -14,6 +14,7 @@ import {
   type RouteId,
 } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { isGitHubHost } from "../components/github-link-eligibility.ts";
 import { i18n, isSupportedLocale } from "../i18n/index.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
@@ -296,7 +297,10 @@ export function bootstrapApplication(
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
-    initialRosterVisible: !startsApplicationRouter || !usesBrowserDrawer(isMobileNavLayout()),
+    initialRosterVisible:
+      !startsApplicationRouter ||
+      (!usesBrowserDrawer(isMobileNavLayout()) &&
+        navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
     bootRecord,
     connectionBootstrap,
   });
@@ -327,6 +331,7 @@ export function bootstrapApplication(
       void openUpdateFailureTriage(context, failure, admission),
   });
   const sidebarAttention = createSidebarAttentionStore({
+    acquireChannels,
     gateway,
     config,
     agentSelection,
@@ -339,7 +344,19 @@ export function bootstrapApplication(
   const navigation = createApplicationNavigationPreferences(theme);
   const nativeChatDrafts = createNativeChatDrafts();
   let shell: MountedApplicationShell | undefined;
-  const shouldOpenExternally = () => theme.settings.openLinksExternally === true;
+  const shouldOpenExternally = (hostname: string) => {
+    const { openGitHubLinksExternally, openLinksExternally } = theme.settings;
+    if (
+      openGitHubLinksExternally !== undefined &&
+      (isGitHubHost(hostname) ||
+        gateway.snapshot.pluginCapabilities?.controlUiLinkReaders?.some(
+          (reader) => reader.pluginId === "github" && reader.linkReader.hosts.includes(hostname),
+        ))
+    ) {
+      return openGitHubLinksExternally;
+    }
+    return openLinksExternally === true;
+  };
   const mcpAppRouting = startMcpAppRouting({
     navigate: (route, options) => context.navigate(route, options),
   });
@@ -347,7 +364,8 @@ export function bootstrapApplication(
     shouldOpenExternally,
   });
   const nativeLinkRouting = startNativeLinkRouting({
-    shouldOpenExternally,
+    shouldOpenExternally: (hostname) =>
+      theme.settings.openLinksExternally === true || shouldOpenExternally(hostname),
     signal: startupLifecycle.signal,
     canPresentBrowserPanel: () => {
       return (

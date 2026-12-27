@@ -467,6 +467,15 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         afterHeader: true,
         fits: true,
       });
+      const second = recommendation(page).nth(1);
+      const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+      await second.focus();
+      for (const key of ["Enter", "Escape"]) {
+        await page.keyboard.press("Enter");
+        await cancel.press(key);
+        await expect.poll(() => second.evaluate((el) => el === document.activeElement)).toBe(true);
+      }
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
       await gateway.deferNext("plugins.install");
       await recommendation(page).first().click();
       await page.getByRole("button", { name: "Install and continue", exact: true }).click();

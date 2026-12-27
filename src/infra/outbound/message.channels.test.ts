@@ -4,7 +4,6 @@ import {
   GatewayProtocolRequestTimeoutError,
   retainGatewayResponsePayload,
 } from "../../../packages/gateway-client/src/protocol-request.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { notifyPairingApproved } from "../../channels/plugins/pairing.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { pinRuntimePaths } from "../../config/paths.js";
@@ -24,6 +23,7 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
 import { drainPendingDeliveriesCore } from "./delivery-queue-recovery.js";
 import type { OutboundMessageGatewayOptionsInput } from "./message-gateway-options.js";
@@ -53,7 +53,7 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 
 let sendMessage: typeof import("./message.js").sendMessage;
 let sendPoll: typeof import("./message.js").sendPoll;
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-message-channels-");
 
 beforeAll(async () => {
   ({ sendMessage, sendPoll } = await import("./message.js"));
@@ -131,7 +131,7 @@ it.each([
     }
     setActivePluginRegistry(registry);
     initializeGlobalHookRunner(registry);
-    const stateDir = tempDirs.make("pairing-notification-");
+    const stateDir = tempDirs.make();
     try {
       await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
         pinRuntimePaths();
@@ -175,7 +175,7 @@ it.each([
 );
 
 it("keeps ephemeral-authority sends out of recovery after revocation", async () => {
-  const stateDir = tempDirs.make("openclaw-live-only-delivery-");
+  const stateDir = tempDirs.make();
   try {
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
       pinRuntimePaths();

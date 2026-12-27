@@ -449,7 +449,6 @@ export function markdownToText(markdown: string): string {
   }
   text += markdown.slice(pos).replaceAll("\0", "\0\0");
   text = stripInlineLinks(text, { images: "omit" });
-  text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/^#{1,6}\s+/gm, "");
   text = text.replace(/^[^\S\r\n\u2028\u2029]*[-*+]\s+/gm, "");
   text = text.replace(/^[^\S\r\n\u2028\u2029]*\d+\.\s+/gm, "");

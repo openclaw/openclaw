@@ -85,6 +85,7 @@ export type CliBackendPreparedExecution = {
   beforeExecution?: () => Promise<void>;
   cleanup?: () => Promise<void>;
   toolAvailabilityEnforced?: true;
+  singleUseSession?: boolean;
   /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
   executeV2?: CliBackendExecuteV2;
@@ -169,6 +170,7 @@ export type CliBackendMessageInjection = {
     withCurrent: (submit: () => void) => Promise<void>,
     options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
       images?: readonly CliBackendInputImage[];
+      onInputWritten?: () => void;
     },
   ): Promise<void | { cliSessionId: string; externalId: string }>;
 };

@@ -77,6 +77,71 @@ const replyButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 
 suite.define(() => {
+  it("keeps a Talk parent label after reloading without opening a transcript target", async () => {
+    const messages = sequence([
+      message("41", "user", "Should we use the blue cover?", self),
+      message("42", "user", "Yes, use the blue one.", {
+        ...peer,
+        externalReply: { channelLabel: "Nextcloud", messageId: "41" },
+      }),
+    ]);
+    await suite.withPage(
+      { viewport: { width: 1000, height: 720 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await preparePage(page, sessionKey, messages, "light", true);
+        const reply = page.locator('.chat-bubble[data-entry-id="42"]');
+        await reply.getByText("Yes, use the blue one.").waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page
+            .locator(".chat-thread")
+            .first()
+            .screenshot({ path: path.join(suite.artifactDir, "talk-reply.png") });
+        }
+        const line = page
+          .locator(".chat-group.user")
+          .filter({ has: reply })
+          .locator(".chat-reply-attribution");
+        expect(await line.count()).toBe(1);
+        expect(await line.textContent()).toContain("Reply to Nextcloud message #41");
+        expect(await line.locator("a, button").count()).toBe(0);
+        await page.reload();
+        await line.getByText("Reply to Nextcloud message #41", { exact: true }).waitFor();
+      },
+    );
+  });
+
+  it("wraps a long external reply ID inside a narrow pane", async () => {
+    const messageId = "W".repeat(256);
+    const messages = sequence([
+      message("42", "user", "A short response.", {
+        ...peer,
+        externalReply: { channelLabel: "Nextcloud", messageId },
+      }),
+    ]);
+    await suite.withPage(
+      { viewport: { width: 390, height: 900 }, hasTouch: true, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await preparePage(page, sessionKey, messages, "light", true);
+        const text = page.getByText(`Reply to Nextcloud message #${messageId}`, { exact: true });
+        await text.waitFor();
+        const line = page.locator(".chat-reply-attribution").filter({ has: text });
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page.screenshot({ path: path.join(suite.artifactDir, "talk-narrow.png") });
+        }
+        const size = await line.evaluate((row) => ({
+          overflow: row.scrollWidth - row.clientWidth,
+          right: row.getBoundingClientRect().right,
+          height: row.clientHeight,
+          lineHeight: Number.parseFloat(getComputedStyle(row).lineHeight),
+        }));
+        expect(size.overflow, "external reply horizontal overflow").toBeLessThanOrEqual(1);
+        expect(size.right).toBeLessThanOrEqual(390);
+        expect(size.height).toBeGreaterThan(size.lineHeight);
+        expect(await line.locator("a, button").count()).toBe(0);
+      },
+    );
+  });
+
   it("reclaims avatar space only in the Home sidebar transcript", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
@@ -87,7 +152,12 @@ suite.define(() => {
             { key: sessionKey, label: "Release review", kind: "direct" },
             { key: "agent:main:main", label: "Home", kind: "direct" },
           ],
-          historyMessages: history,
+          historyMessages: sequence([
+            ...history,
+            message("quoted-answer", "assistant", "Thanks for checking.", {
+              replyToId: "peer-first",
+            }),
+          ]),
           presenceUsers: [self, peer].map((person) => ({
             id: person.senderId,
             name: person.senderName,
@@ -174,7 +244,7 @@ suite.define(() => {
   );
 
   it.each(["explicit", "current", "automatic"])(
-    "omits excerpts only for an adjacent %s reply",
+    "keeps the %s reply accessible when search hides the adjacent question",
     async (replyKind) => {
       const source = message("adjacent-prompt", "user", "Check the release checklist.", {
         ...peer,
@@ -208,7 +278,12 @@ suite.define(() => {
           );
           const older = page.locator('.chat-group.assistant:has([data-entry-id="older-answer"])');
           await page.locator('[data-entry-id="older-answer"]').waitFor();
-          await replyButton(adjacent, "Replying to Jordan Lee").waitFor();
+          await adjacent.getByText("The checklist looks good.", { exact: true }).waitFor();
+          if (replyKind === "automatic") {
+            expect(await adjacent.locator(".chat-reply-attribution").count()).toBe(0);
+          } else {
+            await replyButton(adjacent, "Replying to Jordan Lee").waitFor();
+          }
           await replyButton(older, "Replying to Jordan Lee").waitFor();
           expect(await adjacent.locator(".chat-reply-attribution__excerpt").count()).toBe(0);
           expect(await older.locator(".chat-reply-attribution__excerpt").textContent()).toBe(
@@ -378,7 +453,10 @@ suite.define(() => {
           { runId: "edit-run" },
           { toolName: "edit", toolCallId: "edit-rule" },
         ),
-        message("edit-answer", "assistant", "The rule is fixed.", { runId: "edit-run" }),
+        message("edit-answer", "assistant", "The rule is fixed.", {
+          runId: "edit-run",
+          ...(shared ? { replyToId: "edit-prompt" } : {}),
+        }),
       ]);
       await suite.withPage(
         { viewport: { width: 1200, height: 900 }, locale: "en-US" },

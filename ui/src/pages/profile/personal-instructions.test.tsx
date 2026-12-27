@@ -439,6 +439,54 @@ it.each(["success", "failure"])(
   },
 );
 
+it.each(["First edit", file.content, "Second edit"])(
+  "reconciles a background save without replacing the agent's draft: %s",
+  async (draft) => {
+    const saving = createDeferred<typeof file>();
+    const saved = { ...file, content: "First edit", hash: "hash-2" };
+    const other = { agentId: "other", content: "Other instructions" };
+    const request = replies({}, saving.promise, other);
+    const { element, selection } = await loaded(request);
+    await input(element, saved.content);
+    button(element, "Save").click();
+    await pendingSave(element, request);
+    selection.set("other");
+    await waitForValue(element, other.content);
+    if (draft !== saved.content) {
+      selection.set("main");
+      await waitForValue(element, saved.content);
+      await input(element, draft);
+      request.mockResolvedValueOnce({ ...file, ...other });
+      selection.set("other");
+      await waitForValue(element, other.content);
+    }
+
+    if (draft === file.content) {
+      selection.set("main");
+      await waitForValue(element, draft);
+      expect(request).toHaveBeenCalledTimes(4);
+      request.mockResolvedValueOnce({ ...file, ...other });
+      selection.set("other");
+      await waitForValue(element, other.content);
+    }
+    saving.resolve(saved);
+    await saving.promise;
+    await idle(element);
+    expect(value(element)).toBe(other.content);
+    expect(element.textContent).not.toContain("Saved");
+
+    request.mockResolvedValue(saved);
+    selection.set("main");
+    await idle(element);
+    expect(value(element)).toBe(draft);
+    expect(saveDisabled(element)).toBe(draft === saved.content);
+    await input(element, "Next edit");
+    button(element, "Save").click();
+    expectSave(request, "Next edit", saved.hash);
+    await idle(element);
+  },
+);
+
 it("keeps the replacement read pending when the prior same-agent read settles", async () => {
   const first = createDeferred<PersonalFile>();
   const replacement = createDeferred<PersonalFile>();

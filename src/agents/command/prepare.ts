@@ -431,9 +431,22 @@ export async function prepareAgentCommandExecution(
             updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
-          }).then((prepared) =>
-            prepared ? { record: prepared.worktree, context: prepared.context } : undefined,
-          )
+            restore: {
+              signal: commandOpts.abortSignal,
+              runId: commandOpts.runId?.trim() || sessionId,
+            },
+          }).then((prepared) => {
+            if (prepared?.notice) {
+              commandOpts = {
+                ...commandOpts,
+                runtimeContextFragments: [
+                  ...(commandOpts.runtimeContextFragments ?? []),
+                  { kind: "runtime-instruction", text: prepared.notice },
+                ],
+              };
+            }
+            return prepared ? { record: prepared.worktree, context: prepared.context } : undefined;
+          })
         : await resolveWorktreeForPath({
             sessionEntry: sessionEntryRaw,
             candidatePaths: [resolvedCwd ?? workspaceDir, workspaceDir],
@@ -529,7 +542,9 @@ export async function prepareAgentCommandExecution(
         acpResolution = await resolveAcpSession(sessionKey);
         assertAcpPreparationCurrent();
       }
-      const acpRuntimeContext = projectRuntimeContextFragments(opts.runtimeContextFragments ?? []);
+      const acpRuntimeContext = projectRuntimeContextFragments(
+        commandOpts.runtimeContextFragments ?? [],
+      );
       const body =
         !isRawModelRun && acpResolution?.kind === "ready"
           ? [

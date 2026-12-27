@@ -535,6 +535,11 @@ describe("terminal resolution", () => {
         expect(resolved.result.meta.executionTrace?.attempts ?? []).not.toContainEqual(
           expect.objectContaining({ result: "success" }),
         );
+        if (output === "empty") {
+          expect(resolved.result.payloads).toMatchObject([
+            { text: "OpenClaw couldn’t finish this reply.", isError: true },
+          ]);
+        }
         if (cleanupFailed) {
           expect(resolved.result.payloads ?? []).toEqual(payloads ?? []);
           expect(resolved.result.messagingToolSentTexts).toEqual(attempt.messagingToolSentTexts);

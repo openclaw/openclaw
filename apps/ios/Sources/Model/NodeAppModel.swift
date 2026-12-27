@@ -442,7 +442,7 @@ final class NodeAppModel {
         case screenRecording
     }
 
-    private var isSceneActive = false
+    private(set) var isSceneActive = false
     var isBackgrounded: Bool = false
     private let camera: any CameraServicing
     private(set) var preferredCameraFacing: OpenClawCameraFacing
@@ -598,6 +598,7 @@ final class NodeAppModel {
     var lastPublishedShareDestinations: ShareRecentDestinations?
     var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
+    @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
@@ -826,6 +827,7 @@ final class NodeAppModel {
     @ObservationIgnored private var clientDatabasePreparation:
         (id: UUID, task: Task<OpenClawClientDatabases?, Never>)?
     private(set) var hasPreparedClientDatabases = false
+    @ObservationIgnored private var launchRestoredClientDatabases = false
     private var isResettingClientDatabases = false
     @ObservationIgnored private var chatTranscriptCachesByGatewayID:
         [GatewayStableIdentifier.Key: OpenClawChatSQLiteTranscriptCache] = [:]
@@ -878,6 +880,15 @@ final class NodeAppModel {
     private(set) var completionConfirmationPending = false
     private var pendingCompletion: AgentFinishedNotification?
     private var apnsLastRegisteredGatewayStableID: String?
+    private struct RelayPublicationKey: Equatable {
+        let route: GatewayNodeSessionRoute
+        let generation: UInt64
+        let authority: UInt64
+        let token: String
+        let agentFinished: Bool
+    }
+
+    @ObservationIgnored private var relayPublication: (key: RelayPublicationKey, id: UUID)?
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
 
     let sessionGroups = SessionGroupModel()
@@ -1056,7 +1067,10 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0 {
-        didSet { self.invalidateChatSessionRoutingRestore() }
+        didSet {
+            self.chatSessionRoutingGatewayKey = nil
+            self.invalidateChatSessionRoutingRestore()
+        }
     }
 
     var hasSavedActiveGateway: Bool {
@@ -1172,10 +1186,18 @@ final class NodeAppModel {
               let identity,
               self.chatSessionRoutingContract == nil
         else { return }
-        self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: owner.gatewayKey.rawValue)
+        self.applyChatSessionRoutingIdentity(identity, gatewayKey: owner.gatewayKey)
+    }
+
+    private func applyChatSessionRoutingIdentity(
+        _ identity: OpenClawChatSessionRoutingIdentity,
+        gatewayKey: GatewayStableIdentifier.Key)
+    {
+        self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayKey.rawValue)
         self.gatewaySessionScope = identity.scope
         self.mainSessionBaseKey = identity.mainSessionKey
         self.gatewayDefaultAgentId = identity.defaultAgentID
+        self.chatSessionRoutingGatewayKey = gatewayKey
         self.synchronizeTalkSessionKey()
     }
 
@@ -1441,21 +1463,7 @@ final class NodeAppModel {
         guard !self.isResettingClientDatabases else { return nil }
         if let clientDatabases { return clientDatabases }
         let generation = self.chatTranscriptCacheGeneration
-        let preparation: (id: UUID, task: Task<OpenClawClientDatabases?, Never>)
-        if let pending = self.clientDatabasePreparation {
-            preparation = pending
-        } else {
-            let directoryURL = Self.chatDatabaseDirectoryURL()
-            let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
-            let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-            preparation = (UUID(), Task.detached(priority: .userInitiated) { [weak self] in
-                self?.makeClientDatabases(
-                    directoryURL: directoryURL,
-                    legacyDirectories: legacyDirectories,
-                    registeredGatewayIDs: registeredGatewayIDs)
-            })
-            self.clientDatabasePreparation = preparation
-        }
+        let preparation = self.clientDatabasePreparation ?? self.startClientDatabasePreparation()
         let databases = await preparation.task.value
         guard !self.isResettingClientDatabases, self.chatTranscriptCacheGeneration == generation else { return nil }
         guard self.clientDatabasePreparation?.id == preparation.id else { return self.clientDatabases }
@@ -1467,6 +1475,74 @@ final class NodeAppModel {
         }
         self.hasPreparedClientDatabases = true
         return databases
+    }
+
+    @discardableResult
+    private func startClientDatabasePreparation() -> (id: UUID, task: Task<OpenClawClientDatabases?, Never>) {
+        let directoryURL = Self.chatDatabaseDirectoryURL()
+        let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
+        let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+        let preparation = (id: UUID(), task: Task.detached(priority: .userInitiated) { [weak self] in
+            self?.makeClientDatabases(
+                directoryURL: directoryURL,
+                legacyDirectories: legacyDirectories,
+                registeredGatewayIDs: registeredGatewayIDs)
+        })
+        self.clientDatabasePreparation = preparation
+        return preparation
+    }
+
+    func beginChatLaunchRestore(beforeSnapshot: @escaping @Sendable () async -> Void = {}) -> ChatLaunchRestore? {
+        guard !self.isLocalGatewayFixtureEnabled, self.clientDatabases == nil,
+              self.clientDatabasePreparation == nil,
+              let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
+        let restore = ChatLaunchRestore()
+        let selectedAgentID = self.selectedAgentId
+        let preparation = self.startClientDatabasePreparation()
+        restore.snapshotTask = Task.detached(priority: .userInitiated) {
+            guard let databases = await preparation.task.value else { return restore.finish(nil) }
+            await beforeSnapshot()
+            let snapshot = await databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
+                Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID)
+            }
+            let agentID = snapshot?.target.agentID ?? snapshot?.routing.defaultAgentID.lowercased()
+            let agent = snapshot?.agents.first { $0.agentID.lowercased() == agentID }
+            var portraits: [String: UIImage] = [:]
+            if let agent { portraits[agent.agentID] = agent.avatar.flatMap(AgentIdentityPresentation.image(data:)) }
+            restore.finish(.init(databases: databases, snapshot: snapshot, portraits: portraits))
+        }
+        return restore
+    }
+
+    func finishChatLaunchRestore(_ restore: ChatLaunchRestore, within limit: DispatchTimeInterval) {
+        guard let result = restore.wait(within: limit), self.clientDatabases == nil else { return }
+        self.clientDatabasePreparation = nil
+        self.clientDatabases = result.databases
+        self.hasPreparedClientDatabases = true
+        self.launchRestoredClientDatabases = true
+        guard let snapshot = result.snapshot, self.makeChatOfflineStore() != nil,
+              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, snapshot.gatewayID),
+              let gatewayKey = GatewayStableIdentifier.key(snapshot.gatewayID) else { return }
+        self.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(
+            ownerID: self.chatViewModelOwnerID, agents: snapshot.agents, images: result.portraits)
+        self.applyChatSessionRoutingIdentity(snapshot.routing, gatewayKey: gatewayKey)
+        let target = OpenClawChatLaunchSnapshot.Target(
+            sessionKey: self.chatSessionKey, agentID: self.chatDeliveryAgentId)
+        guard target == snapshot.target else { return }
+        self.chatPresentation.sync(appModel: self, restoring: snapshot.transcript)
+    }
+
+    private nonisolated static func launchTarget(
+        routing: OpenClawChatSessionRoutingIdentity,
+        selectedAgentID: String?) -> OpenClawChatLaunchSnapshot.Target
+    {
+        let sessionKey = self.mainSessionKey(
+            baseKey: routing.mainSessionKey,
+            selectedAgentID: selectedAgentID,
+            defaultAgentID: routing.defaultAgentID)
+        let agentID = OpenClawChatSessionKey.agentID(from: sessionKey) ??
+            self.trimmedOrNil(selectedAgentID) ?? self.trimmedOrNil(routing.defaultAgentID)
+        return .init(sessionKey: sessionKey, agentID: agentID?.lowercased())
     }
 
     private nonisolated func makeClientDatabases(
@@ -1728,11 +1804,7 @@ final class NodeAppModel {
             self.gatewayHealthMonitor.stop()
             self.backgroundedAt = Date()
             self.beginBackgroundConnectionGracePeriod()
-            if self.voiceNoteRecorder.isRecording || self.voiceNoteRecorder.isRequestingPermission {
-                // Cancel first: releasing the voice-note suppression reason can
-                // schedule Voice Wake, which the background suspension must catch.
-                self.voiceNoteRecorder.cancel()
-            }
+            self.voiceNoteRecorder.interrupt()
             // Backgrounding invalidates both remote PTT and local dictation preparation.
             // Route and PTT events only advance the remote epoch so they cannot cancel
             // transcription-only permission prompts.
@@ -1752,7 +1824,11 @@ final class NodeAppModel {
             if let clientDatabases, !self.isResettingClientDatabases {
                 let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
                 self.resolvePendingChatOfflineRemovals(clientDatabases, registeredGatewayIDs: registeredGatewayIDs)
-                clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
+                let justImported = self.launchRestoredClientDatabases
+                self.launchRestoredClientDatabases = false
+                if !justImported || clientDatabases.hasUnreadLegacyDatabase {
+                    clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
+                }
             } else {
                 Task { [weak self] in
                     await self?.prepareClientDatabases()
@@ -1968,9 +2044,7 @@ final class NodeAppModel {
             return
         }
         if enabled {
-            if self.voiceNoteRecorder.isRecording || self.voiceNoteRecorder.isRequestingPermission {
-                self.voiceNoteRecorder.cancel()
-            }
+            self.voiceNoteRecorder.interrupt()
             // Voice wake holds the microphone continuously; talk mode needs exclusive access for STT.
             // When talk is enabled from the UI, prioritize talk and pause voice wake.
             self.voiceWake.setSuppressed(true, reason: .talk)
@@ -2249,6 +2323,7 @@ final class NodeAppModel {
             self.gatewayDefaultAgentId = decoded.defaultid
             self.gatewayAgents = decoded.agents
             self.gatewaySessionScope = decoded.scope.value as? String
+            self.chatSessionRoutingGatewayKey = GatewayStableIdentifier.key(sourceGatewayID)
             self.applyMainSessionKey(decoded.mainkey)
 
             self.retireSelectedAgentIfRemoved(from: decoded.agents)
@@ -3338,12 +3413,17 @@ final class NodeAppModel {
             let payload = self.talkMode.endPushToTalk(expectedTranscriptionOnly: false)
             return try Self.successfulInvokeResponse(req, payload: payload)
         case OpenClawTalkCommand.pttCancel.rawValue:
-            self.talkPttCommandEpoch &+= 1
-            let payload = self.talkMode.cancelPushToTalk(expectedTranscriptionOnly: false)
+            let payload = self.cancelGatewayPushToTalk()
             return try Self.successfulInvokeResponse(req, payload: payload)
         default:
             return Self.unknownInvokeResponse(req)
         }
+    }
+
+    @discardableResult
+    func cancelGatewayPushToTalk() -> OpenClawTalkPTTStopPayload {
+        self.talkPttCommandEpoch &+= 1
+        return self.talkMode.cancelPushToTalk(expectedTranscriptionOnly: false)
     }
 
     /// Captures one locally recognized utterance for the chat draft. Unlike
@@ -3772,9 +3852,20 @@ extension NodeAppModel {
 
 extension NodeAppModel {
     var mainSessionKey: String {
-        let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey)
-        let agentId = (selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultId = (gatewayDefaultAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.mainSessionKey(
+            baseKey: self.mainSessionBaseKey,
+            selectedAgentID: self.selectedAgentId,
+            defaultAgentID: self.gatewayDefaultAgentId)
+    }
+
+    nonisolated static func mainSessionKey(
+        baseKey: String,
+        selectedAgentID: String?,
+        defaultAgentID: String?) -> String
+    {
+        let base = SessionKey.normalizeMainKey(baseKey)
+        let agentId = (selectedAgentID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultId = (defaultAgentID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if agentId.isEmpty || (!defaultId.isEmpty && agentId == defaultId) { return base }
         return SessionKey.makeAgentSessionKey(agentId: agentId, baseKey: base)
     }
@@ -4330,10 +4421,15 @@ extension NodeAppModel {
         self.operatorEventTask?.cancel()
         self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "new_gateway_connect")
-        self.mainSessionBaseKey = "main"
-        self.gatewaySessionScope = nil
+        if self.chatSessionRoutingContract == nil ||
+            self.chatSessionRoutingGatewayKey != GatewayStableIdentifier.key(stableID)
+        {
+            self.mainSessionBaseKey = "main"
+            self.gatewaySessionScope = nil
+            self.gatewayDefaultAgentId = nil
+            self.chatSessionRoutingGatewayKey = nil
+        }
         self.gatewayAccentColorHex = nil
-        self.gatewayDefaultAgentId = nil
         self.gatewayAgents = []
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
@@ -5780,6 +5876,7 @@ extension NodeAppModel {
     private func configureLocalGatewayFixtureSession(_ fixture: LocalChatFixture) {
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = "per-sender"
+        self.chatSessionRoutingGatewayKey = nil
         self.gatewayAccentColorHex = nil
         self.selectedAgentId = nil
         self.gatewayDefaultAgentId = fixture.defaultAgentID
@@ -8609,6 +8706,8 @@ extension NodeAppModel {
         agentFinished: Bool,
         shouldContinue: @MainActor @Sendable () -> Bool) async
     {
+        let generation = self.gatewayRouteGeneration
+        let authority = self.operatorAuthorityGeneration
         let usesRelayTransport = await pushRegistrationManager.usesRelayTransport
         guard shouldContinue() else { return }
         guard self.gatewayConnected else {
@@ -8636,12 +8735,18 @@ extension NodeAppModel {
                     lastToken: self.apnsLastRegisteredTokenHex,
                     lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
         }
+        @MainActor func sameOwner() -> Bool {
+            shouldContinue() && self.gatewayConnected && self.gatewayRouteGeneration == generation &&
+                self.apnsDeviceTokenHex == token && NotificationServingPreference.isEnabled() &&
+                AgentFinishedNotification.enabled == agentFinished &&
+                (!usesRelayTransport || (self.operatorConnected && self.operatorAuthorityGeneration == authority &&
+                        PushEnrollmentConsent.disclosureAccepted))
+        }
         guard needsSubmission() else { return }
         guard !usesRelayTransport || self.operatorConnected else {
             GatewayDiagnostics.pushRelay.skipped("operator_offline")
             return
         }
-        let generation = self.gatewayRouteGeneration
         guard let nodeRoute = await nodeGateway.currentRoute(),
               shouldContinue(), self.gatewayRouteGeneration == generation,
               await self.canPublishAPNsRegistration(usesRelayTransport: usesRelayTransport)
@@ -8649,11 +8754,7 @@ extension NodeAppModel {
         // The system settings read yields; stale or now-redundant attempts must not publish.
         guard shouldContinue(),
               await self.nodeGateway.currentRoute() == nodeRoute,
-              shouldContinue(),
-              self.gatewayRouteGeneration == generation,
-              self.gatewayConnected,
-              self.apnsDeviceTokenHex?.trimmingCharacters(in: .whitespacesAndNewlines) == token,
-              needsSubmission()
+              sameOwner(), needsSubmission()
         else { return }
         guard let topic = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
               !topic.isEmpty
@@ -8664,53 +8765,109 @@ extension NodeAppModel {
             return
         }
 
+        let key = RelayPublicationKey(
+            route: nodeRoute,
+            generation: generation,
+            authority: authority,
+            token: token,
+            agentFinished: agentFinished)
+        let attemptID = UUID()
+        if usesRelayTransport {
+            guard self.relayPublication?.key != key else { return }
+            self.relayPublication = (key, attemptID)
+        }
+        defer {
+            if usesRelayTransport, self.relayPublication?.id == attemptID { self.relayPublication = nil }
+        }
+        @MainActor func current() -> Bool {
+            sameOwner() && (!usesRelayTransport || self.relayPublication?.id == attemptID)
+        }
+
         do {
-            let gatewayIdentity: PushRelayGatewayIdentity?
-            if usesRelayTransport {
-                guard self.operatorConnected else {
-                    GatewayDiagnostics.pushRelay.skipped("operator_offline")
-                    return
-                }
-                gatewayIdentity = try await self.fetchPushRelayGatewayIdentity()
-                guard shouldContinue() else { return }
-            } else {
-                gatewayIdentity = nil
-            }
-            let payloadJSON = try await pushRegistrationManager.makeGatewayRegistrationPayload(
-                apnsTokenHex: token,
+            try await self.submitNotificationRegistration(
+                key,
                 topic: topic,
-                gatewayIdentity: gatewayIdentity,
-                agentFinished: agentFinished)
-            guard let supportsPreference = await self.nodeGateway.supportsServerCapability(
-                .iosAgentFinished, ifCurrentRoute: nodeRoute),
-                shouldContinue(), self.gatewayRouteGeneration == generation,
-                NotificationServingPreference.isEnabled(), AgentFinishedNotification.enabled == agentFinished
-            else { return }
-            self.apnsRegistrationReceipt = nil
-            let result = try await self.nodeGateway.requestEventResult(
-                event: "push.apns.register",
-                payloadJSON: payloadJSON,
-                ifCurrentRoute: nodeRoute)
-            guard await self.nodeGateway.currentRoute() == nodeRoute,
-                  shouldContinue(), self.gatewayRouteGeneration == generation,
-                  NotificationServingPreference.isEnabled(),
-                  self.apnsDeviceTokenHex == token, AgentFinishedNotification.enabled == agentFinished,
-                  let receipt = PushRegistrationReceipt(
-                      result: result, supportsPreference: supportsPreference, agentFinished: agentFinished)
-            else { return }
-            self.apnsRegistrationReceipt = receipt
-            self.completionConfirmationPending = false
-            self.apnsLastRegisteredTokenHex = token
-            self.apnsLastRegisteredGatewayStableID = gatewayStableID
-            if usesRelayTransport {
-                GatewayDiagnostics.pushRelay.stage("gateway registration event published")
-            }
+                gatewayStableID: gatewayStableID,
+                usesRelayTransport: usesRelayTransport,
+                current: current)
         } catch {
+            guard current(), !(error is CancellationError) else { return }
             self.pushWakeLogger.error(
                 "APNs registration publish failed: \(error.localizedDescription, privacy: .public)")
             if usesRelayTransport {
                 GatewayDiagnostics.pushRelay.failed("registration", error: error)
             }
+        }
+    }
+
+    private func submitNotificationRegistration(
+        _ key: RelayPublicationKey,
+        topic: String,
+        gatewayStableID: String,
+        usesRelayTransport: Bool,
+        current: @MainActor @Sendable () -> Bool) async throws
+    {
+        let operatorRoute = usesRelayTransport ? await self.operatorGateway.currentRoute() : nil
+        @MainActor @Sendable func admitted() async -> Bool {
+            guard current() else { return false }
+            guard usesRelayTransport else { return true }
+            guard let operatorRoute, await self.canPublishAPNsRegistration(),
+                  await self.nodeGateway.currentRoute() == key.route,
+                  await self.operatorGateway.currentRoute() == operatorRoute
+            else { return false }
+            return current()
+        }
+        let gatewayIdentity: PushRelayGatewayIdentity?
+        if usesRelayTransport {
+            guard let operatorRoute, current() else { return }
+            gatewayIdentity = try await self.fetchPushRelayGatewayIdentity(ifCurrentRoute: operatorRoute)
+        } else {
+            gatewayIdentity = nil
+        }
+        guard current() else { return }
+        func makePayload(replacing rejected: String? = nil) async throws -> String {
+            try await self.pushRegistrationManager.makeGatewayRegistrationPayload(
+                apnsTokenHex: key.token,
+                topic: topic,
+                gatewayIdentity: gatewayIdentity,
+                agentFinished: key.agentFinished,
+                replacing: rejected,
+                isCurrent: admitted)
+        }
+        let payload = try await makePayload()
+        guard let supportsPreference = await self.nodeGateway.supportsServerCapability(
+            .iosAgentFinished,
+            ifCurrentRoute: key.route), current()
+        else { return }
+        self.apnsRegistrationReceipt = nil
+        let result = try await RelayRegistrationPublication
+            .publish(payload, usesRelay: usesRelayTransport) { json in
+                guard await admitted() else { throw CancellationError() }
+                let reply = try await self.nodeGateway.requestEventResult(
+                    event: "push.apns.register",
+                    payloadJSON: json,
+                    ifCurrentRoute: key.route)
+                guard await self.nodeGateway.currentRoute() == key.route,
+                      current() else { throw CancellationError() }
+                return reply
+            } renew: { rejected in
+                try await makePayload(replacing: rejected)
+            } onStale: {
+                self.apnsLastRegisteredTokenHex = nil
+                self.apnsLastRegisteredGatewayStableID = nil
+                self.completionConfirmationPending = key.agentFinished
+            }
+        guard current(), let receipt = PushRegistrationReceipt(
+            result: result,
+            supportsPreference: supportsPreference,
+            agentFinished: key.agentFinished)
+        else { return }
+        self.apnsRegistrationReceipt = receipt
+        self.completionConfirmationPending = false
+        self.apnsLastRegisteredTokenHex = key.token
+        self.apnsLastRegisteredGatewayStableID = gatewayStableID
+        if usesRelayTransport {
+            GatewayDiagnostics.pushRelay.stage("gateway registration event published")
         }
     }
 

@@ -820,6 +820,20 @@ it("replaces a cron expression and stagger while retaining its timezone", async 
 });
 
 it.each([
+  { args: [], cwd: "/srv/project" },
+  { args: ["--on-exit-cwd", "/srv/other"], cwd: "/srv/other" },
+])("replaces an on-exit command with cwd $cwd from $args", async ({ args, cwd }) => {
+  expect(
+    await editSchedule(
+      { kind: "on-exit", command: "./watch.sh", cwd: "/srv/project" },
+      "--on-exit",
+      "./watch-v2.sh",
+      ...args,
+    ),
+  ).toEqual({ schedule: { kind: "on-exit", command: "./watch-v2.sh", cwd } });
+});
+
+it.each([
   { args: ["--stream-match", "^updated:"], match: "^updated:" },
   { args: ["--stream-mode", "match"], match: "^ready:" },
 ])("merges stream replacement metadata $args", async ({ args, match }) => {
@@ -873,6 +887,15 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [
+    [...CREATE, "--every", "10m", "--command-argv", '["true"]', "--command-env", "FOO"],
+    "--command-env must be NAME=VALUE",
+  ],
+  [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
+  [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],
+  [[...EDIT, "--agent", "客服"], "openclaw agents list"],
+  [["automations", "list", "--agent", "客服"], "openclaw agents list"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [

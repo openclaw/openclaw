@@ -1124,6 +1124,9 @@ pr_retire_created_anchor() {
     echo "Warning: retaining PR anchor whose bootstrap helpers cannot be authenticated: $1" >&2
     return 1
   fi
+  if [ "${OPENCLAW_PR_LIFETIME_FILE:-}" = "$pr_bootstrap_root/lifetime" ]; then
+    exec 7< "$OPENCLAW_PR_LIFETIME_FILE" || return 1
+  fi
   node "$pr_bootstrap_root/scripts/pr-lib/materialized-anchor.mjs" retire-created "$1"
 }
 
@@ -1132,8 +1135,13 @@ pr_retire_created_anchor() {
 pr_start_dependency_lifetime() {
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   if [ -n "${OPENCLAW_PR_LIFETIME_FILE:-}" ]; then return; fi
-  OPENCLAW_PR_LIFETIME_FILE=$(node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" create-lifetime "$pr_bootstrap_anchor" "$$") || return 1
+  local cleanup=""
+  if [ "${1:-}" = "$pr_bootstrap_revision" ]; then cleanup=local-cleanup; fi
+  OPENCLAW_PR_LIFETIME_FILE=$(node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" create-lifetime "$pr_bootstrap_anchor" "$$" "$cleanup") || return 1
   export OPENCLAW_PR_LIFETIME_FILE
+  if [ "$OPENCLAW_PR_LIFETIME_FILE" = "$pr_bootstrap_root/lifetime" ]; then
+    export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
+  fi
   exec 7<> "$OPENCLAW_PR_LIFETIME_FILE"
   python3 -I -B "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime-process.py" shared 7 || return 1
   node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" register-lifetime "$pr_bootstrap_anchor" "$$" || return 1
@@ -1262,6 +1270,9 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   }
   const privateDonor = preflight(root);
   if (!privateDonor && materialize(root, destination)) return;
+  if (process.env.OPENCLAW_PR_LIFETIME_FILE === join(dirname(destination), ".pr-bootstrap", "lifetime")) {
+    throw new Error("PR dependency cache device changed; select a matching installed OPENCLAW_PR_TOOLING_ROOT or recover the cache with scripts/pr dependency-cache-recover.");
+  }
 
   // The wrapper has already authenticated this source and verified its extracted
   // inventory. Recheck ancestry and manifest identity before executing install hooks.
@@ -1513,7 +1524,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           exec 9< "$anchor_exec_dir"
           pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
           trap 'pr_retire_created_anchor "$anchor_exec_dir" || true' EXIT
-          pr_start_dependency_lifetime || exit 1
+          pr_start_dependency_lifetime "$anchor_commit" || exit 1
           pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
             "${anchor_components[@]}" || exit 1
           anchor_extraction_valid=0

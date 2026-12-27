@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
+import { DevicePlacementUnavailableError } from "./device-placement-eligibility.js";
 import { ACTIVE_PLACEMENT } from "./placement-dispatch-coordinator.test-support.js";
 import { createDispatchEnvironmentFixtures } from "./placement-dispatch-test-fixtures.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
@@ -31,7 +32,12 @@ it.each([null, "retired-node"])(
       ...environmentBase,
       providerId: "crabbox",
       nodeDeviceId,
-      profileSnapshot: { ...environmentBase.profileSnapshot, machineClass: "large", os: "linux" },
+      profileSnapshot: {
+        ...environmentBase.profileSnapshot,
+        machineClass: "large",
+        os: "linux",
+        ...(nodeDeviceId ? { executionMode: "worker-turn" } : {}),
+      },
     };
     const requirement = { requiredNodeCommands: [], consumesWorkerSlot: true };
     const resolveRequirement = vi.fn(async () => requirement);
@@ -43,10 +49,17 @@ it.each([null, "retired-node"])(
       dispatch,
       resolveDevicePlacementRequirement: resolveRequirement,
     });
-    await expect(redispatch(placement, dispatchOptions)).resolves.toBe(ACTIVE_PLACEMENT);
+    await expect(
+      redispatch({ ...placement, executionMode: "remote-exec" }, dispatchOptions),
+    ).resolves.toBe(ACTIVE_PLACEMENT);
     const request = dispatch.mock.calls[0]?.[0];
     expect(request).not.toHaveProperty("deviceId");
-    expect(request).toMatchObject({ machineClass: "large", os: "linux" });
+    expect(request).toMatchObject({
+      machineClass: "large",
+      os: "linux",
+      executionMode: "remote-exec",
+      inheritedProfile: { profileSnapshot: { executionMode: "remote-exec" } },
+    });
     if (nodeDeviceId) {
       expect(request?.devicePlacement).toEqual(requirement);
     } else {
@@ -70,6 +83,19 @@ it.each([
   });
   await expect(redispatch(placement, dispatchOptions)).rejects.toThrow(reason);
   expect(dispatch).not.toHaveBeenCalled();
+});
+
+it.each([
+  { offline: true, failure: { code: "runner-offline", providerDispatchStarted: false } },
+  { offline: false, failure: { message: "device refused" } },
+])("reports why a device refused redispatch (offline: $offline)", async ({ offline, failure }) => {
+  const redispatch = createWorkerPlacementRedispatch({
+    placements: reader(environmentBase),
+    dispatch: async () => {
+      throw new DevicePlacementUnavailableError("paired-node", "device refused", offline);
+    },
+  });
+  await expect(redispatch(placement, dispatchOptions)).rejects.toMatchObject(failure);
 });
 
 it("does not redispatch after authority is revoked during node requirement resolution", async () => {

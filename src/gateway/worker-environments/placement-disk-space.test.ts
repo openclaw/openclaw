@@ -349,7 +349,7 @@ it.each([
       providerId,
       bootstrapReceipt: {
         ...harness.nodeEnvironment.bootstrapReceipt,
-        installKind: providerId === "device" ? "local" : "bundle",
+        installKind: "bundle",
       },
     });
     harness.setPlacement(activePlacement({ executionMode }));

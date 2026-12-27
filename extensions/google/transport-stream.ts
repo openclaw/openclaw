@@ -58,7 +58,11 @@ import { readGooglePlanAuthError } from "./plan-errors.js";
 import { GOOGLE_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
-import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
+import {
+  normalizeGoogleVertexEndpointBaseUrl,
+  resolveGoogleVertexLocationId,
+  resolveGoogleVertexProjectId,
+} from "./src/google-api-base-url.js";
 import {
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
@@ -200,10 +204,9 @@ function resolveGoogleModelPath(modelId: string): string {
 }
 
 function resolveGoogleVertexProject(options: GoogleTransportOptions | undefined): string {
-  const project =
-    normalizeOptionalString((options as { project?: unknown } | undefined)?.project) ||
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_PROJECT) ||
-    normalizeOptionalString(process.env.GCLOUD_PROJECT);
+  const project = resolveGoogleVertexProjectId({
+    project: (options as { project?: unknown } | undefined)?.project,
+  });
   if (!project) {
     throw new Error(
       "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
@@ -216,10 +219,10 @@ function resolveGoogleVertexLocation(
   model: GoogleTransportModel,
   options: GoogleTransportOptions | undefined,
 ): string {
-  const location =
-    normalizeOptionalString((options as { location?: unknown } | undefined)?.location) ||
-    resolveGoogleVertexBaseUrlLocation(model.baseUrl) ||
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_LOCATION);
+  const location = resolveGoogleVertexLocationId({
+    location: (options as { location?: unknown } | undefined)?.location,
+    baseUrl: model.baseUrl,
+  });
   if (!location) {
     throw new Error(
       "Vertex AI requires a location. Set a Vertex model baseUrl, GOOGLE_CLOUD_LOCATION, or pass location in options.",
@@ -231,15 +234,7 @@ function resolveGoogleVertexLocation(
 function resolveGoogleVertexBaseOrigin(model: GoogleTransportModel, location: string): string {
   const configured = normalizeOptionalString(model.baseUrl);
   if (configured && !configured.includes("{location}")) {
-    try {
-      const url = new URL(configured);
-      url.pathname = "";
-      url.search = "";
-      url.hash = "";
-      return url.toString().replace(/\/$/u, "");
-    } catch {
-      return configured.replace(/\/+$/u, "");
-    }
+    return normalizeGoogleVertexEndpointBaseUrl(configured, { preserveProxyPath: false });
   }
   return resolveGoogleVertexOrigin(location);
 }
@@ -461,6 +456,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       params.request,
       params.videoSlots,
       params.historicalAudio,
+      params.originalContents,
     );
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
@@ -555,7 +551,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         const requestModel = input === model.input ? model : { ...model, input };
         const providerContext =
           supportsGoogleNativeVideo(requestModel) ||
-          (kind === "google-generative-ai" && input.includes("audio"))
+          ((kind === "google-generative-ai" || kind === "google-vertex") && input.includes("audio"))
             ? await resolveProviderContext(context, options)
             : context;
         const videoSlots: GoogleVideoSlots = new Map();
@@ -582,6 +578,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               }
             : undefined,
         );
+        const originalContents = params.contents;
         const nextParams = await applyProviderPayloadHook(options, params, canonicalModel);
         params = nextParams as GoogleGenerateContentRequest;
         const trustedVideoSlots: Record<string, unknown>[] = [];
@@ -684,6 +681,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             request,
             videoSlots: trustedVideoSlots,
             historicalAudio,
+            originalContents,
             finalJson,
             requireEof: routedContinuation,
           };

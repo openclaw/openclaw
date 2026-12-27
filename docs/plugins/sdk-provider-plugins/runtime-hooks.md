@@ -245,6 +245,14 @@ Hook contracts:
   receives config, environment, and a cancellation signal. A cancelled preparation must reject, not report a missing login.
 - `classifyFailoverReason` returns a reason, or `{ reason, retryDelaysMs? }`. Each array entry is the exact wait in
   milliseconds before the next same-model retry; its length caps the retries. Do not add your own retry loop.
+- `prepareRuntimeAuthV2` and `prepareRuntimeAuth` can return `fallbackPricing` when prices depend on the credential:
+  `{ provider, modelId, baseUrl, rates }`. `rates` takes `input`, `output`, `cacheRead`, and `cacheWrite` in USD per million
+  tokens. The host fills only prices the model lists in `cost.unpriced`, so a set price, including `0`, wins. The provider,
+  model ID, and final base URL must match exactly. The host ignores the quote when the model has `tieredPricing`, or when
+  request or model headers replace the provider's own auth. Leave out rates you do not know. If you only quote prices,
+  return `ctx.apiKey` with `exchanged: false`. Otherwise the host treats the key as exchanged and skips the configured
+  `authHeader`. See
+  [Model prices](/gateway/config-tools/custom-providers#model-prices).
 - `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery during an error.
 - `formatUserFacingError(ctx)` returns only safe user text, or `undefined` for the default copy. It does not affect retries.
 - Replay hooks receive writable copies. In-place edits apply even when a hook returns `null` or `undefined`; return an array
@@ -267,6 +275,9 @@ Hook contracts:
 - `normalizeResolvedModel(ctx)` receives `ctx.phase === "configured"` after model overrides are merged; use that phase for
   decisions on effective capabilities. Discovery omits `phase` and may cache the result, so leave out request-specific
   choices. It can set `compactionThinkingDefault` for the preferred summary effort (default `low`).
+- For a routed alias, the provider may set `ProviderRuntimeModel.wireModelId` to the exact upstream model ID it will send.
+  Keep `id` as the selected identity. Omit `wireModelId` when they match. The runner uses the upstream ID to scope
+  saved prompt and tool reuse; changing it rebuilds the prefix. It does not grant tools or select a model by itself.
 - `resolveSystemPromptContribution` injects cache-aware system-prompt guidance for a model family. Prefer it over
   `before_prompt_build` for provider-specific behavior.
 

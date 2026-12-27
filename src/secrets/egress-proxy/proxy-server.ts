@@ -352,7 +352,11 @@ export async function startSecretEgressProxyServer(params: {
     base?: URL,
   ): { target: URL; host: string } | undefined => {
     try {
-      const target = new URL(request.url ?? "/", base);
+      const requestTarget = request.url ?? "/";
+      const target = new URL(
+        base && requestTarget.startsWith("/") ? `${base.origin}${requestTarget}` : requestTarget,
+        base,
+      );
       if (base && target.origin !== base.origin) {
         throw new Error("Request target differs from CONNECT origin");
       }

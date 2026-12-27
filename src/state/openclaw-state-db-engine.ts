@@ -53,6 +53,10 @@ import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import {
+  stateIndexRetirementMigration,
+  withLegacyStateIndexesV42,
+} from "./openclaw-state-db-schema-v43-indexes.js";
+import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
   parseStateSchemaContentVersion,
@@ -176,9 +180,13 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV41 = {
+  const statePostgresSchemaV42 = {
     ...statePostgresSchema,
-    postgres: withLegacyWorkerLossRecovery(statePostgresSchema.postgres),
+    postgres: withLegacyStateIndexesV42(statePostgresSchema.postgres),
+  };
+  const statePostgresSchemaV41 = {
+    ...statePostgresSchemaV42,
+    postgres: withLegacyWorkerLossRecovery(statePostgresSchemaV42.postgres),
   };
   const statePostgresSchemaV40 = {
     ...statePostgresSchemaV41,
@@ -431,9 +439,15 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 42,
       fromSchema: statePostgresSchemaV41,
-      schema: statePostgresSchema,
+      schema: statePostgresSchemaV42,
       sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
         ${statePostgresVersionSql(42)}`,
+    },
+    {
+      version: 43,
+      fromSchema: statePostgresSchemaV42,
+      schema: statePostgresSchema,
+      sql: `${stateIndexRetirementMigration.postgres} ${statePostgresVersionSql(43)}`,
     },
   ];
 }

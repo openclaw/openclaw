@@ -76,6 +76,7 @@ fallback model. See [Model failover](/concepts/model-failover).
 | Shared organization tokens-per-minute limit              | Two retries within 15 seconds, then fallback              | Up to 15 retries                             |
 | Other temporary failures                                 | Up to 8 retries within 90 seconds, including request time | Up to 8 retries within 90 seconds of waiting |
 | Connection refused, host missing, or network unreachable | Up to 2 retries, then fallback                            | Same as other temporary failures             |
+| Model stops responding                                   | Up to 1 retry, then fallback                              | Up to 2 retries                              |
 | Subscription, daily, weekly, or monthly quota exhausted  | Next auth profile or model at once                        | Next auth profile, or the error              |
 | Billing, authentication, or refusal                      | No retry on the same account and model                    | No retry on the same account and model       |
 | HTTP `400` or `422` with an empty body                   | Not retried                                               | Not retried                                  |
@@ -86,6 +87,30 @@ fallback model. See [Model failover](/concepts/model-failover).
 - With a fallback available, retries stop once half of the run timeout is used, so the fallback has time to run.
 - The run shows one retry indicator while it waits. You can cancel it.
 
+### When the computer goes offline
+
+If the computer running OpenClaw cannot reach the internet, a run tries its fallback
+models first, because one of them may be local. If none can answer, the run pauses and the
+chat shows **Waiting for network**. This includes Wi-Fi that stays connected while the
+internet behind it is gone. The run continues from the saved transcript when the
+connection returns. Other runs can use its place in the meantime.
+
+This wait uses no retries and has no time limit of its own. Stop ends it, and so does the
+time limit of a scheduled job. With `retry.provider.maxRetries` set to `0`, the run does not wait.
+
+To tell this apart from a provider that is down, OpenClaw checks after a failed model
+request whether the provider, `docs.openclaw.ai` or `github.com` answers. It sends them
+no data from your chat. If any of them answers, the limits above apply. On a network that
+allows only the provider, a provider outage also looks like being offline.
+
+These keep the limits above and do not wait:
+
+- Models on this computer or your local network.
+- Providers with an `http://` address, because a sign-in page could answer in their place.
+- Certificate errors, including a sign-in page that answers in place of an `https://` provider.
+- Providers reached through their own `request.proxy` or `request.tls` settings, or through the debug proxy.
+- Runtimes that make their own model requests, such as Codex and CLI backends.
+
 ### What happens to finished work
 
 A retry continues from the saved transcript. Completed tool calls are not run again,
@@ -93,7 +118,8 @@ and an unfinished tool call never runs. The agent is told to check any action wh
 outcome is unknown before it repeats it.
 
 This also covers a model that goes silent after tool activity, a dropped stream, and
-an output limit reached during a tool call.
+an output limit reached during a tool call. If every model stays silent, the chat asks
+you to check any completed work before you continue.
 
 If a model repeats whitespace endlessly inside a tool call, OpenClaw stops it and may
 retry once. If that fails, the turn ends with `degenerate_output`. Earlier actions in
