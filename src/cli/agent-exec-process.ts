@@ -406,6 +406,11 @@ export async function runSupervisedAgentExec(
     if (failure) {
       throw failure;
     }
+    if (result.code === 0 && reportedCode === undefined) {
+      throw new Error(
+        "Agent exec worker exited before confirming completion. Check the output destination and inspect the run before retrying.",
+      );
+    }
     return (
       (forcedTerminal ? reportedCode : undefined) ??
       result.code ??
