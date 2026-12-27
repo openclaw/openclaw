@@ -602,18 +602,46 @@ class WearChatEventFlowTest {
       assertEquals(conversation, call.conversation)
       assertTrue(client.isCapturing.value)
 
+      fun assertCallKept(reason: String) {
+        assertFalse(reason, flow.state.loading)
+        assertEquals(reason, 0, fixture.channelCloses.get())
+        assertTrue(reason, client.isCapturing.value)
+        assertEquals(reason, call, flow.state.realtimeTalk)
+        assertEquals(reason, WearConversationFailure.INTERNAL_ERROR, flow.state.failure)
+      }
+
       flow.sessionsFails = true
       for (code in listOf("internal_error", "unavailable")) {
         flow.sessionsErrorCode = code
         flow.vm.refresh()
         flow.idle()
-        assertEquals(code, WearConversationFailure.INTERNAL_ERROR, flow.state.failure)
-        assertEquals(0, fixture.channelCloses.get())
-        assertTrue(client.isCapturing.value)
-        assertEquals(call, flow.state.realtimeTalk)
+        assertCallKept(code)
       }
-
       flow.sessionsFails = false
+
+      flow.rpcs.clear()
+      flow.dropRosterReply = true
+      flow.vm.refresh()
+      flow.idle()
+      flow.dropRosterReply = false
+      assertEquals(listOf(WearRpcMethod.ProxyStatus, WearRpcMethod.SessionsList), flow.rpcs)
+      assertTrue(flow.state.loading)
+      runTest { assertEquals("phone-a", app.gatewayRepository.status().phoneNodeId) }
+      shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS))
+      flow.idle()
+      assertCallKept("older roster timeout after a confirmed response")
+
+      val delayedSend = CompletableDeferred<Unit>()
+      flow.sessionsGate = delayedSend
+      flow.vm.refresh()
+      flow.idle()
+      flow.sessionsGate = null
+      assertEquals(WearRpcMethod.SessionsList, flow.rpcs.last())
+      runTest { assertEquals("phone-a", app.gatewayRepository.status().phoneNodeId) }
+      delayedSend.completeExceptionally(IllegalStateException("Delayed send failed"))
+      flow.idle()
+      assertCallKept("older send failure after a confirmed response")
+
       flow.vm.refresh()
       flow.idle()
       assertNull(flow.state.failure)
@@ -4735,6 +4763,7 @@ class WearChatEventFlowTest {
     var statusFails = false
     var sessionsFails = false
     var sessionsErrorCode = "internal_error"
+    var dropRosterReply = false
     var sessionsGate: CompletableDeferred<Unit>? = null
     var rejectAgentSelection = false
     var offListSessionKey: String? = null
@@ -5165,6 +5194,7 @@ class WearChatEventFlowTest {
           }
 
           WearRpcMethod.SessionsList -> {
+            if (dropRosterReply) return
             val sessions = if ("search" in request.params) checkNotNull(sessionSearchList) else sessionList
             buildJsonObject {
               put("sessions", Json.parseToJsonElement(sessions))

@@ -72,6 +72,7 @@ internal class WearProxyException(
   val code: String,
   override val message: String,
   val fromPhone: Boolean = false,
+  val phoneRouteRetained: Boolean = false,
 ) : IllegalStateException(message)
 
 internal data class WearPhoneChange(
@@ -156,9 +157,11 @@ internal class WearProxyClient(
                 method == WearRpcMethod.TalkStart -> WearPhoneChange(null, talkStart, WearPhoneChange.Cause.SendFailure)
                 else -> WearPhoneChange.Uncertain
               }
-            invalidatePreferredPhone(attemptedPhone, change)
-            if (change.cause == WearPhoneChange.Cause.SendFailure) throw WearProxyException("live_connection_failed", "Unable to send Watch Live request")
-            throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
+            val retained = invalidatePreferredPhone(attemptedPhone, change) != null
+            if (change.cause == WearPhoneChange.Cause.SendFailure) {
+              throw WearProxyException("live_connection_failed", "Unable to send Watch Live request", phoneRouteRetained = retained)
+            }
+            throw WearProxyException("phone_unavailable", "Paired phone is unavailable", phoneRouteRetained = retained)
           }
           val envelope = response.await()
           if (
@@ -187,8 +190,8 @@ internal class WearProxyClient(
 
     // MessageClient success only proves the request was queued. A silent phone
     // must be rediscovered just like a node that rejected the send outright.
-    invalidatePreferredPhone(attemptedPreferredPhone, WearPhoneChange(null, talkStart, WearPhoneChange.Cause.Timeout))
-    throw WearProxyException("timeout", "Paired phone did not respond")
+    val retained = invalidatePreferredPhone(attemptedPreferredPhone, WearPhoneChange(null, talkStart, WearPhoneChange.Cause.Timeout)) != null
+    throw WearProxyException("timeout", "Paired phone did not respond", phoneRouteRetained = retained)
   }
 
   suspend fun handleMessage(
@@ -292,21 +295,17 @@ internal class WearProxyClient(
   private fun invalidatePreferredPhone(
     registration: PreferredPhoneRegistration?,
     change: WearPhoneChange,
-  ) {
-    if (registration == null) return
-    val invalidated =
-      synchronized(preferredPhoneLock) {
-        if (registeredPhone == registration) {
-          // A capability callback can refresh the same node while an older request
-          // is failing. Clear only the registration that owned this transport attempt.
-          preferredPhoneGeneration += 1
-          registeredPhone = null
-          true
-        } else {
-          false
-        }
+  ): PreferredPhoneRegistration? {
+    if (registration == null) return null
+    synchronized(preferredPhoneLock) {
+      if (registeredPhone != registration) {
+        return registeredPhone?.takeIf { it.nodeId == registration.nodeId }
       }
-    if (invalidated) mutablePreferredPhoneChanges.tryEmit(change)
+      preferredPhoneGeneration += 1
+      registeredPhone = null
+    }
+    mutablePreferredPhoneChanges.tryEmit(change)
+    return null
   }
 
   private fun confirmPreferredPhoneResponse(registration: PreferredPhoneRegistration?) {

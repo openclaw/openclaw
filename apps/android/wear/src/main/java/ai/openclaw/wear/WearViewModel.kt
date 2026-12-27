@@ -848,7 +848,7 @@ internal class WearViewModel(
         "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.live_start_timeout)
         "gateway_changed" -> app.getString(R.string.live_gateway_changed)
         "phone_ambiguous" -> app.getString(R.string.try_again)
-        "phone_unavailable" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
+        "phone_unavailable" -> if (proxy.fromPhone || proxy.phoneRouteRetained) null else app.getString(R.string.phone_unavailable)
         "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
         else -> null
       }
@@ -2639,9 +2639,10 @@ internal class WearHistoryLoadTracker {
   }
 }
 
-internal fun Throwable.toWearConversationFailure(): WearConversationFailure =
-  when ((this as? WearProxyException)?.code) {
-    "phone_unavailable", "unavailable", "timeout" -> WearConversationFailure.PHONE_UNAVAILABLE
+internal fun Throwable.toWearConversationFailure(): WearConversationFailure {
+  if (this !is WearProxyException) return WearConversationFailure.INTERNAL_ERROR
+  return when (code) {
+    "phone_unavailable", "unavailable", "timeout" -> if (phoneRouteRetained) WearConversationFailure.INTERNAL_ERROR else WearConversationFailure.PHONE_UNAVAILABLE
     "phone_ambiguous" -> WearConversationFailure.PHONE_AMBIGUOUS
     "unsupported_peer" -> WearConversationFailure.INCOMPATIBLE
     "not_found", "selection_not_found" -> WearConversationFailure.NOT_FOUND
@@ -2650,6 +2651,7 @@ internal fun Throwable.toWearConversationFailure(): WearConversationFailure =
     "gateway_offline" -> WearConversationFailure.GATEWAY_OFFLINE
     else -> WearConversationFailure.INTERNAL_ERROR
   }
+}
 
 internal fun wearConversationFailureForConnection(payload: JsonObject?): WearConversationFailure? {
   if (payload.boolean("connected") == true) return null
@@ -2665,9 +2667,9 @@ private fun Throwable.isConnectivityFailure(): Boolean = toWearConversationFailu
 
 private fun Throwable.toWearTalkFailure(): WearConversationFailure {
   val failure = toWearConversationFailure()
+  if (this !is WearProxyException || failure != WearConversationFailure.PHONE_UNAVAILABLE) return failure
   return when {
-    this !is WearProxyException -> failure
-    fromPhone && failure == WearConversationFailure.PHONE_UNAVAILABLE -> WearConversationFailure.INTERNAL_ERROR
+    fromPhone -> WearConversationFailure.INTERNAL_ERROR
     code == "timeout" -> WearConversationFailure.ACTION_REJECTED
     else -> failure
   }
