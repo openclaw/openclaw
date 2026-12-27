@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import mxc from "../../extensions/mxc/index.js";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
@@ -123,17 +123,20 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
       }
       return sandbox;
     }
-    async function readMarker(sandbox: Awaited<ReturnType<typeof openTurn>>) {
+    function pluginCommand(sandbox: Awaited<ReturnType<typeof openTurn>>) {
       expect(sandbox.backend?.capabilities?.readOnlyResourceMounts).toBeUndefined();
       const prepared = resolveSandboxSkillRuntimeInputs({
         sandbox,
         skillsAnchorWorkspace: workspace,
         skillsSnapshot,
       });
-      const command = preparePluginToolExecutionCapabilities({
+      return preparePluginToolExecutionCapabilities({
         sandbox,
         skillsSnapshot: prepared.skillsSnapshot,
       })(() => {}).sandbox!;
+    }
+    async function readMarker(sandbox: Awaited<ReturnType<typeof openTurn>>) {
+      const command = pluginCommand(sandbox);
       expect(command.installedSkillRoots).not.toHaveProperty(projectOnly);
       const directory = command.installedSkillRoots[name];
       expect(directory).toBe(path.join(sandbox.workspaceDir, "skills", name));
@@ -182,6 +185,24 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
       expect(await fs.readFile(path.join(install, "marker.txt"), "utf8")).toBe("readonly fixture");
     } finally {
       sandbox[Symbol.dispose]?.();
+    }
+    using warning = vi.spyOn(console, "warn");
+    const stale = await openTurn(resolveSandboxContextBeforeStart);
+    try {
+      const roots = pluginCommand(stale).installedSkillRoots;
+      expect(roots[name]).toBeUndefined();
+      expect(Object.keys(roots)).toHaveLength(installNames.length - 1);
+      expect(roots["catalog-skill-1"]).toBe(
+        path.join(stale.workspaceDir, "skills", "catalog-skill-1"),
+      );
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining(`Withholding installed skill "${name}".`),
+      );
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining("move the generated skills directory out of the sandbox workspace"),
+      );
+    } finally {
+      stale[Symbol.dispose]?.();
     }
     const preserved = path.join(state.root, "previous-synchronized-skills");
     await fs.rename(path.join(sandbox.workspaceDir, "skills"), preserved);
