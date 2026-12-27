@@ -7,11 +7,15 @@ import {
   normalizeConfiguredProviderCatalogModelRef,
   normalizeStaticProviderModelIdWithPolicies,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import { asOptionalRecord as readModelParams } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveManifestModelIdNormalizationPolicies } from "../plugins/manifest-model-id-normalization.js";
 import { modelKey, stripRedundantProviderPrefix } from "../shared/model-key.js";
-import { resolveConfiguredSelfPrefixedModelId } from "./configured-provider-model.js";
+import {
+  configuredModelKey,
+  resolveConfiguredSelfPrefixedModelId,
+} from "./configured-provider-model.js";
 import type {
   ModelRef,
   ModelRefNormalizeOptions,
@@ -70,6 +74,45 @@ export function normalizeStaticProviderModelId(
     model,
     resolveManifestModelIdNormalizationPolicies({ plugins: options.manifestPlugins }),
   );
+}
+
+export function resolveAgentDefaultModelParams(
+  cfg: OpenClawConfig | undefined,
+  provider: string,
+  modelId: string,
+): Record<string, unknown> | undefined {
+  const configuredModels = cfg?.agents?.defaults?.models;
+  if (!configuredModels) {
+    return undefined;
+  }
+  const directKeys = [configuredModelKey(cfg, provider, modelId), `${provider}/${modelId}`];
+  for (const key of directKeys) {
+    const direct = readModelParams(configuredModels[key]?.params);
+    if (direct) {
+      return direct;
+    }
+  }
+
+  const normalizedProvider = normalizeProviderId(provider);
+  const normalizedModelId = normalizeStaticProviderModelId(normalizedProvider, modelId)
+    .trim()
+    .toLowerCase();
+  for (const [rawKey, entry] of Object.entries(configuredModels)) {
+    const slashIndex = rawKey.indexOf("/");
+    if (slashIndex <= 0) {
+      continue;
+    }
+    const candidateProvider = rawKey.slice(0, slashIndex);
+    const candidateModelId = rawKey.slice(slashIndex + 1);
+    if (
+      normalizeProviderId(candidateProvider) === normalizedProvider &&
+      normalizeStaticProviderModelId(normalizedProvider, candidateModelId).trim().toLowerCase() ===
+        normalizedModelId
+    ) {
+      return readModelParams(entry.params);
+    }
+  }
+  return undefined;
 }
 
 export function createStaticProviderModelIdNormalizer(

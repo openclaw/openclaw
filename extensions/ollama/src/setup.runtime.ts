@@ -3,7 +3,10 @@ import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plu
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
-import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  CONTEXT_WINDOW_HARD_MIN_TOKENS,
+  resolveAgentDefaultModelParams,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -414,7 +417,12 @@ function isUsableOllamaFallback(
       configured.contextWindow,
       configured.contextTokens ?? configured.contextWindow,
       ((configured.api ?? "ollama") === "ollama"
-        ? resolveOllamaConfiguredNumCtx(configured)
+        ? resolveOllamaConfiguredNumCtx({
+            params: {
+              ...resolveAgentDefaultModelParams(cfg, "ollama", model.name),
+              ...configured.params,
+            },
+          })
         : undefined) ?? configured.contextWindow,
     ) >= CONTEXT_WINDOW_HARD_MIN_TOKENS
   );

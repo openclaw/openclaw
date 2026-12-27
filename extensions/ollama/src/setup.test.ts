@@ -1082,20 +1082,41 @@ describe("Ollama non-interactive onboarding", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
-  it.each([{ tags: [] }, { tags: ["small-chat"] }])(
-    "rejects unavailable or undersized models before reset and after an incomplete pull ($tags)",
-    async ({ tags }) => {
+  it.each([
+    { name: "empty inventory", tags: [] },
+    { name: "undersized inventory", tags: ["small-chat"] },
+    {
+      name: "agent-capped inventory",
+      tags: ["small-chat"],
+      contextWindow: 32_768,
+      agentNumCtx: 2_048,
+    },
+  ])(
+    "rejects $name before reset and after an incomplete pull",
+    async ({ tags, contextWindow = 2_048, agentNumCtx }) => {
       const { body, error } = {
         body: '{"status":"pulling manifest"}\n',
         error: "Failed to download missing-model: pull stream ended before success",
       };
 
-      const { configure, runtime, nextConfig, fetchMock } = startNonInteractive({
-        tags,
-        show: { "small-chat": 2_048 },
-        pullResponse: new Response(body, { status: 200 }),
-        fallbackCapabilities: true,
-      });
+      const { configure, runtime, nextConfig, fetchMock } = startNonInteractive(
+        {
+          tags,
+          show: { "small-chat": contextWindow },
+          pullResponse: new Response(body, { status: 200 }),
+          fallbackCapabilities: true,
+        },
+        agentNumCtx === undefined
+          ? {}
+          : {
+              agents: {
+                defaults: {
+                  models: { "ollama/small-chat": { params: { num_ctx: agentNumCtx } } },
+                },
+              },
+            },
+      );
+      const originalConfig = structuredClone(nextConfig);
 
       await expect(
         validateOllamaNonInteractive({
@@ -1119,7 +1140,7 @@ describe("Ollama non-interactive onboarding", () => {
       expect(runtime.error).toHaveBeenCalledWith(error);
       expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
       expect(runtime.exit).not.toHaveBeenCalled();
-      expect(nextConfig).toEqual({});
+      expect(nextConfig).toEqual(originalConfig);
     },
   );
 
@@ -1273,51 +1294,74 @@ describe("Ollama non-interactive onboarding", () => {
       cappedModels: ["small-tools", "large-tools", "thinking-tools"],
       primary: "ollama/plain-chat",
     },
-  ])("ranks eligible automatic models ($name)", async ({ cappedModels, primary }) => {
-    const { fetchMock, configure } = startNonInteractive(
-      {
-        fallbackCapabilities: true,
-        tags: [],
-        tagModels: [
-          { name: "plain-chat", size: 100 },
-          { name: "small-tools", size: 200 },
-          { name: "large-tools", size: 400 },
-          { name: "thinking-tools", size: 100 },
-        ],
-        show: {
-          "plain-chat": 8_192,
-          "small-tools": 32_768,
-          "large-tools": 32_768,
-          "thinking-tools": 32_768,
+    {
+      name: "agent model capped",
+      cappedModels: [],
+      agentCappedModels: ["OLLAMA/SMALL-TOOLS"],
+      primary: "ollama/large-tools",
+    },
+    {
+      name: "provider row overrides the agent model cap",
+      cappedModels: ["small-tools"],
+      modelNumCtx: 32_768,
+      agentCappedModels: ["ollama/small-tools"],
+      primary: "ollama/small-tools",
+    },
+  ])(
+    "ranks eligible automatic models ($name)",
+    async ({ cappedModels, agentCappedModels = [], modelNumCtx = 2_048, primary }) => {
+      const { fetchMock, configure } = startNonInteractive(
+        {
+          fallbackCapabilities: true,
+          tags: [],
+          tagModels: [
+            { name: "plain-chat", size: 100 },
+            { name: "small-tools", size: 200 },
+            { name: "large-tools", size: 400 },
+            { name: "thinking-tools", size: 100 },
+          ],
+          show: {
+            "plain-chat": 8_192,
+            "small-tools": 32_768,
+            "large-tools": 32_768,
+            "thinking-tools": 32_768,
+          },
+          capabilities: {
+            "plain-chat": ["completion"],
+            "small-tools": ["completion", "tools"],
+            "large-tools": ["completion", "tools"],
+            "thinking-tools": ["completion", "tools", "thinking"],
+          },
         },
-        capabilities: {
-          "plain-chat": ["completion"],
-          "small-tools": ["completion", "tools"],
-          "large-tools": ["completion", "tools"],
-          "thinking-tools": ["completion", "tools", "thinking"],
-        },
-      },
-      {
-        models: {
-          providers: {
-            ollama: {
-              baseUrl: "http://127.0.0.1:11434",
-              models: cappedModels.map((id) => ({
-                ...buildOllamaModelDefinition(id, 32_768),
-                params: { num_ctx: 2_048 },
-              })),
+        {
+          models: {
+            providers: {
+              ollama: {
+                baseUrl: "http://127.0.0.1:11434",
+                models: cappedModels.map((id) => ({
+                  ...buildOllamaModelDefinition(id, 32_768),
+                  params: { num_ctx: modelNumCtx },
+                })),
+              },
+            },
+          },
+          agents: {
+            defaults: {
+              models: Object.fromEntries(
+                agentCappedModels.map((modelRef) => [modelRef, { params: { num_ctx: 2_048 } }]),
+              ),
             },
           },
         },
-      },
-    );
-    const result = await configure();
+      );
+      const result = await configure();
 
-    expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
-    expect(result.agents?.defaults?.model).toEqual({ primary });
-  });
+      expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
+        "http://127.0.0.1:11434/api/pull",
+      );
+      expect(result.agents?.defaults?.model).toEqual({ primary });
+    },
+  );
 
   it("preserves the capabilities of an explicitly selected model beyond the discovery limit", async () => {
     const modelId = "gemma4:e2b";
