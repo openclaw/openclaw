@@ -2743,16 +2743,18 @@ describe("diagnostics-otel service", () => {
     const newestRunSpan = telemetryState.spans.findLast((span) => span.name === "openclaw.run");
     telemetryState.tracer.startSpan.mockClear();
 
+    const evictedRunChild = createTestTrace(MODEL_USAGE_SPAN_ID, numberedSpanId(0));
     emitTrustedEvent("model.usage", {
-      trace: createTestTrace(GRANDCHILD_SPAN_ID, newestRunSpanId),
+      trace: { ...createTestTrace(GRANDCHILD_SPAN_ID, newestRunSpanId), parentKind: "local" },
     });
-    emitTrustedEvent("model.usage", {
-      trace: createTestTrace(MODEL_USAGE_SPAN_ID, numberedSpanId(0)),
-    });
+    emitTrustedEvent("model.usage", { trace: { ...evictedRunChild, parentKind: "local" } });
+    emitTrustedEvent("model.usage", { trace: evictedRunChild });
 
     const usageParents = startedSpanParentContexts("openclaw.model.usage");
     expect(usageParents[0]?.spanId).toBe(newestRunSpan?.spanContext().spanId);
     expect(usageParents[1]).toBeUndefined();
+    // An untyped parent falls back to the trace's remembered root span.
+    expect(usageParents[2]?.spanId).toBe(toolParent.spanId);
     expect(bridge.resolveTraceContext(owner)).toBeUndefined();
     const poll = start(
       createTestTrace(GRANDCHILD_SPAN_ID, TOOL_SPAN_ID),
