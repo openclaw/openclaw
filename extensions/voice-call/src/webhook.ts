@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { URL } from "node:url";
 import { promisify } from "node:util";
@@ -98,6 +99,8 @@ const WEBHOOK_REPLAY_RESPONSE_TTL_MS = 10 * 60 * 1000;
 const WEBHOOK_REPLAY_RESPONSE_MAX_ENTRIES = 10_000;
 const WEBHOOK_REPLAY_RESPONSE_PRUNE_INTERVAL = 64;
 
+type StreamSpeechGeneration = { paused: boolean };
+
 type CachedWebhookResponse = {
   expiresAt: number;
   response: Promise<WebhookResponsePayload>;
@@ -115,7 +118,7 @@ export class VoiceCallWebhookServer {
 
   private mediaStreamHandler: MediaStreamHandler | null = null;
   private readonly streamDisconnectGrace: StreamDisconnectGrace;
-  private readonly streamSpeechGenerations = new WeakMap<CallRecord, symbol>();
+  private readonly streamSpeechGenerations = new WeakMap<CallRecord, StreamSpeechGeneration>();
   private realtimeHandler: RealtimeCallHandler | null = null;
   private replayResponses = new Map<string, CachedWebhookResponse>();
   private replayResponseCacheCalls = 0;
@@ -238,12 +241,17 @@ export class VoiceCallWebhookServer {
     providerCallId: string,
     streamSid: string,
     provisional = false,
-  ): symbol | undefined {
+  ): StreamSpeechGeneration | undefined {
     const current = this.getCurrentStream(providerCallId, streamSid);
     if (!current || this.shouldSuppressBargeInForInitialMessage(current.call)) {
       return undefined;
     }
-    const generation = Symbol("stream speech");
+    const generation = (provisional
+      ? this.streamSpeechGenerations.get(current.call)
+      : undefined) ?? {
+      paused: provisional,
+    };
+    generation.paused = provisional;
     this.streamSpeechGenerations.set(current.call, generation);
     if (provisional) {
       this.manager.pauseAutoResponse(current.call);
@@ -334,7 +342,7 @@ export class VoiceCallWebhookServer {
         const generation = this.interruptStreamReply(providerCallId, streamSid);
 
         const event: NormalizedEvent = {
-          id: `stream-transcript-${Date.now()}`,
+          id: `stream-transcript-${randomUUID()}`,
           type: "call.speech",
           callId: call.callId,
           providerCallId,
@@ -347,12 +355,13 @@ export class VoiceCallWebhookServer {
           () =>
             this.streamSpeechGenerations.get(call) === generation &&
             this.getCurrentStream(providerCallId, streamSid)?.call === call,
+          () => generation?.paused === true,
         ).catch((err: unknown) => {
           this.logger.error(`Error processing stream transcript: ${String(err)}`);
         });
       },
       onSpeechStart: (providerCallId, streamSid) =>
-        this.interruptStreamReply(providerCallId, streamSid),
+        this.interruptStreamReply(providerCallId, streamSid, true),
       onPartialTranscript: (callId, partial, streamSid) => {
         this.logger.info(`Partial transcript ${callId} chars=${partial.length}`);
         this.interruptStreamReply(callId, streamSid, true);
@@ -360,6 +369,10 @@ export class VoiceCallWebhookServer {
       onUnconfirmedSpeechEnd: (callId, streamSid) => {
         const current = this.getCurrentStream(callId, streamSid);
         if (current) {
+          const generation = this.streamSpeechGenerations.get(current.call);
+          if (generation) {
+            generation.paused = false;
+          }
           this.manager.resumeAutoResponse(current.call);
         }
       },
@@ -368,6 +381,7 @@ export class VoiceCallWebhookServer {
         this.streamDisconnectGrace.connect(callId, streamSid);
         const call = this.manager.getCallByProviderCallId(callId);
         if (call) {
+          this.streamSpeechGenerations.delete(call);
           this.manager.invalidateAutoResponse(call);
         }
 
@@ -390,6 +404,7 @@ export class VoiceCallWebhookServer {
           twilio.unregisterCallStream(callId, streamSid);
           const call = this.manager.getCallByProviderCallId(callId);
           if (call && !twilio.hasRegisteredStream(callId)) {
+            this.streamSpeechGenerations.delete(call);
             this.manager.invalidateAutoResponse(call);
           }
         }
@@ -827,12 +842,17 @@ export class VoiceCallWebhookServer {
   private async processEventWithAutoResponse(
     event: NormalizedEvent,
     isCurrent?: () => boolean,
+    isPaused?: () => boolean,
   ): Promise<boolean> {
     const result = await this.manager.processEvent(event);
     if (result.kind !== "final-speech") {
       return result.replayable === true;
     }
-    if (result.waiterResolved || (isCurrent && !isCurrent())) {
+    if (result.waiterResolved) {
+      return false;
+    }
+    if (isCurrent && !isCurrent()) {
+      this.logger.info(`Automatic reply discarded ${result.call.callId} stage=transcript`);
       return false;
     }
     const callMode = result.call.metadata?.mode;
@@ -840,13 +860,19 @@ export class VoiceCallWebhookServer {
       return false;
     }
 
-    void this.handleInboundResponse(result.call.callId, result.transcript).catch((err: unknown) => {
-      this.logger.warn(`Failed to auto-respond: ${String(err)}`);
-    });
+    void this.handleInboundResponse(result.call.callId, result.transcript, isPaused?.()).catch(
+      (err: unknown) => {
+        this.logger.warn(`Failed to auto-respond: ${String(err)}`);
+      },
+    );
     return false;
   }
 
-  private async handleInboundResponse(callId: string, userMessage: string): Promise<void> {
+  private async handleInboundResponse(
+    callId: string,
+    userMessage: string,
+    paused = false,
+  ): Promise<void> {
     this.logger.info(`Auto-responding to inbound call ${callId} chars=${userMessage.length}`);
 
     const call = this.manager.getCall(callId);
@@ -861,6 +887,9 @@ export class VoiceCallWebhookServer {
     }
 
     const response = this.manager.createAutoResponseGuard(call);
+    if (paused) {
+      this.manager.pauseAutoResponse(call);
+    }
     let delivered = false;
     const speakResponse = async (text: string): Promise<boolean> => {
       this.logger.info(`AI response queued ${callId} chars=${text.length}`);
@@ -917,6 +946,9 @@ export class VoiceCallWebhookServer {
         await speakResponse("Sorry, I hit a problem working out a response. Please try again.");
       }
     } finally {
+      if (!delivered && !response.isCurrent()) {
+        this.logger.info(`Automatic reply discarded ${callId} stage=response`);
+      }
       response.release();
     }
   }

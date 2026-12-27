@@ -310,6 +310,9 @@ export class CallManager {
         timers.push({ callId, deadline: maxDurationAnchor + maxDurationMs });
       }
     }
+    for (const call of this.autoResponseOwners.keys()) {
+      this.invalidateAutoResponse(call);
+    }
     this.activeCalls = verified;
     this.providerCallIdMap = new Map();
     for (const [callId, call] of verified) {

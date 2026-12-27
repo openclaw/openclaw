@@ -36,7 +36,7 @@ other providers in the fallback chain.
 
 - Without Twilio media streaming, calls use the carrier's own voices.
 - If TTS fails during an active Twilio media stream, playback fails; the call does not switch to a carrier voice.
-- During Twilio streaming, an unconfirmed partial transcript immediately stops automatic reply audio. If no final transcript arrives and the caller stays quiet for about two seconds, OpenClaw continues the held reply, restarting interrupted playback from the beginning. You may hear its opening words again. A final transcript or confirmed speech start discards the old reply instead.
+- During Twilio streaming, OpenClaw pauses automatic reply audio as soon as it detects the caller speaking, even before a final transcript is available. If no final transcript arrives and the caller stays quiet for about two seconds, OpenClaw continues the held reply, restarting interrupted playback from the beginning. You may hear its opening words again. A final transcript discards the old reply instead.
 - `openclaw doctor --fix` moves older `tts.<provider>` keys to `tts.providers.<provider>` and renames `voice` to `speakerVoice` (OpenAI, Microsoft) or `voiceId` to `speakerVoiceId` (ElevenLabs). If Doctor asks you to review a voice, both the old and new keys are set. Test a call with and without media streaming before you remove either.
 
 ### TTS examples

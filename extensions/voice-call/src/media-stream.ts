@@ -348,7 +348,7 @@ export class MediaStreamHandler {
       onSpeechStart: () => {
         const session = this.sessions.get(streamSid);
         if (session) {
-          session.unconfirmedSpeechQuietBytes = undefined;
+          session.unconfirmedSpeechQuietBytes = 0;
           this.ensureActiveTurn(session);
         }
         this.config.onSpeechStart?.(callSid, streamSid);
