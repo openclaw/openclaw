@@ -11,7 +11,7 @@ import {
   createAgentCleanupScope,
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import {
   getInstallationTarget,
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
@@ -102,7 +102,7 @@ export async function agentExecCommand(
   let commandResult: AgentExecCommandResult;
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
-  let sandboxCleanupError: unknown;
+  let sandboxCleanupError: Error | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
   let restoreOverrideEnvironment: (() => void) | undefined;
@@ -294,7 +294,7 @@ export async function agentExecCommand(
           temporaryState: Boolean(temporaryStateDir),
           signal: abortSignal,
           onCleanupError: (error) => {
-            sandboxCleanupError = error;
+            sandboxCleanupError = toErrorObject(error, "Sandbox backend cleanup failed");
             recordAgentCleanupFailure();
           },
         },

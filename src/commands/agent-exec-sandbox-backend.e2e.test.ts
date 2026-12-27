@@ -41,7 +41,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       configSchema: {
         type: "object",
         additionalProperties: false,
-        properties: { durable: { type: "boolean" }, failCleanup: { type: "boolean" } },
+        properties: { durable: { type: "boolean" }, failCleanup: { enum: ["error", "falsy"] } },
       },
     }),
   );
@@ -66,7 +66,8 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       api.lifecycle.registerRuntimeLifecycle({ id: "release-backend", cleanup({reason}) {
         if (reason === "disable" || reason === "restart") {
           unregister(); record("released");
-          if (api.pluginConfig?.failCleanup) throw new Error("fixture release failed");
+          if (api.pluginConfig?.failCleanup === "error") throw new Error("fixture release failed");
+          if (api.pluginConfig?.failCleanup === "falsy") return Promise.reject(false);
         }
       }});
     }};
@@ -119,7 +120,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           tools: { deny: ["*"], toolSearch: false, codeMode: { enabled: false } },
         }),
       );
-      await launch(["plugins", "install", "--link", "--force", plugin]);
+      await launch(["plugins", "install", "--link", "--force", "--accept-capabilities", plugin]);
       const review = (...args: string[]) =>
         launch([
           "agent",
@@ -168,7 +169,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         expect(await fs.readFile(receipt, "utf8")).toBe(events);
         expect(requests).toEqual([[]]);
       }
-      const pluginConfig = (config: { durable?: boolean; failCleanup?: boolean }) =>
+      const pluginConfig = (config: { durable?: boolean; failCleanup?: "error" | "falsy" }) =>
         override({ plugins: { entries: { [id]: { config } } } });
       expect(await declined(...pluginConfig({ durable: true }))).toMatchObject({
         status: "error",
@@ -190,18 +191,22 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         ]);
       };
       await inspectRetained(persistent);
-      const failed = await declined(...pluginConfig({ failCleanup: true }));
-      expect(failed).toMatchObject({
-        final: "restricted review complete",
-        status: "error",
-        error: { kind: "cleanup", message: expect.stringContaining("fixture release failed") },
-      });
+      for (const [mode, message] of [
+        ["error", "fixture release failed"],
+        ["falsy", "Sandbox backend cleanup failed"],
+      ] as const) {
+        expect(await declined(...pluginConfig({ failCleanup: mode }))).toMatchObject({
+          final: "restricted review complete",
+          status: "error",
+          error: { kind: "cleanup", message: expect.stringContaining(message) },
+        });
+      }
       const retained = (await fs.readdir(temp)).filter((name) =>
         name.startsWith("openclaw-agent-exec-"),
       );
-      expect(retained).toHaveLength(1);
-      await inspectRetained(path.join(temp, retained[0]!));
-      expect(requests).toEqual([[], [], []]);
+      expect(retained).toHaveLength(2);
+      for (const name of retained) await inspectRetained(path.join(temp, name));
+      expect(requests).toEqual([[], [], [], []]);
     },
   );
 }, 180_000);

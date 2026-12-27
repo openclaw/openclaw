@@ -10,6 +10,7 @@ import { acquirePluginRegistryForInspection } from "../plugins/loader.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import { buildPluginRuntimeLoadOptions } from "../plugins/runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
+import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 
 export async function withAgentExecSandboxBackend<T>(
   params: {
@@ -68,6 +69,7 @@ export async function withAgentExecSandboxBackend<T>(
           `Sandbox backend "${id}" requires persistent runtime state. Pass --state-dir with an existing directory.`,
         );
       }
+      lifetime.defer(() => waitForGatewayRootWorkIdle({ signal: params.signal }));
       return await invoke();
     } finally {
       await lifetime.disposeAsync().catch(params.onCleanupError);
