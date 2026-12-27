@@ -262,8 +262,8 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       meta?.model !== "fts-only" &&
       state.status === "mismatched" &&
       state.owner === "openclaw" &&
-      state.code !== "embedding_weights" &&
-      !state.embeddingWeightsChanged &&
+      state.code === "chunking_version" &&
+      !state.configurationChanged &&
       this.isKeywordCompatibleFormatUpgrade(state)
     );
   }

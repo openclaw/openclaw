@@ -13,7 +13,7 @@ export type MemoryIndexIdentityState =
   | Exclude<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }>
   | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> & {
       versionOrder: "older" | "newer";
-      embeddingWeightsChanged?: true;
+      configurationChanged?: true;
     });
 
 export type MemoryIndexMeta = {
@@ -402,7 +402,6 @@ export function resolveMemoryIndexIdentityState(
         ? "embedding_input_format"
         : undefined;
   if (olderFormat) {
-    const configuration = resolveConfigurationIndexIdentityState(params, meta);
     return {
       ...openClawIndexMismatch(
         olderFormat,
@@ -416,8 +415,9 @@ export function resolveMemoryIndexIdentityState(
           ? { chunkingVersionOnly: true }
           : { lexicalCompatible: true }
         : {}),
-      ...(configuration.status === "mismatched" && configuration.code === "embedding_weights"
-        ? { embeddingWeightsChanged: true }
+      ...(olderFormat === "chunking_version" &&
+      resolveConfigurationIndexIdentityState(params, meta).status !== "valid"
+        ? { configurationChanged: true }
         : {}),
     };
   }

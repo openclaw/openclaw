@@ -667,9 +667,7 @@ it.each([
     const previousBatches = provider.embedBatchCalls;
     const manager = await fixture.getFreshManager(cfg);
     expect(await manager.search("alpha")).toEqual(alphaResult);
-    await waitForBackgroundRebuild(manager);
     expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
-    expect(await manager.search("alpha")).toEqual(alphaResult);
     expect(provider.embedBatchCalls).toBeGreaterThan(previousBatches);
     expect(provider).toMatchObject({
       embeddedBatchTexts: [expect.stringMatching(document)],

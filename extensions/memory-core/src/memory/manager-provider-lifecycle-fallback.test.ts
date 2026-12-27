@@ -256,19 +256,45 @@ describe("memory index", () => {
     expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
   });
 
-  it.each(["succeeds", "fails"])(
-    "waits when an upgrade changes the format and weights and the rebuild %s",
-    async (outcome) => {
-      const cfg = { provider: "local" as const, model: "local-embed", cacheEnabled: false };
+  const combinedChanges = [
+    {
+      change: "weights",
+      before: { provider: "local", model: "local-embed" },
+      after: { provider: "local", model: "local-embed" },
+    },
+    {
+      change: "model",
+      before: { provider: "gemini", model: "first-embed" },
+      after: { provider: "gemini", model: "second-embed" },
+    },
+    {
+      change: "provider",
+      before: { provider: "gemini", model: "shared-embed" },
+      after: { provider: "ollama", model: "shared-embed" },
+    },
+    {
+      change: "provider settings",
+      before: { provider: "gemini", model: "first-embed", outputDimensionality: 256 },
+      after: { provider: "gemini", model: "first-embed", outputDimensionality: 768 },
+    },
+  ];
+
+  it.each(
+    combinedChanges.flatMap((entry) =>
+      ["succeeds", "fails"].map((outcome) => Object.assign({ outcome }, entry)),
+    ),
+  )(
+    "waits when an upgrade changes the format and $change and the rebuild $outcome",
+    async ({ before, after, outcome }) => {
       providerFixture.localWeightsSha256 = "a".repeat(64);
-      const { dbPath } = await publish(cfg);
+      const { dbPath } = await publish({ ...before, cacheEnabled: false });
       const db = new DatabaseSync(dbPath!);
       db.prepare(
         "UPDATE memory_index_meta SET value = json_set(value, '$.chunkingVersion', ?) WHERE key = 'memory_index_meta_v1'",
       ).run(MEMORY_CHUNKING_VERSION - 1);
       db.close();
       providerFixture.localWeightsSha256 = "b".repeat(64);
-      const manager = await getFreshManager(createCfg(cfg));
+      const manager = await getFreshManager(createCfg({ ...after, cacheEnabled: false }));
       if (outcome === "succeeds") {
         expect(await manager.search("alphasignal")).toContainEqual(
           expect.objectContaining({ path: "memory/2026-01-12.md", textScore: 0 }),
