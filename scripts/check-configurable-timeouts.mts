@@ -1134,24 +1134,27 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           collectRequestObjects(child);
         }
       });
-      const exits: State[] = [];
-      const continues = collectRequestObjects(node.statement, exits);
       const condition = ts.isForStatement(node)
         ? node.condition
         : ts.isWhileStatement(node)
           ? node.expression
           : node;
       const optional = condition && condition.kind !== ts.SyntaxKind.TrueKeyword;
-      if (optional) {
-        exits.push(before);
-        if (continues) {
+      const exits: State[] = optional ? [before] : [];
+      const header = new Map(state);
+      const reachesBackEdge = collectRequestObjects(node.statement, exits);
+      if (reachesBackEdge) {
+        if (optional) {
           exits.push(state);
         }
+        if ([...state].some(([object, fields]) => fields !== header.get(object))) {
+          state = joinWrites(header, header, state);
+          collectRequestObjects(node.statement, exits);
+        }
       }
-      if (!exits.length) {
-        return false;
-      }
-      state = exits.reduce((left, right) => joinWrites(before, left, right));
+      state = exits.length
+        ? exits.reduce((left, right) => joinWrites(before, left, right))
+        : before;
       return true;
     }
     const outer = ts.isFunctionLikeDeclaration(node) ? state : undefined;
@@ -1159,7 +1162,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       state = new Map(outer);
     }
     node.forEachChild((child) => {
-      collectRequestObjects(child);
+      collectRequestObjects(child, outer || ts.isSwitchStatement(node) ? undefined : breaks);
     });
     if (outer) {
       state = outer;

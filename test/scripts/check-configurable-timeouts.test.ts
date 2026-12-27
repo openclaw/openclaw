@@ -28,6 +28,30 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "try-break",
+      "async function run(){while(true){try{await connect();break;}catch(error){log(error);}}axios.get(url,{timeout:5000});}",
+      true,
+    ],
+    [
+      "ts",
+      "next-cycle",
+      "const opts={};while(true){if(ready())break;opts.timeout=5000;}axios.get(url,opts);",
+      true,
+    ],
+    [
+      "ts",
+      "reset-before-break",
+      "const opts={};for(;;){opts.timeout=cfg.timeout;if(ready())break;opts.timeout=5000;}axios.get(url,opts);",
+      null,
+    ],
+    [
+      "ts",
+      "loop-local",
+      "const opts={};for(;;){if(ready()){axios.get(url,opts);break;}opts.timeout=5000;}",
+      true,
+    ],
+    [
+      "ts",
       "break-first",
       "const o={timeout:5000};while(true){ if(ready())break; o.timeout=cfg.value;}axios.get(url,o);",
       true,
