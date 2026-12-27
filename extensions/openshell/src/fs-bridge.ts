@@ -442,7 +442,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   }
 
   private hasNestedPublishedRoot(containerPath: string): boolean {
-    return this.containerMounts().some(
+    return this.mirrorPublishRoots().some(
       (mount) =>
         mount.remote !== containerPath && isOpenShellRemotePathInside(containerPath, mount.remote),
     );
@@ -531,7 +531,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         rootDirectory,
         directoryPath,
         directoryRemotePath: target.containerPath,
-        publishedRoots: containerMounts.map((mount) => mount.remote),
+        publishedRoots: this.mirrorPublishRoots().map((mount) => mount.remote),
         shadowPaths,
         hostDirectoryMissing: !hostDirectoryVisible,
       });

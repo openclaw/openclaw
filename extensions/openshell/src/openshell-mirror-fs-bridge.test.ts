@@ -741,3 +741,36 @@ it("does not probe host backing for synthetic mirror directories", async () => {
     lstatSpy.mockRestore();
   }
 });
+
+it("excludes read-only skill mounts from published workspace listings", async () => {
+  await fs.mkdir(path.join(agentDir(), "skills"), { recursive: true });
+  await fs.writeFile(path.join(agentDir(), "skills", "SKILL.md"), "agent skill");
+  await seedLocal("readme.txt", "ok");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([{ name: "readme.txt", isDirectory: false, isFile: true }]);
+});
+
+it("reuses validated mirror directory inventories across copy checks", async () => {
+  const fileNames = Array.from({ length: 10 }, (_, index) => `file-${index}.txt`);
+  for (const fileName of fileNames) {
+    await seedLocal(fileName, "payload");
+  }
+  const readdirSpy = vi.spyOn(fs, "readdir");
+  try {
+    for (const fileName of fileNames) {
+      const filePath = `/sandbox/${fileName}`;
+      await bridge.statCopySource({ filePath });
+      await bridge.readFile({ filePath, expectedPolicyPath: filePath });
+    }
+    const workspaceListingCalls = readdirSpy.mock.calls.filter(
+      ([directory]) => String(directory) === workspaceDir,
+    );
+    expect(workspaceListingCalls.length).toBeLessThanOrEqual(1);
+  } finally {
+    readdirSpy.mockRestore();
+  }
+});
