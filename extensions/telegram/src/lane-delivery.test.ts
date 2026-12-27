@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createDraftStream, createMockDraftApi } from "./draft-stream.api.test-helpers.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { createTestDraftStream } from "./draft-stream.test-helpers.js";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
@@ -75,6 +76,38 @@ describe("createLaneTextDeliverer", () => {
     expect(events).toEqual(["custody", "finalize"]);
     expect(answer.update).not.toHaveBeenCalled();
     expectFinal(harness, result, HELLO_FINAL);
+  });
+
+  it("retains the targeted preview if its replacement fails", async () => {
+    const api = createMockDraftApi();
+    const rejected = new Error("400: Bad Request: RICH_MESSAGE_ENTITIES_INVALID");
+    api.raw.sendRichMessage.mockRejectedValue(rejected);
+    api.raw.editMessageText.mockRejectedValue(rejected);
+    api.editMessageText.mockRejectedValue(new Error("400: Bad Request: message is too long"));
+    const answer = createDraftStream(api, {
+      richMessages: true,
+      replyToMode: "first",
+      replyToMessageId: 7,
+    });
+    const text = "x".repeat(5000);
+    answer.update(text);
+    await answer.flush();
+    const harness = streamedHarness(answer);
+    const failure = new Error("replacement rejected");
+    harness.sendPayload.mockRejectedValueOnce(failure);
+
+    await expect(deliver(harness, text)).rejects.toBe(failure);
+    expect(harness.sendPayload).toHaveBeenCalledWith(
+      { text },
+      expect.objectContaining({ afterAcceptedDraft: false }),
+    );
+    expect(harness.markDelivered).not.toHaveBeenCalled();
+    expect(answer.currentMessageSnapshot()).toMatchObject({
+      replyToMessageId: 7,
+      text: text.slice(0, 4000),
+    });
+    expect(answer.hasConsumedReplyTarget()).toBe(true);
+    expect(api.deleteMessage).not.toHaveBeenCalled();
   });
 
   it("keeps throwing late media failures without a concrete preview receipt", async () => {

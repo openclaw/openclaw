@@ -31,6 +31,7 @@ export type TelegramDraftMessageSnapshot = {
   text: string;
   sourceText: string;
   sourceTextMode?: "html" | "markdown";
+  clippedFrom?: { sourceText: string; plainText?: string };
   replyToMessageId?: number;
 };
 

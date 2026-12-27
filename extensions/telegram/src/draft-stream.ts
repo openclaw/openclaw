@@ -521,11 +521,17 @@ export function createTelegramDraftStream(params: {
       if (target !== previewTarget) {
         return true;
       }
-      if (sent) {
-        lastDeliveredText =
-          streamMessageSnapshot?.text === firstPage.plainText
-            ? requestedText
-            : (streamMessageSnapshot?.text.trimEnd() ?? "");
+      if (sent && streamMessageSnapshot) {
+        if (streamMessageSnapshot.text === firstPage.plainText) {
+          lastDeliveredText = requestedText;
+        } else {
+          // Recover from the complete request, but edit and acknowledge only the visible part.
+          streamMessageSnapshot.clippedFrom = {
+            sourceText: trimmed,
+            plainText: pages.length === 1 ? firstPage.plainText : undefined,
+          };
+          lastDeliveredText = streamMessageSnapshot.text.trimEnd();
+        }
       }
       return sent;
     }

@@ -167,10 +167,13 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         existing && !existing.endsWith(notice) ? `${existing}\n\n${notice}` : existing || notice;
     }
     const previewCandidateTexts = () => {
-      const visible = lane.stream?.lastDeliveredText();
+      const clipped = lane.stream?.currentMessageSnapshot()?.clippedFrom;
+      const settled = clipped?.sourceText ?? lane.stream?.lastDeliveredText();
       const partial = lane.lastPartialText;
-      // A clipped preview is only a prefix. Prefer its full source without promoting a divergent draft.
-      return visible && partial.startsWith(visible) ? [partial] : [visible, partial];
+      // A plain prefix can differ from its Markdown source. Never recover a final from that prefix.
+      return settled && partial.startsWith(settled)
+        ? [partial, clipped?.plainText]
+        : [settled, partial, clipped?.plainText];
     };
     const recoveryText = streamedErrorDraftText ?? text;
     const canRecoverFromTextPreview =
@@ -492,9 +495,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       preservesPreviewReplyTarget && finalizePreview && lane.retainedPromptContextPages.length > 0
         ? lane.stream?.remainingFinalContent()
         : undefined;
-    const afterAcceptedDraft =
-      retainedFinalContent !== undefined || lane.stream?.hasConsumedReplyTarget() === true;
-
     if (finalizePreview) {
       await recordRetainedPromptContextPages(lane, promptContextSequence);
       await lane.stream?.discard().catch((error: unknown) => {
@@ -502,6 +502,15 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
       });
     }
 
+    // A successful replacement retires this draft. A retained page or earlier message
+    // still owns its single-use reply, even if the current message is replaced.
+    const replacesTarget =
+      finalizePreview &&
+      !lane.finalized &&
+      lane.stream?.currentMessageSnapshot()?.replyToMessageId !== undefined;
+    const afterAcceptedDraft =
+      retainedFinalContent !== undefined ||
+      (!replacesTarget && lane.stream?.hasConsumedReplyTarget() === true);
     const deliveryResult = await params.sendPayload(
       applyTextToPayload(payload, retainedFinalContent?.sourceText ?? text),
       {

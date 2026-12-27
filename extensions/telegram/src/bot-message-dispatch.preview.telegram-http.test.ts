@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createTelegramDispatchHttpFixture,
   installTelegramDispatchHook as installHook,
+  telegramReplyId,
 } from "./bot-message-dispatch.telegram-http.test-support.js";
 import { buildTypingThreadParams } from "./bot/helpers.js";
 import { liveTelegramStopButtons } from "./native-command-callback-data.js";
@@ -158,72 +159,89 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
   });
 
   it.each([
-    { kind: "full", reply: `${"a".repeat(5000)}b` },
-    { kind: "ellipsized", reply: `${"a".repeat(80)}…` },
-  ])("delivers the entire $kind answer after a clipped plain preview", async ({ reply }) => {
-    const firstText = "a".repeat(5000);
-    const finalText = `${firstText}b`;
-    const previewText = firstText.slice(0, 4000);
-    const rejections: string[] = [];
-    let previewId: number | undefined;
-    http.respondToCall = ({ method, fields }) => {
-      let reason: string | undefined;
-      if (method === "sendRichMessage" || fields.rich_message !== undefined) {
-        reason = "RICH_MESSAGE_ENTITIES_INVALID";
-      } else if (typeof fields.text === "string") {
-        if (fields.text.length > 4096) {
-          reason = "message is too long";
-        } else if (
-          method === "editMessageText" &&
-          fields.text === visibleMessages.get(Number(fields.message_id))
-        ) {
-          reason = "message is not modified";
+    { kind: "full", replyToMode: "off" },
+    { kind: "ellipsized", replyToMode: "first" },
+    { kind: "Markdown", replyToMode: "batched" },
+  ] as const)(
+    "delivers the entire $kind answer after a clipped plain preview",
+    async ({ kind, replyToMode }) => {
+      const context = http.createContext();
+      const firstText =
+        kind === "Markdown" ? `${"a".repeat(100)} **bold** ${"a".repeat(4894)}` : "a".repeat(5000);
+      const finalText = `${firstText}b`;
+      const rendered = finalText.replace("**bold**", "bold");
+      const previewText = rendered.slice(0, 4000);
+      const rejections: string[] = [];
+      let previewId: number | undefined;
+      http.respondToCall = ({ method, fields }) => {
+        let reason: string | undefined;
+        if (method === "sendRichMessage" || fields.rich_message !== undefined) {
+          reason = "RICH_MESSAGE_ENTITIES_INVALID";
+        } else if (typeof fields.text === "string") {
+          if (fields.text.length > 4096) {
+            reason = "message is too long";
+          } else if (
+            method === "editMessageText" &&
+            fields.text === visibleMessages.get(Number(fields.message_id))
+          ) {
+            reason = "message is not modified";
+          }
         }
-      }
-      if (reason) {
-        rejections.push(reason);
-        return { error_code: 400, description: `Bad Request: ${reason}` };
-      }
-      return undefined;
-    };
+        if (reason) {
+          rejections.push(reason);
+          return { error_code: 400, description: `Bad Request: ${reason}` };
+        }
+        return undefined;
+      };
 
-    await runTurn(
-      async (options) => {
-        await options?.onPartialReply?.({ text: firstText });
-        await http.waitForMethod("sendMessage");
-        expect(http.callsFor("sendMessage")[0]?.fields.text).toBe(previewText);
-        await waitForBotApiCall(
-          (call) => call.method === "sendMessage" && http.texts()[0] === previewText,
-        );
-        expect(http.texts()).toEqual([previewText]);
-        previewId = visibleMessages.keys().next().value;
+      await runTurn(
+        async (options) => {
+          await options?.onPartialReply?.({ text: firstText });
+          await http.waitForMethod("sendMessage");
+          expect(http.callsFor("sendMessage")[0]?.fields.text).toBe(previewText);
+          await waitForBotApiCall(
+            (call) => call.method === "sendMessage" && http.texts()[0] === previewText,
+          );
+          expect(http.texts()).toEqual([previewText]);
+          previewId = visibleMessages.keys().next().value;
 
-        await options?.onPartialReply?.({ text: finalText });
-        await waitForBotApiCall(
-          (call) =>
-            call.method === "editMessageText" &&
-            call.fields.text === previewText &&
-            rejections.includes("message is not modified"),
-        );
-        expect(http.texts()).toEqual([previewText]);
-        expect(rejections).toContain("message is not modified");
-      },
-      {
-        telegramCfg: { richMessages: true },
-        textLimit: TELEGRAM_RICH_TEXT_LIMIT,
-        finalReply: { text: reply },
-      },
-    );
-    expect(previewId).toBeDefined();
-    await waitForBotApiCall(
-      (call) =>
-        call.method === "deleteMessage" &&
-        Number(call.fields.message_id) === previewId &&
-        !visibleMessages.has(Number(call.fields.message_id)),
-    );
-    expect(rejections).toContain("message is too long");
-    expect(http.texts()).toEqual([previewText, finalText.slice(previewText.length)]);
-  });
+          await options?.onPartialReply?.({ text: finalText });
+          await waitForBotApiCall(
+            (call) =>
+              call.method === "editMessageText" &&
+              call.fields.text === previewText &&
+              rejections.includes("message is not modified"),
+          );
+          expect(http.texts()).toEqual([previewText]);
+          expect(rejections).toContain("message is not modified");
+        },
+        {
+          telegramCfg: { richMessages: true },
+          textLimit: TELEGRAM_RICH_TEXT_LIMIT,
+          context,
+          replyToMode,
+          finalReply: {
+            text: kind === "full" ? finalText : `${"a".repeat(80)}…`,
+            replyToCurrent: replyToMode !== "off",
+          },
+        },
+      );
+      expect(previewId).toBeDefined();
+      expect(rejections).toContain("message is too long");
+      expect(http.texts()).toEqual([previewText, rendered.slice(previewText.length)]);
+      const target = replyToMode === "off" ? undefined : context.msg.message_id;
+      expect(sends().map((call) => telegramReplyId(call.fields))).toEqual([
+        target,
+        target,
+        undefined,
+      ]);
+      const retiredAt = acceptedCalls.findIndex(
+        (call) => call.method === "deleteMessage" && Number(call.fields.message_id) === previewId,
+      );
+      expect(retiredAt).toBeGreaterThan(acceptedCalls.indexOf(sends()[2]!));
+      expect(visibleMessages.has(previewId!)).toBe(false);
+    },
+  );
 
   it("keeps a shorter final that already matches the visible plain fallback", async () => {
     const preview = "a".repeat(4000);
