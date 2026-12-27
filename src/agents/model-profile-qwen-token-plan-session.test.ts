@@ -147,6 +147,23 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
   return { host, send, checkCopiedClear };
 }
 
+function configuredTransport(
+  model: Model,
+  level: ThinkingLevel,
+  extraParams: Record<string, unknown>,
+) {
+  const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: level,
+    extraParams,
+    streamFn: createOpenAICompletionsTransportStreamFn(),
+  });
+  assert(wrapped);
+  return createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+}
+
 function captureConfiguredClear(
   providerId: string,
   id: string,
@@ -164,16 +181,7 @@ function captureConfiguredClear(
     baseUrl: routed ? "https://openrouter.ai/api/v1" : "https://example.invalid/v1",
   });
   const extraParams = { extra_body: { reasoning_effort: null, thinking } };
-  const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
-    provider: model.provider,
-    modelId: model.id,
-    model,
-    thinkingLevel: level,
-    extraParams,
-    streamFn: createOpenAICompletionsTransportStreamFn(),
-  });
-  assert(wrapped);
-  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+  const stream = configuredTransport(model, level, extraParams);
   const completion = captureCompletion(model, level);
   return {
     send: (hook?: Parameters<typeof completion.send>[1]) => completion.send(stream, hook),
@@ -474,6 +482,49 @@ const switchWithClear = { enable_thinking: false, ...clearEffort };
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
+  "keeps a nested edit from %s for just the current request",
+  async (key) => {
+    const template = { formatting: { compact: true } };
+    const extraParams =
+      key === "extra_body"
+        ? { extra_body: { reasoning_effort: null, chat_template_kwargs: template } }
+        : { extra_body: { reasoning_effort: null }, [key]: template };
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: "qwen",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: binaryTemplate,
+    });
+    const stream = configuredTransport(model, "high", extraParams);
+    const { send } = captureCompletion(model, "high");
+    const original = await send(stream);
+    expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
+    for (const result of ["in-place", "shallow", "deep"]) {
+      const edited = await send(stream, async (input) => {
+        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+        const args = input.chat_template_kwargs;
+        assert(args && typeof args === "object" && "formatting" in args);
+        const formatting = args.formatting;
+        assert(formatting && typeof formatting === "object" && "compact" in formatting);
+        formatting.compact = false;
+        if (result === "deep") {
+          return structuredClone(input);
+        }
+        return result === "shallow" ? { ...input } : undefined;
+      });
+      expect(edited).toMatchObject({
+        reasoning_effort: null,
+        chat_template_kwargs: { formatting: { compact: false } },
+      });
+      expect(template.formatting.compact).toBe(true);
+      expect(await send(stream)).toEqual(original);
+    }
+  },
+);
 
 it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(
   "uses the unpinned MiMo request on a restricted account at %s and restores max on return",
@@ -955,16 +1006,7 @@ it.each([
       thinkingLevelMap,
     });
     const extraParams = { ...templateParams, [key]: body };
-    const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      thinkingLevel: reasoning,
-      extraParams,
-      streamFn: createOpenAICompletionsTransportStreamFn(),
-    });
-    assert(wrapped);
-    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const stream = configuredTransport(model, reasoning, extraParams);
     const completion = captureCompletion(model, reasoning);
     const payload = await completion.send(stream);
     expect(payload).toMatchObject(expected);

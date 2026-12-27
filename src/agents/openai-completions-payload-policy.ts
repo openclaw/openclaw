@@ -119,7 +119,10 @@ function createCopiedClearPolicy(
   if (body?.reasoning_effort !== null || !options?.onPayload) {
     return undefined;
   }
-  const controls = new WeakMap<object, Record<string, unknown>>();
+  const controls = new WeakMap<
+    object,
+    { body: Record<string, unknown>; template: typeof template }
+  >();
   const copies = new WeakMap<object, ReturnType<typeof restoreCopiedClear>>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const switches =
@@ -127,18 +130,18 @@ function createCopiedClearPolicy(
   return {
     // Both merges must use the same request-local controls. Cloning again
     // on a replacement would undo edits the hook made before copying.
-    extraBody(payload: Record<string, unknown>) {
+    controlsFor(payload: Record<string, unknown>) {
       const original = controls.get(payload);
       if (original) {
         controls.delete(payload);
         return original;
       }
-      const local = { ...body };
+      const local = { body: { ...body }, template: template && structuredClone(template) };
       for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
         const source = asOptionalRecord(body[key]);
         if (source) {
           const control = structuredClone(source);
-          local[key] = control;
+          local.body[key] = control;
           if (key === "thinking") {
             thinking?.set(control, source);
           }
@@ -213,10 +216,9 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       context,
       policy?.options ?? options,
       (payload) => {
-        if (configuredChatTemplateKwargs) {
-          const template = policy
-            ? structuredClone(configuredChatTemplateKwargs)
-            : configuredChatTemplateKwargs;
+        const local = policy?.controlsFor(payload);
+        const template = local?.template ?? configuredChatTemplateKwargs;
+        if (template) {
           const existing = payload.chat_template_kwargs;
           payload.chat_template_kwargs =
             existing && typeof existing === "object" && !Array.isArray(existing)
@@ -232,7 +234,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
               `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
             );
           }
-          Object.assign(payload, policy?.extraBody(payload) ?? extraBody);
+          Object.assign(payload, local?.body ?? extraBody);
           if (
             Object.hasOwn(extraBody, "tool_choice") &&
             (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
