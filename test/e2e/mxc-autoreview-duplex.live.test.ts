@@ -43,7 +43,7 @@ let prepared: {
 
 beforeEach(async () => {
   if (!enabled) {
-    return;
+    return undefined;
   }
   expect(process.platform).toBe("win32");
   if (!externalSkill || !path.isAbsolute(externalSkill)) {
