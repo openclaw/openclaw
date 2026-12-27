@@ -563,3 +563,18 @@ it.runIf(process.platform !== "win32")(
     await expect(bridge.stat({ filePath: "report.txt" })).resolves.toMatchObject({ type: "file" });
   },
 );
+
+it("preserves fs-safe size-limit details in read error causes", async () => {
+  await seedLocal("large.txt", "123456789012");
+  let error: unknown;
+  try {
+    await bridge.readFile({ filePath: "large.txt", maxBytes: 8 });
+  } catch (err) {
+    error = err;
+  }
+  expect(error).toBeInstanceOf(Error);
+  const cause = (error as { cause?: Error }).cause;
+  expect(cause).toBeInstanceOf(Error);
+  expect(cause?.message).toContain("file exceeds limit of 8 bytes (got 12)");
+  expect(cause?.message).not.toContain(workspaceDir);
+});

@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { probePathCaseInsensitiveSync } from "@openclaw/fs-safe/advanced";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -621,6 +622,13 @@ describe("mirror path exclusions", () => {
       await expect(isMirrorHostOnlyPath(source, ["report.txt"])).resolves.toBe(false);
     },
   );
+
+  it("folds missing alias-like names only when the host filesystem folds case", async () => {
+    const folded = await isMirrorHostOnlyPath(source, ["hookſ"]);
+    const caseInsensitive =
+      probePathCaseInsensitiveSync(source, { allowTemporaryProbe: false }) === true;
+    await expect(folded).toBe(caseInsensitive);
+  });
 
   it("uses bulk mirror whitespace rules at the root but literal nested names", async () => {
     await writeFiles(source, {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { probePathCaseInsensitiveSync } from "@openclaw/fs-safe/advanced";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
 import {
   probePathSuffixAliasesSync,
@@ -28,6 +29,26 @@ async function isOwnedMirrorStage(directory: string): Promise<boolean> {
 
 function normalizeMirrorExcludedName(name: string, literalNames: boolean): string {
   return literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name);
+}
+
+const MIRROR_ALIAS_FOLD_IGNORED = /[\u200B-\u200D\uFEFF]/gu;
+
+function mirrorAliasFold(name: string): string {
+  return name.normalize("NFKC").toLowerCase().replace(MIRROR_ALIAS_FOLD_IGNORED, "");
+}
+
+function mirrorAliasFoldPossible(parentDirectory: string, name: string): boolean {
+  const observedParent = probePathCaseInsensitiveSync(parentDirectory, {
+    allowTemporaryProbe: false,
+  });
+  if (observedParent === true) {
+    return true;
+  }
+  return (
+    probePathCaseInsensitiveSync(path.join(parentDirectory, name), {
+      allowTemporaryProbe: false,
+    }) === true
+  );
 }
 
 function hasKnownMirrorIdentity(
@@ -180,6 +201,13 @@ async function matchesMirrorExcludedComponent(
   const candidatePath = path.join(parentDirectory, name);
   const candidateStats = await statShadowEntry(candidatePath);
   if (!candidateStats) {
+    const foldedName = mirrorAliasFold(name);
+    if (
+      excludeDirs.some((excluded) => mirrorAliasFold(excluded) === foldedName) &&
+      mirrorAliasFoldPossible(parentDirectory, name)
+    ) {
+      return true;
+    }
     return false;
   }
   for (const excluded of excludeDirs) {

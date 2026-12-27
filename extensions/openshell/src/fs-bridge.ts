@@ -593,6 +593,9 @@ function toSandboxMutationError(error: unknown, action: string, containerPath: s
 function toSanitizedCause(error: unknown, containerPath: string, reason: string): Error {
   const message = `Sandbox path refusal: ${containerPath} (${reason})`;
   if (error instanceof FsSafeError) {
+    if (error.code === "too-large") {
+      return new FsSafeError(error.code, error.message);
+    }
     return new FsSafeError(error.code, message);
   }
   const code = extractErrorCode(error);
@@ -619,8 +622,7 @@ function hasNativeFsPath(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
   }
-  // SAFETY: Native Node filesystem errors may expose an optional path field; only its string value is inspected.
-  const pathValue = (error as unknown as { path?: unknown }).path;
+  const pathValue: unknown = Reflect.get(error, "path");
   return typeof pathValue === "string" && pathValue.length > 0;
 }
 
