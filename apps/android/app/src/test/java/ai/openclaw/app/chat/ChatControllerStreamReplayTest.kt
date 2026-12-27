@@ -372,7 +372,7 @@ class ChatControllerStreamReplayTest {
   @OptIn(ExperimentalCoroutinesApi::class)
   fun completionKeepsEarlierTextAboveTheFollowupAndEditBelowIt() =
     runTest {
-      for (offline in listOf(false, true)) {
+      for (end in listOf("offline", "chat-aborted", "lifecycle-end")) {
         withPendingRunReplay("claude-cli") {
           assertTrue(send("a"))
           emit("a", "Starting.")
@@ -381,22 +381,24 @@ class ChatControllerStreamReplayTest {
           text("b")
           val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
           val saved = """,{"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}"""
-          var available = !offline
+          var available = end == "lifecycle-end"
           gateway.respond("chat.history") {
             """{"sessionId":"session-concurrent","inFlightRun":{"runId":"b","text":"Original output"},"messages":[$users${if (available) saved else ""}]}"""
           }
           val id = noteId
-          if (offline) {
+          if (end == "offline") {
             controller.onDisconnected("offline")
             controller.onGatewayConnected()
-            runCurrent()
+          } else {
+            terminal("a", end)
+          }
+          runCurrent()
+          if (!available) {
             assertEquals(id, pendingNotes.single().message.id)
             available = true
             controller.refresh()
-          } else {
-            terminal("a", "lifecycle-end")
+            runCurrent()
           }
-          runCurrent()
           assertTrue(controller.refreshingReplies.value.isEmpty())
           assertEquals("Original output", live.text)
           val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
@@ -456,6 +458,36 @@ class ChatControllerStreamReplayTest {
         gate.complete(Unit)
         runCurrent()
         checkRows()
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun overlappingNotesKeepTheirOrderAcrossTwoGapsAndOutOfOrderHistory() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        for (id in listOf("a", "b")) assertTrue(send(id))
+        for (id in listOf("a", "b")) {
+          emit(id, "Note $id")
+          tool(id, id)
+        }
+        val notes = live.visibleNotes
+        assertTrue(send("c"))
+        val users = controller.messages.value
+        val (first, second) = notes.map { it.message.copy(id = "saved-${it.toolCallId}", idempotencyKey = "cli-assistant:${it.message.runId}:narration:0") }
+        for (saved in listOf(emptyList(), listOf(first), listOf(second), listOf(first, second), listOf(second, first))) {
+          val partial = withStreamingNotes(users + saved, notes, includePending = false)
+          val remaining = notes.filterNot { note -> partial.any { it.id == note.message.id } }
+          val visible = withStreamingNotes(partial, remaining)
+          assertEquals(listOf("a", "b", "Note a", "Note b", "c"), visible.map { it.content.first().text })
+        }
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        emit("a", "Note a\n\nMore.")
+        gateway.respondWith("chat.history", historyResponse("session-concurrent", emptyList(), inFlightRun = "a" to "Note a", activeRunIds = listOf("a", "b")))
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        assertEquals(notes.map { it.message.id }, live.visibleNotes.sortedBy { it.order }.map { it.message.id })
       }
     }
 

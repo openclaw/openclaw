@@ -7206,7 +7206,7 @@ class ChatController internal constructor(
             updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
           }
           val finalReply =
-            if (state == "final" && runId != null) {
+            if (runId != null) {
               liveRunOwner(runId)?.let { run ->
                 val notes =
                   cliStreams[run]
@@ -7598,7 +7598,7 @@ class ChatController internal constructor(
           if (isLocallyOwnedRun(lifecycleRunId)) {
             val run = liveRunOwner(lifecycleRunId)
             val notes = cliStreams[run]?.notes?.values
-            if (phase == "end" && run != null && !notes.isNullOrEmpty()) {
+            if (run != null && !notes.isNullOrEmpty()) {
               refreshCurrentHistoryBestEffort(finalReply = ReplyRefresh(run, localRunKey(lifecycleRunId), notes.toList(), _sessionId.value))
             }
             clearPendingRun(lifecycleRunId)
@@ -7827,7 +7827,6 @@ class ChatController internal constructor(
   ) {
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
-      // The subscription can deliver the next cumulative item before history answers.
       val previous =
         cliStreams[owner] ?: interruptedStreams.entries.firstOrNull { it.key.second == owner }?.value
           ?: streamingAssistantState.value?.takeIf { it.owner == owner }
@@ -7919,7 +7918,8 @@ class ChatController internal constructor(
   private fun rememberInterruptedStreams() {
     val transcript = _sessionId.value ?: return
     if (cliStreams.isEmpty()) return
-    interruptedStreams = cliStreams.filterValues { it.notes.isNotEmpty() }.mapKeys { transcript to it.key }.mapValues { it.value.copy(text = "") }
+    val retained = interruptedStreams.filterKeys { it.first == transcript }
+    interruptedStreams = retained + cliStreams.filterValues { it.notes.isNotEmpty() }.mapKeys { transcript to it.key }.mapValues { it.value.copy(text = "") }
   }
 
   private fun clearLiveRunUi(
@@ -10321,7 +10321,6 @@ internal fun withStreamingNotes(
   messages.forEachIndexed { index, source ->
     if (source.role != "assistant" || source.content.none { !it.text.isNullOrBlank() }) return@forEachIndexed
     if (pending.removeAll { it.message.id == source.id }) return@forEachIndexed
-    // Native history can put the call in a separate row. The local transcript can omit it entirely.
     val next = messages.getOrNull(index + 1)?.takeIf { it.role == "assistant" && it.content.none { part -> !part.text.isNullOrBlank() } }
     val toolRow = if (source.content.any { it.toolActivity != null }) source else next
     val calls = toolRow?.content.orEmpty().mapNotNull { it.toolActivity?.toolCallId }
@@ -10353,8 +10352,6 @@ internal fun withStreamingNotes(
       }
     if (candidates.isNotEmpty()) segments.getOrPut(candidates) { mutableListOf() }.add(index)
   }
-  // A bounded page may contain only the last of several equal interim replies.
-  // Keep their live placement until the transcript disambiguates them.
   val deferred = mutableSetOf<String>()
   for ((candidates, indices) in segments.entries.sortedBy { it.key.size }) {
     val available = candidates.filter { it in pending }
@@ -10368,21 +10365,27 @@ internal fun withStreamingNotes(
     }
   }
   if (!includePending) return result
-  // Keep saved tools at their transcript position. Only narration follows the live reader.
-  for (row in result.filter { it.narrationAfterId != null }) {
-    val anchor = result.indexOfLast { it.id == row.narrationAfterId }
-    val saved = result.indexOfFirst { it.id == row.id }
-    if (anchor < 0 || saved <= anchor + 1 || result.subList(anchor + 1, saved).none { it.role == "user" }) continue
-    val (text, rest) = row.content.partition { it.type == "text" && it.toolActivity == null }
-    if (rest.isEmpty()) result.removeAt(saved) else result[saved] = row.copy(id = "tools:${row.id}", content = rest, narrationAfterId = null)
-    result.add(anchor + 1, row.copy(content = text))
-  }
   val previous = mutableMapOf<String?, String>()
   for ((afterId, note) in pending) {
     val predecessor = previous.put(afterId, note.id) ?: afterId
     val anchor = result.indexOfLast { it.id == predecessor }
     val index = if (anchor >= 0) anchor + 1 else result.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
-    result.add(index, note)
+    result.add(index, note.copy(narrationAfterId = predecessor))
+  }
+  val ids = result.mapTo(mutableSetOf()) { it.id }
+  val children = result.filter { it.narrationAfterId in ids }.groupBy { it.narrationAfterId }
+  val anchors = ArrayDeque(result.filter { it.narrationAfterId !in ids && it.id in children })
+  while (anchors.isNotEmpty()) {
+    val parent = anchors.removeFirst()
+    for (row in children[parent.id].orEmpty().asReversed()) {
+      if (row.id in children) anchors.addLast(row)
+      val index = result.indexOfFirst { it.id == parent.id } + 1
+      val saved = result.indexOfFirst { it.id == row.id }
+      if (saved == index) continue
+      val (text, rest) = row.content.partition { it.type == "text" && it.toolActivity == null }
+      if (rest.isEmpty()) result.removeAt(saved) else result[saved] = row.copy(id = "tools:${row.id}", content = rest, narrationAfterId = null)
+      result.add(if (rest.isEmpty() && saved < index) index - 1 else index, row.copy(content = text))
+    }
   }
   return if (deferred.isEmpty()) result else result.filterNot { it.id in deferred }
 }
