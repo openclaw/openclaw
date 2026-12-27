@@ -350,7 +350,9 @@ export function resolveRequesterConversationToolPolicy(
         policy,
         resolveConversationToolPolicy({
           config: params.config,
-          requesterOrigin: { ...ceiling, ...NO_REQUESTER_SENDER },
+          // A direct chat's own rules name its only sender. A group's never lend their grants here.
+          requesterOrigin:
+            ceiling.chatType === "direct" ? ceiling : { ...ceiling, ...NO_REQUESTER_SENDER },
         }),
       )
     : policy;

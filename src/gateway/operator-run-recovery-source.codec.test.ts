@@ -77,6 +77,39 @@ describe("shared operator recovery dialect", () => {
     expect(normalizeGatewayOperatorRecoverySnapshot(exact)).toBeUndefined();
   });
 
+  it("keeps a channel requester at its size bound when their facts are added", () => {
+    const exact = Array.from({ length: 16 }, () => "x".repeat(4000));
+    const requester = {
+      kind: "channel",
+      snapshot: {
+        reference: { version: 1, id: "123e4567-e89b-42d3-a456-426614174000" },
+        profileId: "person",
+        scopes: ["operator.write"],
+        modelPolicy: {
+          models: [],
+          allowed: { exact, wildcards: [] },
+          denied: { exact: [], wildcards: [] },
+        },
+      },
+    };
+    const facts = { senderAliases: ["uuid:1"], conversationId: "2222" };
+    exact.push("y".repeat(65_536 - Buffer.byteLength(JSON.stringify(requester)) - 3));
+    expect(Buffer.byteLength(JSON.stringify(requester))).toBe(65_536);
+    expect(decodeQueuedOperatorRecoverySource({ ...requester, ...facts })).toEqual({
+      ...requester,
+      ...facts,
+    });
+    exact[16] += "y";
+    expect(() => decodeQueuedOperatorRecoverySource(requester)).toThrow("storage bound");
+    const owner = {
+      kind: "channel-owner",
+      sender: { channelId: "telegram", accountId: "default", senderId: "2222" },
+    };
+    expect(() =>
+      decodeQueuedOperatorRecoverySource({ ...owner, senderAliases: ["x".repeat(65_536)] }),
+    ).toThrow("storage bound");
+  });
+
   it("decodes snapshots that recorded requesterBound and drops the key", () => {
     const bound = { ...ordinary, requesterBound: true };
     expect(normalizeGatewayOperatorRecoverySnapshot(bound)).toEqual(ordinary);

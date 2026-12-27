@@ -73,6 +73,7 @@ import {
 import {
   buildSessionEventContext,
   prepareSessionEventOccurrence,
+  resolveRestartToolPolicyCeiling,
   stageSessionEventInput,
 } from "./session-event-context.js";
 import type {
@@ -919,6 +920,7 @@ export function enqueueSessionEventForHost(
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
               : undefined,
+          toolPolicyCeilingOrigin: resolveRestartToolPolicyCeiling(ctx, options, target),
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {

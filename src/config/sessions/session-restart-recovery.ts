@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { splitChannelRequesterFacts } from "../../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
@@ -143,8 +144,14 @@ export function resolveInterruptedShellNoticeRoute(
   marker: Marker,
 ) {
   const route = pending.notice;
+  // The shell call saved who its turn ran for; the marker adds what that requester's message said.
   return route &&
-    (!marker.operatorSource || isDeepStrictEqual(route.operatorSource, marker.operatorSource))
+    (!marker.operatorSource ||
+      (route.operatorSource &&
+        isDeepStrictEqual(
+          splitChannelRequesterFacts(route.operatorSource).requester,
+          splitChannelRequesterFacts(marker.operatorSource).requester,
+        )))
     ? route
     : undefined;
 }

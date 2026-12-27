@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { boundSessionParticipationSchema } from "../config/sessions/session-participation-source.js";
@@ -135,6 +136,16 @@ export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailab
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.
 const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
+// What a channel requester's message said beyond its sender id. A run resumed after a restart
+// restores it, so the same tool policy applies; it never decides who the requester is.
+const channelRequesterFactsSchema = z.strictObject({
+  // Alternate sender addresses (#222513), matched by toolsBySender. Channels report any number of
+  // them, so only the source's storage bound limits the list.
+  senderAliases: z.array(z.string()).min(1).optional(),
+  // The direct chat the requester wrote from, read by direct-chat tool policy.
+  conversationId: boundedString.optional(),
+});
+export type ChannelRequesterFacts = z.infer<typeof channelRequesterFactsSchema>;
 const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("gateway"),
@@ -144,6 +155,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("channel"),
     snapshot: channelSnapshotSchema,
+    ...channelRequesterFactsSchema.shape,
     permissionCeiling,
   }),
   z.strictObject({
@@ -162,6 +174,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       accountId: boundedString,
       senderId: boundedString,
     }),
+    ...channelRequesterFactsSchema.shape,
     permissionCeiling,
   }),
   z.strictObject({
@@ -197,9 +210,31 @@ function withoutSnapshotRequesterBound(source: unknown): unknown {
 
 export type QueuedOperatorRecoverySource = z.infer<typeof queuedSourceSchema>;
 
-export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
+/**
+ * Splits a channel requester's facts from the rest of its source. A resumed run restores the
+ * facts; a check of who a run belongs to compares the rest.
+ */
+export function splitChannelRequesterFacts(source: QueuedOperatorRecoverySource): {
+  requester: QueuedOperatorRecoverySource;
+  facts?: ChannelRequesterFacts;
+} {
+  if (source.kind !== "channel" && source.kind !== "channel-owner") {
+    return { requester: source };
+  }
+  const { senderAliases, conversationId, ...requester } = source;
+  return { requester, facts: { senderAliases, conversationId } };
+}
+
+function fitsStorageBound(value: unknown): boolean {
   const json = JSON.stringify(value);
-  if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
+  return Boolean(json) && Buffer.byteLength(json, "utf8") <= MAX_RECOVERY_SOURCE_BYTES;
+}
+
+export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
+  // The facts are added to a source that was already checked alone, so they get the same bound of
+  // their own: adding them never refuses a requester that fit without them.
+  const { senderAliases, conversationId, ...requester } = asOptionalRecord(value) ?? {};
+  if (!fitsStorageBound(requester) || !fitsStorageBound({ senderAliases, conversationId })) {
     throw new Error("Queued operator recovery source exceeds its storage bound.");
   }
   const parsed = queuedSourceSchema.safeParse(withoutSnapshotRequesterBound(value));

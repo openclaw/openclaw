@@ -5,10 +5,20 @@ import { applySessionEntryOperation } from "../../../config/sessions/session-acc
 import { testing as controllerTesting } from "../../../sessions/session-controller.test-support.js";
 import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
+import {
+  createTestAdmittedRunContext,
+  createTestOperatorAuthority,
+} from "../../admitted-run-context.test-support.js";
 import { createShellCallAdmission } from "./attempt-shell-call.js";
 
 const mailbox = vi.hoisted(() => ({ sources: [] as unknown[] }));
+const admitted = vi.hoisted(() => ({ authority: undefined as unknown }));
+
+vi.mock("../../admitted-run-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../admitted-run-context.js")>()),
+  readRunOperatorAuthority: () => admitted.authority as AdmittedRunOperatorAuthority | undefined,
+}));
 
 vi.mock("../../../sessions/session-controller.identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../sessions/session-controller.identity.js")>()),
@@ -18,7 +28,10 @@ vi.mock("../../../sessions/session-controller.identity.js", async (importOrigina
   }),
 }));
 
-afterEach(() => controllerTesting.resetSessionControllerForTest());
+afterEach(() => {
+  admitted.authority = undefined;
+  controllerTesting.resetSessionControllerForTest();
+});
 
 const route = { originatingChannel: "telegram", originatingTo: "123" };
 const userTurn = { ...route, originatingReplyToId: "10", run: {} };
@@ -100,3 +113,28 @@ it.each([
     );
   }),
 );
+
+it("saves what a direct requester's message said for a turn resumed after a crash", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const sender = { channelId: "telegram", accountId: "default", senderId: "2222" };
+    admitted.authority = createTestOperatorAuthority({
+      profileId: "owner",
+      scopes: ["operator.admin"],
+      channelOwner: sender,
+    });
+    const requesterOrigin = {
+      sessionKey: "agent:main:main",
+      chatType: "direct",
+      conversationId: "2222",
+      senderId: "2222",
+      senderAliases: ["uuid:1"],
+      senderName: "Requester",
+    };
+    const saved = await captureNotice([{ ...userTurn, run: { requesterOrigin } }]);
+    expect(saved?.operatorSource).toEqual({
+      kind: "channel-owner",
+      sender,
+      senderAliases: ["uuid:1"],
+      conversationId: "2222",
+    });
+  }));

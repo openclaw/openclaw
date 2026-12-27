@@ -264,6 +264,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     mcpRequesterProfileId: run.mcpRequesterProfileId,
     conversationToolPolicy: run.conversationToolPolicy,
     requesterOrigin: run.requesterOrigin,
+    toolPolicyCeilingOrigin: run.internalEventExecution?.toolPolicyCeilingOrigin,
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
     ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
