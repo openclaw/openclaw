@@ -54,6 +54,7 @@ import type { AgentMessage } from "./agent-core.js";
 import type {
   InternalSessionTranscriptWriteLockContext,
   InternalSessionTranscriptWriteLockParams,
+  SessionTranscriptMirrorBatchParams,
 } from "./session-transcript-lock-runtime.js";
 import type {
   SessionTranscriptTargetParams,
@@ -292,6 +293,21 @@ export async function withCodexSessionTranscriptMirrorWrite<T>(
         withMirrorWrite(scope, run, "sequence"),
       )
     : withMirrorWrite(scope, run, "sequence");
+}
+
+export async function appendCodexSessionTranscriptMirrorBatch(
+  params: SessionTranscriptMirrorBatchParams<AgentMessage>,
+): Promise<boolean> {
+  const { appendSessionTranscriptMirrorBatch } =
+    await import("./session-transcript-lock-runtime.js");
+  return appendSessionTranscriptMirrorBatch({
+    ...params,
+    async onCommitted(receipt, publish) {
+      if (isAgentMessageRecord(receipt.message)) {
+        await params.onCommitted({ ...receipt, message: receipt.message }, publish);
+      }
+    },
+  });
 }
 
 async function withMirrorWrite<T>(

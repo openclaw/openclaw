@@ -9,7 +9,10 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { createNativeSessionBindingAuthority } from "../agents/harness/native-session/binding-authority.js";
+import {
+  createNativeSessionBindingAuthority,
+  createNativeSessionBindingScope,
+} from "../agents/harness/native-session/binding-authority.js";
 import { recordChannelFeedbackEvent } from "../channels/feedback-reflection.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -41,6 +44,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  appendCodexSessionTranscriptMirrorBatch,
   withCodexSessionTranscriptMirrorWrite,
   withCodexSessionTranscriptMirrorWriteLock,
 } from "./codex-session-transcript-runtime.js";
@@ -197,6 +201,86 @@ it("rechecks the Codex prepared guard at the worker commit grant", async () => {
       sql.restore();
     }
     expect(messageIds(scope)).toEqual([]);
+  });
+});
+
+it("commits a mirror batch and its replay in one worker transaction each", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seed(env);
+    const message = (key: string) => ({ role: "assistant", content: key, idempotencyKey: key });
+    let commits = 0;
+    let current = true;
+    using _ = probe.admission(admission, (request, grant, authorize) => {
+      const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+      if (
+        request.stage === "commit" &&
+        isRecord(publication) &&
+        publication.kind === "session-entry-patch-committed"
+      ) {
+        commits++;
+      }
+      authorize(request, grant);
+    });
+    const append = async (keys: string[], target: typeof scope = scope) => {
+      const receipts: unknown[] = [];
+      commits = 0;
+      const accepted = await appendCodexSessionTranscriptMirrorBatch({
+        ...target,
+        assertCurrent: composeSessionTranscriptWriteAssertion([
+          createNativeSessionBindingScope(() => {
+            if (!current) {
+              throw new Error("checkpoint retired");
+            }
+          }).assertLegacyCurrent,
+        ]),
+        messages: keys.map(message),
+        async onCommitted(receipt, publish) {
+          receipts.push([receipt.message, receipt.appended, receipt.messageSeq]);
+          await publish({ messageId: receipt.messageId, message: receipt.message });
+        },
+      });
+      return { accepted, commits, receipts };
+    };
+    const updates: unknown[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) => updates.push(update.message));
+    const sql = observeHostDataSql();
+    try {
+      expect(await append(["a", "b", "c"])).toEqual({
+        accepted: true,
+        commits: 1,
+        receipts: [
+          [message("a"), true, 1],
+          [message("b"), true, 2],
+          [message("c"), true, 3],
+        ],
+      });
+      expect(updates).toEqual(["a", "b", "c"].map(message));
+      expect(await append(["b", "c", "d"])).toMatchObject({
+        accepted: true,
+        commits: 1,
+        receipts: [
+          [message("b"), false, undefined],
+          [message("c"), false, undefined],
+          [message("d"), true, 4],
+        ],
+      });
+      expect(await append(["other"], { ...scope, sessionId: "replaced-session" })).toMatchObject({
+        accepted: false,
+        receipts: [],
+      });
+      current = false;
+      await expect(append(["late"])).rejects.toThrow("checkpoint retired");
+      expect(sql.queries).toEqual([]);
+    } finally {
+      sql.restore();
+      off();
+    }
+    expect(
+      loadTranscriptEventsSync(scope).flatMap((event) =>
+        isRecord(event) && isRecord(event.message) ? [event.message.content] : [],
+      ),
+    ).toEqual(["a", "b", "c", "d"]);
   });
 });
 

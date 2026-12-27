@@ -8,8 +8,15 @@ import {
   type TranscriptMessageAppendResult,
   type TranscriptUpdatePayload,
 } from "../config/sessions/session-accessor.js";
-import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/session-accessor.types.js";
+import { publishTranscriptUpdate } from "../config/sessions/session-accessor.sqlite-events.js";
+import { readCommittedTranscriptMessageSequence } from "../config/sessions/session-accessor.sqlite-transcript-sequences.js";
+import { appendExpectedSessionTranscriptTurn } from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
+import type {
+  LockedTranscriptMessageAppendOptions,
+  SessionTranscriptWriteScope,
+} from "../config/sessions/session-accessor.types.js";
 import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
+import { withOwnedSessionTranscriptWriterFence } from "../config/sessions/transcript-write-context.js";
 import { warnSessionTranscriptPreparationDeprecation } from "../plugins/compat/session-transcript-preparation-deprecation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
@@ -171,4 +178,55 @@ export async function withProjectedSessionTranscriptWriteLock<
     }
     return result;
   });
+}
+
+export type SessionTranscriptMirrorBatchParams<TMessage = unknown> =
+  InternalSessionTranscriptWriteLockParams & {
+    assertCurrent?: () => void;
+    cwd?: string;
+    messages: readonly unknown[];
+    onCommitted: (
+      receipt: TranscriptMessageAppendResult<TMessage> & {
+        lifecycleRevision?: string;
+        messageSeq?: number;
+      },
+      publish: (update?: TranscriptUpdatePayload) => Promise<void>,
+    ) => Promise<void>;
+  };
+
+export async function appendSessionTranscriptMirrorBatch(
+  params: SessionTranscriptMirrorBatchParams,
+): Promise<boolean> {
+  const { assertCurrent, config, cwd, messages, onCommitted, ...requested } = params;
+  const target = await resolveSessionTranscriptRuntimeTarget(requested, config, {
+    keyFormat: "agent-qualified",
+  });
+  const scope: SessionTranscriptWriteScope = withOwnedSessionTranscriptWriterFence({
+    ...requested,
+    ...target,
+  });
+  const turn = await appendExpectedSessionTranscriptTurn(scope, {
+    assertCurrent,
+    config,
+    cwd,
+    expectedLifecycleRevision: scope.expectedLifecycleRevision,
+    expectedOwner: scope.expectedOwner,
+    expectedSessionId: target.sessionId,
+    expectedWriterRunId: scope.expectedWriterRunId,
+    keyFormat: "agent-qualified",
+    messages: messages.map((message) => ({ message, idempotencyLookup: "scan" as const })),
+    onMessageCommitted: (receipt, acceptCompletion, committed) =>
+      acceptCompletion(() =>
+        onCommitted(
+          {
+            ...receipt,
+            lifecycleRevision: committed?.sessionEntry?.lifecycleRevision,
+            messageSeq: readCommittedTranscriptMessageSequence(receipt),
+          },
+          (update) => publishTranscriptUpdate(scope, update),
+        ),
+      ),
+    sessionFile: target.sessionKey,
+  });
+  return !turn.rejectedReason;
 }
