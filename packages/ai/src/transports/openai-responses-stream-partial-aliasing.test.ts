@@ -132,6 +132,36 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  { source: "item", text: "\n", buffered: false },
+  { source: "part", text: " \n", buffered: false },
+  { source: "part", text: "plan", buffered: true },
+])(
+  "classifies reasoning $source seed before live text (buffered=$buffered)",
+  async ({ source, text, buffered }) => {
+    const summary = { type: "summary_text", text };
+    const item = {
+      type: "reasoning",
+      id: "reasoning",
+      summary: source === "item" ? [summary] : [],
+    };
+    const { output } = await runResponses([
+      outputItem("added", item),
+      ...(source === "part"
+        ? [{ type: "response.reasoning_summary_part.added", output_index: 0, part: summary }]
+        : []),
+      outputItem("done", item),
+      outputItem("added", { type: "message", id: "answer", content: [] }, 1),
+      { type: "response.output_text.delta", output_index: 1, item_id: "answer", delta: "live" },
+      outputItem("done", wireMessage("answer", "live"), 1),
+      completedResponse("resp", []),
+    ]);
+    expect(
+      output.diagnostics?.some((entry) => entry.type === "provider_response_buffered") ?? false,
+    ).toBe(buffered);
+  },
+);
+
 it("consumer replace/append state stays byte-exact with the wire text", async () => {
   for (const firstDelta of [WIRE_TEXT.slice(0, 9), WIRE_TEXT.slice(0, 2)]) {
     const { output, emitted } = await runResponses(

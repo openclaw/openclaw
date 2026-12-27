@@ -74,8 +74,12 @@ function hasSeededText(part: unknown): boolean {
   return typeof text === "string" && text.length > 0;
 }
 
-function hasSeededParts(parts: unknown): boolean {
-  return Array.isArray(parts) && parts.some(hasSeededText);
+function hasSeededReasoning(part: unknown): boolean {
+  return isRecord(part) && typeof part.text === "string" && part.text.trim().length > 0;
+}
+
+function hasSeededParts(parts: unknown, hasOutput: (part: unknown) => boolean): boolean {
+  return Array.isArray(parts) && parts.some(hasOutput);
 }
 
 export async function processResponsesStream<TApi extends Api>(
@@ -346,9 +350,10 @@ export async function processResponsesStream<TApi extends Api>(
         materializeDeferredTextSlots();
         const item = event.item;
         if (
-          (item.type === "message" && hasSeededParts(item.content)) ||
+          (item.type === "message" && hasSeededParts(item.content, hasSeededText)) ||
           (item.type === "reasoning" &&
-            (hasSeededParts(item.summary) || hasSeededParts(item.content))) ||
+            (hasSeededParts(item.summary, hasSeededReasoning) ||
+              hasSeededParts(item.content, hasSeededReasoning))) ||
           (item.type === "function_call" && item.arguments)
         ) {
           outputs.observeSnapshot();
@@ -390,7 +395,7 @@ export async function processResponsesStream<TApi extends Api>(
           continue;
         }
         slot.item.summary = slot.item.summary || [];
-        if (hasSeededText(event.part)) {
+        if (hasSeededReasoning(event.part)) {
           outputs.observeSnapshot();
         }
         slot.item.summary.push(event.part);
