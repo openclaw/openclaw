@@ -87,7 +87,16 @@ internal class ChatReaderAnchors(
     var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
     val live = stream?.takeIf { it.owner?.owner == owner && it.text.isNotBlank() }
     val last = held
-    if (last == null || (live != null && live.readerKey == last.readerKey)) {
+    val sealedNote =
+      if (last != null && stream != null && stream.readerKey == last.readerKey) {
+        stream.notes.entries
+          .firstOrNull { it.key !in last.notes }
+          ?.value
+          ?.message
+      } else {
+        null
+      }
+    if (last == null || (sealedNote == null && live != null && live.readerKey == last.readerKey)) {
       SideEffect { held = live }
       return stream
     }
@@ -101,6 +110,7 @@ internal class ChatReaderAnchors(
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
+        if (sealedNote != null) return@firstNotNullOfOrNull item.takeIf { message.id == sealedNote.id }
         item.takeIf { message.role == "assistant" && message.runId == run.runId && !message.isSyntheticDisplay && message.phase != "commentary" }
       }
     if (saved != null) {
@@ -112,6 +122,10 @@ internal class ChatReaderAnchors(
           pendingReply = position
         }
       }
+      return stream
+    }
+    if (sealedNote != null) {
+      SideEffect { held = live }
       return stream
     }
     if (refresh == null) {

@@ -7573,9 +7573,9 @@ class ChatController internal constructor(
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
           val existing = turnToolCallsById[owner to toolCallId]
-          if (existing == null) sealAssistantText(owner, toolCallId)
+          if (activity.phase == "start" && existing?.awaitingStart != false) sealAssistantText(owner, toolCallId)
           turnToolCallsById[owner to toolCallId] =
-            (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
+            (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end", awaitingStart = false)
           publishPendingToolCalls()
         }
       }
@@ -7594,6 +7594,7 @@ class ChatController internal constructor(
           val updated =
             when (phase) {
               "start" -> {
+                if (existing?.awaitingStart != false) sealAssistantText(owner, toolCallId)
                 ChatPendingToolCall(
                   toolCallId = toolCallId,
                   name = name,
@@ -7618,6 +7619,7 @@ class ChatController internal constructor(
                     name = name,
                     startedAtMs = ts,
                     liveDiff = diff,
+                    awaitingStart = true,
                     presentationId = "${owner?.runId.orEmpty()}:$toolCallId",
                   )
               }
@@ -7626,10 +7628,7 @@ class ChatController internal constructor(
                 return
               }
             }
-          if (updated != null) {
-            if (existing == null) sealAssistantText(owner, toolCallId)
-            turnToolCallsById[key] = updated
-          }
+          if (updated != null) turnToolCallsById[key] = updated
           publishPendingToolCalls()
         }
       }
@@ -10159,11 +10158,19 @@ internal fun withStreamingNotes(
       val note = pending[call]?.message ?: return@forEach
       if (message.runId != null && message.runId != note.runId) return@forEach
       val source = if (message.content.any { !it.text.isNullOrBlank() }) message else messages.getOrNull(index - 1)
-      if (source?.role == "assistant" && (source.runId == null || source.runId == note.runId) &&
-        source.content.any { it.text?.trim() == note.content.single().text }
-      ) {
-        pending.remove(call)
-      }
+      if (source?.role != "assistant" || (source.runId != null && source.runId != note.runId)) return@forEach
+      val full =
+        note.content
+          .single()
+          .text
+          .orEmpty()
+      val matches =
+        source.content.any { content ->
+          val text = content.text?.trim() ?: return@any false
+          val preview = text.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
+          text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
+        }
+      if (matches) pending.remove(call)
     }
   }
   if (pending.isEmpty()) return messages

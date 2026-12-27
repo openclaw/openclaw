@@ -1031,6 +1031,9 @@ class ChatComposerLayoutTest {
   fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
 
   @Test
+  fun toolStartKeepsOneCopyAtThePausedReadingPosition() = checkFinishedReply(toolStart = true)
+
+  @Test
   fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
 
   @Test
@@ -1072,6 +1075,7 @@ class ChatComposerLayoutTest {
   private enum class LocalSend { Acknowledge, FinishOther, StreamBeforeFinish, StreamAfterFinish, JumpBeforeFinish, JumpAfterFinish, NoFinish }
 
   private fun checkFinishedReply(
+    toolStart: Boolean = false,
     truncated: Boolean = false,
     singleParagraph: Boolean = false,
     repeated: Boolean = false,
@@ -1164,7 +1168,13 @@ class ChatComposerLayoutTest {
           }
         }
       }
-      composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, 1, reply, reply)) }
+      composeRule.runOnIdle {
+        if (toolStart) {
+          controller.handleGatewayEvent("agent", """{"runId":"$run","stream":"assistant","data":{"itemId":"cli-assistant:$run","text":${JsonPrimitive(reply)}}}""")
+        } else {
+          controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, 1, reply, reply))
+        }
+      }
       val copy = if (repeated) 2 else 0
       composeRule.onAllNodesWithText(sentences.last(), substring = continuous, useUnmergedTree = true)[copy].assertIsDisplayed()
       readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
@@ -1190,6 +1200,15 @@ class ChatComposerLayoutTest {
       assertTrue("The selected sentence must be visible", reading.top >= viewport.top && reading.bottom <= viewport.bottom)
       assertReaderHeaderControl("Jump to latest")
       try {
+        if (toolStart) {
+          composeRule.runOnIdle {
+            controller.handleGatewayEvent("agent", """{"runId":"$run","stream":"tool","data":{"name":"edit","toolCallId":"edit-1","phase":"start"}}""")
+          }
+          composeRule.waitForIdle()
+          composeRule.onAllNodesWithText(marker, useUnmergedTree = true).assertCountEquals(1)
+          assertEquals("Keep the same passage in the note", reading.top.value, passage().top.value, 1f / composeRule.density.density)
+          return@withReaderHistory
+        }
         if (otherRun != null) {
           composeRule.runOnIdle {
             controller.handleGatewayEvent(

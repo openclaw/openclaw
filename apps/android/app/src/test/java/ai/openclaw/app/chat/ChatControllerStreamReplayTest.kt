@@ -188,9 +188,9 @@ class ChatControllerStreamReplayTest {
           )
         }
 
-        fun visible(messages: List<ChatMessage> = controller.messages.value): List<String> {
+        fun visible(): List<String> {
           val live = controller.streamingAssistant.value
-          return prepareChatHistory(withStreamingNotes(messages, live?.notes.orEmpty()), owner.sessionKey, owner.sessionKey)
+          return prepareChatHistory(withStreamingNotes(controller.messages.value, live?.notes.orEmpty()), owner.sessionKey, owner.sessionKey)
             .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, live?.text)
             .items
             .asReversed()
@@ -204,27 +204,33 @@ class ChatControllerStreamReplayTest {
         }
 
         assertTrue(send("first"))
-        assistant("Starting.")
+        val full = "Starting." + "x".repeat(8991)
+        assistant("Starting")
+        tool("first", "edit-1", "input_delta")
+        assistant(full)
         tool("first", "edit-1")
         assertTrue(send("followup"))
-        assistant("Starting.\n\nHalfway.")
-        val expected = listOf("first", "Starting.", "followup", "Halfway.")
-        assertEquals(expected, visible())
+        assistant("$full\n\nHalfway.")
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
 
-        val call = ChatToolActivity("edit-1", "edit", null, null, false)
-        val imported =
-          ChatMessage(
-            id = "saved",
-            role = "assistant",
-            content = listOf(ChatMessageContent(text = "Starting."), ChatMessageContent(type = "toolCall", toolActivity = call)),
-            timestampMs = 1L,
-          )
-        val history = controller.messages.value.toMutableList()
-        history.add(1, imported)
-        assertEquals(expected, visible(history))
+        val preview = full.take(8000) + CHAT_HISTORY_TRUNCATION_SUFFIX
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","text":""},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+            {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
+            {"role":"assistant","runId":"first","timestamp":1001,"__openclaw":{"truncated":true},"content":[
+              {"type":"text","text":${JsonPrimitive(preview)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
+            ]},
+            {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
+          ]}""",
+        )
+        controller.refresh()
+        runCurrent()
+        val expected = listOf("first", preview, "followup", "Halfway.")
+        assertEquals(expected, visible())
         tool("first", "edit-2")
-        assistant("Starting.\n\nHalfway.\n\nStarting.")
-        assertEquals(expected + "Starting.", visible(history))
+        assistant("$full\n\nHalfway.\n\n$full")
+        assertEquals(expected + full, visible())
       }
     }
 
