@@ -457,7 +457,7 @@ describe("Control UI boot record", () => {
       expect(error).toHaveBeenCalledOnce();
     },
   );
-  it("rejects an unverified legacy profile on terminal profile timeout, not a retry", async () => {
+  it.each(["timeout", "removal"])("settles pending legacy identity on %s", async (end) => {
     const { gateway, current, scope, key, rejected } = createConnection();
     const saved = makeBootRecord(scope, { authMethod: "device-token" });
     localStorage.setItem(key, JSON.stringify(saved));
@@ -475,6 +475,12 @@ describe("Control UI boot record", () => {
     const peer = makeBootRecord(scope, { recoveryScope: "account-b" });
     localStorage.setItem(key + "#token", JSON.stringify(peer));
     storageChange(key + "#token", { ...peer, savedAt: peer.savedAt - 1 }, peer);
+    if (end === "removal") {
+      localStorage.removeItem(key);
+      storageChange(key, saved, null);
+      expect(gateway.snapshot.phase).toBe("stopped");
+      return;
+    }
     await vi.advanceTimersByTimeAsync(1);
     const methods = client.request.mock.calls.map(([method]) => method);
     expect(methods).toEqual(["users.self", "users.self"]);

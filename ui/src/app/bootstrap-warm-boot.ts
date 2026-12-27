@@ -42,7 +42,10 @@ export function subscribeWarmBootConnection(
         const capturedOwner = admittedOwner;
         const currentOwner = owner ? { recoveryScope: owner } : capturedOwner;
         if (sameBootRecordOwner(replacement, currentOwner)) {
-          if (!sameBootRecordOwner(replacement, capturedOwner)) {
+          if (
+            !sameBootRecordOwner(replacement, capturedOwner) &&
+            (!retiredOwner || sameBootRecordOwner(retiredOwner, capturedOwner))
+          ) {
             admittedOwner = undefined;
           }
           return;
@@ -138,10 +141,14 @@ export function subscribeBootRecordPersistence(
   };
   let lastInputs: RecordInputs | undefined;
   const connectionRevision = gateway.connectionRevision;
-  let routingDefaults: Pick<
-    BootRecord,
-    "scope" | "recoveryScope" | "sessionCap" | "agents"
-  > | null = initialRecord;
+  let routingDefaults = initialRecord
+    ? {
+        gatewayScope: initialRecord.scope,
+        recoveryScope: initialRecord.recoveryScope,
+        sessionCap: initialRecord.sessionCap,
+        agents: initialRecord.agents,
+      }
+    : null;
   const persistLiveBootRecord = () => {
     if (!canConfirmBootOwner(gateway.snapshot)) {
       lastInputs = undefined;
@@ -156,7 +163,7 @@ export function subscribeBootRecordPersistence(
     const agentsList = agents.state.agentsList;
     if (agentsList) {
       routingDefaults = {
-        scope,
+        gatewayScope: scope,
         recoveryScope: gateway.snapshot.hello?.auth?.recoveryScope,
         sessionCap: gateway.snapshot.hello?.auth?.sessionCap,
         agents: agentsList,
@@ -213,7 +220,7 @@ export function subscribeBootRecordPersistence(
       gateway.snapshot.phase !== "connected" &&
       account &&
       routingDefaults?.recoveryScope === account &&
-      routingDefaults.scope === gatewayCredentialScope(gateway.connection.gatewayUrl)
+      routingDefaults.gatewayScope === gatewayCredentialScope(gateway.connection.gatewayUrl)
       ? routingDefaults.agents
       : null;
   };
