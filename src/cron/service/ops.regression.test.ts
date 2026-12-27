@@ -384,6 +384,46 @@ it("restores backoff after a due run and a failed forced attempt", async () => {
   expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
 });
 
+it.each([false, true])(
+  "recovers settled scheduled backoff after manual errors (trigger: %s)",
+  async (triggered) => {
+    const anchorMs = Date.parse("2026-03-02T00:00:00Z");
+    const everyMs = 60 * 60_000;
+    let now = anchorMs;
+    let attempts = 0;
+    const job = recurringJob("settled-backoff", anchorMs, {
+      schedule: { kind: "every", everyMs, anchorMs },
+      trigger: triggered ? { script: "return { fire: true }" } : undefined,
+      delivery: { mode: "none" },
+    });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 5) {
+          now += 10 * 60_000;
+        }
+        return attempts <= 6
+          ? { status: "error" as const, error: "temporary timeout" }
+          : { status: "ok" as const };
+      }),
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      now = (await saved())!.nextRunAtMs!;
+      await onTimer(state);
+    }
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 130 * 60_000);
+    now = anchorMs + 80 * 60_000;
+    await run(state, job.id, "force");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 130 * 60_000);
+    now = anchorMs + 85 * 60_000;
+    await run(state, job.id, "force");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 120 * 60_000);
+  },
+);
+
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
   const dueAt = nowMs - 2_000;

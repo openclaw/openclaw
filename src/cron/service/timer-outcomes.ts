@@ -101,6 +101,7 @@ export function applyJobResult(
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
+    scheduledRetry?: boolean;
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
@@ -542,7 +543,7 @@ export function applyJobResult(
         nextRunAtMs !== job.state.startupCatchupAtMs &&
         result.status === "ok" &&
         completionStatus === "succeeded" &&
-        (priorRunFailed || lastRunIncomplete) &&
+        (opts.scheduledRetry || priorRunFailed || lastRunIncomplete) &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined
@@ -561,8 +562,9 @@ export function applyJobResult(
         naturalNext !== undefined &&
         naturalNext < nextRunAtMs &&
         (job.schedule.kind !== "every" ||
+          (!job.trigger && priorRunFailed) ||
           (lastRunAtMs !== undefined && nextRunAtMs > lastRunAtMs + job.schedule.everyMs));
-      if (naturalNext !== undefined && (earlyRetry || lateRetry)) {
+      if (naturalNext !== undefined && (opts.scheduledRetry || earlyRetry || lateRetry)) {
         const recoveredNext = computeNaturalNext(true);
         job.state.nextRunAtMs =
           recoveredNext !== undefined && job.trigger
@@ -817,6 +819,7 @@ export function applyOutcomeToAuthoritativeJob(
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
+    scheduledRetry?: boolean;
     triggerStateRetired?: boolean;
     request?: {
       preserveCadence: boolean;
@@ -901,6 +904,7 @@ export function applyOutcomeToAuthoritativeJob(
   const shouldDelete = applyJobResult(state, job, runResult, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
+    scheduledRetry: opts.scheduledRetry,
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" && !keepsLearning(job)
         ? "preserve"

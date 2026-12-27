@@ -1,4 +1,5 @@
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
+import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -28,6 +29,7 @@ import {
   hasCronRunDeliveryStartedInDatabase,
   resolveCompletedCronDeliveryInDatabase,
 } from "./run-receipt-delivery.js";
+import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import { cronRunResultHistory } from "./run-result.js";
@@ -303,6 +305,24 @@ export function finalizeCronRunsInWorker(
               checkAt <= policy.nowMs &&
               checkAt === completed.job.state.nextRunAtMs &&
               cronSchedulingInputsEqual(completed.job, job);
+            const scheduled =
+              completed.request?.preserveCadence &&
+              job.schedule.kind === "every" &&
+              completed.status === "ok" &&
+              !quietTrigger
+                ? executeSqliteQueryTakeFirstSync(
+                    db,
+                    getNodeSqliteKysely<CronRunReceiptDatabase>(db)
+                      .selectFrom("cron_run_receipts")
+                      .select("status")
+                      .where("store_key", "=", input.storeKey)
+                      .where("job_id", "=", job.id)
+                      .where("request_run_id", "is", null)
+                      .where("started_at_ms", ">=", job.state.scheduleActivatedAtMs ?? 0)
+                      .orderBy("started_at_ms", "desc")
+                      .limit(1),
+                  )
+                : undefined;
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -318,6 +338,7 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
+                scheduledRetry: scheduled?.status === "error",
               },
             );
             const resume = job.state.restartResume;
