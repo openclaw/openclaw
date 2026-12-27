@@ -229,6 +229,7 @@ export async function runEmbeddedAttemptPromptPhase(
       attempt,
       prompt: promptContext.promptSubmission.prompt,
       skipPromptSubmission,
+      signal: runAbortController.signal,
     });
     runAbortController.signal.throwIfAborted();
     promptAssembly.assertHostActive?.();

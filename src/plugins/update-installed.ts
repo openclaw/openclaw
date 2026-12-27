@@ -539,6 +539,7 @@ async function runInstalledPluginUpdate(
           ),
           expectedIntegrity,
           clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
+          clawhubChannelSelectedTag: clawhubSpecs?.channelSelectedTag,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
           acceptCodePluginUpdate:
             extensionsDir &&
