@@ -1,6 +1,7 @@
 import { KeysClaimRequest, OlmMachine } from "@matrix-org/matrix-sdk-crypto-wasm";
 import { ConnectionError } from "matrix-js-sdk/lib/http-api/index.js";
 import { createClient, MatrixEvent, Room } from "matrix-js-sdk/lib/matrix.js";
+import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
@@ -165,80 +166,115 @@ it.each(["key sharing", "key query", "dispatch", "guarded dispatch"])(
   },
 );
 
-it("frees the next room when the sender cancels an in-flight key claim", async () => {
-  class TestClient extends MatrixClient {
-    readonly sdk = this.client;
-  }
-  const client = new TestClient("http://127.0.0.1:8008", "fixture-token", {
-    userId,
-    deviceId: "DEVICE",
-    ssrfPolicy: { allowPrivateNetwork: true },
-  });
-  const sender = new AbortController();
-  const started = createDeferred<AbortSignal>();
-  const response = createDeferred<Response>();
-  const canceled = new Error("sender canceled");
-  const sent: string[] = [];
-  let claims = 0;
-  stubRuntimeFetch(async (url, init) => {
-    const path = decodeURIComponent(new URL(url instanceof Request ? url.url : url).pathname);
-    if (path.endsWith("/room_keys/version")) {
-      return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
+it.each(["in flight", "canceled during backoff", "active during backoff"])(
+  "preserves delivery across rooms with a key claim %s",
+  async (phase) => {
+    class TestClient extends MatrixClient {
+      readonly sdk = this.client;
     }
-    if (path.endsWith("/keys/upload")) {
-      return Response.json({ one_time_key_counts: { signed_curve25519: 50 } });
-    }
-    if (path.endsWith("/keys/claim")) {
-      claims++;
-      const signal = init?.signal;
-      expect.assert(signal);
-      signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
-      started.resolve(signal);
-      return response.promise;
-    }
-    if (path.includes("/send/")) {
-      sent.push(path);
-      return Response.json({ event_id: "$second" });
-    }
-    return Response.json({ device_keys: {} });
-  });
+    const client = new TestClient("http://127.0.0.1:8008", "fixture-token", {
+      userId,
+      deviceId: "DEVICE",
+      ssrfPolicy: { allowPrivateNetwork: true },
+    });
+    const sender = new AbortController();
+    const started = createDeferred<AbortSignal>();
+    const response = createDeferred<Response>();
+    const canceled = new Error("sender canceled");
+    const sent: string[] = [];
+    let claims = 0;
+    stubRuntimeFetch(async (url, init) => {
+      const path = decodeURIComponent(new URL(url instanceof Request ? url.url : url).pathname);
+      if (path.endsWith("/room_keys/version")) {
+        return Response.json({ errcode: "M_NOT_FOUND" }, { status: 404 });
+      }
+      if (path.endsWith("/keys/upload")) {
+        return Response.json({ one_time_key_counts: { signed_curve25519: 50 } });
+      }
+      if (path.endsWith("/keys/claim")) {
+        if (++claims > 1) {
+          return Response.json({ one_time_keys: {} });
+        }
+        const signal = init?.signal;
+        expect.assert(signal);
+        signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
+        started.resolve(signal);
+        return response.promise;
+      }
+      if (path.includes("/send/")) {
+        sent.push(path);
+        return Response.json({ event_id: path.includes("!first:") ? "$first" : "$second" });
+      }
+      return Response.json({ device_keys: { [userId]: {} } });
+    });
 
-  try {
-    const { crypto, room, encryption } = await encryptedRoom(client.sdk);
-    await crypto.onCryptoEvent(room, encryption);
-    // Let the SDK run its session manager, HTTP retry loop and queue.
-    vi.spyOn(OlmMachine.prototype, "getMissingSessions").mockResolvedValueOnce(
-      new KeysClaimRequest("claim", JSON.stringify({ one_time_keys: {} })),
-    );
-    const first = withMatrixSendCurrentness(
-      client,
-      () => sender.signal.throwIfAborted(),
-      () => client.sdk.sendTextMessage(room.roomId, "first"),
-      sender.signal,
-    );
-    const results = Promise.allSettled([
-      first,
-      client.sdk.sendTextMessage("!second:example.org", "second"),
-    ]);
     try {
-      const signal = await Promise.race([started.promise, first.then(() => undefined)]);
-      expect.assert(signal);
-      sender.abort(canceled);
-      expect(signal.aborted).toBe(true);
-      const [failed, next] = await results;
-      expect.assert(failed.status === "rejected");
-      expect(failed.reason).toBe(canceled);
-      expect(next).toEqual({ status: "fulfilled", value: { event_id: "$second" } });
-      expect(claims).toBe(1);
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain("/rooms/!second:example.org/send/m.room.message/");
+      const { crypto, room, encryption } = await encryptedRoom(client.sdk);
+      await crypto.onCryptoEvent(room, encryption);
+      // Let the SDK run its session manager, HTTP retry loop and queue.
+      vi.spyOn(OlmMachine.prototype, "getMissingSessions").mockResolvedValueOnce(
+        new KeysClaimRequest("claim", JSON.stringify({ one_time_keys: {} })),
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      const first = withMatrixSendCurrentness(
+        client,
+        () => sender.signal.throwIfAborted(),
+        () => client.sdk.sendTextMessage(room.roomId, "first", "txn-first"),
+        sender.signal,
+      );
+      const results = Promise.allSettled([
+        first,
+        client.sdk.sendTextMessage("!second:example.org", "second"),
+      ]);
+      try {
+        const signal = await Promise.race([started.promise, first.then(() => undefined)]);
+        expect.assert(signal);
+        if (phase === "in flight") {
+          sender.abort(canceled);
+          expect(signal.aborted).toBe(true);
+        } else {
+          response.resolve(
+            Response.json(
+              { errcode: "M_LIMIT_EXCEEDED", error: "retry later" },
+              { status: 429, headers: { "Retry-After": "17" } },
+            ),
+          );
+          await vi.advanceTimersByTimeAsync(0);
+          expect(timers.mock.calls.some(([, ms]) => ms === 17_000)).toBe(true);
+          if (phase === "canceled during backoff") {
+            sender.abort(canceled);
+          }
+          await vi.advanceTimersByTimeAsync(16_999);
+          expect(claims).toBe(1);
+          expect(sent).toHaveLength(phase === "canceled during backoff" ? 1 : 0);
+          expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        const [initial, next] = await results;
+        if (phase === "active during backoff") {
+          expect(initial).toEqual({ status: "fulfilled", value: { event_id: "$first" } });
+          expect(claims).toBe(2);
+          expect(sent).toHaveLength(2);
+          expect(sent[0]).toContain("/rooms/!first:example.org/send/m.room.encrypted/");
+        } else {
+          expect.assert(initial.status === "rejected");
+          expect(initial.reason).toBe(canceled);
+          expect(claims).toBe(1);
+          expect(sent).toHaveLength(1);
+        }
+        expect(next).toEqual({ status: "fulfilled", value: { event_id: "$second" } });
+        expect(sent.at(-1)).toContain("/rooms/!second:example.org/send/m.room.message/");
+      } finally {
+        response.resolve(Response.json({ one_time_keys: {} }));
+        await vi.advanceTimersByTimeAsync(17_000);
+        await results;
+      }
     } finally {
-      response.resolve(Response.json({ one_time_keys: {} }));
-      await results;
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      await client.stopWithoutPersist();
+      clearTestUndiciRuntimeDepsOverride();
     }
-  } finally {
-    vi.restoreAllMocks();
-    await client.stopWithoutPersist();
-    clearTestUndiciRuntimeDepsOverride();
-  }
-});
+  },
+);

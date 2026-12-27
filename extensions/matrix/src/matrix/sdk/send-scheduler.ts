@@ -4,6 +4,7 @@ import { ConnectionError, HTTPError } from "matrix-js-sdk/lib/http-api/index.js"
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { MatrixEvent } from "matrix-js-sdk/lib/models/event.js";
 import { MatrixScheduler } from "matrix-js-sdk/lib/scheduler.js";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import { captureMatrixSendContext, withMatrixSendCurrentness } from "./send-currentness.js";
 
@@ -11,12 +12,14 @@ type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }
   | { kind: "rejected"; error: unknown };
 
+type QueueOutcome = SendOutcome | { kind: "draining"; completion: Promise<SendOutcome> };
+
 export class MatrixSendScheduler extends MatrixScheduler {
   private readonly senders = new WeakMap<
     MatrixEvent,
     ReturnType<typeof AsyncLocalStorage.snapshot>
   >();
-  private readonly queue = new MatrixScheduler<SendOutcome>(
+  private readonly queue = new MatrixScheduler<QueueOutcome>(
     this.retryAlgorithm,
     this.queueAlgorithm,
   );
@@ -35,10 +38,12 @@ export class MatrixSendScheduler extends MatrixScheduler {
   override setProcessFunction(
     processEvent: (event: MatrixEvent) => Promise<ISendEventResponse>,
   ): void {
-    const processInContext = async (event: MatrixEvent): Promise<SendOutcome> => {
+    const processInContext = async (
+      event: MatrixEvent,
+      sender: ReturnType<typeof captureMatrixSendContext>,
+    ): Promise<SendOutcome> => {
       let refusal: SendOutcome | undefined;
       try {
-        const sender = captureMatrixSendContext(this.client);
         const check = () => {
           try {
             sender?.assertCurrent();
@@ -80,7 +85,23 @@ export class MatrixSendScheduler extends MatrixScheduler {
       if (!resume) {
         return { kind: "rejected", error: new Error("Matrix send left the queue") };
       }
-      return resume(processInContext, event);
+      return resume(async (): Promise<QueueOutcome> => {
+        const sender = captureMatrixSendContext(this.client);
+        const completion = processInContext(event, sender);
+        try {
+          return await racePromiseWithAbortSignal(completion, sender?.abortSignal);
+        } catch (error) {
+          if (!sender?.abortSignal?.aborted) {
+            throw error;
+          }
+          // SDK key retries can sleep outside fetch. Release other rooms during that
+          // wait, but keep the transaction pending until encryption unwinds. A wire
+          // send may already be accepted, so it must keep its place through the reply.
+          return event.status === EventStatus.ENCRYPTING
+            ? { kind: "draining", completion }
+            : completion;
+        }
+      });
     });
   }
 
@@ -93,6 +114,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
     // Restore each caller's own room, monitor and request context, even when empty.
     this.senders.set(event, AsyncLocalStorage.snapshot());
     return queued
+      .then((entry) => (entry.kind === "draining" ? entry.completion : entry))
       .then((outcome) => {
         if (outcome.kind === "rejected") {
           throw outcome.error;
