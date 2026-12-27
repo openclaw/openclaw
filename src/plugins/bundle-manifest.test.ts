@@ -128,6 +128,7 @@ describe("bundle manifest parsing", () => {
       },
       expected: {
         skills: ["skill-packs/starter", "commands-pack", "agents", "output-styles"],
+        bundleAgentRoots: ["agents"],
         settingsFiles: ["settings.json"],
         hooks: ["hooks/hooks.json", "hooks-pack"],
         capabilities: [
@@ -172,6 +173,7 @@ describe("bundle manifest parsing", () => {
         version: undefined,
         id: path.basename(rootDir).toLowerCase(),
         skills: ["skills", "commands"],
+        bundleAgentRoots: [],
         settingsFiles: ["settings.json"],
         capabilities: ["skills", "commands", "settings"],
       }),

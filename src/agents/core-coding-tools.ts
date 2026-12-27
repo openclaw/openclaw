@@ -1,7 +1,12 @@
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
-import { createSkillReadPathResolver } from "../skills/runtime/resource-root.js";
+import {
+  createSkillReadPathResolver,
+  isStandaloneSkill,
+  prepareSkillReadRoot,
+  type SkillReadPath,
+} from "../skills/runtime/resource-root.js";
 import {
   resolvePromptSkillReadRoots,
   type SkillReadResources,
@@ -220,10 +225,30 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       ? undefined
       : (options.skillReadResources?.hostRoots ??
         resolvePromptSkillReadRoots(options.skillsSnapshot));
-  const resolveSelectedSkillRead =
+  const standaloneSkillReads = new Map<string, SkillReadPath>();
+  if (options.workspaceOnly && !sandboxRoot && !options.strictWorkspaceRoot) {
+    for (const skill of skills ?? []) {
+      if (
+        !isStandaloneSkill(skill) ||
+        resolveSkillFileHost(skill) === "workspace" ||
+        !skill.resourceRootIdentity ||
+        !path.isAbsolute(skill.filePath)
+      ) {
+        continue;
+      }
+      const filePath = path.resolve(skill.filePath);
+      standaloneSkillReads.set(filePath, {
+        ...prepareSkillReadRoot(path.dirname(filePath), skill.resourceRootIdentity),
+        relativePath: path.basename(filePath),
+      });
+    }
+  }
+  const resolveDirectorySkillRead =
     options.workspaceOnly && skillReadRoots?.length
       ? createSkillReadPathResolver(skillReadRoots, [options.codingRoot, options.containmentRoot])
       : () => undefined;
+  const resolveSelectedSkillRead = (filePath: string) =>
+    standaloneSkillReads.get(filePath) ?? resolveDirectorySkillRead(filePath);
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
   const skillReadRootPaths = skillReadRoots?.map((root) => root.directoryPath);
   const hostReadRoots = attachmentReadRoot
@@ -364,15 +389,22 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,
                 normalizeGuardedPathParams: true,
-                ownFile: spillOwner
-                  ? async (filePath) => {
-                      const expired = await readOwnSpillExpiry(spillOwner, filePath);
-                      if (expired) {
-                        throw new Error(expired);
+                ownFile:
+                  spillOwner || standaloneSkillReads.size
+                    ? async (filePath) => {
+                        if (spillOwner) {
+                          const expired = await readOwnSpillExpiry(spillOwner, filePath);
+                          if (expired) {
+                            throw new Error(expired);
+                          }
+                          const owned = await resolveOwnSpillFile(spillOwner, filePath);
+                          if (owned) {
+                            return owned;
+                          }
+                        }
+                        return standaloneSkillReads.has(filePath) ? filePath : undefined;
                       }
-                      return resolveOwnSpillFile(spillOwner, filePath);
-                    }
-                  : undefined,
+                    : undefined,
               },
         )
       : read;
