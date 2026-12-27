@@ -2182,7 +2182,8 @@
                       "install/northflank",
                       "install/railway",
                       "install/render",
-                      "install/upstash"
+                      "install/upstash",
+                      "install/vercel"
                     ]
                   },
                   {

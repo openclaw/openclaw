@@ -229,7 +229,7 @@ login item in the Startup folder.
 Deploy OpenClaw on a cloud server or VPS. See [Linux server](/vps) for the full
 list of providers, deploy declaratively on
 [Render](/install/render), or try the experimental [Cloudflare Containers](/install/cloudflare)
-template.
+and [Vercel](/install/vercel) templates.
 
 <CardGroup cols={3}>
   <Card title="Cloudflare" href="/install/cloudflare">
@@ -246,6 +246,9 @@ template.
   </Card>
   <Card title="Upstash Box" href="/install/upstash">
     Managed Linux host with SSH-tunneled access.
+  </Card>
+  <Card title="Vercel" href="/install/vercel">
+    Container Runtime template for demos and evaluation.
   </Card>
   <Card title="VPS" href="/vps">
     Pick a provider.
