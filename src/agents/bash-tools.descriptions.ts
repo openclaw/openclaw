@@ -16,7 +16,7 @@ export function describeExecTool(params?: {
           "Run shell now.",
           "For bounded tests or builds use awaitResults=true.",
           "Use process only for running commands with a sessionId.",
-          `At yieldMs, running commands return a handle. If only waiting remains, follow its instructions: end the turn for an exit wake, call sessions_yield if directed, otherwise use process poll. ${EXEC_WAIT_RECIPE} Output while still running does not start another turn. Background commands can outlive the turn; use process kill when no longer needed. This is not a saved, restartable automation.`,
+          `At yieldMs, running commands return a handle. If only waiting remains, follow the running result: end the turn for an exit wake, call sessions_yield if directed, otherwise collect with process poll. ${EXEC_WAIT_RECIPE} Output while still running does not start another turn. Background commands can outlive the turn; use process kill when no longer needed. This is not a saved, restartable automation.`,
         ];
   const base = [
     params?.hasCronTool

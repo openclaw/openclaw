@@ -66,7 +66,11 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
-import { captureExecExitDelivery, resolveExecExitDelivery } from "./exec-exit-delivery.js";
+import {
+  captureExecExitDelivery,
+  checkExecReportRoute,
+  resolveExecExitDelivery,
+} from "./exec-exit-delivery.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
 import {
@@ -876,6 +880,24 @@ describe("session event target custody", () => {
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
     loaded.mockReturnValue(undefined);
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
+  });
+
+  it("withholds a private final after its named account disappears", async ({ state: { env } }) => {
+    const named = route.accountId;
+    const plugin = createChannelTestPluginBase({
+      id: "telegram",
+      config: { listAccountIds: () => [named] },
+    });
+    using loaded = vi
+      .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
+      .mockReturnValue(plugin);
+    const target = await captureTarget("main", sessionKey, { env, replyOnExit: true });
+    const key = captureExecExitDelivery(target, route, true, false)?.reportRoute;
+    expect(key).toBeTruthy();
+    const allowed = () => checkExecReportRoute(target, key!, () => {});
+    expect(await allowed()).toBe(true);
+    loaded.mockReturnValue(createChannelTestPluginBase({ id: "telegram" }));
+    expect(await allowed()).toBe(false);
   });
 
   it("keeps private ancestry across recovered exits but never inherits the report request", async ({

@@ -128,9 +128,26 @@ export async function checkExecReportRoute(
   );
   const route = bindReportAccount(deliveryContextFromSession(entry));
   const cfg = getSessionEventRuntimeConfig();
-  return Boolean(
-    route?.channel &&
-    channelRouteDedupeKey(route) === key &&
-    (await allowsExecReport(cfg, sessionKey, entry)),
-  );
+  if (
+    !route?.channel ||
+    !route.accountId ||
+    channelRouteDedupeKey(route) !== key ||
+    !(await allowsExecReport(cfg, sessionKey, entry))
+  ) {
+    return false;
+  }
+  const plugin = getLoadedChannelPluginForRead(route.channel);
+  if (!plugin) {
+    return false;
+  }
+  const { validateExplicitMessageAccountSelection } =
+    await import("../../infra/outbound/message-account-selection.js");
+  const verified = await validateExplicitMessageAccountSelection({
+    cfg,
+    plugin,
+    channel: route.channel,
+    accountId: route.accountId,
+  }).catch(() => undefined);
+  assertCurrent();
+  return Boolean(verified && cfg === getSessionEventRuntimeConfig());
 }

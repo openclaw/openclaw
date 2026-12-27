@@ -950,6 +950,9 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           notifyOnExitEmptySuccess: true,
         });
         session.notifySessionTarget = stopped.notifySessionTarget;
+        if (id === "sandboxed-waiter") {
+          session.execDelivery = { visibility: "parent", reportRoute: "original" };
+        }
         markBackgrounded(session);
         return session;
       };
@@ -1036,6 +1039,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         }
         assert.match(await savedNotices(), /MCP job .* may have finished it/);
         assert.match(await savedNotices(), /"mcpTask":true/);
+        assert.match(await savedNotices(), /"visibility":"parent"/);
+        assert.doesNotMatch(await savedNotices(), /"reportRoute"/);
         for (let i = 0; i < 1_000 && getFinishedSession(mcpJob.id); i++) {
           await delay(10);
         }

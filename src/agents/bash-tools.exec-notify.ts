@@ -256,7 +256,10 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               sessionKey: eventSessionKey,
               source: "exec" as const,
               contextKey: id,
-              deliver: session.execDelivery ? false : undefined,
+              deliver:
+                session.execDelivery && session.execDelivery.visibility !== "automatic"
+                  ? false
+                  : undefined,
               sourceTurnId: id,
               sourceRunId: session.startedByRunId,
               deliveryContext: session.notifyDeliveryContext,
@@ -271,7 +274,10 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
         });
         void notice.settled.then((outcome) => {
           session.stallNotice = null;
-          if (answerOwed && session.resumesYieldedRun) {
+          if (
+            answerOwed &&
+            (session.resumesYieldedRun || session.execDelivery?.reportRoute !== undefined)
+          ) {
             setExecRequestOwnersUnansweredUserReply(owners, true);
           }
           if (outcome.status === "failed") {
@@ -626,6 +632,13 @@ async function notifyOnExit(
           kind: "unavailable",
           reason: "no-source",
         } as const);
+      const launch = session.execDelivery;
+      const execDelivery =
+        session.exitReason !== "spawn-error"
+          ? launch
+          : launch && launch.visibility !== "automatic"
+            ? { visibility: launch.visibility }
+            : undefined;
       const owed: Owed = {
         id: `exec:${processSessionInstanceId(session)}`,
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
@@ -634,7 +647,7 @@ async function notifyOnExit(
         originFacts: {
           operatorSource,
           sourceRunId: session.startedByRunId,
-          execDelivery: session.execDelivery,
+          execDelivery,
           mcpTask: session.mcpTask,
         },
       };

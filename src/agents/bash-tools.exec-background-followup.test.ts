@@ -23,6 +23,7 @@ import * as replyRoutes from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { attachWaitingStatusProgressContinuation } from "../auto-reply/reply/waiting-status.js";
+import * as loadedChannels from "../channels/plugins/registry-loaded.js";
 import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -67,6 +68,7 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -235,8 +237,9 @@ function backgroundExec(sessionKey: string, overrides: ExecToolDefaults = {}) {
     allowBackground: true,
     ...overrides,
   });
-  return (callId: string, script: string) =>
+  return (callId: string, script: string, replyOnExit?: boolean) =>
     tool.execute(callId, {
+      replyOnExit,
       command: nodeCommand(script),
       background: true,
     });
@@ -840,6 +843,9 @@ function waitForRelease(release: string) {
 test("reports only the marked command after a private parent turn closes", async ({ signal }) => {
   const sessionKey = "agent:main:telegram:group:-100001:topic:42";
   const runId = "parent-followup";
+  vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
+    createChannelTestPluginBase({ id: "telegram" }),
+  );
   const scope = { agentId: "main", sessionKey };
   const route = { channel: "telegram", to: "-100001", threadId: "42", accountId: "default" };
   const entry = {
@@ -1167,12 +1173,22 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
-async function startQuietCommand(sessionKey: string, callId: string, script: string) {
+async function startQuietCommand(
+  sessionKey: string,
+  callId: string,
+  script: string,
+  replyOnExit?: boolean,
+) {
   const timers = vi.spyOn(globalThis, "setTimeout");
   try {
     const processId = runningSession(
-      (await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run" })(callId, script))
-        .details,
+      (
+        await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run" })(
+          callId,
+          script,
+          replyOnExit,
+        )
+      ).details,
     ).sessionId;
     const [handler] = expectDefined(
       timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
@@ -1187,6 +1203,29 @@ async function startQuietCommand(sessionKey: string, callId: string, script: str
     timers.mockRestore();
   }
 }
+
+test("a visible marked wait keeps ordinary stall routing without reporting an exit", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:telegram:direct:marked-wait";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-marked-wait");
+  const { check } = await startQuietCommand(sessionKey, "wait", waitForRelease(release), true);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  try {
+    check();
+  } finally {
+    clock.mockRestore();
+  }
+  await completion(signal);
+  const options = vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[1];
+  expect(options?.deliver).not.toBe(false);
+  expect(options?.execDelivery).toBeUndefined();
+  expect(options?.execResultStored).toBeUndefined();
+  await fs.writeFile(release, "release");
+  await completion(signal);
+  await withinTest(waitForExecScope(sessionKey), signal);
+});
 
 test("notices a quiet background command once, and its exit still wakes the chat", async ({
   signal,
