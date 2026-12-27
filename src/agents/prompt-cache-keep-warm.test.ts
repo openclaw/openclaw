@@ -1164,6 +1164,31 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  it("pings once more after a restart when the last ping missed the cache", async () => {
+    await withWarmSession("keep-warm-missed-restart", async ({ seed, storePath, workspaceDir }) => {
+      await seed("missed");
+      const now = await mockWorker(workspaceDir);
+      vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue([
+        { agentId: "main", storePath },
+      ]);
+      const sent = vi
+        .spyOn(sessionForkRun, "runSessionFork")
+        .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
+      const pass = () => runPromptCacheKeepWarm(new AbortController().signal);
+
+      await pass();
+      now.mockReturnValue(dueNow + 10_000);
+      await pass();
+      expect(sent).toHaveBeenCalledTimes(1);
+
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.recovered = false;
+      await pass();
+      await pass();
+      expect(sent).toHaveBeenCalledTimes(2);
+    });
+  });
+
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
   const inactiveRun = new InactiveAdmittedRunError();
   it.each([

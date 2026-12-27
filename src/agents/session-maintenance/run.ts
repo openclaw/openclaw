@@ -416,14 +416,14 @@ export function scheduleSessionMaintenance(
                               assertTurnCurrent();
                               const agentId = sourceTarget.agentId ?? followupRun.run.agentId;
                               const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
-                              const target = {
+                              const heldTarget = {
                                 ...sourceTarget,
                                 agentId,
                                 sessionId: request.sessionId,
                               };
                               const held = restoreHeldIdleSummary({
                                 key,
-                                target,
+                                target: heldTarget,
                                 entry,
                                 row: { agentId, sessionKey, storePath: prepared.storePath },
                                 config: prepared.cfg,
@@ -454,7 +454,7 @@ export function scheduleSessionMaintenance(
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
                               if (compactionPending && !notesFailed) {
-                                await settleIdleSummaryNotes(key, target);
+                                await settleIdleSummaryNotes(key, heldTarget);
                               }
                             });
                           } finally {

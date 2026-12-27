@@ -44,6 +44,10 @@ let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
 let summaries: "hold" | "write" | "fail" | "too long" | "unusable" = "hold";
 let outputTokens = 20;
+let maxTokens = 4_096;
+let background = true;
+let countsOutput = false;
+const refused: RequestKind[] = [];
 let cached = true;
 let notes: "write" | "hold" | "fail" = "write";
 
@@ -93,6 +97,7 @@ const chat = createChatFixture("background-compaction", {
       defaults: {
         ...config.agents?.defaults,
         ...(timeoutSeconds ? { compaction: { timeoutSeconds } } : {}),
+        ...(background ? {} : { compaction: { idle: false } }),
         models: { [model.modelRef]: { params: { cacheRetention: retention, transport: "sse" } } },
       },
     },
@@ -121,7 +126,7 @@ const chat = createChatFixture("background-compaction", {
               reasoning: false,
               input: ["text"],
               contextWindow,
-              maxTokens: 4_096,
+              maxTokens,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             },
           ],
@@ -130,6 +135,26 @@ const chat = createChatFixture("background-compaction", {
     },
   }),
   respond: async (body, _sessionId, response) => {
+    if (countsOutput) {
+      const { max_tokens: requested } = JSON.parse(body) as { max_tokens: number };
+      const kind = body.includes(SUMMARY_REQUEST) ? "summary" : "answer";
+      const input = body.includes("carried-by-checkpoint") ? 5_000 : measured;
+      if (input + requested > contextWindow) {
+        requests.push(kind);
+        refused.push(kind);
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            type: "error",
+            error: {
+              type: "invalid_request_error",
+              message: `input length and \`max_tokens\` exceed context limit: ${input} + ${requested} > ${contextWindow}`,
+            },
+          }),
+        );
+        return undefined;
+      }
+    }
     if (body.includes(SUMMARY_REQUEST)) {
       requests.push("summary");
       if (summaries === "fail" || summaries === "too long") {
@@ -218,6 +243,10 @@ beforeEach(async () => {
   summaries = "hold";
   notes = "write";
   outputTokens = 20;
+  maxTokens = 4_096;
+  background = true;
+  countsOutput = false;
+  refused.length = 0;
   cached = true;
   plugins = undefined;
   contextWindow = WINDOW;
@@ -258,7 +287,7 @@ afterAll(stop, 120_000);
 /** Cases without plugins share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}`;
+  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}`;
   if (running !== wanted) {
     await stop();
     await chat.start();
@@ -423,6 +452,37 @@ it("keeps other chats going when the provider refuses one early summary as too l
   expect(requests).toEqual(["answer", "summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
+
+it("answers the next message as before when the provider counts the output against the window", async () => {
+  const run = async (enabled: boolean) => {
+    background = enabled;
+    maxTokens = 32_000;
+    countsOutput = false;
+    summaries = "write";
+    await start();
+    const key = `agent:main:counts-output-${enabled}`;
+    await send(key, "First question", 1_000);
+    await send(key, "Second question", 1_000);
+    requests.length = 0;
+    refused.length = 0;
+    countsOutput = true;
+    await send(key, "Third question", 168_000);
+    measured = 169_000;
+    await waitForSessionMaintenance(key);
+    await settled();
+    const ahead = [...refused];
+    const paused = promptCacheKeepWarmState.earlyPausedUntil.size;
+    requests.length = 0;
+    await send(key, "Next question", 169_000);
+    return { ahead, paused, next: [...requests], compactions: compactions(key) };
+  };
+  const off = await run(false);
+  const on = await run(true);
+  console.log(JSON.stringify({ off, on }));
+  expect(off).toMatchObject({ ahead: [], paused: 0 });
+  expect(on).toEqual({ ...off, ahead: ["summary"], paused: 1 });
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+}, 240_000);
 
 it("leaves a summary that no longer fits beside the history to the next request", async () => {
   await start();
