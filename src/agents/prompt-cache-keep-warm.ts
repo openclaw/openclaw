@@ -414,7 +414,7 @@ async function readPlan(
           messages: [...messages],
           provider: route.provider,
           modelApi: replayModel.api,
-          modelId: route.model,
+          model: replayModel,
           policy: replayPolicy,
           config: cfg,
         })

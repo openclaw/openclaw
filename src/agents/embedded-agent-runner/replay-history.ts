@@ -92,6 +92,7 @@ export async function projectGenericReplayHistory(params: {
   provider?: string;
   modelApi?: string | null;
   modelId?: string;
+  model?: ProviderRuntimeModel;
   policy: TranscriptPolicy;
   config?: OpenClawConfig;
   allowedToolNames?: Iterable<string>;
@@ -117,7 +118,11 @@ export async function projectGenericReplayHistory(params: {
         policy,
       }),
       isOpenAIResponsesApi: responsesApi,
-      route: { provider: params.provider, modelApi: params.modelApi, modelId: params.modelId },
+      route: params.model ?? {
+        provider: params.provider,
+        api: params.modelApi,
+        id: params.modelId,
+      },
       preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
     },
     {
@@ -161,6 +166,7 @@ export async function sanitizeSessionHistory(
     provider: params.provider,
     modelApi: params.modelApi,
     modelId: params.modelId,
+    model: params.model,
     policy,
     config: params.config,
     allowedToolNames: params.allowedToolNames,

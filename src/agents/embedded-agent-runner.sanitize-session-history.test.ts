@@ -558,6 +558,25 @@ describe("sanitizeSessionHistory", () => {
     expect(afterCompaction).toEqual(whole);
   });
 
+  it("keeps reasoning when the selected alias differs from the recorded model", async () => {
+    const reply = assistant(
+      [
+        thinking("reasoning", JSON.stringify({ id: "rs_alias", type: "reasoning" })),
+        signedText("answer", { id: "msg_alias" }),
+      ],
+      { model: "gpt-5.4" },
+    );
+    const out = await sanitize([reply, user("next")], {
+      modelId: "gpt-5.4-codex",
+      model: makeProviderModelFixture<"openai-responses">({
+        id: "gpt-5.4",
+        provider: "openai",
+        api: "openai-responses",
+      }),
+    });
+    expect(assistantContent(out, 0)).toEqual(reply.content);
+  });
+
   it("preserves phase metadata while dropping paired message ids after a model switch", async () => {
     const out = await sanitize(
       [

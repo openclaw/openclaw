@@ -209,7 +209,7 @@ describe("generic replay sanitization", () => {
       ],
     });
     const sanitized = await sanitize([source], {
-      route: { provider: "openai", modelApi: "openai-responses", modelId: "other" },
+      route: { provider: "openai", api: "openai-responses", id: "other" },
     }).run;
     expect(sanitized[0]).toHaveProperty("content", [
       { ...text("answer"), textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },

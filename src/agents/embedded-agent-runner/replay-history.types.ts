@@ -12,6 +12,6 @@ export type GenericReplayHistoryParams = {
   signedThinkingProvider: boolean;
   allowProviderOwnedThinkingReplay: boolean;
   isOpenAIResponsesApi: boolean;
-  route: { provider?: string; modelApi?: string | null; modelId?: string };
+  route: { provider?: string; api?: string | null; id?: string };
   preserveLatestAssistantThinking?: boolean;
 };

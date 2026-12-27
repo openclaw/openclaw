@@ -134,7 +134,7 @@ function extractTextSignaturePhase(signature: string): "commentary" | "final_ans
   return undefined;
 }
 
-type ReasoningRoute = { provider?: string; modelApi?: string | null; modelId?: string };
+type ReasoningRoute = { provider?: string; api?: string | null; id?: string };
 
 function isFromRoute(
   message: Extract<AgentMessage, { role: "assistant" }>,
@@ -142,8 +142,8 @@ function isFromRoute(
 ): boolean {
   return (
     (!route.provider || message.provider === route.provider) &&
-    (!route.modelApi || message.api === route.modelApi) &&
-    (!route.modelId || message.model === route.modelId)
+    (!route.api || message.api === route.api) &&
+    (!route.id || message.model === route.id)
   );
 }
 
