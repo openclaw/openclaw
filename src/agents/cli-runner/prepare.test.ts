@@ -2350,6 +2350,7 @@ describe("prepareCliRunContext", () => {
       expect.objectContaining({ skillLibraryAuthoring }),
     );
     expect(grantContext).not.toHaveProperty("skillLibraryAuthoring");
+    expect(grantContext).not.toHaveProperty("claudeCliImageResultBudget");
     expect(projectedContext).toMatchObject({
       sessionKey: "agent:worker:main",
       sessionId: expect.any(String),
@@ -3123,6 +3124,9 @@ describe("prepareCliRunContext", () => {
         }),
       );
       expect(mintMcpLoopbackClientGrant.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(["read"]);
+      expect(
+        mintMcpLoopbackClientGrant.mock.calls[0]?.[0]?.context.claudeCliImageResultBudget,
+      ).toBe(true);
       expect(context.systemPromptReport.tools.entries.map((entry) => entry.name)).toEqual(["read"]);
       expect(context.toolNames).toEqual(readExecutable ? ["read"] : []);
       expect(finalizePromptForResolvedTools).toHaveBeenCalledWith({

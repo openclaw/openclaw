@@ -597,6 +597,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   hookContext,
                   signal,
                   authorizeToolCall,
+                  claudeCliImageResultBudget: requestContext.claudeCliImageResultBudget === true,
                   onToolCallPrepared: cliCaptureHandle
                     ? ({ toolName: preparedToolName, args }) => {
                         updateMcpLoopbackToolCallCapture(cliCaptureHandle, {

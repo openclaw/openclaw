@@ -17,7 +17,10 @@ import {
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
-import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import {
+  readToolResultDetails,
+  resolveToolResultFailureKind,
+} from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
@@ -39,6 +42,7 @@ function stringifyMcpContent(value: unknown): string {
 }
 
 const MCP_LOOPBACK_CONTENT_TYPES = new Set<ContentBlock["type"]>(["text", "image", "resource"]);
+const MAX_CLAUDE_IMAGE_RESULT_CHARS = 3 * 1024 * 1024;
 
 function normalizeToolCallContent(result: unknown): ContentBlock[] {
   const content = (result as { content?: unknown })?.content;
@@ -70,6 +74,7 @@ export async function handleMcpJsonRpc(params: {
   hookContext?: HookContext;
   signal?: AbortSignal;
   authorizeToolCall?: () => boolean;
+  claudeCliImageResultBudget?: boolean;
   onToolCallResult?: (
     call: {
       toolName: string;
@@ -132,6 +137,7 @@ export async function handleMcpJsonRpc(params: {
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
+        claudeCliImageResultBudget: params.claudeCliImageResultBudget,
         onToolCallResult: params.onToolCallResult,
         onToolCallPrepared: params.onToolCallPrepared,
         present: (result, isError) =>
@@ -157,6 +163,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   hookContext?: HookContext;
   signal?: AbortSignal;
   authorizeToolCall?: () => boolean;
+  claudeCliImageResultBudget?: boolean;
   onToolCallResult?: (
     call: {
       toolName: string;
@@ -279,7 +286,8 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
         : error;
     }
-    const { result, interrupted } = execution;
+    let { result } = execution;
+    const { interrupted } = execution;
     if (interrupted) {
       reportToolCallResult(
         { outcome: "cancelled", result },
@@ -287,6 +295,21 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         USER_TOOL_INTERRUPTION_MESSAGE,
       );
       return { value: params.present(result, false) };
+    }
+    if (
+      params.claudeCliImageResultBudget &&
+      toolName === "view_image" &&
+      readToolResultDetails(result)?.transport === "native"
+    ) {
+      const content = normalizeToolCallContent(result);
+      if (
+        content.some((block) => block.type === "image") &&
+        JSON.stringify(content).length > MAX_CLAUDE_IMAGE_RESULT_CHARS
+      ) {
+        const message =
+          "Image result too large for Claude CLI. Retry view_image with a smaller batch or resize the image first.";
+        result = { content: [{ type: "text", text: message }], details: { status: "failed" } };
+      }
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);

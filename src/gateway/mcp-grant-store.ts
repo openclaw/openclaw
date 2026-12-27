@@ -76,6 +76,7 @@ export type McpLoopbackRequestContext = {
   webSearchModelSelection?: import("../plugins/web-provider-types.js").WebSearchProviderToolExecutionContext["modelSelection"];
   requesterModel?: ProviderModelRef;
   modelHasVision?: boolean;
+  claudeCliImageResultBudget?: true;
   messageProvider?: string;
   clientCaps?: string[];
   gatewayUiCommandTarget?: import("./ui-command-target.types.js").GatewayUiCommandTarget;

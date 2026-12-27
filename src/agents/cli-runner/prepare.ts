@@ -768,6 +768,9 @@ async function prepareCliRunContextWithinReadFence(
             modelProvider,
             modelId,
           }),
+          ...(backendResolved.id === "claude-cli"
+            ? { claudeCliImageResultBudget: true as const }
+            : {}),
           ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
         }
       : undefined;
