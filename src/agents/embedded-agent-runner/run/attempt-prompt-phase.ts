@@ -51,6 +51,7 @@ import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
 import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
+import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -159,6 +160,9 @@ export async function runEmbeddedAttemptPromptPhase(
       contextWindowTokens !== undefined &&
       !shouldBoundForkHistory &&
       !activeContextEngine?.info.ownsCompaction &&
+      (!useRequestBoundary ||
+        !promptToolPolicy.hasBaselineTools() ||
+        resolvePersistedRequestAnchor(activeSession.messages, attempt.model)) &&
       preparedUserTurnMessage?.content === attempt.prompt &&
       recorder?.replaceTextBeforePersistence &&
       !recorder.hasPersisted() &&

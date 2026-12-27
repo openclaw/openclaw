@@ -609,7 +609,8 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     prompt: effectivePrompt,
     transcriptPrompt: continuationTranscriptBody,
     clientConversation:
-      !params.isFallbackRetry && effectivePrompt === params.opts.message
+      params.suppressPromptPersistenceOnRetry ||
+      (!params.isFallbackRetry && effectivePrompt === params.opts.message)
         ? params.opts.clientConversation
         : undefined,
     images: shouldForwardImagesToEmbedded ? params.opts.images : undefined,

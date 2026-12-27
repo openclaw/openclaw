@@ -95,7 +95,16 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
-  const chats = ["replayed", "edited", "remapped", "projected", "forked", "engine", "large"];
+  const chats = [
+    "replayed",
+    "edited",
+    "remapped",
+    "projected",
+    "forked",
+    "engine",
+    "large",
+    "unmeasured",
+  ];
   it.each(chats)("%s chat", async (kind) => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
     if (kind === "engine") {
@@ -109,6 +118,11 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     const runtime = input.prepared.sessionRuntime;
     runtime.agentSession.compactionEnabled = true;
     input.attempt.contextTokenBudget = 32_768;
+    input.attempt.model = testModel;
+    const reply = createAssistant(testModel, "SKILL.md");
+    if (kind === "unmeasured") {
+      reply.usage.contextUsage = { state: "unavailable" };
+    }
     const original = kind === "large" ? "Batch of apples. ".repeat(3_000).trim() : "Which file?";
     runtime.agentSession.activeSession.agent.state.messages = [
       {
@@ -119,7 +133,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
           ? { __openclaw: { modelPromptProjection: { version: 1, text: "Review inventory." } } }
           : {}),
       },
-      createAssistant(testModel, "SKILL.md"),
+      reply,
     ];
     const question = "Read /host/demo/SKILL.md";
     const first = kind === "edited" ? "Where?" : original;

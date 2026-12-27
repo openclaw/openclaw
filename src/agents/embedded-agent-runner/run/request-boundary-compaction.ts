@@ -485,8 +485,12 @@ export function createRequestBoundaryCompaction(params: {
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
+    const omitted = afterToolResult ? (params.clientHistoryTokens ?? 0) : 0;
     const retryInputTokens =
-      conservativeInputTokens + (afterToolResult ? (params.clientHistoryTokens ?? 0) : 0);
+      conservativeInputTokens +
+      (maintenance.pressureSource === "transcript_estimate"
+        ? Math.ceil(omitted * SAFETY_MARGIN)
+        : omitted);
     if (!historyGuard.shouldCompact && !overWindow && retryInputTokens < softTriggerTokens) {
       return undefined;
     }

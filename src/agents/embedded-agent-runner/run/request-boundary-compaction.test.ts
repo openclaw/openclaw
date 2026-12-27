@@ -2260,6 +2260,14 @@ describe("warm text compaction at the request boundary", () => {
       measured: true,
       clientHistoryTokens: 1_024,
     },
+    {
+      carrier: false,
+      requested: 2_300,
+      verified: undefined,
+      defer: false,
+      measured: false,
+      clientHistoryTokens: 1_300,
+    },
     { carrier: false, requested: 2_048, verified: 512, defer: false, measured: true },
     { carrier: true, requested: 2_048, verified: 512, defer: false, measured: false },
   ])(
@@ -2300,7 +2308,12 @@ describe("warm text compaction at the request boundary", () => {
         })(
           f.session.agent.streamFn,
           { ...model, maxTokens: 4_096 },
-          { messages, systemPrompt: measured ? undefined : "Read a record. ".repeat(1_400) },
+          {
+            messages,
+            systemPrompt: measured
+              ? undefined
+              : "Read a record. ".repeat(clientHistoryTokens ? 1_000 : 1_400),
+          },
           { maxTokens: requested },
           measured
             ? { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 }
