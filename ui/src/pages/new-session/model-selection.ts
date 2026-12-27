@@ -310,9 +310,8 @@ export abstract class NewSessionModelSelection {
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
     const savedModel = preference.model?.trim();
-    const keepSavedModel =
-      !selection.model && savedModel && isDraftModelAbsenceUnconfirmed(savedModel, metadata);
-    if (selection.repaired && persistRepair && !keepSavedModel) {
+    const keepSaved = isDraftModelAbsenceUnconfirmed(selection.model || savedModel || "", metadata);
+    if (selection.repaired && persistRepair && !keepSaved) {
       this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
     }
     return changed;

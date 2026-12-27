@@ -206,6 +206,45 @@ it("keeps the saved selection when a later catalog answer is incomplete", async 
   expect(control.thinkingLevel).toBe("high");
 });
 
+it.each([
+  ["pending provider", { pendingProviders: ["openai"] }],
+  ["failed refresh", { refreshFailed: true }],
+] as const)(
+  "keeps the saved effort while a listed model is incomplete after a %s",
+  async (_label, incomplete) => {
+    const gatewayUrl = "ws://incomplete-row.example";
+    const saved = { model: "openai/gpt-5.6-sol", thinkingLevel: "medium" };
+    replaceBrowserPreference(gatewayUrl, "main", saved);
+    onTestFinished(() => localStorage.clear());
+    const { context, request, emitCatalogChanged } = contextWith([]);
+    context.config.current.newSessionModelDefaults = "last-used";
+    request.mockResolvedValue({
+      models: [luna, { ...sol, thinkingLevels: levels(["low", "high"], true) }],
+      ...incomplete,
+    });
+    const control = managed.make(
+      () => undefined,
+      (change) => {
+        replaceBrowserPreference(gatewayUrl, "main", change);
+      },
+    );
+    control.load(context, "main", true, {
+      agent: { id: "main", model: { primary: "openai/gpt-5.6-luna" } },
+      preference: loadNewSessionPreference(gatewayUrl, "main"),
+    });
+    await control.metadataRead;
+    expect(control.thinkingLevel).toBe("");
+    expect(loadNewSessionPreference(gatewayUrl, "main")).toEqual(saved);
+
+    request.mockResolvedValue({
+      models: [luna, { ...sol, thinkingLevels: levels(["low", "medium", "high"]) }],
+    });
+    emitCatalogChanged();
+    await waitForFast(() => expect(control.thinkingLevel).toBe("medium"));
+    expect(control.modelForSubmission()).toBe(saved.model);
+  },
+);
+
 it("clears a saved selection when only an unrelated provider is still pending", async () => {
   const gatewayUrl = "ws://unrelated-pending.example";
   replaceBrowserPreference(gatewayUrl, "main", { model: "openai/gpt-5.6-sol" });
