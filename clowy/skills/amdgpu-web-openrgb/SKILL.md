@@ -8,11 +8,10 @@ description: When building AMDGPU dashboards or exposing Corsair RGB control in 
 ## AMDGPU web UI
 
 1. Inspect the host before changing anything:
-
+   
    `ls -la /dev/dri; find /sys/bus/pci/drivers/amdgpu -maxdepth 1 -mindepth 1 -printf '%f\n'; docker ps`
-
+   
    Require the expected DRM nodes and bound amdgpu devices; do not assume a single GPU.
-
 2. Build a small collector around pinned `amdgpu_top --json`, exposing only read-only endpoints such as `/api/health` and `/api/gpus`. Pin the upstream commit in the Dockerfile so builds are reproducible.
 3. Run with `--device=/dev/dri:/dev/dri`, `-v /sys:/sys:ro`, and `--pid=host` when process fdinfo is needed; omit `--privileged` and omit `/dev/kfd` unless KFD data is explicitly required.
 4. Decode upstream JSON values that may be objects like `{unit,value}`, and handle both `devices[]` and equivalent top-level shapes. In frontend formatting, preserve unavailable values before numeric conversion (`Number(null)` becomes zero): render VRAM usage only when both used and total values are present, show capacity-only otherwise, and add power-history samples only for actual finite measurements. Keep true zero readings as zero. Smoke-test the API, assert GPU count, and verify missing telemetry remains `—` rather than 0%.

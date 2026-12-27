@@ -2,7 +2,6 @@
 name: github-bot-self-hosting
 description: When forking or self-hosting GitHub automation bots, verify deployment prerequisites, permissions, model compatibility, and live service health.
 ---
-
 # Self-host a GitHub bot
 
 Produce a verified running bot, or report the exact deployment blocker without confusing repository setup with service installation.

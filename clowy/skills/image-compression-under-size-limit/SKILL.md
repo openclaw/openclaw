@@ -2,7 +2,6 @@
 name: image-compression-under-size-limit
 description: When an attached image must fit a byte limit, locate the media file, preserve orientation, compress with a temporary Sharp install, and verify the output size.
 ---
-
 # Compress an image under a byte limit
 
 1. Locate the actual inbound media file before editing it, because chat attachments may not use the visible filename. Use:

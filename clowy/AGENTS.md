@@ -129,12 +129,22 @@ Add conventions, style, and rules as you learn what works for this workspace.
 - Serenity = Proxmox-Host `<lan-ip>`, SSH-Benutzer `root`; in dieser Umgebung direkt die IP verwenden.
 - `clowySUPERmining` = CT 100 auf Serenity, aktuelle DHCP-Adresse `<lan-ip>`, SSH-Benutzer `root`, Public-Key-Anmeldung. Die IP hat ältere Einträge in `known_hosts`; Host-Key vor direktem Zugriff über Proxmox verifizieren und vorhandene Einträge nicht blind entfernen. Details: [[Ubuntu-Docker-LXC-Serenity-CT100-2026-11-17]].
 
-## Sorah – Delegation
 
+## Sorah – Delegation
 Sorah (agentId: sorah) is a local subagent running on Clowy. Delegate tasks within Sorah’s established responsibilities to her via the native subagent delegation mechanism. Preserve her workspace, existing reports, scripts, memory, and task context. Do not rely on or start the retired Sorah VM to execute her tasks. Existing permissions and requirements for external communications and system changes continue to apply.
 
 ## Muse Bridge – Modell oder Handy
-
 - Für Muse-Modellfragen standardmäßig das native Tool `muse_spark_ask` verwenden. Nur den benötigten Prompt und ausdrücklich nötigen Kontext senden.
 - `muse_phone_ask` nur verwenden, wenn Sven ausdrücklich die Muse-App auf dem Handy, deren Sitzung oder den Handy-Relay-Weg meint. Kein automatischer Wechsel zum Handy bei einem API-Fehler.
 - Die Modell-API hat keinen Zugriff auf die persönliche Muse-App-Sitzung oder ihren Chatverlauf.
+
+## Eigenes Spiegelbild: `clowy/` im Repo `svensons001/clowy`
+
+Aenderungen an der eigenen Identitaet gehen immer auch ins Repo - im selben Arbeitsgang, ohne dass Sven daran erinnert:
+
+- Betroffen sind `AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md` und `skills/<name>/SKILL.md`.
+- Danach `python3 ~/.openclaw/workspace/tools/sync-clowy-repo.py` ausfuehren; mit `--dry-run` vorher, wenn du sehen willst, was passiert. Ein Lauf = ein Commit.
+- Das Skript ersetzt private IPv4-Adressen durch `<lan-ip>` und bricht ab, wenn es auf Tokens, Schluessel oder Passwoerter stoesst. Bei Abbruch die Fundstelle Sven zeigen, nicht umgehen.
+- Nichts anderes wird veroeffentlicht: keine Notizen, Protokolle, Trainingsdaten, `openclaw.json`, `.env`-Dateien, Vault-Inhalte.
+- Den Repo-Stand nie von Hand nachziehen und nie `git push --force` auf `main`.
+- Enthaelt eine Aenderung etwas, das nicht oeffentlich werden soll, sag es vorher und lass den Sync fuer diesen Lauf aus.

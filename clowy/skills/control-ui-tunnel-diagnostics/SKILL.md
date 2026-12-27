@@ -2,13 +2,12 @@
 name: control-ui-tunnel-diagnostics
 description: When a Control UI start page fails, distinguish local gateway, dashboard state, DNS, and public tunnel faults, then verify the repair.
 ---
-
 # Control UI and tunnel diagnostics
 
 1. Read the product's Control UI and dashboard documentation before changing anything, because an empty dashboard state and an unreachable public origin are different failure classes.
 
 2. Inspect the configured public origin without exposing secrets, because the expected hostname is needed for an external test.
-   Command: jq -r '.gateway.publicOrigin // .publicOrigin // empty' ~/.openclaw/openclaw.json ~/.openclaw/_.bak ~/.openclaw/_.pre-update 2>/dev/null
+   Command: jq -r '.gateway.publicOrigin // .publicOrigin // empty' ~/.openclaw/openclaw.json ~/.openclaw/*.bak ~/.openclaw/*.pre-update 2>/dev/null
 
 3. Test the local gateway and its relevant routes first, because HTTP 200 locally proves the origin application is serving even when the public route fails.
    Command: for u in http://127.0.0.1:18789/ http://127.0.0.1:18789/dashboards http://127.0.0.1:18789/chat/; do curl -fsS -o /dev/null -w '%{http_code} %{url_effective}\n' --max-time 5 "$u" || true; done

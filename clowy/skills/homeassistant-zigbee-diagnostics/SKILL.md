@@ -16,14 +16,14 @@ Keep the first pass read-only, because Zigbee changes can orphan or require re-p
    Treat NwkRouteDiscoveryFailed, ApsNoAck, and No ZCL response as mesh/path evidence; treat ECONNRESET or ECONNREFUSED as MQTT/transport evidence.
 
 3. Confirm the coordinator and RF channel without printing credentials:
-   ssh homeassistant 'grep -E "^(serial:| port:| adapter:|advanced:| channel:)" /homeassistant/zigbee2mqtt/configuration.yaml'
+   ssh homeassistant 'grep -E "^(serial:|  port:|  adapter:|advanced:|  channel:)" /homeassistant/zigbee2mqtt/configuration.yaml'
    Compare Zigbee channel to the Omada 2.4-GHz channel before proposing a channel change.
 
 4. Use the Home Assistant host data paths read-only:
    - Zigbee2MQTT configuration: /homeassistant/zigbee2mqtt/configuration.yaml
    - Zigbee2MQTT database: /homeassistant/zigbee2mqtt/database.db
    - Home Assistant entity registry: /config/.storage/core.entity_registry
-     Never edit these files directly during diagnosis.
+   Never edit these files directly during diagnosis.
 
 5. For a named device, resolve its IEEE address from the entity registry and correlate it with logs and last_seen. A device can publish availability online while still failing ZCL commands, so verify command responses rather than trusting availability alone.
 

@@ -2,7 +2,6 @@
 name: github-docker-upstream-starring
 description: When asked to star GitHub projects used in Docker deployments, identify container software, verify canonical upstream repositories, and star only confirmed targets.
 ---
-
 # GitHub Docker upstream starring
 
 1. Inventory the relevant Compose, Dockerfile, and deployment manifests to distinguish locally authored images from third-party software actually used in containers. Record image names, build contexts, and labels/source URLs.

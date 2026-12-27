@@ -2,7 +2,6 @@
 name: github-multi-repo-readme-editing
 description: When making the same narrowly scoped README edit across multiple GitHub repositories, enumerate targets, preserve each file, apply concurrency-safe changes, and verify results.
 ---
-
 # Multi-repository GitHub README edits
 
 1. Resolve the exact repository set from the authenticated account and fully exhaust pagination. Apply explicit exclusions before any file reads; do not infer that a display-name or similarly named repository is an exclusion.

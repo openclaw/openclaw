@@ -1,24 +1,20 @@
 # Memory Dreaming Promotion Summary
 
 ## Key Findings
-
-1. **Dream Storage Mechanism**: Dreams transform experiences into stable memory traces via prefrontal and hippocampal activity (PMC, 2024).
-2. **Memory Consolidation**: Dreaming correlates with improved memory retention of learned material (ScienceDirect, 2024).
-3. **Offline Cognition**: Dreams are a form of spontaneous memory processing during sleep (PMC, 2024).
-4. **Research Gaps**: Current methods rely on retrospective dream recall, limiting validation accuracy (ScienceDirect, 2024).
+1. **Dream Storage Mechanism**: Dreams transform experiences into stable memory traces via prefrontal and hippocampal activity (PMC, 2024). 
+2. **Memory Consolidation**: Dreaming correlates with improved memory retention of learned material (ScienceDirect, 2024). 
+3. **Offline Cognition**: Dreams are a form of spontaneous memory processing during sleep (PMC, 2024). 
+4. **Research Gaps**: Current methods rely on retrospective dream recall, limiting validation accuracy (ScienceDirect, 2024). 
 
 ## Promotion Strategy
-
 - Create educational content linking dreaming to memory enhancement
 - Use visualize tool for infographic creation
 - Share findings via message tool (requires channel specification)
 
 ## Documentation
-
 See [OpenClaw Dreaming Concepts](https://docs.openclaw.ai/concepts/dreaming) for technical implementation details.
 
 ## OC_CHAT Muse Bridge – current technical state
-
 - Android relay lifecycle, manual pairing UI, AndroidKeyStore-backed identity/config, HTTPS client, replay marker, and fail-closed Muse Accessibility action are implemented; ClawMuse muse_phone_ask and relay-side scoped tokens/persistent queue are also present.
 - Android Kotlin build failure fixed by moving RelayIdentity out of a nested class. Forgejo branch fix/muse-bridge-relay-identity-build-20261213, verified remote commit 0077719982056742ca7786391796ccc05d8cb821 (code commit d8d5f4fb1bf60ffa8e83e3c09152de8d2264ca09).
 - Exact code commit clean-build verification: 8/8 unit tests; APK SHA-256 dfb67fcd4778eafddc7fa528c3bbdf84f8e63d856b68be90bc6fdf136d4e33ba.
@@ -26,7 +22,6 @@ See [OpenClaw Dreaming Concepts](https://docs.openclaw.ai/concepts/dreaming) for
 - Curated project record: [[OC-CHAT-Muse-Bridge-Relay-2026-12-13]] in Obsidian.
 
 ## Standalone Muse_Bridge launcher shortcut (2026-12-19)
-
 - Local source commit `eac55e63b7da5eef31a16494ba499776c3aa71d7` adds first-launch Android home-screen pin request and retry button; Android launcher confirmation is required.
 - Build/tests passed. Updated install on Redmi Note 9 Pro (API 35) preserved existing app data; launcher reports pinned shortcut `muse-bridge-home` and Muse Bridge is visible on the home screen.
 - Signed APK SHA-256: `515160bb385cb3bd221036abee3fbe37e57662b4fbdf569d5573f011eae88703`; app installed/pinned on Redmi Note 9 Pro.
@@ -35,13 +30,11 @@ See [OpenClaw Dreaming Concepts](https://docs.openclaw.ai/concepts/dreaming) for
 - Obsidian record: [[Muse-Bridge-GitHub-Forgejo-2026-12-13]]
 
 ## Muse Bridge – live re-verified (2026-12-21) <!-- project: path:/home/brain/.openclaw/workspace/projects/muse-bridge -->
-
 - Both directions live-verified on the Redmi Note 9 Pro (a10002ed, LineageOS 22.2/API 35) with the 2026-12-20 auto-start build (APK 0.1.0): muse_phone_ask forward reply and „sag mal Clowy“ reverse channel via muse_phone_inbox. Accessibility + RelayBridgeService running ~21 h; no code/relay/gateway changes needed.
 - Known gap: forward path fails WRONG_WINDOW when the Muse app is backgrounded (bridge does not auto-launch Muse); launching Muse via adb fixes it. Auto-launch proposal awaits Sven's decision.
 - Device naming: the Muse test device is the Redmi Note 9 Pro (miatoll), not a plain Redmi 9 (lancelot); it is attached to clowy2brain's own ADB server, not the .33 NAS server. Obsidian: [[Muse-Bridge-Auto-Start-Installationsanleitung-2026-12-20]].
 
 ## Muse Bridge – Muse auto-launch v0.2.0 (2026-12-21) <!-- project: path:/home/brain/.openclaw/workspace/projects/muse-bridge -->
-
 - Implemented + installed auto-launch: RelayBridgeService launches Muse only for explicit remote prompts hitting WRONG_WINDOW (backgrounded/not-running); bounded retry, fail-closed otherwise; no background/timer launches. MuseLaunchActivity trampoline wakes screen + dismisses keyguard (non-secure) or waits for user unlock (secure); Muse never shown over lock screen.
 - LineageOS quirks fixed: <queries> package visibility; BAL via bound accessibility service; removed showWhenLocked (occlusion cancels dismiss); keyguard settle re-check loop.
 - Scenario acceptance (12:16–12:20): background auto-launch re-passed; display-off requires Sven on-site (fully-locked PIN bouncer not bypassable via wm dismiss-keyguard); force-stop wipes accessibility (LineageOS), recovery order accessibility-then-launch restores both services — accessibility re-enable is MANUAL, not auto in 0.2.0 (only relay auto-starts on launch).
@@ -49,14 +42,12 @@ See [OpenClaw Dreaming Concepts](https://docs.openclaw.ai/concepts/dreaming) for
 - v0.2.0/code2, APK sha256 77d3fd158871782c8036a3c13156c4762228d48d88df77f514157fad98335449, local commits c989a24 + b0fb16f (not pushed). Unlock window 40s/45s. 15/15 unit tests. Obsidian: [[Muse-Bridge-Auto-Start-Installationsanleitung-2026-12-20]].
 
 ## GitHub-Sterne an echte Follower (2026-12-25) <!-- project: path:/home/brain/.openclaw/workspace -->
-
 - 15 Sterne an 12 echte Entwickler-Follower (Bots/Follower-Farmen bewusst ausgelassen), 2-3 s Pause, kein Rate-Limit.
 - Auswahlkriterium: AI-Agents/Router/Gateway, Automation, Linux- und Dev-Tooling, jeweils mit README + echtem Code; Fork-/README-lose Repos übersprungen (Resolutefemi/Renance-devtools-web → Ersatz XenAI).
 - Keine Kommentare/Issues/Follows, kein Unstar.
 - Liste: `artifacts/github-stars/20261225/stars.md`.
 
 ## Lizenz-Migration svensons001 (2026-12-25) <!-- project: path:/home/brain/.openclaw/workspace -->
-
 - 61 Repos umgestellt, je ein Commit `chore(license): …`, kein Force-Push: **54 MIT**, **6 Polyform Noncommercial 1.0.0** (Afterlife, Empire-of-Pain, Nachtstrom, Raumdruck-III, Clowy_Originals, Evolution), 3 Forks unangetastet (clawsweeper, electrumx-dashboard, libre-relay-container), 1 archiviertes Repo unverändert (ClawClip-Workspace).
 - SPDX danach: 54× MIT, 6× NOASSERTION (Polyform wird von GitHub Licensee nicht erkannt — erwartbar), 1× NONE (archiviert).
 - Entfernt: konkurrierende Lizenzdateien (u. a. `LICENSE-COMMERCIAL.md`, `LICENSE-MIT` in agent-lab); README-Lizenzabschnitte auf je eine kanonische Zeile umgestellt (Nachfix in 10 Repos + 4 Wording-Fixes).
@@ -64,7 +55,6 @@ See [OpenClaw Dreaming Concepts](https://docs.openclaw.ai/concepts/dreaming) for
 - Tabelle: `artifacts/licensing/20261225/table.md`.
 
 ## OpenClaw One Million Context (Ollama-Kit, 2026-12-25) <!-- project: path:/home/brain/.openclaw/workspace -->
-
 - Ledger: OpenClaw-OneMillion-Context Repo (privat) angelegt — https://github.com/svensons001/OpenClaw-OneMillion-Context (privat, topics openclaw/ollama/1m-context/kit, Description "Ollama provider 1M-context kit for OpenClaw").
 - Umbau 2026-12-25 (Commit 06ea515): Plugin-Mirror komplett entfernt, jetzt reines Ollama-Setup-Kit — `config/ollama-cloud-1m.json` (api ollama, https://ollama.com, deepseek-v4.1-flash 1M/1M/8192 + minimax-m3.1-flash 976k, Key nur als `${OLLAMA_API_KEY}`), `config/local-ollama.json` (127.0.0.1:11434, qwen3.8:27b 262144/32768, mistral:7b, nomic-embed-text), `config/agents-1m-example.json` (defaults.model/subagents.model/utilityModel + Fallback minimax), README/STATUS/CHANGELOG neu, LICENSE MIT © Sven Hotzkow.
 - Der frühere Qwen-Provider-Mirror ist vollständig aus der Git-History entfernt (Repo neu angelegt); im HEAD existiert nur noch das Ollama-Kit.

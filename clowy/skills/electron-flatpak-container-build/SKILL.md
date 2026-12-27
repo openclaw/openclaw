@@ -22,7 +22,7 @@ Goal: produce a local `.flatpak` bundle for an Electron app (e.g. a website wrap
    - app dir at `/app`, a named volume at `/var/lib/flatpak` (persists runtime/SDK/base between builds),
    - `electron_config_cache=/app/.electron-cache` (persistent zip cache),
    - `DEBUG=@malept/flatpak-bundler` (the bundler otherwise reports only `flatpak failed with status code 1`).
-     When the user cancels a running build, killing the exec/shell session is NOT enough: the `docker run` container keeps running after the shell receives SIGTERM (verified). Stop it explicitly — `docker ps --filter ancestor=<builder-image> -q | xargs -r docker stop` — and confirm no build container remains before reporting the build stopped; leave unrelated service containers untouched.
+   When the user cancels a running build, killing the exec/shell session is NOT enough: the `docker run` container keeps running after the shell receives SIGTERM (verified). Stop it explicitly — `docker ps --filter ancestor=<builder-image> -q | xargs -r docker stop` — and confirm no build container remains before reporting the build stopped; leave unrelated service containers untouched.
 4. Inside the container, before `npx electron-forge make --platform=linux`:
    - `flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo` — a volume mounted over `/var/lib/flatpak` hides the image-baked remote;
    - `flatpak install -y --system flathub org.freedesktop.Platform//<ver> org.freedesktop.Sdk//<ver> org.electronjs.Electron2.BaseApp//<ver>`. The bundler does NOT auto-install these: its `auto-install-*` defaults are only enabled when `*-flatpakref` options are set, so missing refs are the first thing to check on an opaque status-1 failure.

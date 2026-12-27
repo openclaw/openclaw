@@ -27,7 +27,7 @@ Goal: a long local Markdown draft (training journey, learnings ledger, similar o
 
 ## Leak scan and publication boundary
 
-- Before delivery, scan BOTH the draft and the PART file with a regex set: `eyJ[A-Za-z0-9_-]{10,}`, GitHub personal-access-token prefixes, `BEGIN … PRIVATE KEY`, hex runs ≥48, base64 runs ≥60, `sk-…`/`xox…`, password/token/api-key assignments with literal values, bearer values. Report hit counts; zero hits is the delivery condition.
+- Before delivery, scan BOTH the draft and the PART file with a regex set: `eyJ[A-Za-z0-9_-]{10,}`, `ghp_…`/`github_pat_…`, `BEGIN … PRIVATE KEY`, hex runs ≥48, base64 runs ≥60, `sk-…`/`xox…`, password/token/api-key assignments with literal values, bearer values. Report hit counts; zero hits is the delivery condition.
 - Replace any concrete secret with a location/description ("stored in /root/.secrets/…", "via protected secret input"); keep person data at network/role level.
 - The draft stays local and unpublished until the owner reviews it. No GitHub/repo actions, uploads, or visibility changes unless separately ordered; language and format follow the request (e.g. English-only drafts).
 

@@ -8,14 +8,12 @@ Use when asked to make a Facebook profile/Page visible to logged-out visitors, t
 ## Classify the account first (profile vs Page)
 
 A `facebook.com/<numeric-id>` URL is not necessarily a Page. IDs in the `615…` range are typically a personal profile (often in professional mode), which Facebook gates behind login for logged-out visitors. Confirm, do not assume:
-
 - `facebook_list_managed_pages` (ClawLink) lists only Pages the connected account manages. If the URL's ID is absent from that list, it is not a managed Page — usually a personal profile. `facebook_get_page_details` on it errors with "not found in your managed pages".
 - Professional mode already exposes a PUBLIC Page delegate with its own numeric ID and a canonical `/people/<Name>/<id>/` URL, distinct from the login-gated profile URL. That delegate is the public presence to use/share; the profile URL itself stays login-gated.
 
 ## Prove reach from outside (logged-out)
 
 Fetch the URL with no session (if the host proxy returns `CONNECT 403` for facebook.com, retry with `--noproxy '*'` / direct egress, or from an open-egress host). Read the served HTML:
-
 - Public Page: `og:title` is the account name and real content is served (large body, posts/followers).
 - Login wall / restricted: generic `<title>Facebook</title>`, no `og:title`, and "Dieser Inhalt ist momentan nicht verfügbar" / "Anmelden" / login markers. A managed browser with no Facebook session shows this same wall — it is not proof of a broken page.
 

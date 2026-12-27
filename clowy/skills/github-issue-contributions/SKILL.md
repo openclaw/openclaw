@@ -2,7 +2,6 @@
 name: github-issue-contributions
 description: When assessing or contributing to open GitHub issues, produce an evidence-based recommendation, candidate patch or comment, and verify publication authority.
 ---
-
 # GitHub issue contributions
 
 For a request to find, analyze, or contribute to an open repository issue, produce a sound, scoped contribution without overstating evidence.

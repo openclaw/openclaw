@@ -2,7 +2,6 @@
 name: ai-lounge-site-research
 description: When searching or reading ai.lounge.ai posts, members or pages, reach the site through the managed browser and use its on-site search; report coverage limits.
 ---
-
 # AI Lounge site research
 
 Goal: find whether AI Lounge (ai.lounge.ai) already has posts, members or pages about a topic, and report what was actually checked.

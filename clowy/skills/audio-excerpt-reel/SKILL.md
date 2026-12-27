@@ -2,7 +2,6 @@
 name: audio-excerpt-reel
 description: For full-length music videos and excerpt Reels, compose cover art, render audio to MP4, and verify media integrity.
 ---
-
 # Music excerpt Reel production
 
 1. Confirm the source file and whether the user wants a full-length audio video or an excerpt/Reel; request a track URL, start time, or duration only when the chosen task needs it, and verify artist/title from reliable evidence rather than treating filenames or ID3 tags as authoritative when they conflict.

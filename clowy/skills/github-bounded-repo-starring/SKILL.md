@@ -2,7 +2,6 @@
 name: github-bounded-repo-starring
 description: When starring repos of a bounded list of GitHub followers or people, exclude bots, gate each repo for real content, hold the cap, and verify every star.
 ---
-
 # Bounded repo starring
 
 Use the authenticated account's token (e.g. `gh auth token`) against the GitHub REST API. Bypass a blocking egress proxy for API calls if plain requests fail.

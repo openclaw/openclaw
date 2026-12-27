@@ -2,7 +2,6 @@
 name: github-contributor-following
 description: When asked to follow contributors of a GitHub repository, enumerate them completely, apply the requested human/bot scope, and verify follow actions.
 ---
-
 # GitHub contributor following
 
 1. Resolve the exact owner/repository and fetch contributor lists page by page until the API indicates no further page. Never treat a full page as the complete list; record total pages/accounts and deduplicate logins.

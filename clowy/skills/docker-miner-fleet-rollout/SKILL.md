@@ -2,7 +2,6 @@
 name: docker-miner-fleet-rollout
 description: When restoring Docker mining fleets, reconcile known workers, start resource-safe batches, and prove pool shares before continuing.
 ---
-
 # Docker miner fleet rollout
 
 Bring authorized offline Docker miners online without destabilizing hosts, and prove each started worker contributes to the pool.

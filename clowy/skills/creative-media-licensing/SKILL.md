@@ -2,7 +2,6 @@
 name: creative-media-licensing
 description: When drafting licences for artwork, photography, video, music, text or other media, define scoped permissions and verify standard licences fit the work.
 ---
-
 # Creative media licensing
 
 Produce a practical, clearly provisional licence draft for creative works and identify when specialist legal review is needed.

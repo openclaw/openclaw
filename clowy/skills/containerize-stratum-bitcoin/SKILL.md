@@ -40,7 +40,6 @@ Bei Stratum-SV2-Containerisierung, SV2-UI, externer Bitcoin-Node-Verbindung oder
 26. Für jede Automations-Trigger-Script-Konfiguration vollständigen Parser in die Automation selbst synchronisieren; Cron-Trigger speichern Script-Text und verwenden Workspace-Dateien nicht automatisch. Trigger-Rückgaben rekursiv aus verschachtelten Feldern einschließlich `stdout`, `output`, `text`, `content`, `result`, `data`, `structuredContent`, `aggregated_output`, `formatted_output`, `value`, `payload`, `items` und `messages` extrahieren und eingebettete JSON-Objekte parsen. Nach Trigger-Änderung erzwungenen Cron-Lauf testen und `lastRunStatus`, `consecutiveErrors` sowie `lastDeliveryStatus` prüfen; lokaler Helper-Lauf allein genügt.
 
 ## Look up the case
-
 - Android-Miner-Konfiguration, APK-Abstürze oder ADB-Tests → [android-miner-diagnostics.md](references/android-miner-diagnostics.md)
 - Amazon-Fire-Tablets → [fire-hd10-adb.md](references/fire-hd10-adb.md)
 - Ausdrücklich gewünschte Omada-WLAN-Überwachung → [omada-monitoring-scheduler.md](references/omada-monitoring-scheduler.md)

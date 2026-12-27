@@ -2,7 +2,6 @@
 name: nut-docker-monitoring
 description: When deploying a Docker NUT UPS monitor with Prometheus and Grafana, configure USB and secrets safely, provision a compatible dashboard, and verify live telemetry.
 ---
-
 # Docker NUT monitoring
 
 1. Read the existing Docker/Compose stack and inspect `lsusb -nn`, `docker ps`, `docker network ls`, `ss -ltn`, and `/dev/bus/usb` permissions before editing; preserve existing NUT servers, networks, volumes, and port bindings. When asked to disable the NUT server while retaining monitoring infrastructure, save a Compose backup, put the server behind an opt-in profile with restart policy `no`, remove dependent-service startup coupling, stop it, and verify normal versus opt-in `docker compose config --services` output plus `docker inspect` state and restart policy.

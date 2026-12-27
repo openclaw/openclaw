@@ -2,7 +2,6 @@
 name: image-resize-exact-dimensions
 description: When resizing images to exact pixel dimensions, preserve aspect ratio where possible, select an available tool, and verify output.
 ---
-
 # Resize an image to exact dimensions
 
 1. Locate and inspect the intended source, and when adapting existing cover art, preserve its original motif and dark visual style while replacing artist credits or metadata text with the exact requested title and artist; remove superseded credits, BPM, and key rather than leaving them visible.

@@ -13,7 +13,7 @@ Verify the grant from the API, not from the owner's report of clicked buttons. W
 
 Give the owner a target-pinned install link so account selection cannot land on the wrong owner: `https://github.com/apps/<slug>/installations/new/permissions?target_id=<ownerId>&suggested_target_id=<ownerId>` (owner id from `GET /orgs/<org>` or `GET /users/<user>`). Have them confirm the target account shown on the page, the repository selection, and the permission list before confirming.
 
-Name the exact permissions in the click instructions for org-level writes through an installation token — repository permission Administration write for creating repositories in the org (`POST /orgs/<org>/repos`), organization permission Administration write for org profile fields (`PATCH /orgs/<org>`), and contents write for file uploads. After an app permission change, the install or approval flow must accept the new permission version; an installation that never accepted it cannot use the new scopes.
+Name the exact permissions in the click instructions for org-level writes through an installation token: repository permission Administration write for creating repositories in the org (`POST /orgs/<org>/repos`), organization permission Administration write for org profile fields (`PATCH /orgs/<org>`), and contents write for file uploads. After an app permission change, the install or approval flow must accept the new permission version; an installation that never accepted it cannot use the new scopes.
 
 ## Diagnose org-access failures before choosing a route
 

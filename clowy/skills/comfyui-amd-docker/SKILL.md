@@ -22,23 +22,30 @@ Use this procedure when a local ComfyUI container is requested on an AMD ROCm ho
 3. Create a dedicated directory with persistent data and bind ComfyUI only to the requested private host address, because models, workflows, and outputs must survive container recreation.
 
    services:
-   comfyui:
-   build:
-   context: .
-   dockerfile: Dockerfile
-   image: clowy-comfyui:rocm7.0.2
-   container_name: comfyui
-   restart: unless-stopped
-   ports: - "<lan-ip>:8188:8188"
-   environment:
-   AUTO_UPDATE: "false"
-   COMFYUI_ARGS: "--listen 0.0.0.0"
-   ROCR_VISIBLE_DEVICES: "1"
-   CF_QUICK_TUNNELS: "false"
-   devices: - /dev/kfd:/dev/kfd - /dev/dri:/dev/dri
-   group_add: - "44" - "993"
-   security_opt: - seccomp=unconfined
-   volumes: - ./data:/workspace
+     comfyui:
+       build:
+         context: .
+         dockerfile: Dockerfile
+       image: clowy-comfyui:rocm7.0.2
+       container_name: comfyui
+       restart: unless-stopped
+       ports:
+         - "<lan-ip>:8188:8188"
+       environment:
+         AUTO_UPDATE: "false"
+         COMFYUI_ARGS: "--listen 0.0.0.0"
+         ROCR_VISIBLE_DEVICES: "1"
+         CF_QUICK_TUNNELS: "false"
+       devices:
+         - /dev/kfd:/dev/kfd
+         - /dev/dri:/dev/dri
+       group_add:
+         - "44"
+         - "993"
+       security_opt:
+         - seccomp=unconfined
+       volumes:
+         - ./data:/workspace
 
    Keep the complete /dev/dri hierarchy mounted for ROCm KFD discovery and use ROCR_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES to select the target GPU logically; hard-mounting only one card/render node can make ROCm report no HIP GPUs. Resolve group_add numerically from the host instead of using group names.
 
@@ -58,7 +65,7 @@ Use this procedure when a local ComfyUI container is requested on an AMD ROCm ho
 
 7. Verify ROCm from the ComfyUI virtual environment and confirm no tunnel process is running.
 
-   docker exec comfyui /opt/environments/python/comfyui/bin/python -c 'import torch; print(torch.**version**, torch.version.hip, torch.cuda.is_available(), torch.cuda.device_count()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no device")'
+   docker exec comfyui /opt/environments/python/comfyui/bin/python -c 'import torch; print(torch.__version__, torch.version.hip, torch.cuda.is_available(), torch.cuda.device_count()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no device")'
    docker exec comfyui pgrep -af cloudflared || true
 
    Expect a ROCm torch build with torch.cuda.is_available() == True; record the detected GPU but do not assume both cards are exposed merely because the host has two GPUs.

@@ -2,7 +2,6 @@
 name: android-usb-device-control
 description: When controlling an Android device attached by USB to the OpenClaw Gateway, use local ADB first and verify the exact serial before acting.
 ---
-
 # Android USB device control
 
 Use this procedure when a user says an Android device is plugged directly into the OpenClaw host.

@@ -10,7 +10,7 @@ description: When enabling or repairing OpenClaw WhatsApp, install the compatibl
    - openclaw channels status
    - openclaw config get channels --json
    - openclaw config schema --json | jq '.properties.channels.properties.whatsapp'
-     Preserve existing policies and allowlists because linking a phone must not broaden message access.
+   Preserve existing policies and allowlists because linking a phone must not broaden message access.
 
 2. Install the WhatsApp plugin at the OpenClaw-compatible version:
    openclaw plugins install @openclaw/whatsapp
