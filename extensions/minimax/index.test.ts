@@ -693,7 +693,19 @@ describe("minimax provider hooks", () => {
       "https://proxy.example.invalid",
       "https://proxy.example.invalid/v1",
     ],
+    [
+      "minimax:global",
+      globalApi,
+      "https://proxy.example.invalid",
+      "https://proxy.example.invalid/v1",
+    ],
     ["minimax:cn", "https://proxy.example.invalid/v1", "https://proxy.example.invalid"],
+    [
+      "minimax:cn",
+      "https://key.example.invalid/v1",
+      "https://key.example.invalid",
+      "https://proxy.example.invalid/v1",
+    ],
     ["team:cn", globalApi, "https://api.minimax.io"],
   ] as const)(
     "preserves the saved setup route for %s with base %s",
@@ -703,7 +715,14 @@ describe("minimax provider hooks", () => {
       );
       const snapshot = await apiProvider.fetchUsageSnapshot?.({
         provider: "minimax",
-        config: base ? modelConfig(base, "minimax") : portal ? modelConfig(portal) : {},
+        config: {
+          models: {
+            providers: {
+              ...(base ? modelConfig(base, "minimax").models.providers : {}),
+              ...(portal ? modelConfig(portal).models.providers : {}),
+            },
+          },
+        },
         env: {},
         token: "fixture",
         authProfileId: id,
@@ -810,7 +829,7 @@ describe("minimax provider hooks", () => {
     const fetchFn = vi.fn(async (_input: string | URL | Request) =>
       Response.json({ data: { used_percent: 13 } }),
     );
-    await apiProvider.fetchUsageSnapshot?.({
+    const reading = await apiProvider.fetchUsageSnapshot?.({
       provider: "minimax",
       config,
       env: { [key]: "fixture" },
@@ -821,6 +840,7 @@ describe("minimax provider hooks", () => {
     expect(fetchFn.mock.calls.map(([input]) => usageRequestUrl(input))).toEqual([
       origin + "/v1/token_plan/remains",
     ]);
+    expect(reading?.usageSource).toBe("provider");
   });
 
   it("uses the configured MiniMax base URL for usage snapshots", async () => {

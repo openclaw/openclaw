@@ -158,104 +158,114 @@ describe("ModelProvidersPage usage convergence", () => {
     },
   );
 
-  it.each(["replace", "remove", "mixed keys", "web fallback", "native fallback"] as const)(
-    "keeps the provider reading separate on %s",
-    async (change) => {
-      const { context, request, setUsageStatus, publishEvent } = createHarness("main");
-      const original = request.getMockImplementation()!;
-      const web = change === "web fallback";
-      const native = change === "native fallback";
-      const independent = web || native;
-      const provider = independent ? "anthropic" : "google";
-      const reading = (usedPercent: number) => ({
-        provider,
-        displayName: provider,
-        windows: [{ label: "Monthly allowance", usedPercent }],
-      });
-      const initial = {
-        ...reading(independent ? 42 : 100),
-        usageSource: independent ? ("provider" as const) : ("profile" as const),
-      };
-      setUsageStatus({ updatedAt: 1, providers: [initial] });
-      let changed = false;
-      request.mockImplementation(async (method, ...args) => {
-        if (method === "models.authStatus") {
-          return createAuthStatus([
-            {
-              provider,
-              displayName: provider,
-              ...(change === "mixed keys"
-                ? { apiKey: { source: "env" as const, envVar: "GEMINI_API_KEY" } }
-                : {}),
-              profiles:
-                changed && change === "remove"
-                  ? []
-                  : [
-                      ...(native ? [profile("anthropic:setup", { type: "token" })] : []),
-                      profile(`${provider}:saved`, { type: "oauth", accountUsage: true }),
-                    ],
-              ...(changed && change === "replace"
-                ? { usage: { providerId: provider, windows: reading(13).windows } }
-                : {}),
-            },
-          ]);
+  it.each([
+    "replace",
+    "remove",
+    "mixed keys",
+    "web fallback",
+    "native fallback",
+    "host OAuth",
+  ] as const)("keeps the provider reading separate on %s", async (change) => {
+    const { context, request, setUsageStatus, publishEvent } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    const web = change === "web fallback";
+    const native = change === "native fallback";
+    const hostOAuth = change === "host OAuth";
+    const independent = web || native || hostOAuth;
+    const provider = hostOAuth ? "minimax" : independent ? "anthropic" : "google";
+    const reading = (usedPercent: number) => ({
+      provider,
+      displayName: provider,
+      windows: [{ label: hostOAuth ? "5h" : "Monthly allowance", usedPercent }],
+    });
+    const initial = {
+      ...reading(independent ? 42 : 100),
+      usageSource: independent ? ("provider" as const) : ("profile" as const),
+    };
+    setUsageStatus({ updatedAt: 1, providers: [initial] });
+    let changed = false;
+    request.mockImplementation(async (method, ...args) => {
+      if (method === "models.authStatus") {
+        return createAuthStatus([
+          {
+            provider,
+            displayName: provider,
+            ...(change === "mixed keys"
+              ? { apiKey: { source: "env" as const, envVar: "GEMINI_API_KEY" } }
+              : {}),
+            profiles:
+              changed && change === "remove"
+                ? []
+                : [
+                    ...(native ? [profile("anthropic:setup", { type: "token" })] : []),
+                    profile(`${provider}:saved`, {
+                      type: hostOAuth ? "api_key" : "oauth",
+                      accountUsage: true,
+                    }),
+                  ],
+            ...(changed && change === "replace"
+              ? { usage: { providerId: provider, windows: reading(13).windows } }
+              : {}),
+          },
+        ]);
+      }
+      if (method === "usage.account") {
+        if (web) {
+          throw new Error("Account quota unavailable");
         }
-        if (method === "usage.account") {
-          if (web) {
-            throw new Error("Account quota unavailable");
-          }
-          return {
-            updatedAt: 2,
-            providers: [reading(changed || change === "mixed keys" || native ? 13 : 100)],
-          };
-        }
-        return original(method, ...args);
-      });
-      const page = appendPage(context);
-      await waitForProviders(page);
-      const row = await expandProvider(page, provider);
-      const meters = () =>
-        [...row.querySelectorAll('[role="meter"]')].map((m) => m.getAttribute("aria-valuenow"));
-      const summary = row.querySelector<HTMLButtonElement>(".provider-row__summary")!;
-      if (native) {
-        await waitForSolid(() => expect(meters().toSorted()).toEqual(["58", "87"]));
-        expect(requestCount(request, "usage.account")).toBe(1);
-        return;
+        return {
+          updatedAt: 2,
+          providers: [
+            reading(changed || change === "mixed keys" || native || hostOAuth ? 13 : 100),
+          ],
+        };
       }
-      if (web) {
-        await waitForSolid(() => expect(row.textContent).toContain("Account quota unavailable"));
-        expect(meters()).toEqual(["58"]);
-        expect(row.querySelector(".model-providers__account-limits [role=meter]")).toBeNull();
-        return;
-      }
-      if (change === "mixed keys") {
-        await waitForSolid(() => expect(meters()).toContain("87"));
-        expect(meters()).toEqual(["87"]);
-        return;
-      }
-      await waitForSolid(() => expect(meters()).toEqual(["0"]));
-      changed = true;
-      publishEvent({
-        type: "event",
-        event: "chat.metadata.changed",
-        payload: { agentId: "main", authChanged: true, modelCatalogChanged: false },
-      });
-      if (change === "remove") {
-        const currentRow = () => page.querySelector(`li[data-provider-id="${provider}"]`);
-        await waitForSolid(() => expect(requestCount(request, "models.authStatus")).toBe(2));
-        await waitForSolid(() =>
-          expect(currentRow()?.querySelector("[data-profile-id]")).toBeFalsy(),
-        );
-        expect(currentRow()?.querySelector('[role="meter"]')).toBeFalsy();
-      } else {
-        await waitForSolid(() => expect(meters()).toEqual(["87"]));
-        summary.click();
-        await page.updateComplete;
-        expect(summary.textContent).not.toContain("0% left");
-      }
-      expect(requestCount(request, "usage.status")).toBe(1);
-    },
-  );
+      return original(method, ...args);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const row = await expandProvider(page, provider);
+    const meters = () =>
+      [...row.querySelectorAll('[role="meter"]')].map((m) => m.getAttribute("aria-valuenow"));
+    const summary = row.querySelector<HTMLButtonElement>(".provider-row__summary")!;
+    if (native || hostOAuth) {
+      await waitForSolid(() => expect(meters().toSorted()).toEqual(["58", "87"]));
+      expect(requestCount(request, "usage.account")).toBe(1);
+      return;
+    }
+    if (web) {
+      await waitForSolid(() => expect(row.textContent).toContain("Account quota unavailable"));
+      expect(meters()).toEqual(["58"]);
+      expect(row.querySelector(".model-providers__account-limits [role=meter]")).toBeNull();
+      return;
+    }
+    if (change === "mixed keys") {
+      await waitForSolid(() => expect(meters()).toContain("87"));
+      expect(meters()).toEqual(["87"]);
+      return;
+    }
+    await waitForSolid(() => expect(meters()).toEqual(["0"]));
+    changed = true;
+    publishEvent({
+      type: "event",
+      event: "chat.metadata.changed",
+      payload: { agentId: "main", authChanged: true, modelCatalogChanged: false },
+    });
+    if (change === "remove") {
+      const currentRow = () => page.querySelector(`li[data-provider-id="${provider}"]`);
+      await waitForSolid(() => expect(requestCount(request, "models.authStatus")).toBe(2));
+      await waitForSolid(() =>
+        expect(currentRow()?.querySelector("[data-profile-id]")).toBeFalsy(),
+      );
+      expect(currentRow()?.querySelector('[role="meter"]')).toBeFalsy();
+    } else {
+      await waitForSolid(() => expect(meters()).toEqual(["87"]));
+      summary.click();
+      await page.updateComplete;
+      expect(summary.textContent).not.toContain("0% left");
+    }
+    expect(requestCount(request, "usage.status")).toBe(1);
+  });
 
   it.each([
     ["operator.admin", "replacement"],

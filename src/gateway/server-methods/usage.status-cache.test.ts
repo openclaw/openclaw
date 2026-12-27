@@ -299,6 +299,7 @@ describe("usage.status provider usage cache", () => {
     ["Token expired", "Sign in to this account again"],
     ["sign-in expired", "Sign in to this account again"],
     ["HTTP 401", "Sign in to this account again"],
+    ["HTTP 401: private diagnostics", "Sign in to this account again"],
     ["Timeout", "timed out"],
     ["No usage data", "no usage data"],
     [undefined, "no usage data"],
@@ -320,6 +321,7 @@ describe("usage.status provider usage cache", () => {
     expect(ok).toBe(false);
     expect(result).toBeUndefined();
     expect(failure.message).toContain(action);
+    expect(failure.message).not.toContain("private diagnostics");
   });
 
   it.each([false, true])(

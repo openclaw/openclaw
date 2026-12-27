@@ -12,7 +12,8 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandler } from "./types.js";
 
 function accountUsageFailure(error?: string, credentialType?: string): string {
-  switch (error) {
+  // Some hooks append private provider diagnostics after the HTTP status.
+  switch (error?.split(":", 1)[0]) {
     case "HTTP 401":
     case "Token expired":
     case "sign-in expired":

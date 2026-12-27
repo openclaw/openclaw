@@ -192,11 +192,14 @@ function resolveMinimaxUsageOptions(
   const shared =
     getProviderBaseUrl(ctx.config, PORTAL_PROVIDER_ID) ??
     getProviderBaseUrl(ctx.config, API_PROVIDER_ID);
-  // A single custom usage proxy serves both login methods unless the owner has its own route.
-  const configured =
+  const accountRoute =
     (owner && getProviderBaseUrl(ctx.config, owner)) ??
-    (cnOwner && getProviderBaseUrl(ctx.config, cnOwner)) ??
-    (owner && shared && !resolveMiniMaxRegionFromBaseUrl(shared) ? shared : undefined);
+    (cnOwner && getProviderBaseUrl(ctx.config, cnOwner));
+  // Setup writes a regional API URL. It must not displace a configured usage proxy.
+  const proxy = owner
+    ? [accountRoute, shared].find((url) => url && !resolveMiniMaxRegionFromBaseUrl(url))
+    : undefined;
+  const configured = proxy ?? accountRoute;
   if (configured && !["http:", "https:"].includes(URL.parse(configured)?.protocol ?? "")) {
     return undefined;
   }
@@ -461,9 +464,11 @@ export default definePluginEntry({
         resolveMinimaxDynamicModel({ providerId: API_PROVIDER_ID, ctx }),
       fetchUsageSnapshot: async (ctx) => {
         const options = resolveMinimaxUsageOptions(ctx);
-        return options
-          ? await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, options)
-          : undefined;
+        if (!options) {
+          return undefined;
+        }
+        const reading = await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, options);
+        return ctx.authProfileId ? reading : { ...reading, usageSource: "provider" as const };
       },
     });
     api.registerProvider({
