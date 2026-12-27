@@ -1050,7 +1050,7 @@ function maybeEmitFailureAlert(
       }
       const incident = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
       const id = randomUUID();
-      incident.renewalOutcome = { id, atMs: now, signature: ownerIncident.signature };
+      incident.renewalOutcome = { id, atMs: now, ...ownerIncident };
       params.eventPlan.renewalOutcomeId = id;
       return;
     }

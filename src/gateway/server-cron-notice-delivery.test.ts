@@ -131,7 +131,7 @@ async function createNoticeFixture(deps?: Parameters<typeof createCronFixture>[2
     plugins: { enabled: false },
   } as OpenClawConfig;
   setRuntimeConfigSnapshot(config);
-  const { context } = createCronFixture(undefined, config, {
+  const { context, read } = createCronFixture(undefined, config, {
     ...deps,
     onEvent(evt, details) {
       if (evt.action === "finished") {
@@ -159,7 +159,7 @@ async function createNoticeFixture(deps?: Parameters<typeof createCronFixture>[2
   const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() }, () => context);
   const enqueueNotice = (text = NOTICE) =>
     resolver.enqueueSessionEvent(text, { agentId: "main", sessionKey: SESSION, jobId: job.id });
-  return { context, job, enqueueNotice, resolver };
+  return { context, job, enqueueNotice, resolver, read };
 }
 
 it("posts a scheduled job's sign-in notice to its owner without starting another model turn", async () => {
@@ -583,6 +583,80 @@ async function createRenewalAlertFixture(cronConfig?: CronServiceDeps["cronConfi
   enqueue.mockImplementation(resolver.enqueueSessionEvent);
   return { context, job, resolver, enqueue, send };
 }
+
+it.each([
+  ["condition", "quiet", false],
+  ["condition", "quiet", true],
+  ["condition", "fired", false],
+  ["agent", "quiet", false],
+] as const)(
+  "scopes the %s renewal after the condition recovers (%s, prior alert = %s)",
+  async (owner, recovery, priorAlert) => {
+    let now = Date.now();
+    let step: "failed" | "blocked" | "recovered" = "failed";
+    const trigger = vi.fn<NonNullable<CronServiceDeps["evaluateCronTrigger"]>>(async () => {
+      if (step === "blocked" && owner === "condition") {
+        const { error, errorClassification } = blockedRenewalRun();
+        return { kind: "error", code: "internal_error", error, errorClassification };
+      }
+      return { kind: "evaluated", fire: step !== "recovered" || recovery === "fired" };
+    });
+    const runAgent = vi.fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>(async () =>
+      step === "blocked" ? blockedRenewalRun() : { status: "error", error: "report failed" },
+    );
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
+      await params.onDeliverySettled?.({ delivered: true, status: "delivered" });
+    });
+    const { context, job, read } = await createNoticeFixture({
+      nowMs: () => now,
+      evaluateCronTrigger: trigger,
+      runIsolatedAgentJob: runAgent,
+      sendCronFailureAlert: send,
+    });
+    await context.cron.update(job.id, {
+      trigger: { script: "return { fire: true };" },
+      failureAlert: priorAlert
+        ? { after: 1, mode: "webhook", to: "https://example.invalid/alert" }
+        : false,
+    });
+    const run = async (next: "failed" | "blocked" | "recovered", count: number) => {
+      step = next;
+      now += 60_000;
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+      await waitForGatewayRootWorkIdle({});
+      expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toHaveLength(count);
+      const state = expectDefined(
+        (await read()).find((item) => item.id === job.id)?.state,
+        "stored job",
+      );
+      expect(state.failureAlertIncident?.scope).toBe("run");
+      return state;
+    };
+    const failed = await run("failed", 0);
+    expect(runAgent).toHaveBeenCalledOnce();
+    if (priorAlert) {
+      expect(failed.lastFailureAlertAtMs).toBe(now);
+      await context.cron.update(job.id, { failureAlert: false });
+      now += 3_600_000;
+    }
+    const first = (await run("blocked", 1)).failureAlertIncident?.renewalOutcome;
+    expect(first?.scope).toBe(owner === "condition" ? "trigger" : "run");
+    expect((await run("blocked", 1)).failureAlertIncident?.renewalOutcome).toEqual(first);
+    const after = await run("recovered", 1);
+    expect(after.failureAlertIncident?.renewalOutcome).toEqual(
+      owner === "condition" ? undefined : first,
+    );
+    expect(after.lastFailureAlertAtMs).toBe(failed.lastFailureAlertAtMs);
+    expect(after.lastFailureNotificationId).toBe(failed.lastFailureNotificationId);
+    expect(runAgent).toHaveBeenCalledTimes(owner === "agent" ? 3 : recovery === "quiet" ? 1 : 2);
+    const count = owner === "condition" ? 2 : 1;
+    await run("blocked", count);
+    await run("blocked", count);
+    expect(trigger).toHaveBeenCalledTimes(6);
+    expect(send).toHaveBeenCalledTimes(priorAlert ? 1 : 0);
+    await expectOnlyNextQuestion();
+  },
+);
 
 it("reopens the private renewal reminder after a day or a successful run", async () => {
   let now = Date.now();

@@ -186,6 +186,7 @@ export function createCronFixture(
       CronServiceDeps,
       | "cronConfig"
       | "nowMs"
+      | "evaluateCronTrigger"
       | "runIsolatedAgentJob"
       | "runSessionEvent"
       | "enqueueSessionEvent"

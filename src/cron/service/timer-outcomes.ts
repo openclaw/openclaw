@@ -764,7 +764,7 @@ export function applyTriggerNoFireResult(
   if (opts.triggerOwnership !== "stale") {
     job.state.consecutiveErrors = 0;
     job.state.scheduleErrorCount = 0;
-    applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
+    applyTriggerEvaluationState(job, result.triggerEval, result.endedAt, "quiet");
     resolveFailureIncident(job, { triggerOnly: true });
   }
   if (opts.scheduleMode === "immediate-preserve" || opts.scheduleMode === "stale-preserve") {

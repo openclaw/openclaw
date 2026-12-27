@@ -295,6 +295,8 @@ type CronExternalContent = {
   externalContentSource?: HookExternalContentSource;
 };
 
+type CronFailureScope = "run" | "trigger";
+
 export type CronJobState = Omit<
   CronJobWire["state"],
   "admissionDeferred" | "deliverySuppressionReason" | "lastStatus"
@@ -330,9 +332,9 @@ export type CronJobState = Omit<
   }[];
   failureAlertIncident?: {
     /** Private run outcome requested before an external failure alert was due. */
-    renewalOutcome?: { id: string; atMs: number; signature: string };
+    renewalOutcome?: { id: string; atMs: number; signature: string; scope: CronFailureScope };
     signature?: string;
-    scope: "run" | "trigger";
+    scope: CronFailureScope;
   };
   lastFailureNotificationId?: string;
   scheduleErrorCount?: number;
