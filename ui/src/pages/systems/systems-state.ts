@@ -5,6 +5,7 @@ import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { enableHostDesktop as enableHostDesktopConfig } from "../../components/desktop/host-desktop-setup.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
@@ -593,6 +594,7 @@ export function createSystems(context: ApplicationContext) {
             desktopSetupRequest?.resolve();
           }
         }),
+        subscribeGatewayReconnect(context.gateway, () => void refresh()),
         context.gateway.subscribe((snapshot) => {
           const scopeChanged = adoptPresentationScope();
           const changed = lifecycle.transition(snapshot);

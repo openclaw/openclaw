@@ -142,6 +142,7 @@ const APP_ROUTE_TREE = [
 const appRoutes: AppRoute[] = [];
 for (const route of APP_ROUTE_TREE as readonly AppRoute[]) {
   const loader = route.loader;
+  const chat = isSessionRouteId(route.id);
   appRoutes.push({
     ...route,
     component: () =>
@@ -151,7 +152,10 @@ for (const route of APP_ROUTE_TREE as readonly AppRoute[]) {
         return module;
       }),
     loader: loader
-      ? (context, options) => retryControlUiImport(() => loader(context, options), options.signal)
+      ? (context, options) => retryControlUiImport(
+            () => loader(chat ? context : (context.pages ?? context), options),
+            options.signal,
+          )
       : undefined,
   });
 }

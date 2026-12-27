@@ -2,6 +2,7 @@ import type { SkillsWorkshopReadResult } from "@openclaw/gateway-protocol";
 import { createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -94,6 +95,7 @@ class SkillWorkshopPageState {
       };
       const stops = [
         context.gateway.subscribe(sync),
+        subscribeGatewayReconnect(context.gateway, () => void this.load()),
         context.agentSelection.subscribe(sync),
         context.router.subscribe(() => {
           this.followLocation();

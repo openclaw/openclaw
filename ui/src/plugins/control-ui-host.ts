@@ -10,6 +10,7 @@ import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-vie
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../app/page-gateway.ts";
 import {
   PLUGIN_PANEL_TOGGLE_EVENT,
   type PluginPanelToggleDetail,
@@ -72,6 +73,11 @@ export function createControlUiPluginHost(
   let rosterSource: readonly ControlUiSession[] | undefined;
   let rosterSnapshot: readonly ControlUiSession[] = Object.freeze([]);
   let dockCloseRetained = false;
+  let resumed = 0;
+  const stopResumed = subscribeGatewayReconnect(getContext().gateway, () => {
+    resumed += 1;
+  });
+  owner.abort.signal.addEventListener("abort", stopResumed, { once: true });
   return {
     apiVersion: 1,
     pluginId: owner.descriptor.pluginId,
@@ -93,6 +99,7 @@ export function createControlUiPluginHost(
       const access = readGatewayOperatorAccess(snapshot);
       return {
         connected: snapshot.phase === "connected",
+        resumed,
         canRead: hasOperatorReadAccess(snapshot.hello?.auth ?? null),
         canWrite: access.canWrite,
         canGrant: access.canGrantApprovals,
@@ -143,6 +150,7 @@ export function createControlUiPluginHost(
         i18n,
         ...(dock ? [dock] : []),
       ].map((source) => source.subscribe(notify));
+      stops.push(subscribeGatewayReconnect(context.gateway, notify));
       return retain(() => stops.forEach((stop) => stop()));
     },
     sessions: {

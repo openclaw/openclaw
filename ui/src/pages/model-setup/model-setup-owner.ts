@@ -6,6 +6,7 @@ import type {
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { subscribeModelCatalogChanges } from "../../lib/model-catalog-store.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
@@ -670,9 +671,15 @@ export function createModelSetup(
         void detect();
       }
     });
+    const stopReconnect = subscribeGatewayReconnect(context.gateway, () => {
+      if (!actionsDisabled()) {
+        void detect();
+      }
+    });
     synchronizeCurrentGateway();
     return () => {
       disposed = true;
+      stopReconnect();
       stopAfterRender();
       connected = false;
       stopGateway();

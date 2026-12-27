@@ -51,6 +51,7 @@ export function createLogbook(
   let dayPinned = false;
   let backgroundRefresh: Promise<void> | null = null;
   let backgroundRefreshQueued = false;
+  let connectionRetry: ReturnType<typeof setTimeout> | undefined;
   let dayLifetime = Promise.withResolvers<void>();
   const pendingStandups = new Set<string>();
   const frameLoads = new Map<number, Promise<string | undefined>>();
@@ -154,7 +155,9 @@ export function createLogbook(
       }
       setError(null);
     } catch (error) {
-      if (client === current && generation === loadGeneration) {
+      if (opts?.silent && !current.connected) {
+        refreshWhenConnected();
+      } else if (client === current && generation === loadGeneration) {
         setError(formatUiError(error));
       }
     } finally {
@@ -175,8 +178,24 @@ export function createLogbook(
     void refreshSilently(true);
   }
 
+  function refreshWhenConnected() {
+    if (connectionRetry !== undefined) {
+      return;
+    }
+    connectionRetry = setTimeout(() => {
+      connectionRetry = undefined;
+      if (document.visibilityState !== "hidden") {
+        void refreshSilently(true);
+      }
+    }, 1000);
+  }
+
   function refreshSilently(required = false): Promise<void> {
     if (!client) {
+      return Promise.resolve();
+    }
+    if (!client.connected) {
+      refreshWhenConnected();
       return Promise.resolve();
     }
     if (state.loading || backgroundRefresh) {
@@ -269,6 +288,7 @@ export function createLogbook(
       poll.start();
     }
     return () => {
+      clearTimeout(connectionRetry);
       dayLifetime.resolve();
       for (const toast of actionToasts.values()) {
         toast.abort();

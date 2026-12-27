@@ -9,6 +9,7 @@ import type {
 import { onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -175,8 +176,10 @@ export function createPortals(
       void loadPresentation();
     }
   });
+  const stopReconnect = subscribeGatewayReconnect(context.gateway, () => void loadPresentation());
   onCleanup(() => {
     active = false;
+    stopReconnect();
     stopGateway();
     stopEvents();
     stopNavigation();

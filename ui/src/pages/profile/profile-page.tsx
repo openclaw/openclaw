@@ -18,6 +18,7 @@ import { userProfileDisplayName } from "../../../../src/shared/user-profile-disp
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ScopeUpgradeOwner } from "../../app/device-scope-upgrade-owner.runtime.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { ScopeUpgradeActions, scopeUpgradeText } from "../../components/scope-upgrade-actions.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
@@ -185,6 +186,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
     const stopGateway = context.gateway.subscribe((snapshot) =>
       state.applyGatewaySnapshot(snapshot),
     );
+    const stopReconnect = subscribeGatewayReconnect(context.gateway, () => state.loadIdentity());
     const stopEvents = context.gateway.subscribeEvents((event) => {
       if (
         event.event === "users.prefs.changed" ||
@@ -198,6 +200,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
     return () => {
       stopRoute();
       stopGateway();
+      stopReconnect();
       stopEvents();
       state.dispose();
     };

@@ -1,3 +1,4 @@
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import {
   createEffect,
   createMemo,
@@ -150,7 +151,13 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
                   ? context.gateway.snapshot.client
                   : null;
               return (
-                <Logbook initialClient={initialClient} getRetired={() => lifecycle.actionRetired} />
+                <Logbook
+                  initialClient={initialClient}
+                  getRetired={() => lifecycle.actionRetired}
+                  subscribeReconnect={(listener) =>
+                    subscribeGatewayReconnect(context.gateway, listener)
+                  }
+                />
               );
             }}
           </Show>

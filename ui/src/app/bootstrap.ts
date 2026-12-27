@@ -78,6 +78,7 @@ import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
 import { createApplicationOverlays } from "./overlays.ts";
+import { createPageContext, createPageGateway } from "./page-gateway.ts";
 import { isBrowserPanelAvailable } from "./panel-availability.ts";
 import {
   rememberProfileAppearanceIdentity,
@@ -307,7 +308,8 @@ export function bootstrapApplication(
   const bootRecordPersistence = ownsWarmBoot
     ? subscribeBootRecordPersistence({ gateway, agents, sessions }, bootRecord)
     : undefined;
-  const runtimeConfig = createRuntimeConfigCapability(gateway, {
+  const pageGateway = createPageGateway(gateway);
+  const runtimeConfig = createRuntimeConfigCapability(pageGateway, {
     current: () => {
       const preferences = config.preferences;
       return isDocumentGateway() &&
@@ -514,7 +516,7 @@ export function bootstrapApplication(
   };
   const navigateAndWait = (routeId: RouteId, options?: ApplicationNavigationOptions) =>
     navigateWithMode(routeId, options, "push");
-  const plugins = new ControlUiPluginRuntime(() => context, pluginLanding?.offer);
+  const plugins = new ControlUiPluginRuntime(() => context.pages ?? context, pluginLanding?.offer);
   const guestWelcome = startsApplicationRouter
     ? createGuestWelcome({
         gateway,
@@ -527,6 +529,9 @@ export function bootstrapApplication(
     : undefined;
   let nativeConversation: NativeConversationBridge | null = null;
   const context: ApplicationContext = {
+    get pages() {
+      return pageContext;
+    },
     basePath,
     resourceBasePath,
     lifecycleAbortSignal: startupLifecycle.signal,
@@ -581,6 +586,7 @@ export function bootstrapApplication(
     revalidate: (routeId) => router.revalidate(context, routeId),
     preload: (routeId) => router.preloadLocation(locationForRoute(routeId, basePath), context),
   };
+  const pageContext = createPageContext(context, pageGateway);
   return {
     context,
     router,

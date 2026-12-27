@@ -6,6 +6,7 @@ import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
 import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { subscribeGatewayReconnect } from "../../app/page-gateway.ts";
 import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
@@ -248,7 +249,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       gatewayAvailable = nextAvailable;
       publish();
     };
-    cleanups.push(currentContext.gateway.subscribe(applySnapshot));
+    cleanups.push(
+      currentContext.gateway.subscribe(applySnapshot),
+      subscribeGatewayReconnect(currentContext.gateway, () => ensureInitialData(true)),
+    );
     applySnapshot();
     cleanups.push(
       observeAgentScope(currentContext.agentSelection),

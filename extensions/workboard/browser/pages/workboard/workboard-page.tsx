@@ -120,6 +120,7 @@ export function createWorkboardPage(
       });
     const state = workboard.state;
     const runtime = getWorkboardRuntime(workboard);
+    let seenResumed = host.connection.resumed ?? 0;
     type ControlUiToast = Parameters<typeof host.ui.showToast>[0];
     const notice = (
       placement: ControlUiToast["placement"],
@@ -347,11 +348,14 @@ export function createWorkboardPage(
                 ? () => refreshCards("live")
                 : undefined,
         });
+        const resumed = host.connection.resumed ?? 0;
+        const reconnected = resumed !== seenResumed;
+        seenResumed = resumed;
         void completeLinkedCardLoad(
           loadWorkboard({
             host: workboard,
             client: host,
-            force: force || Boolean(newLinkedCard),
+            force: force || reconnected || Boolean(newLinkedCard),
             includeCardId: pendingLinkedCard,
             refreshDiagnostics: host.connection.canWrite && selectedBoard?.kind !== "sessions",
           }),
