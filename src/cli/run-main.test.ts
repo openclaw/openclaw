@@ -9,9 +9,11 @@ import { captureEnv } from "../test-utils/env.js";
 import { rewriteUpdateFlagArgv } from "./argv.js";
 import { resolveGatewayCommandPath } from "./gateway-run-argv.js";
 import {
+  hasBlankModelsAuthListProvider,
   isGatewayRunFastPathArgv,
   resolveBareRootLaunchPolicy,
   resolveMissingPluginCommandMessage,
+  shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
 } from "./run-main-policy.js";
 import { runCli } from "./run-main.js";
@@ -206,6 +208,43 @@ describe("root startup policy", () => {
     expect(shouldUseRootHelpFastPath(cliArgs("status", "--help"))).toBe(false);
     expect(shouldUseRootHelpFastPath(cliArgs("--help", "status"))).toBe(false);
     expect(shouldUseRootHelpFastPath(cliArgs("help", "gateway"))).toBe(false);
+  });
+
+  it.each([
+    ["models", "auth", "list", "--provider="],
+    ["models", "auth", "list", "--provider", "   "],
+    ["--profile", "work", "models", "--json", "auth", "--agent", "main", "list", "--provider="],
+    ["models", "auth", "list", "--provider", "openai", "--provider="],
+    ["models", "auth", "list", "--provider=", "--"],
+  ])("detects blank models auth list provider for %j", (...args: string[]) => {
+    expect(hasBlankModelsAuthListProvider(cliArgs(...args))).toBe(true);
+    expect(shouldStartProxyForCli(cliArgs(...args))).toBe(false);
+  });
+
+  it.each([
+    ["models", "auth", "list"],
+    ["models", "auth", "list", "--provider", "openai"],
+    ["models", "auth", "list", "--provider", "--json"],
+    ["models", "auth", "list", "--agent", "--provider="],
+    ["models", "auth", "list", "--provider", "--provider="],
+    ["models", "auth", "list", "--provider=", "--provider", "openai"],
+    ["models", "auth", "list", "--", "--provider="],
+    ["models", "auth", "list", "--provider"],
+    ["models", "auth", "list", "--provider=", "--help"],
+    ["models", "auth", "list", "--provider=", "--unknown"],
+    ["models", "auth", "list", "--provider=", "extra"],
+    ["models", "auth", "list", "--json=true", "--provider="],
+    ["models", "auth", "add", "--provider="],
+    ["models", "list", "--provider="],
+  ])("keeps launcher proxy policy unchanged for %j", (...args: string[]) => {
+    expect(hasBlankModelsAuthListProvider(cliArgs(...args))).toBe(false);
+  });
+
+  it.each([
+    ["models", "auth", "list"],
+    ["models", "auth", "list", "--provider", "openai"],
+  ])("keeps proxy startup for models auth list %j", (...args: string[]) => {
+    expect(shouldStartProxyForCli(cliArgs(...args))).toBe(true);
   });
 });
 

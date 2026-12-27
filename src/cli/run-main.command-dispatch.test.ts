@@ -49,7 +49,7 @@ import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginCache, type PluginCache } from "../plugins/plugin-cache.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { ExpectedCliError } from "./expected-cli-error.js";
+import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import * as installation from "./install-completeness.js";
 import type { RootHelpRenderOptions } from "./program/root-help.js";
 import { registerRunMainTimelineTests } from "./run-main.timeline.test-support.js";
@@ -757,6 +757,63 @@ describe("runCli exit behavior", () => {
       await runCli(argv);
       expect(startProxyMock).not.toHaveBeenCalled();
       expect(stopProxyMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["--provider=", ["--provider="]],
+    ["--provider blank", ["--provider", "   "]],
+  ])(
+    "rejects blank models auth list provider (%s) before launcher proxy config and startup",
+    async (_label, providerArgs) => {
+      await withEnvAsync({ OPENCLAW_PROXY_URL: "not-a-url" }, async () => {
+        hasEnvHttpProxyAgentConfiguredMock.mockReturnValueOnce(true);
+        tryRouteCliMock.mockResolvedValueOnce(false);
+        const parseAsync = vi.fn(async () => {
+          throwExpectedCliError("--provider must not be blank");
+        });
+        buildProgramMock.mockReturnValueOnce(makeProgram("models", parseAsync));
+
+        const error = await runCli(
+          cliArgs("models", "auth", "list", ...providerArgs, "--json"),
+        ).then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+
+        expect(error).toMatchObject({
+          name: "ExpectedCliError",
+          message: "--provider must not be blank",
+        });
+        expect(parseAsync).toHaveBeenCalledOnce();
+        expect(buildProgramMock).toHaveBeenCalledOnce();
+        expect(loadConfigMock).not.toHaveBeenCalled();
+        expect(readSourceConfigBestEffortMock).not.toHaveBeenCalled();
+        expect(startProxyMock).not.toHaveBeenCalled();
+        expect(ensureGlobalUndiciEnvProxyDispatcherMock).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.each([
+    ["omitted", []],
+    ["named", ["--provider", "openai"]],
+  ])(
+    "starts proxy normally for models auth list with %s provider",
+    async (_label, providerArgs) => {
+      const proxy = { proxyUrl: "http://127.0.0.1:18080" };
+      await withEnvAsync({ OPENCLAW_PROXY_URL: undefined }, async () => {
+        loadConfigMock.mockReturnValueOnce({ proxy });
+        tryRouteCliMock.mockResolvedValueOnce(false);
+        const parseAsync = vi.fn(async () => {});
+        buildProgramMock.mockReturnValueOnce(makeProgram("models", parseAsync));
+
+        await runCli(cliArgs("models", "auth", "list", ...providerArgs, "--json"));
+
+        expect(loadConfigMock).toHaveBeenCalledOnce();
+        expect(startProxyMock).toHaveBeenCalledWith(proxy);
+        expect(parseAsync).toHaveBeenCalledOnce();
+      });
     },
   );
   it.each([

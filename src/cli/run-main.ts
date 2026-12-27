@@ -68,6 +68,7 @@ import {
 } from "./run-main-options.js";
 import { withCliPluginInvocation } from "./run-main-plugin-cache.js";
 import {
+  hasBlankModelsAuthListProvider,
   isAgentExecInvocation,
   isGatewayRunFastPathArgv,
   loadCliStartupDotEnv,
@@ -837,13 +838,15 @@ async function runCliWithPreparedOutputMode(
           await service.inspectCliGatewayServiceInstallation(process.env);
       }
     }
-    const db = await import("./database-engine-selection.js");
-    if (
-      await startupTrace.measure("database-engine-selection", () =>
-        db.prepareCliDatabaseEngine(normalizedArgv),
-      )
-    ) {
-      return;
+    if (!hasBlankModelsAuthListProvider(normalizedArgv)) {
+      const db = await import("./database-engine-selection.js");
+      if (
+        await startupTrace.measure("database-engine-selection", () =>
+          db.prepareCliDatabaseEngine(normalizedArgv),
+        )
+      ) {
+        return;
+      }
     }
   }
   let doctorDatabasePreflight: DoctorDatabasePreflight | undefined;

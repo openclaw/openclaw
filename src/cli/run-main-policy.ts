@@ -7,7 +7,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
+import {
+  getCommandArgsWithRootOptions,
+  getCommandPositionalsWithRootOptions,
+} from "../infra/cli-root-options.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
@@ -30,6 +33,7 @@ import {
   consumeGatewayFastPathRootOptionToken,
   consumeGatewayRunOptionToken,
 } from "./gateway-run-argv.js";
+import { MODELS_PARENT_BOOLEAN_FLAGS, MODELS_PARENT_VALUE_FLAGS } from "./parent-command-path.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
@@ -184,6 +188,62 @@ export function shouldHandleBareRoot(argv: string[]): boolean {
   );
 }
 
+const MODELS_AUTH_LIST_BOOLEAN_FLAGS = new Set(["--json"]);
+const MODELS_AUTH_LIST_VALUE_FLAGS = new Set(["--provider", "--agent"]);
+
+export function hasBlankModelsAuthListProvider(argv: string[]): boolean {
+  const tail = getCommandArgsWithRootOptions(argv, {
+    commandPath: ["models", "auth", "list"],
+    booleanFlags: MODELS_PARENT_BOOLEAN_FLAGS,
+    valueFlags: MODELS_PARENT_VALUE_FLAGS,
+    mode: "command-path",
+  });
+  if (!tail) {
+    return false;
+  }
+  let provider: string | undefined;
+  let literal = false;
+  for (let index = 0; index < tail.length; index += 1) {
+    const arg = tail[index];
+    if (literal) {
+      return false;
+    }
+    if (arg === "--") {
+      literal = true;
+      continue;
+    }
+    if (arg === "-h" || arg === "--help") {
+      return false;
+    }
+    if (!arg.startsWith("-") || arg === "-") {
+      return false;
+    }
+    const equalsIndex = arg.indexOf("=");
+    const flag = equalsIndex === -1 ? arg : arg.slice(0, equalsIndex);
+    if (MODELS_AUTH_LIST_VALUE_FLAGS.has(flag)) {
+      if (equalsIndex !== -1) {
+        if (flag === "--provider") {
+          provider = arg.slice(equalsIndex + 1);
+        }
+      } else {
+        const value = tail[index + 1];
+        if (value === undefined) {
+          return false;
+        }
+        index += 1;
+        if (flag === "--provider") {
+          provider = value;
+        }
+      }
+    } else if (MODELS_AUTH_LIST_BOOLEAN_FLAGS.has(flag) && equalsIndex === -1) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+  return typeof provider === "string" && !provider.trim();
+}
+
 export function shouldStartProxyForCli(argv: string[]): boolean {
   const policyArgv = rewriteUpdateFlagArgv(argv);
   const invocation = resolveCliArgvInvocation(policyArgv);
@@ -192,6 +252,9 @@ export function shouldStartProxyForCli(argv: string[]): boolean {
     return false;
   }
   if (isBareParentDefaultHelpArgv(policyArgv)) {
+    return false;
+  }
+  if (hasBlankModelsAuthListProvider(policyArgv)) {
     return false;
   }
   return resolveCliNetworkProxyPolicy(policyArgv) === "default";
