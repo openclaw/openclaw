@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asObjectOrNull
+import ai.openclaw.app.i18n.nativeString
 import kotlinx.serialization.json.JsonObject
 
 private const val MAX_TRACKED_SWARM_GROUPS = 10_000
@@ -242,7 +243,7 @@ internal fun buildChatSwarmGroups(
       val dots = entries.map(Entry::dot)
       ChatSwarmGroup(
         groupId = groupId,
-        label = groupId.substringAfterLast(':'),
+        label = swarmGroupLabel(groupId, dots),
         running = dots.count { it.status == ChatSwarmDotStatus.Running },
         done = dots.count { it.status == ChatSwarmDotStatus.Done },
         failed = dots.count { it.status == ChatSwarmDotStatus.Failed },
@@ -253,6 +254,16 @@ internal fun buildChatSwarmGroups(
       group.phases.any { phase -> phase.dots.any { it.status == ChatSwarmDotStatus.Queued || it.status == ChatSwarmDotStatus.Running } }
     }.sortedBy(ChatSwarmGroup::groupId)
 }
+
+private fun swarmGroupLabel(
+  groupId: String,
+  workers: List<ChatSwarmDot>,
+): String =
+  when {
+    !groupId.startsWith("swarm:") || groupId.count { it == ':' } < 2 -> groupId.substringAfterLast(':')
+    workers.size > 1 -> nativeString("Parallel tasks")
+    else -> workers.single().let { if (it.label == it.key) nativeString("Swarm") else it.label }
+  }
 
 private fun swarmDotStatus(row: ChatSessionEntry): ChatSwarmDotStatus? =
   when {

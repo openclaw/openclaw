@@ -1293,6 +1293,74 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     }
   });
 
+  it.each([
+    { outcome: "a listed fallback", models: ["claude-fallback"] },
+    { outcome: "no request to a fallback the operator may not use", deny: true, models: [] },
+    {
+      outcome: "/compact asks the primary and announces its own compaction",
+      manual: true,
+      models: ["gpt-primary", "claude-fallback"],
+    },
+    { outcome: "no request without a fallback", fallbacks: [], models: [] },
+  ])("after the turn's own summary failed: $outcome", async (testCase) => {
+    const [bridge, { FailoverError }, authority, policy] = await Promise.all([
+      import("./run/compaction-accounting-bridge.js"),
+      import("../failover/error.js"),
+      import("../admitted-run-context.test-support.js"),
+      import("../operator-model-policy.js"),
+    ]);
+    const fallback = "anthropic/claude-fallback";
+    const config: OpenClawConfig = defaultsConfig({});
+    if (testCase.manual) {
+      sessionCompactImpl.mockRejectedValueOnce(rateLimited());
+    }
+    const contextEngineRuntimeContext = {};
+    bridge.attachCompactionAccountingRecorder(contextEngineRuntimeContext, {
+      ...(testCase.manual
+        ? {}
+        : {
+            primaryFailure: new FailoverError("primary summary rate limited", {
+              reason: "rate_limit",
+            }),
+          }),
+      operatorAuthority: authority.createTestOperatorAuthority({
+        profileId: "fallback-operator",
+        scopes: ["operator.write"],
+        modelPolicy: policy.prepareOperatorModelPolicy({
+          cfg: config,
+          policy: {
+            sourceAgent: "main",
+            allow: testCase.deny ? ["openai/*"] : ["openai/*", fallback],
+          },
+          manifestPlugins: [],
+        }),
+      }),
+    });
+
+    const result = await compactDirect({
+      provider: "openai",
+      model: "gpt-primary",
+      trigger: "budget",
+      modelFallbacksOverride: testCase.fallbacks ?? [fallback],
+      config,
+      contextEngineRuntimeContext,
+    });
+
+    expect(result, result.reason).toMatchObject(testCase.models.length ? compacted : notCompacted);
+    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+      testCase.models.map((id) => ({ model: { id } })),
+    );
+    expect(
+      triggerInternalHookMock.mock.calls.some(
+        ([event]) =>
+          typeof event === "object" &&
+          event !== null &&
+          "action" in event &&
+          event.action === "compact:before",
+      ),
+    ).toBe(testCase.manual === true);
+  });
+
   registerSessionCompactionTests({
     compactEmbeddedAgentSessionDirect: (params) => compactEmbeddedAgentSessionDirect(params),
     wrappedCompactionArgs,

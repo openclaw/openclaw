@@ -336,7 +336,7 @@ extensions/line/src/actions.ts	3
 extensions/line/src/auto-reply-delivery.ts	1
 extensions/line/src/flex-templates/basic-cards.ts	2
 extensions/line/src/monitor.ts	1
-extensions/line/src/outbound.ts	3
+extensions/line/src/outbound.ts	2
 extensions/line/src/setup-core.ts	1
 extensions/line/src/webhook-spool.ts	2
 extensions/llm-task/doctor-contract-api.ts	1
@@ -755,7 +755,6 @@ extensions/telegram/src/probe.ts	3
 extensions/telegram/src/reply-parameters.ts	2
 extensions/telegram/src/request-timeouts.ts	1
 extensions/telegram/src/rich-message.ts	1
-extensions/telegram/src/security-audit.ts	3
 extensions/telegram/src/send-actions.ts	2
 extensions/telegram/src/send-context.ts	1
 extensions/telegram/src/send-edit.ts	1
@@ -1077,7 +1076,7 @@ src/agents/embedded-agent-runner/run/attempt-user-transcript-context-registry.ts
 src/agents/embedded-agent-runner/run/attempt.model-diagnostic-observation.ts	1
 src/agents/embedded-agent-runner/run/context-recovery-state.ts	2
 src/agents/embedded-agent-runner/run/helpers.ts	2
-src/agents/embedded-agent-runner/run/images.ts	6
+src/agents/embedded-agent-runner/run/images.ts	5
 src/agents/embedded-agent-runner/run/incomplete-turn-recovery.ts	1
 src/agents/embedded-agent-runner/run/message-transform-stream-wrapper.ts	2
 src/agents/embedded-agent-runner/run/recovery-message-action-capability.ts	1
@@ -1726,7 +1725,7 @@ src/gateway/talk/relay/session-create.ts	1
 src/gateway/test-http-response.ts	4
 src/gateway/test-temp-config.ts	1
 src/gateway/tools-invoke-http.ts	1
-src/gateway/tools-invoke-shared.ts	3
+src/gateway/tools-invoke-shared.ts	2
 src/gateway/watch-node-http.ts	3
 src/gateway/worker-environments/bundle.ts	5
 src/gateway/worker-environments/node-worker-workspace-fallback.ts	2

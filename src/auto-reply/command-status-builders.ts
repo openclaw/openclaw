@@ -136,7 +136,8 @@ export function buildSkillsMessagePaginated(
     skillCommands
       .map((command) => {
         const label = command.skillName || command.name;
-        return { name: command.name, label, text: `${label} - ${command.description}` };
+        const typed = !buttons && /\s/u.test(label) ? `${command.name} (${label})` : label;
+        return { name: command.name, label, text: `${typed} - ${command.description}` };
       })
       .toSorted((left, right) => left.label.localeCompare(right.label, "en")),
     { page: options?.page, query, paginate: buttons },

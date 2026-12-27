@@ -41,6 +41,7 @@ import { observeSubagentRequesterDelivery } from "../registry/subagent-requester
 import {
   buildRequesterSettleWakeIdentity,
   hasRequesterCompletionCohort,
+  isSubagentObligationRetired,
   resolveCurrentRequesterSettleWakeBatch,
   settledCompletions,
 } from "../registry/subagent-requester-settle-identity.js";
@@ -248,6 +249,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     await preparation;
   }
   const batchRunIds = settledBatch.map((entry) => entry.runId).toSorted();
+  const closedRunIds = (frozenBatchRunIds ?? []).filter(
+    (runId) => !batchRunIds.includes(runId) && !readRequesterRuns([runId])[0]?.requesterSettleWake,
+  );
   const batchSessionKeys = [...new Set(settledBatch.map((run) => run.childSessionKey))].toSorted();
   const currentCompletionRows = (rows: readonly SubagentRunRecord[]) =>
     selectCurrentRequesterCompletionRows({
@@ -523,6 +527,22 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       isCurrent: isSourceSessionEffectsAllowed,
       deliveryRoute: normalizeDeliveryContext(params.requesterOrigin),
     });
+    const wakeRows = [...completionRows, ...coveredBatches.flat()];
+    const wakeRunIds = [
+      ...new Set(wakeRows.flatMap((entry) => entry.requesterSettleWake?.batchRunIds ?? [])),
+    ];
+    const wakeMembers = readRequesterRuns(wakeRunIds);
+    const readEarlier =
+      pendingMembers.length > 0 || wakeRows.some(needsRequesterSettleFindings)
+        ? []
+        : currentCompletionRows(wakeMembers).filter(
+            (entry) =>
+              entry.requesterSettleWake === undefined &&
+              entry.expectsCompletionMessage === true &&
+              entry.completionTarget === currentSettledEntry.completionTarget &&
+              !needsRequesterSettleFindings(entry) &&
+              !isSubagentObligationRetired(entry),
+          );
     const requesterSessionOrigin = continuationCaller.deliveryRoute;
     const directOrigin = resolveAnnounceOrigin(requesterEntry, requesterSessionOrigin);
     const liveMessage = buildRequesterSettleWakeMessage({
@@ -531,7 +551,8 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       parentOnly,
       yieldedFinalDeliverable: admissionMarker.yieldedFinalDeliverable,
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
-      children: [...completionRows, ...coveredBatches.flat()],
+      children: [...wakeRows, ...readEarlier],
+      hasRemovedChildren: wakeMembers.length < wakeRunIds.length,
       pendingMembers,
       requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,
@@ -675,7 +696,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
                 settledBatch,
                 {
                   ...dispatchState,
-                  batchRunIds: pauseNotice ? dispatchState.batchRunIds : batchRunIds,
+                  batchRunIds: pauseNotice
+                    ? dispatchState.batchRunIds
+                    : batchRunIds.concat(closedRunIds).toSorted(),
                   status: "dispatching",
                   attemptCount,
                   nextAttemptAt: undefined,

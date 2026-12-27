@@ -266,6 +266,25 @@ describe("info command handlers", () => {
     expect(reply?.channelData).toBeUndefined();
   });
 
+  it("shows the name to type for skills with spaces when buttons are off", async () => {
+    const run = async (body: string) => {
+      buildSkillsListChannelData.mockReturnValueOnce(null);
+      const params = buildInfoParams(body, { commands: { text: true } } as OpenClawConfig, {
+        Surface: "skill-buttons",
+      });
+      params.skillCommands = [
+        { name: "daily_brief", skillName: "Daily Brief", description: "Sums up the day" },
+        { name: "trip_plan", skillName: "trip-plan", description: "Plans a trip" },
+      ];
+      return (await handleSkillCommandUsage(params, true))?.reply?.text;
+    };
+
+    const list = await run("/skill");
+    expect(list).toContain("• daily_brief (Daily Brief) - Sums up the day");
+    expect(list).toContain("• trip-plan - Plans a trip");
+    expect(await run("/skill brief")).toContain("• daily_brief (Daily Brief)");
+  });
+
   it("loads skills when named /skill receives an empty precomputed command list", async () => {
     const params = buildInfoParams("/skill demo_skill input", {
       commands: { text: true },

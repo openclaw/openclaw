@@ -336,7 +336,8 @@ vi.mock("../../infra/ports-inspect.js", () => ({
   ) => inspectPortUsages(ports, options),
 }));
 
-vi.mock("../../infra/ports-format.js", () => ({
+vi.mock("../../infra/ports-format.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/ports-format.js")>()),
   formatPortDiagnostics: (usage: PortUsageTestSummary) => formatPortDiagnostics(usage),
 }));
 
@@ -1360,7 +1361,7 @@ describe("gatherDaemonStatus", () => {
       pid: 4242,
       ppid: 1,
       command: "node",
-      commandLine: "node /tmp/newer-openclaw/dist/index.js logs --follow",
+      commandLine: "node /tmp/newer-openclaw/dist/index.js logs --token fixture-value --follow",
       address: "TCP 127.0.0.1:50123->127.0.0.1:19001 (ESTABLISHED)",
       direction: "client" as const,
     };
@@ -1376,7 +1377,8 @@ describe("gatherDaemonStatus", () => {
     const output = capturePrintedDaemonStatus(status, { json: false }).logs;
     expect(output).toContain("Established clients: 1");
     expect(output).toContain("pid=4242");
-    expect(output).toContain("newer-openclaw");
+    expect(output).toContain("newer-openclaw/dist/index.js logs --token ***");
+    expect(output).not.toContain("fixture-value");
     expect(output).toContain("client");
     expect(output).toContain("protocol mismatch after rollback");
   });
@@ -1595,7 +1597,10 @@ describe("gatherDaemonStatus", () => {
       );
       loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-      const status = await gatherStatus({ pluginVersionTarget: "restart" });
+      const status = await gatherStatus({
+        pluginVersionTarget: "restart",
+        probeForPluginVersionOnly: true,
+      });
 
       expect(status.pluginVersionDrift).toBeUndefined();
       const drift = status.service.installationDrift;
@@ -1615,6 +1620,28 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
+  it.each([
+    { purpose: "Doctor report", target: "restart", pluginOnly: true, probes: 0 },
+    { purpose: "ordinary status", target: "restart", pluginOnly: false, probes: 1 },
+    { purpose: "existing default", target: "restart", pluginOnly: undefined, probes: 1 },
+    { purpose: "running version", target: "running", pluginOnly: true, probes: 1 },
+  ] as const)(
+    "respects probe purpose for an absent service: $purpose",
+    async ({ target, pluginOnly, probes }) => {
+      serviceIsLoaded.mockResolvedValue(false);
+      serviceReadCommand.mockResolvedValue(null);
+      serviceReadRuntime.mockResolvedValue({ status: "stopped" });
+
+      const status = await gatherStatus({
+        pluginVersionTarget: target,
+        probeForPluginVersionOnly: pluginOnly,
+      });
+
+      expect(callGatewayStatusProbe).toHaveBeenCalledTimes(probes);
+      expect(status.pluginVersionRestartReadiness).toBeUndefined();
+    },
+  );
+
   it("reports unresolved restart readiness when the service package cannot be identified", async () => {
     loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
     const status = await gatherStatus({ pluginVersionTarget: "restart" });
@@ -1630,7 +1657,10 @@ describe("gatherDaemonStatus", () => {
     serviceReadCommand.mockResolvedValueOnce(null);
     loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-    const status = await gatherStatus({ pluginVersionTarget: "restart" });
+    const status = await gatherStatus({
+      pluginVersionTarget: "restart",
+      probeForPluginVersionOnly: true,
+    });
 
     expect(status.pluginVersionRestartReadiness).toEqual({
       status: "unresolved",

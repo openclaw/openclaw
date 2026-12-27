@@ -614,6 +614,18 @@ export async function finalizePendingAnswerBlockDraft(turn: Turn): Promise<void>
   turn.activeAnswerBlockDelivery = undefined;
 }
 
+export async function deliverQueuedNotice(turn: Turn, text: string): Promise<string[]> {
+  const { receipt } = await deliverReplies({
+    ...createDeliveryBaseOptions(turn),
+    replies: [{ text, isStatusNotice: true }],
+    replyToMode: "off",
+    replyQuoteText: undefined,
+    transcriptMirror: undefined,
+    silent: true,
+  });
+  return receipt?.platformMessageIds ?? [];
+}
+
 export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: boolean) {
   try {
     const result = await deliverReplies({

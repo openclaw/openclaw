@@ -554,6 +554,43 @@ describe("plugin authoring commands", () => {
     },
   );
 
+  it.each([
+    { flag: "root" as const, expected: "--root must not be empty." },
+    { flag: "entry" as const, expected: "--entry must not be empty." },
+  ])(
+    "rejects an empty --$flag without building or overwriting project files",
+    async ({ flag, expected }) => {
+      const rootDir = tempDirs.make(`openclaw-plugin-empty-${flag}-`);
+      sourceProject("empty-option", rootDir);
+      const pkgBefore = readText(rootDir, "package.json");
+      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(rootDir);
+      try {
+        await expect(runPluginsBuildCommand({ [flag]: "" })).rejects.toThrow(expected);
+        await expect(runPluginsValidateCommand({ [flag]: "" })).rejects.toThrow(expected);
+      } finally {
+        cwdSpy.mockRestore();
+      }
+      expect(fs.existsSync(path.join(rootDir, "openclaw.plugin.json"))).toBe(false);
+      expect(readText(rootDir, "package.json")).toBe(pkgBefore);
+    },
+  );
+
+  it("builds a plugin in a literal whitespace-only directory name", async () => {
+    const parent = tempDirs.make("openclaw-plugin-space-root-parent-");
+    const spaceRoot = path.join(parent, "   ");
+    sourceProject("space-root", spaceRoot, "space_root_echo");
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(parent);
+    try {
+      await runPluginsBuildCommand({ root: "   " });
+    } finally {
+      cwdSpy.mockRestore();
+    }
+    expect(fs.existsSync(path.join(spaceRoot, "openclaw.plugin.json"))).toBe(true);
+    expect(readJson(spaceRoot, "openclaw.plugin.json")).toMatchObject({
+      id: "space-root",
+    });
+  });
+
   it("finishes a build from an absolute root after the launch directory is removed", async () => {
     const tmpDir = tempDirs.make("openclaw-plugin-deleted-cwd-build-");
     const packagePath = path.join(tmpDir, "package.json");
@@ -870,6 +907,42 @@ describe("plugin authoring commands", () => {
       });
     },
   );
+
+  it("rejects an empty --root without packing the current directory", async () => {
+    const rootDir = tempDirs.make("openclaw-pack-empty-root-");
+    fs.mkdirSync(path.join(rootDir, "dist"));
+    fs.mkdirSync(path.join(rootDir, "node_modules"));
+    fs.symlinkSync(
+      path.resolve("node_modules/esbuild"),
+      path.join(rootDir, "node_modules/esbuild"),
+      "dir",
+    );
+    writeJsonFile(path.join(rootDir, "package.json"), {
+      name: "empty-root-pack",
+      version: "1.0.0",
+      type: "module",
+      openclaw: { extensions: ["./dist/index.js"] },
+    });
+    writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+      id: "empty-root-pack",
+      configSchema: { type: "object", additionalProperties: false, properties: {} },
+    });
+    fs.writeFileSync(
+      path.join(rootDir, "dist/index.js"),
+      'export default { id: "empty-root-pack", register() {} };\n',
+    );
+    const writeJson = silenceRuntime("writeJson");
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(rootDir);
+    try {
+      await expect(runPluginsPackCommand({ root: "", json: true })).rejects.toThrow(
+        "--root must not be empty.",
+      );
+    } finally {
+      cwdSpy.mockRestore();
+    }
+    expect(writeJson).not.toHaveBeenCalled();
+    expect(fs.readdirSync(rootDir).filter((name) => name.endsWith(".tgz"))).toEqual([]);
+  });
 
   it.each([
     {

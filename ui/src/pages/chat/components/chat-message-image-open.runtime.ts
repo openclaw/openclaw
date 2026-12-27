@@ -30,18 +30,24 @@ export async function loadGalleryImage(
   let src: string | null;
   let release: (() => void) | undefined;
   if (image.url === undefined || isManagedOutgoingMediaSource(image.url)) {
-    const resource = resolveManagedImageResource(
+    const hasOriginal = () => readCachedManagedImageUrl(image.url, opts, image.artifactId, "full");
+    let resource = resolveManagedImageResource(
       image.url,
       opts,
       image.artifactId,
-      original || readCachedManagedImageUrl(image.url, opts, image.artifactId, "full")
-        ? "full"
-        : managedImageInlineVariant(image),
+      original || hasOriginal() ? "full" : managedImageInlineVariant(image),
       retryFailed,
-      chatImageRenditionWidth("viewer"),
+      "viewer",
     );
     src = resource.value ?? (await resource.pending) ?? null;
-    if (!src || !isChatMediaResourceCurrent(resource)) {
+    if (!isChatMediaResourceCurrent(resource)) {
+      return null;
+    }
+    if (hasOriginal()) {
+      resource = resolveManagedImageResource(image.url, opts, image.artifactId, "full");
+      src = resource.value ?? null;
+    }
+    if (!src) {
       return null;
     }
     release = retainManagedImageBlobUrl(resource.cacheKey);

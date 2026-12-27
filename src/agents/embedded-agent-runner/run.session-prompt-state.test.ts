@@ -519,6 +519,28 @@ describe("embedded run session prompt state", () => {
     }
   });
 
+  it("restores a shortened chat only for the model after tool compaction", async () => {
+    const question = "Which shipment?";
+    const prompt = "Assistant: Shipment 812\nUser: Which shipment?";
+    const saved = { ...makeUserMessage(question), idempotencyKey: "chat" };
+    await using state = await createState({
+      prompt,
+      clientConversation: [
+        { role: "assistant", entry: { sender: "Assistant", body: "Shipment 812" } },
+        { role: "user", entry: { sender: "User", body: question } },
+      ],
+      userTurnTranscriptRecorder: createRecorder({
+        hasPersisted: () => true,
+        getPersistedMessage: () => saved,
+      }),
+    });
+
+    state.activePrompt.persisted = true;
+    state.continueFromCurrentTranscript();
+
+    expectInternalPrompt(state, `${prompt}\n\n${CONTINUE_FROM_TRANSCRIPT_PROMPT}`);
+  });
+
   it("keeps failed-tool guidance and clears the pending repetition hint on compaction", async () => {
     await using state = await createState();
     state.continueFromCurrentTranscript({

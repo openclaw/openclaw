@@ -149,6 +149,11 @@ const refusalCauses = {
     nextStep:
       "Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
   },
+  "automation-turn-limited": {
+    why: "This turn has limited access to automations.",
+    nextStep:
+      "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:

@@ -602,6 +602,10 @@ it("prepares the channel saved by update --channel before the runtime config rel
 
 it("refuses an unrecognized installation before recording or preparing an update", async () => {
   install.kind = "unknown";
+  vi.spyOn(
+    await import("../../infra/container-environment.js"),
+    "isContainerEnvironment",
+  ).mockReturnValue(false);
   const { payload } = await invoke({});
   expect(payload).toMatchObject({
     ok: false,

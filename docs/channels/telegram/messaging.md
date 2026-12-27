@@ -54,6 +54,8 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     | `partial`, `block`   | Answer text appears in a preview message, which becomes the final reply                        |
     | `progress` (default) | One silent status draft while the agent works, then the answer as a normal message             |
 
+    While the agent works, the live message has a **⏹ Stop** button that does the same as `/stop`, for people allowed to use that command. It disappears when the task ends. There is no button when streaming is `off`, before the first live message appears, or when `capabilities.inlineButtons` turns buttons off for the chat.
+
     By default the progress draft shows a status headline, plan steps, and approval requests. Failed tool calls along the way are hidden; errors that end the task are still reported.
 
     | Key under `channels.telegram.streaming`       | Default  | Description                                                       |
@@ -144,7 +146,7 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
 
     Rules: names are normalized (strip leading `/`, lowercase); valid pattern `a-z`, `0-9`, `_`, length 1-32; custom commands cannot override native commands; conflicts/duplicates are skipped and logged.
 
-    Custom commands are menu entries only; they add no behavior. To put a plugin command in the menu, add a custom command with the same name.
+    Custom commands are menu entries only; they add no behavior. To put a plugin command or a skill in the menu, add a custom command with the name `/commands` shows for it, including any number at the end, such as `export_session_2`. If several names differ only in hyphens, underscores or capitals, only one of them can be in the menu.
 
     Common setup failures:
 
@@ -193,6 +195,12 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     | `direct`                     | DMs only                                            |
     | `all`                        | DMs and groups, including ambient room events       |
     | `off`, `none`                | Never                                               |
+
+    With the default scope, a message that joins a running task gets 👍 if it has no other reaction from the bot. This includes DMs. An empty `ackReaction` or `reactionLevel: "off"` turns it off. With any other scope, only the reactions in the table appear.
+
+    A message that waits for its own turn gets a silent notice instead: "Queued. I'll start when the current task ends." Each chat or topic shows one notice at a time. It is skipped if the message already got a reply, such as a queue confirmation. OpenClaw removes it when no message is waiting. After a Gateway restart, an old notice can stay in the chat.
+
+    In chats where the agent replies only through the message tool, neither sign appears.
 
   </Accordion>
 

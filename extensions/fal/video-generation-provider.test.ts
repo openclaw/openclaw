@@ -498,6 +498,17 @@ describe("fal video generation provider", () => {
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
   });
 
+  it("names the submitted request when a status check times out", async () => {
+    mockFalProviderRuntime();
+    fetchGuardMock
+      .mockResolvedValueOnce(releasedJson(queueSubmission))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"));
+
+    await expect(generateVideo()).rejects.toThrow(
+      "fal video generation request req-123: request timed out (last status: unknown)",
+    );
+  });
+
   it("caps oversized fal queue operation deadlines", async () => {
     mockFalProviderRuntime();
     let monotonicMs = 0;
@@ -511,7 +522,7 @@ describe("fal video generation provider", () => {
 
     await expectRejected(
       { timeoutMs: Number.MAX_SAFE_INTEGER },
-      "fal video generation did not finish in time (last status: IN_PROGRESS)",
+      "fal video generation request req-123 did not finish in time (last status: IN_PROGRESS)",
     );
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
   });
