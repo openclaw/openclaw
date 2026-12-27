@@ -115,7 +115,13 @@ export async function listMirrorAdmittedDirectory(params: {
     nestedNames.add(relative.split("/")[0]!);
   }
   for (const name of [...nestedNames].toSorted()) {
-    if (!entries.some((entry) => entry.name === name)) {
+    const existing = entries.find((entry) => entry.name === name);
+    if (existing) {
+      if (!existing.isDirectory) {
+        existing.isDirectory = true;
+        existing.isFile = false;
+      }
+    } else {
       entries.push({ name, isDirectory: true, isFile: false });
     }
   }

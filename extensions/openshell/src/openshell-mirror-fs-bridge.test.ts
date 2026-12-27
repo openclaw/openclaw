@@ -395,7 +395,7 @@ it("includes and traverses publication-created nested mirror directories", async
     { name: "nested", isDirectory: true, isFile: false },
     { name: "readme.txt", isDirectory: false, isFile: true },
   ]);
-  await expect(bridge.stat({ filePath: "/sandbox/nested" })).resolves.toMatchObject({
+  await expect(bridge.statCopySource({ filePath: "/sandbox/nested" })).resolves.toMatchObject({
     type: "directory",
   });
   await expect(
@@ -432,15 +432,52 @@ it("uses publisher inventory for equal-root mirror copies", async () => {
     { name: "agent-only.txt", isDirectory: false, isFile: true },
     { name: "shared.txt", isDirectory: false, isFile: true },
   ]);
-  await expect(bridge.stat({ filePath: "/sandbox/agent-only.txt" })).resolves.toMatchObject({
-    type: "file",
-  });
+  await expect(bridge.stat({ filePath: "/sandbox/agent-only.txt" })).resolves.toBeNull();
+  await expect(
+    bridge.statCopySource({ filePath: "/sandbox/agent-only.txt" }),
+  ).resolves.toMatchObject({ type: "file" });
   await expect(
     bridge.readFile({
       filePath: "/sandbox/agent-only.txt",
       expectedPolicyPath: "/sandbox/agent-only.txt",
     }),
   ).resolves.toEqual(Buffer.from("agent"));
+  await expect(
+    bridge.readFile({
+      filePath: "/sandbox/shared.txt",
+      expectedPolicyPath: "/sandbox/shared.txt",
+    }),
+  ).resolves.toEqual(Buffer.from("agent-shared"));
+  await expect(bridge.readFile({ filePath: "/sandbox/shared.txt" })).resolves.toEqual(
+    Buffer.from("primary-shared"),
+  );
+});
+
+it("gives a published nested directory precedence over a blocking host file", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox/nested/agent";
+  bridge = createBridge({
+    agentWorkspaceDir: agentDir(),
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await seedLocal("nested", "blocking-host-file");
+  await fs.mkdir(agentDir(), { recursive: true });
+  await fs.writeFile(path.join(agentDir(), "agent.txt"), "agent-tree");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([{ name: "nested", isDirectory: true, isFile: false }]);
+  await expect(bridge.statCopySource({ filePath: "/sandbox/nested" })).resolves.toMatchObject({
+    type: "directory",
+  });
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/nested",
+      expectedPolicyPath: "/sandbox/nested",
+    }),
+  ).resolves.toEqual([{ name: "agent", isDirectory: true, isFile: false }]);
 });
 
 it("keeps host filesystem paths out of mirror listing errors", async () => {
@@ -465,5 +502,30 @@ it("keeps host filesystem paths out of mirror listing errors", async () => {
     expect(error?.message).not.toContain("/gateway/host/unreadable");
   } finally {
     readdirSpy.mockRestore();
+  }
+});
+
+it("sanitizes mirror directory probe errors", async () => {
+  await seedLocal("probe-denied/child.txt", "secret");
+  const lstatSpy = vi.spyOn(fs, "lstat").mockRejectedValue(
+    Object.assign(new Error("EACCES: permission denied, lstat '/gateway/host/probe-denied'"), {
+      code: "EACCES",
+    }),
+  );
+  try {
+    let error: Error | undefined;
+    try {
+      await bridge.copySourceAdmission.readDirectory({
+        filePath: "/sandbox/probe-denied",
+        expectedPolicyPath: "/sandbox/probe-denied",
+      });
+    } catch (caught) {
+      error = caught instanceof Error ? caught : new Error(String(caught));
+    }
+    expect(error?.message).toContain("permission denied");
+    expect(error?.message).toContain("/sandbox/probe-denied");
+    expect(error?.message).not.toContain("/gateway/host/probe-denied");
+  } finally {
+    lstatSpy.mockRestore();
   }
 });

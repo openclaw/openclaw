@@ -307,6 +307,8 @@ class OpenShellSandboxBackendImpl {
       remove: (params) => this.runWorkspaceOperation(() => bridge.remove(params), params.signal),
       rename: (params) => this.runWorkspaceOperation(() => bridge.rename(params), params.signal),
       stat: (params) => this.runWorkspaceOperation(() => bridge.stat(params), params.signal),
+      statCopySource: (params) =>
+        this.runWorkspaceOperation(() => bridge.statCopySource(params), params.signal),
       copySourceAdmission: {
         resolvePolicyPaths: (params) =>
           this.runWorkspaceOperation(

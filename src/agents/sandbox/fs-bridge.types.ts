@@ -132,4 +132,5 @@ export type SandboxFsBridge = {
     expectedPolicyPath?: string;
     signal?: AbortSignal;
   }): Promise<SandboxFsStat | null>;
+  statCopySource?(params: Parameters<SandboxFsBridge["stat"]>[0]): Promise<SandboxFsStat | null>;
 };

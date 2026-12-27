@@ -393,15 +393,15 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       relativeDir && relativeDir !== "."
         ? path.resolve(listingHostRoot, ...relativeDir.split("/"))
         : listingHostRoot;
-    const hostDirectoryExists =
-      (await lstatIfExists(directoryPath, "ENOENT"))?.isDirectory() === true;
-    const hasNestedPublishedRoot = this.hasNestedPublishedRoot(target.containerPath);
-    if (!hostDirectoryExists && !hasNestedPublishedRoot) {
-      throw new Error(
-        `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
-      );
-    }
     try {
+      const hostDirectoryExists =
+        (await lstatIfExists(directoryPath, "ENOENT"))?.isDirectory() === true;
+      const hasNestedPublishedRoot = this.hasNestedPublishedRoot(target.containerPath);
+      if (!hostDirectoryExists && !hasNestedPublishedRoot) {
+        throw new Error(
+          `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
+        );
+      }
       return await listMirrorAdmittedDirectory({
         hostRoot: listingHostRoot,
         relativeDir: rootDirectory ? "" : relativeDir,
@@ -412,6 +412,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         hostDirectoryMissing: !hostDirectoryExists,
       });
     } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Sandbox copy listing failed")) {
+        throw error;
+      }
       const permissionDenied =
         hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM");
       throw new Error(
@@ -434,9 +437,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       let readTarget = target;
       if (params.expectedPolicyPath !== undefined) {
         const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
-        if (publishedRoot && !(await lstatIfExists(target.hostPath, "ENOENT"))) {
+        if (publishedRoot) {
           const publishedTarget = this.publishedTargetFor(target, publishedRoot);
-          if (publishedTarget && (await lstatIfExists(publishedTarget.hostPath, "ENOENT"))) {
+          if (publishedTarget) {
             readTarget = publishedTarget;
           }
         }
@@ -564,25 +567,52 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async stat(params: Parameters<SandboxFsBridge["stat"]>[0]): Promise<SandboxFsStat | null> {
     const target = this.resolveTarget(params);
+    const stats = await lstatIfExists(target.hostPath, "ENOENT");
+    if (!stats) {
+      return null;
+    }
+    await assertLocalPathSafety({
+      target,
+      allowFinalSymlinkForUnlink: false,
+    });
+    return {
+      type: stats.isDirectory() ? "directory" : stats.isFile() ? "file" : "other",
+      size: stats.size,
+      mtimeMs: stats.mtimeMs,
+    };
+  }
+
+  async statCopySource(
+    params: Parameters<SandboxFsBridge["stat"]>[0],
+  ): Promise<SandboxFsStat | null> {
+    const target = this.resolveTarget(params);
+    if (this.hasNestedPublishedRoot(target.containerPath)) {
+      const hostStats = await lstatIfExists(target.hostPath, "ENOENT");
+      if (hostStats?.isDirectory()) {
+        await assertLocalPathSafety({
+          target,
+          allowFinalSymlinkForUnlink: false,
+        });
+        return {
+          type: "directory",
+          size: hostStats.size,
+          mtimeMs: hostStats.mtimeMs,
+        };
+      }
+      return { type: "directory", size: 0, mtimeMs: 0 };
+    }
     let effectiveTarget = target;
     let stats = await lstatIfExists(target.hostPath, "ENOENT");
-    if (!stats) {
-      const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
-      if (publishedRoot) {
-        const publishedTarget = this.publishedTargetFor(target, publishedRoot);
-        const publishedStats = publishedTarget
-          ? await lstatIfExists(publishedTarget.hostPath, "ENOENT")
-          : undefined;
-        if (publishedTarget && publishedStats) {
-          effectiveTarget = publishedTarget;
-          stats = publishedStats;
-        }
+    const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
+    if (publishedRoot) {
+      const publishedTarget = this.publishedTargetFor(target, publishedRoot);
+      if (!publishedTarget) {
+        return null;
       }
+      effectiveTarget = publishedTarget;
+      stats = await lstatIfExists(publishedTarget.hostPath, "ENOENT");
     }
     if (!stats) {
-      if (this.hasNestedPublishedRoot(target.containerPath)) {
-        return { type: "directory", size: 0, mtimeMs: 0 };
-      }
       return null;
     }
     await assertLocalPathSafety({
