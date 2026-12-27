@@ -760,7 +760,8 @@ try {
   };
   applyMockOpenAiModelConfig(config, { mockPort, modelRef: "openai/gpt-4.1" });
   await fs.writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
-  mock = await spawnNode("mock provider", [path.resolve("scripts/e2e/mock-openai-server.mjs")], {
+  const mockServer = fileURLToPath(new URL("../e2e/mock-openai-server.mjs", import.meta.url));
+  mock = await spawnNode("mock provider", [mockServer], {
     env: { ...env, MOCK_PORT: String(mockPort) },
     stdio: "ignore",
     detached: true,
