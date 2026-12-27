@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
@@ -15,14 +16,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Context, Model, ProviderStreamOptions } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { summarizeText } from "../plugin-sdk/speech-core.js";
-import { writeFixtureJson } from "../plugins/loader-fixture-builders.test-support.js";
+import {
+  pluginFixtureConfig,
+  writeFixtureJson,
+} from "../plugins/loader-fixture-builders.test-support.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   makePluginLoaderTempDir,
   resetPluginLoaderTestStateForTest,
   useNoBundledPlugins,
-  writePlugin,
 } from "../plugins/loader.test-fixtures.js";
 import { cleanupNativeFixture, nativeFixtureEnv } from "../plugins/native-resource.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -161,10 +164,10 @@ function nativeSummaryFixture() {
     dbPath: () => path.join(dir, `source-${connections.length}.sqlite`),
   };
   Object.defineProperty(globalThis, key, { configurable: true, value: state });
-  const plugin = writePlugin({
-    dir,
-    id,
-    body: `const { DatabaseSync } = require("node:sqlite");
+  const plugin = { dir, file: path.join(dir, `${id}.cjs`), id };
+  fs.writeFileSync(
+    plugin.file,
+    `const { DatabaseSync } = require("node:sqlite");
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const state = globalThis[${JSON.stringify(key)}];
   const dbPath = state.dbPath();
@@ -179,7 +182,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     createStreamFn() { return (model, context, options) => state.stream(model, context, options, connection, read); }
   });
 }};`,
-  });
+  );
   writeFixtureJson(dir, "openclaw.plugin.json", {
     id,
     providers: [id],
@@ -209,7 +212,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         },
       },
     },
-    plugins: { allow: [id], load: { paths: [plugin.file] }, slots: { memory: "none" } },
+    ...pluginFixtureConfig(plugin),
   };
   const agentDir = path.join(dir, "agent");
   const parent = new AsyncWorkScope();
