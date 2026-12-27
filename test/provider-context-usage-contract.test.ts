@@ -471,7 +471,7 @@ it.each([
   }
   const stop = api === "google-interactions" ? undefined : onLlmRequestActivity(signal, tick);
   try {
-    const stream = await provider.streamSimple(target, context, { ...options, signal });
+    const stream = provider.streamSimple(target, context, { ...options, signal });
     const timings = [];
     for await (const event of stream) {
       if (event.type === "text_delta" || event.type === "done") {
