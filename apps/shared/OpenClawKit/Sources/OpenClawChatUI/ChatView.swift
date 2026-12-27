@@ -997,6 +997,10 @@ extension OpenClawChatView {
                             .padding(.vertical, Layout.messageSpacing / 2)
                     }
                 }
+                .transformEnvironment(\.openClawChatGateway) { gateway in
+                    // A link in these would ask the Gateway for the site's icon, and with it name the site.
+                    if cell.id == onDeviceCell || cell.isOnDeviceTurn { gateway = nil }
+                }
             }
         }
         if let ungroupedLiveCell {

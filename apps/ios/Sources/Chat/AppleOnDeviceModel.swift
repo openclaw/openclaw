@@ -38,8 +38,8 @@ struct AppleOnDeviceModel: OpenClawOnDeviceModel {
 
     /// One kind sorts plain messages and follow-ups best, but misses “write a note and send it”. The list finds each
     /// request. A longer message is also listed alone: the earlier exchange explains some requests and hides others.
-    /// A full list may have left a request out, so that message waits for the agent. A short one has no room for more
-    /// requests: there the model lists several kinds for a single question.
+    /// A full list may have left a request out, so that message waits for the agent. With a chat above it, a short
+    /// question can fill the list by itself, so there the list of the message alone decides.
     func canAnswer(_ prompt: OpenClawOnDevicePrompt) async throws -> Bool {
         let message = "Message: \"\(prompt.question)\""
         var inChat = message
@@ -51,12 +51,12 @@ struct AppleOnDeviceModel: OpenClawOnDeviceModel {
             inChat = "Earlier: \(earlier.joined(separator: " / ")) \(message)"
         }
         guard try await !self.sort(inChat, as: MessageKind.self).needsAgent else { return false }
-        for text in prompt.question.count > 120 && inChat != message ? [inChat, message] : [inChat] {
-            let kinds = try await self.sort(text, as: MessageKinds.self).kinds
-            guard !kinds.isEmpty, !kinds.contains(where: \.needsAgent) else { return false }
-            if kinds.count == MessageKinds.limit, prompt.question.count >= 60 { return false }
-        }
-        return true
+        let kinds = try await self.sort(inChat, as: MessageKinds.self)
+        guard !kinds.needAgent else { return false }
+        if kinds.isFull, prompt.question.count >= 60 || inChat == message { return false }
+        guard kinds.isFull || prompt.question.count > 120, inChat != message else { return true }
+        let alone = try await self.sort(message, as: MessageKinds.self)
+        return !alone.needAgent && !alone.isFull
     }
 
     private func sort<Kind: Generable & Sendable>(_ text: String, as _: Kind.Type) async throws -> Kind {
@@ -119,6 +119,14 @@ private struct MessageKinds {
 
     @Guide(description: "Every kind that applies, one for each thing the message asks", .maximumCount(Self.limit))
     var kinds: [MessageKind]
+
+    var isFull: Bool {
+        self.kinds.count == Self.limit
+    }
+
+    var needAgent: Bool {
+        self.kinds.isEmpty || self.kinds.contains(where: \.needsAgent)
+    }
 }
 
 /// Concrete kinds sort far better than asking the small model who should answer: it then missed 18 of 36 messages
