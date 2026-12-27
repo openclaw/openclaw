@@ -135,8 +135,11 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
-const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_NOTICE =
+  /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n(O[^\n]*?))\s*$/;
+const AGY_RETRY_PREFIX = "Output retries exhausted after ";
+const AGY_BACKEND_ERROR =
+  /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP \d{3}\): .+?: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -618,7 +621,13 @@ export async function runAcpHarnessAttempt(params: {
     }
     const joined = joinedText().trimEnd();
     const notice = AGY_NOTICE.exec(joined);
-    if (!notice) {
+    const continuation = notice?.[2];
+    if (
+      !notice ||
+      (continuation &&
+        !AGY_RETRY_PREFIX.startsWith(continuation) &&
+        !continuation.startsWith(AGY_RETRY_PREFIX))
+    ) {
       return joined;
     }
     const visible = joined.slice(0, notice.index).trimEnd();
@@ -638,6 +647,7 @@ export async function runAcpHarnessAttempt(params: {
   let reasoning = "";
   let started = false;
   let backendFailed = false;
+  let backendReplayBlocked = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -754,6 +764,7 @@ export async function runAcpHarnessAttempt(params: {
           if (!canSteer()) {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
+          backendReplayBlocked = true;
           submitting = true;
         },
       });
@@ -1601,6 +1612,7 @@ export async function runAcpHarnessAttempt(params: {
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      backendReplayBlocked = true;
       replaySafe = false;
       // Prefer the exact tool name when the agent sends one: Antigravity titles
       // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
@@ -1739,6 +1751,7 @@ export async function runAcpHarnessAttempt(params: {
       onPermissionRequest,
       onElicitation: (request, context) => {
         replaySafe = false;
+        backendReplayBlocked = true;
         return awaitUser(() => elicit(request, context));
       },
       ...(images.length
@@ -1913,20 +1926,33 @@ export async function runAcpHarnessAttempt(params: {
     const takeBackendError = (mayRetry: boolean) => {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
+      const exhausted = notice?.[2]?.match(/^Output retries exhausted after \d+ attempts$/);
       const backend = AGY_BACKEND_ERROR.exec(body);
       if (
         !notice ||
         (!backend &&
+          !exhausted &&
           (body !== AGY_VERIFICATION_REQUIRED ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
       ) {
         return undefined;
       }
+      if (hasPublishedAssistantText && (exhausted || body.startsWith("agent executor error:"))) {
+        backendReplayBlocked = true;
+      }
       text = text.slice(0, notice.index).trimEnd();
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
+      }
+      if (exhausted) {
+        return {
+          retry: false,
+          error: new Error(
+            `${params.label} generation failed. ${exhausted[0]}. Check earlier actions before resending with another model.`,
+          ),
+        };
       }
       if (!backend) {
         return {
@@ -2206,6 +2232,7 @@ export async function runAcpHarnessAttempt(params: {
 
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
+  const hadPotentialSideEffects = toolMetas.length > 0 || toolCallCount > 0;
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -2246,8 +2273,9 @@ export async function runAcpHarnessAttempt(params: {
     ...deliveredFacts,
     cloudCodeAssistFormatError: false,
     replayMetadata: {
-      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
+      hadPotentialSideEffects,
+      replaySafe:
+        !hadPotentialSideEffects && (replaySafe || (backendFailed && !backendReplayBlocked)),
     },
     itemLifecycle: {
       startedCount: toolMetas.length,
