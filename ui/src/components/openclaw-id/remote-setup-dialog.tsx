@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import "./owner-devices-dialog.css";
 import "./reset-dialog.css";
@@ -16,20 +17,29 @@ import {
 } from "../../lib/openclaw-id/account.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import {
+  openOwnerKitProvider,
+  type OwnerKitProblem,
+} from "../../lib/openclaw-id/owner-kit-provider.ts";
+import {
   canSetUpRemoteAccess,
   distinguishMembers,
   prepareRemoteSetup,
-  supportsOwnerKit,
   type FormerPeople,
   type RemoteSetupApproval,
 } from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdSignedIn, OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import { createDocumentVisibility } from "../../lib/reactive/platform.ts";
+import { createTimeout } from "../../lib/reactive/timers.ts";
+import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
 import { hasPausedAutomations } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
+import { OpenClawAddress } from "./open-claw-address.tsx";
 import { ReconnectPeople } from "./reconnect-people.tsx";
 import { RecoveryKitForm } from "./recovery-kit-form.tsx";
 import { RecoveryKitPanel } from "./recovery-kit-panel.tsx";
@@ -46,6 +56,10 @@ function upgradeFailure(error: unknown) {
       return "openclawId.errorAddressMismatch";
     case "setup_account_mismatch":
       return "openclawId.remoteResumeAccount";
+    case "upgrade_account_mismatch":
+      return "openclawId.remoteUpgradeAccount";
+    case "upgrade_profile_conflict":
+      return "openclawId.remoteUpgradeProfile";
     case "profile_links_changed":
       return "openclawId.remoteProfilesChanged";
     case "upgrade_requires_https":
@@ -75,6 +89,59 @@ function upgradeFailure(error: unknown) {
     default:
       return undefined;
   }
+}
+
+/** Null once remote access works. Otherwise, what to say while it starts and once waiting stops. */
+function connecting({ status }: OpenClawIdStatusResult) {
+  const { state, tunnel, reason } = status;
+  if (state === "on" && (!tunnel || (tunnel.state === "running" && tunnel.relayOnline !== false))) {
+    return null;
+  }
+  switch (reason) {
+    case "held_elsewhere":
+      return {
+        failed: false,
+        waiting: "openclawId.standbyHeldElsewhere",
+        stopped: "openclawId.standbyHeldElsewhere",
+      } as const;
+    case "stale":
+      return { failed: true, stopped: "openclawId.standbyStale" } as const;
+    case "unreachable":
+      return {
+        failed: false,
+        waiting: "openclawId.standbyUnreachable",
+        stopped: "openclawId.standbyUnreachable",
+      } as const;
+    default:
+      return {
+        failed:
+          (state !== "on" && state !== "standby") ||
+          (tunnel?.state === "unavailable" && tunnel.retryInMs === undefined) ||
+          Boolean(tunnel?.relayDenied) ||
+          tunnel?.state === "key_refused",
+        waiting: "openclawId.standbyChecking",
+        stopped: "openclawId.remoteNotReady",
+      } as const;
+  }
+}
+
+function progressKey(next: OpenClawIdStatusResult) {
+  const { upgrade, status, link, pendingSetup } = next;
+  const setup = [canSetUpRemoteAccess(next), next.setupProblem, next.protocol?.active];
+  if (upgrade) {
+    return JSON.stringify([...setup, upgrade.state, upgrade.reason]);
+  }
+  return JSON.stringify([
+    ...setup,
+    status.state,
+    status.reason,
+    status.tunnel?.state,
+    status.tunnel?.relayOnline,
+    Boolean(status.tunnel?.relayDenied),
+    status.tunnel?.retryInMs !== undefined,
+    link.linked,
+    pendingSetup?.bindingDigest,
+  ]);
 }
 
 function isPreparation(status: OpenClawIdStatusResult) {
@@ -129,6 +196,10 @@ type Step =
 type Outcome = boolean | { search: string };
 // Leaves time for the Gateway and Discovery to accept the confirmation before the approval expires.
 const APPROVAL_MARGIN_MS = 15_000;
+const PROGRESS_CHECK_MS = 2_000;
+const PROGRESS_WAIT_MS = 90_000;
+const PEOPLE_CHECK_MS = 5_000;
+const READ_OPTIONS = { background: true, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } as const;
 type Options = {
   client: GatewayBrowserClient;
   gateway: ApplicationGateway;
@@ -149,6 +220,8 @@ export function showRemoteSetupDialog(options: Options) {
       const [people, setPeople] = createSignal<FormerPeople | null>(null);
       const [message, setMessage] = createSignal("");
       const [busy, setBusy] = createSignal(false);
+      const [stalled, setStalled] = createSignal(false);
+      const [waitOver, setWaitOver] = createSignal(false);
       const [name, setName] = createSignal("claw");
       const [checked, setChecked] = createSignal<{ hostname: string; available: boolean } | null>(
         null,
@@ -158,9 +231,17 @@ export function showRemoteSetupDialog(options: Options) {
       const [excluded, setExcluded] = createSignal(new Set<string>());
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
       const [profile, setProfile] = createSignal<ProfileNotice | null>(null);
+      const [kitProblem, setKitProblem] = createSignal<OwnerKitProblem>("browser");
+      const [loadingKit, setLoadingKit] = createSignal(false);
       const [saved, setSaved] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
+      const local = () => status().channel === "local_operator";
+      const finished = () => step() === "done" || step() === "unsupported";
+      const startingUp = () =>
+        status().protocol?.active === "v2" && status().link.linked && !upgrade()
+          ? connecting(status())
+          : null;
       const members = createMemo(() => distinguishMembers(upgrade()?.members ?? []));
       const eligible = createMemo(() =>
         members().flatMap(({ accountId, label, role }) =>
@@ -180,20 +261,18 @@ export function showRemoteSetupDialog(options: Options) {
           }
           return next;
         });
-      const incomplete = () => {
+      const everyoneBack = () => {
         const list = people();
-        return (
-          step() === "people" &&
-          Boolean(
-            list &&
-            (list.ownerDevices.some((row) => row.state !== "reconnected") ||
-              list.members.some((row) => row.state !== "joined") ||
-              list.nodes.some((row) => row.state !== "paired") ||
-              peopleError() ||
-              hasPausedAutomations(gateway)),
-          )
+        return Boolean(
+          list?.ownerDevices.every((row) => row.state === "reconnected") &&
+          list.members.every((row) => row.state === "joined") &&
+          list.nodes.every((row) => row.state === "paired"),
         );
       };
+      const incomplete = () =>
+        step() === "people" &&
+        people() !== null &&
+        (!everyoneBack() || peopleError() || hasPausedAutomations(gateway));
       const [httpsRefused, setHttpsRefused] = createSignal(false);
       const insecureDiscovery = (value: OpenClawIdStatusResult) => {
         const address = value.services.discoveryUrl;
@@ -221,6 +300,23 @@ export function showRemoteSetupDialog(options: Options) {
         readGatewayOperatorAccess(gateway.snapshot).canAdmin;
       const usesDeviceCode = options.status.accountSignIn === "device";
       const dialogLifetime = new AbortController();
+      let kitProvider: Parameters<typeof prepareRemoteSetup>[1] | undefined;
+      const canMakeKit = async () => {
+        if (!kitProvider) {
+          setLoadingKit(true);
+          setStep("progress");
+          const support = await openOwnerKitProvider(dialogLifetime.signal).finally(() =>
+            setLoadingKit(false),
+          );
+          if ("problem" in support) {
+            setKitProblem(support.problem);
+            setStep("unsupported");
+            return false;
+          }
+          kitProvider = support.provider;
+        }
+        return true;
+      };
       let account: OpenClawIdSignedIn;
       let ownerAccountId: string | undefined;
       let signedInAs: string | undefined;
@@ -230,6 +326,13 @@ export function showRemoteSetupDialog(options: Options) {
       let running = false;
       let switching = false;
       let cancelling = false;
+      let waitLeft = PROGRESS_WAIT_MS;
+      let waitStarted: number | undefined;
+      let cancelFailed = false;
+      let checking = false;
+      let actions = 0;
+      let lastProgress = "";
+      let recheck = false;
       const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
       const kitDetails = createMemo(() => {
         const value = prepared();
@@ -243,6 +346,12 @@ export function showRemoteSetupDialog(options: Options) {
           }
         );
       });
+      const startWait = () => {
+        waitLeft = PROGRESS_WAIT_MS;
+        waitStarted = undefined;
+        setWaitOver(false);
+        setStalled(false);
+      };
       const guard = () => {
         if (!current()) {
           throw new Error("Disconnected");
@@ -250,7 +359,26 @@ export function showRemoteSetupDialog(options: Options) {
         checkAccount();
       };
       const canRecover = () => step() === "progress" && isPreparation(status()) && !attempt;
-      const readStatus = () => client.request<OpenClawIdStatusResult>("openclawId.status", {});
+      const readStatus = () =>
+        client.request<OpenClawIdStatusResult>("openclawId.status", {}, READ_OPTIONS);
+      const readPeople = () =>
+        client.request<FormerPeople | null>("openclawId.formerPeople", {}, READ_OPTIONS);
+      const readProgress = async (wanted: () => boolean) => {
+        const next = await readStatus();
+        const ready =
+          wanted() &&
+          next.protocol?.active === "v2" &&
+          next.link.linked &&
+          !next.upgrade &&
+          !next.setupProblem &&
+          !connecting(next);
+        if (!ready) {
+          return { next };
+        }
+        const list = readPeople();
+        await list.catch(() => undefined);
+        return { next, list };
+      };
       const cancel = async () => {
         const recovering = canRecover();
         if (!current() || switching || (!attempt && !recovering)) {
@@ -259,7 +387,7 @@ export function showRemoteSetupDialog(options: Options) {
         try {
           await client.request("openclawId.authority", {
             action: "setup_cancel",
-            ...(attempt && usesDeviceCode ? { idToken: account.idToken } : {}),
+            ...(usesDeviceCode ? { idToken: account.idToken } : {}),
           });
         } catch (error) {
           if (!current() || !upgrade()) {
@@ -272,6 +400,8 @@ export function showRemoteSetupDialog(options: Options) {
             }
             await reconcile(latest, false);
             if (current() && isPreparation(latest)) {
+              cancelFailed = true;
+              setStalled(true);
               setMessage(
                 t(
                   openClawIdErrorCode(error) === "setup_refused"
@@ -299,8 +429,7 @@ export function showRemoteSetupDialog(options: Options) {
         }
       };
       const changes = async (next: OpenClawIdStatusResult) => {
-        if (next.upgrade && !insecureDiscovery(next) && !(await supportsOwnerKit())) {
-          setStep("unsupported");
+        if (next.upgrade && !insecureDiscovery(next) && !(await canMakeKit())) {
           return;
         }
         setStep("changes");
@@ -308,7 +437,9 @@ export function showRemoteSetupDialog(options: Options) {
       const resetAttempt = (inProgress = false) => {
         attempt = false;
         switching = false;
-        options.attempt(inProgress);
+        if (!inProgress || local()) {
+          options.attempt(inProgress);
+        }
         setPrepared(undefined);
         setApproval(undefined);
         setSaved(false);
@@ -319,12 +450,13 @@ export function showRemoteSetupDialog(options: Options) {
         next: OpenClawIdStatusResult,
         interrupted: boolean,
         refusal?: ReturnType<typeof upgradeFailure>,
+        list?: Promise<FormerPeople | null>,
       ) => {
         if (!current()) {
           return;
         }
         if (
-          next.channel === "local_operator" &&
+          canSetUpRemoteAccess(next) &&
           next.upgrade?.state === "available" &&
           refusal === "openclawId.remoteMembersChanged"
         ) {
@@ -342,6 +474,7 @@ export function showRemoteSetupDialog(options: Options) {
           await changes(next);
           return;
         }
+        lastProgress = progressKey(next);
         setStatus(next);
         setMessage(next.upgrade?.reason ?? "");
         const state = next.upgrade?.state;
@@ -376,39 +509,24 @@ export function showRemoteSetupDialog(options: Options) {
         }
         if (state && state !== "available") {
           resetAttempt(true);
+          setStalled(waitLeft <= 0);
           setStep("progress");
           return;
         }
         if (next.protocol?.active === "v2" && next.link.linked) {
-          options.attempt(false);
-          if (
-            next.status.state !== "on" ||
-            (next.status.tunnel &&
-              (next.status.tunnel.state !== "running" || next.status.tunnel.relayOnline === false))
-          ) {
+          const start = connecting(next);
+          if (start) {
+            const stopped = start.failed || waitLeft <= 0;
+            setStalled(stopped);
+            setMessage(stopped ? t(start.stopped) : "");
             setStep("progress");
-            setMessage(
-              t(
-                next.status.reason === "held_elsewhere"
-                  ? "openclawId.standbyHeldElsewhere"
-                  : next.status.reason === "stale"
-                    ? "openclawId.standbyStale"
-                    : next.status.reason === "unreachable"
-                      ? "openclawId.standbyUnreachable"
-                      : next.status.reason === "checking"
-                        ? "openclawId.standbyChecking"
-                        : "openclawId.remoteNotReady",
-              ),
-            );
             return;
           }
-          const snapshot =
-            next.channel === "local_operator"
-              ? await client.request<FormerPeople | null>("openclawId.formerPeople", {})
-              : null;
+          const snapshot = await (list ?? readPeople());
           if (!current()) {
             return;
           }
+          options.attempt(false);
           setPeople(snapshot);
           setStep(snapshot ? "people" : "done");
           return;
@@ -428,11 +546,37 @@ export function showRemoteSetupDialog(options: Options) {
         await changes(next);
       };
       const refresh = async (interrupted = true) => reconcile(await readStatus(), interrupted);
+      let closeButton!: HTMLButtonElement;
+      const holdFocus = () => {
+        const held = document.activeElement;
+        const footer = closeButton?.parentElement;
+        if (
+          step() !== "progress" ||
+          !(held instanceof HTMLButtonElement) ||
+          !footer?.contains(held)
+        ) {
+          return () => {};
+        }
+        return () =>
+          queueMicrotask(() => {
+            const active = document.activeElement;
+            if (!current() || (active !== held && footer.parentElement?.contains(active))) {
+              return;
+            }
+            focusProgrammatically(held.isConnected && !held.disabled ? held : closeButton, {
+              preventScroll: true,
+            });
+          });
+      };
       const run = async (work: () => Promise<void>) => {
         if (running || !current()) {
           return;
         }
+        const keepFocus = holdFocus();
         running = true;
+        actions++;
+        checking = false;
+        cancelFailed = false;
         setBusy(true);
         if (step() !== "failed") {
           setMessage("");
@@ -462,6 +606,8 @@ export function showRemoteSetupDialog(options: Options) {
           } else if (step() === "people") {
             setMessage(t("openclawId.remoteDismissError"));
           } else if (switching || step() === "progress") {
+            lastProgress = "";
+            setStalled(true);
             setStep("progress");
             setMessage(t("openclawId.remoteUnknown"));
           } else {
@@ -472,6 +618,11 @@ export function showRemoteSetupDialog(options: Options) {
           running = false;
           if (current()) {
             setBusy(false);
+            keepFocus();
+            if (recheck) {
+              recheck = false;
+              void checkProgress();
+            }
           }
         }
       };
@@ -551,6 +702,7 @@ export function showRemoteSetupDialog(options: Options) {
           : { action: "setup_resume", bindingDigest: pending?.bindingDigest };
         guard();
         switching = true;
+        startWait();
         setStep("progress");
         setPrepared(undefined);
         setApproval(undefined);
@@ -597,31 +749,35 @@ export function showRemoteSetupDialog(options: Options) {
           await reconcile(next, true, upgradeFailure(error));
           return;
         }
-        if (current()) {
-          await refresh();
-        }
+        recheck = true;
       };
       const credential = () =>
         usesDeviceCode
           ? { idToken: account.idToken, ...(ownerAccountId ? { ownerAccountId } : {}) }
           : {};
-      const confirmOwner = async () => {
+      const confirmOwner = async (signInEmail: unknown) => {
+        const { email, emailVerified, name: accountName } = account;
+        const label = email ?? accountName;
+        const reasons = [];
+        if (!email) {
+          reasons.push(t("openclawId.remoteOwnerNoEmail"));
+        } else {
+          if (!emailVerified) {
+            reasons.push(t("openclawId.remoteOwnerUnverified"));
+          }
+          if (typeof signInEmail !== "string") {
+            reasons.push(t("openclawId.remoteOwnerNoSignInEmail"));
+          } else if (signInEmail !== email.trim().toLowerCase()) {
+            reasons.push(t("openclawId.remoteOwnerDifferent", { email: signInEmail }));
+          }
+        }
         const confirmed = await showConfirmDialog({
-          title: t("openclawId.remoteOwnerTitle"),
-          message: [
-            account.email
-              ? t(
-                  account.emailVerified
-                    ? "openclawId.remoteOwnerEmail"
-                    : "openclawId.remoteOwnerUnverified",
-                  { email: account.email },
-                )
-              : undefined,
-            t("openclawId.remoteOwnerBody", { id: account.sub }),
-          ]
-            .filter(Boolean)
-            .join(" "),
+          title: label
+            ? t("openclawId.remoteOwnerTitle", { account: label })
+            : t("openclawId.remoteOwnerTitleUnnamed"),
+          message: [...reasons, t("openclawId.remoteOwnerBody")].join(" "),
           confirmLabel: t("openclawId.remoteOwnerConfirm"),
+          cancelLabel: t("openclawId.remoteOwnerOther"),
           signal: dialogLifetime.signal,
         });
         guard();
@@ -644,11 +800,15 @@ export function showRemoteSetupDialog(options: Options) {
         if (!address) {
           throw new Error("Missing address");
         }
+        if (!kitProvider) {
+          throw new Error("Missing recovery kit provider");
+        }
         const upgrading = Boolean(upgrade());
         let setup: Setup;
         try {
           setup = await prepareRemoteSetup(
             client,
+            kitProvider,
             {
               hostname: address,
               accountId: account.sub,
@@ -665,7 +825,8 @@ export function showRemoteSetupDialog(options: Options) {
           if (openClawIdErrorCode(error) !== "account_unconfirmed" || ownerAccountId) {
             throw error;
           }
-          if (await confirmOwner()) {
+          const details = asNullableRecord(asNullableRecord(error)?.details);
+          if (await confirmOwner(details?.signInEmail)) {
             await prepare();
           } else {
             setStep("sign");
@@ -698,6 +859,7 @@ export function showRemoteSetupDialog(options: Options) {
           }
         } catch (error) {
           if (current() && (canRecover() || step() === "expired")) {
+            cancelFailed = canRecover();
             setMessage(t("openclawId.error_signIn"));
             return;
           }
@@ -711,6 +873,7 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         if (canRecover()) {
+          account = signedIn;
           await cancel();
           return;
         }
@@ -759,8 +922,8 @@ export function showRemoteSetupDialog(options: Options) {
               if (!needsHttps()) {
                 await signIn();
               }
-            } else {
-              setStep((await supportsOwnerKit()) ? "sign" : "unsupported");
+            } else if (await canMakeKit()) {
+              setStep("sign");
             }
             return;
           case "cancel":
@@ -782,7 +945,9 @@ export function showRemoteSetupDialog(options: Options) {
             }
             return;
           case "progress":
-            await refresh();
+            startWait();
+            lastProgress = "";
+            recheck = true;
             return;
           case "people":
             if (
@@ -806,10 +971,12 @@ export function showRemoteSetupDialog(options: Options) {
         }
       };
       let peopleRead = 0;
+      let readingPeople = false;
       const updatePeople = async () => {
         const read = ++peopleRead;
+        readingPeople = true;
         try {
-          const snapshot = await client.request<FormerPeople | null>("openclawId.formerPeople", {});
+          const snapshot = await readPeople();
           if (!current() || read !== peopleRead || step() !== "people") {
             return;
           }
@@ -823,6 +990,91 @@ export function showRemoteSetupDialog(options: Options) {
           if (current() && read === peopleRead) {
             setPeopleError(true);
           }
+        } finally {
+          if (read === peopleRead) {
+            readingPeople = false;
+          }
+        }
+      };
+      const checkProgress = async () => {
+        if (running || checking) {
+          return;
+        }
+        checking = true;
+        const action = actions;
+        const read = readProgress(() => action === actions && current());
+        const result = await read.catch(() => undefined);
+        if (action !== actions) {
+          return;
+        }
+        checking = false;
+        if (result ? progressKey(result.next) === lastProgress : message()) {
+          return;
+        }
+        if (
+          result &&
+          canRecover() &&
+          isPreparation(result.next) &&
+          canSetUpRemoteAccess(result.next) &&
+          !result.next.setupProblem
+        ) {
+          const keepFocus = holdFocus();
+          lastProgress = progressKey(result.next);
+          setStatus(result.next);
+          if (!cancelFailed) {
+            setStalled(waitLeft <= 0);
+            setMessage(result.next.upgrade?.reason ?? "");
+          }
+          keepFocus();
+          return;
+        }
+        if (step() === "progress") {
+          await run(() => read.then(({ next, list }) => reconcile(next, true, undefined, list)));
+        }
+      };
+      const stopWaiting = () => {
+        setWaitOver(true);
+        if (stalled()) {
+          return;
+        }
+        const stopped = startingUp()?.stopped;
+        setStalled(true);
+        if (stopped) {
+          setMessage(t(stopped));
+        }
+      };
+      const waiting = () => step() === "progress" && !waitOver();
+      const visible = createDocumentVisibility();
+      createTimeout(
+        () => {
+          waitLeft = 0;
+          waitStarted = undefined;
+          stopWaiting();
+        },
+        () => {
+          const counting = waiting() && !busy() && visible();
+          const now = performance.now();
+          waitLeft -= now - (waitStarted ?? now);
+          waitStarted = counting ? now : undefined;
+          return counting ? waitLeft : undefined;
+        },
+      );
+      useVisiblePoll(PROGRESS_CHECK_MS, () => void checkProgress(), { enabled: waiting });
+      useVisiblePoll(
+        PEOPLE_CHECK_MS,
+        () => {
+          if (!readingPeople) {
+            void updatePeople();
+          }
+        },
+        { enabled: () => step() === "people" && !local() && !everyoneBack() },
+      );
+      const update = () => {
+        if (step() === "people") {
+          void updatePeople();
+        }
+        if (step() === "progress") {
+          void checkProgress();
         }
       };
       onSettled(() => {
@@ -835,22 +1087,22 @@ export function showRemoteSetupDialog(options: Options) {
           if (asNullableRecord(payload)?.activityOnly === true) {
             return;
           }
-          if (event !== "openclawId.people.changed") {
-            return;
-          }
-          if (step() === "people") {
-            void updatePeople();
-          }
-          if (step() === "progress" && !running) {
-            void run(refresh);
+          if (event === "openclawId.people.changed") {
+            update();
           }
         };
         const events = gateway.subscribeEvents(onEvent);
+        const stopFocus = listen(window, "focus", () => {
+          if (!local()) {
+            update();
+          }
+        });
         void run(() => reconcile(options.status, options.interrupted));
         return () => {
           dialogLifetime.abort();
           stop();
           events();
+          stopFocus();
         };
       });
       const stage = () => {
@@ -861,8 +1113,9 @@ export function showRemoteSetupDialog(options: Options) {
             return 2;
           case "confirm":
           case "expired":
-          case "progress":
             return 3;
+          case "progress":
+            return loadingKit() ? 1 : 3;
           case "people":
             return 4;
           default:
@@ -912,13 +1165,16 @@ export function showRemoteSetupDialog(options: Options) {
         );
       const progress = () =>
         t(
-          upgrade()?.state === "retiring"
-            ? "openclawId.remoteRetiring"
-            : upgrade()?.state === "confirmed"
-              ? "openclawId.remoteConfirmed"
-              : upgrade()?.state === "preparing"
-                ? "openclawId.remotePreparing"
-                : "openclawId.remoteSwitching",
+          loadingKit()
+            ? "openclawId.remoteKitLoading"
+            : (startingUp()?.waiting ??
+                (upgrade()?.state === "retiring"
+                  ? "openclawId.remoteRetiring"
+                  : upgrade()?.state === "confirmed"
+                    ? "openclawId.remoteConfirmed"
+                    : upgrade()?.state === "preparing"
+                      ? "openclawId.remotePreparing"
+                      : "openclawId.remoteSwitching")),
         );
       return (
         <openclaw-modal-dialog
@@ -1013,7 +1269,15 @@ export function showRemoteSetupDialog(options: Options) {
                   </Show>
                 </Match>
                 <Match when={step() === "unsupported"}>
-                  <p>{t("openclawId.remoteUnsupported")}</p>
+                  <p>
+                    {t(
+                      {
+                        insecure: "openclawId.remoteKitInsecure",
+                        browser: "openclawId.remoteKitBrowser",
+                        module: "openclawId.remoteKitModule",
+                      }[kitProblem()],
+                    )}
+                  </p>
                 </Match>
                 <Match when={step() === "sign"}>
                   <p>{t("openclawId.remoteSign")}</p>
@@ -1103,9 +1367,14 @@ export function showRemoteSetupDialog(options: Options) {
                 </Match>
                 <Match when={step() === "progress"}>
                   <Show when={!message()}>
-                    <p role="status">{progress()}</p>
+                    <p role="status" class="remote-setup__progress">
+                      <Show when={loadingKit() || !stalled()}>
+                        <span class="btn__spinner" aria-hidden="true" />
+                      </Show>
+                      {progress()}
+                    </p>
                   </Show>
-                  <Show when={upgrade()}>
+                  <Show when={upgrade() && !loadingKit()}>
                     <p>{t("openclawId.remoteDuring")}</p>
                   </Show>
                 </Match>
@@ -1120,7 +1389,18 @@ export function showRemoteSetupDialog(options: Options) {
                           </button>
                         </div>
                       </Show>
+                      <Show when={profile()}>
+                        {(notice) => (
+                          <SetupProfileNotice
+                            notice={notice()}
+                            client={client}
+                            active={current}
+                            onChange={setProfile}
+                          />
+                        )}
+                      </Show>
                       <ReconnectPeople
+                        canApprove={local()}
                         people={snapshot()}
                         review={(search) => modal.finish({ search })}
                         busy={busy()}
@@ -1136,6 +1416,9 @@ export function showRemoteSetupDialog(options: Options) {
                 </Match>
                 <Match when={step() === "done"}>
                   <strong>{hostname()}</strong>
+                  <Show when={!local() && hostname()}>
+                    {(address) => <OpenClawAddress hostname={address()} />}
+                  </Show>
                   <Show when={profile()}>
                     {(notice) => (
                       <SetupProfileNotice
@@ -1153,22 +1436,30 @@ export function showRemoteSetupDialog(options: Options) {
               <p class="remote-setup__later">{t("openclawId.remoteReturn")}</p>
             </Show>
             <openclaw-modal-actions class="exec-approval-actions">
-              <Show when={step() !== "done" && step() !== "unsupported"}>
-                <button
-                  class={["btn", { primary: incomplete() }]}
-                  type="button"
-                  disabled={busy() && step() !== "progress" && !awaitingPopup()}
-                  onClick={close}
-                >
-                  {t(
-                    step() === "people"
-                      ? "openclawId.remoteLater"
-                      : step() === "progress" || step() === "cancel"
-                        ? "common.close"
-                        : "common.cancel",
-                  )}
-                </button>
-              </Show>
+              <button
+                ref={(element) => (closeButton = element)}
+                class={[
+                  "btn",
+                  {
+                    primary:
+                      step() === "unsupported" || (local() && (step() === "done" || incomplete())),
+                  },
+                ]}
+                type="button"
+                disabled={busy() && step() !== "progress" && !awaitingPopup()}
+                onClick={() => (finished() ? modal.finish(true) : close())}
+              >
+                {t(
+                  step() === "people" && local()
+                    ? "openclawId.remoteLater"
+                    : finished() ||
+                        step() === "people" ||
+                        step() === "progress" ||
+                        step() === "cancel"
+                      ? "common.close"
+                      : "common.cancel",
+                )}
+              </button>
               <Show when={canRecover()}>
                 <button
                   class="btn"
@@ -1179,25 +1470,33 @@ export function showRemoteSetupDialog(options: Options) {
                   {t("openclawId.remoteCancelSignIn")}
                 </button>
               </Show>
-              <button
-                class={["btn", { primary: !incomplete() }]}
-                type={step() === "kit" ? "submit" : "button"}
-                form={step() === "kit" ? "openclaw-recovery-kit" : undefined}
-                disabled={
-                  busy() ||
-                  needsHttps() ||
-                  (step() === "kit" && !saved()) ||
-                  (step() === "confirm" && !matched()) ||
-                  (step() === "address" && !upgrade() && !name().trim())
+              <Show
+                when={
+                  step() === "progress"
+                    ? stalled() && !loadingKit()
+                    : !finished() && (local() || step() !== "people")
                 }
-                onClick={() => {
-                  if (step() !== "kit") {
-                    void run(advance);
-                  }
-                }}
               >
-                {action()}
-              </button>
+                <button
+                  class={["btn", { primary: !incomplete() }]}
+                  type={step() === "kit" ? "submit" : "button"}
+                  form={step() === "kit" ? "openclaw-recovery-kit" : undefined}
+                  disabled={
+                    busy() ||
+                    needsHttps() ||
+                    (step() === "kit" && !saved()) ||
+                    (step() === "confirm" && !matched()) ||
+                    (step() === "address" && !upgrade() && !name().trim())
+                  }
+                  onClick={() => {
+                    if (step() !== "kit") {
+                      void run(advance);
+                    }
+                  }}
+                >
+                  {action()}
+                </button>
+              </Show>
             </openclaw-modal-actions>
           </div>
         </openclaw-modal-dialog>

@@ -8650,6 +8650,27 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(existsSync(report + ".partial")).toBe(false);
   });
 
+  it.each([
+    "Check packaged 1Password SecretRef resolver in managed layout",
+    "Check Bonjour native entry in installed package",
+    "Check headless cron script background child",
+  ])("runs after a failed budget only when npm 12 installed: %s", (name) => {
+    const step = workflowStep(packageAcceptance.job("npm_12_install_sh"), name);
+    const runs = (outcome: "success" | "failure", cancelled = false) =>
+      evaluateWorkflowExpression(step.if ?? "${{ success() }}", {
+        eventName: "workflow_dispatch",
+        repository: "openclaw/openclaw",
+        runAttempt: 1,
+        failed: true,
+        cancelled,
+        steps: { npm12_install: { outputs: {}, outcome } },
+      });
+    expect(runs("success")).toBe(true);
+    expect(runs("failure")).toBe(false);
+    expect(runs("success", true)).toBe(false);
+    expect(step["continue-on-error"]).toBeUndefined();
+  });
+
   it("uploads only a complete npm 12 inventory after an unchanged failing budget gate", () => {
     const job = packageAcceptance.job("npm_12_install_sh");
     const install = workflowStep(job, "Run install.sh with npm 12");

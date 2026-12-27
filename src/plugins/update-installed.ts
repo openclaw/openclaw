@@ -1,9 +1,10 @@
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
-import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import { isExactSemverVersion, parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import {
   comparePackageUpdateVersions,
+  isPackageVersionDowngrade,
   readInstalledPackageManifest,
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
@@ -539,6 +540,16 @@ async function runInstalledPluginUpdate(
           expectedIntegrity,
           clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
+          acceptCodePluginUpdate:
+            extensionsDir &&
+            record.clawhubFamily === "code-plugin" &&
+            currentVersion &&
+            currentVersion === record.version &&
+            isExactSemverVersion(currentVersion)
+              ? (version) =>
+                  !isPackageVersionDowngrade(currentVersion, version) &&
+                  !stableVersion.error(version)
+              : undefined,
           officialNpmFallback,
           trustedSourceLinkedOfficialInstall,
           expectedReplacementPluginId: replacementPluginId,

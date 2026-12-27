@@ -59,6 +59,16 @@ Log files are in `logs/` in the state directory: `openclaw-YYYY-MM-DD.log`, or
 
 ## JSON output
 
+`--json` prints one JSON object per line on stdout. Check `type` first:
+
+- `log`: a parsed record with `message` and `raw`, plus optional `time`, `level`,
+  `subsystem`, `module`, and `plugin`.
+- `raw`: a line that was not a JSON object, kept in `raw`.
+- `meta`: the log source, sent first and whenever it changes.
+- `notice`: a tail warning such as truncation or a cursor reset, in `message`.
+
+To keep only log lines: `openclaw logs --json | jq -c 'select(.type == "log" or .type == "raw")'`.
+
 With `--follow --json`:
 
 - `{"type":"notice"}` on stderr reports retries and reconnects.

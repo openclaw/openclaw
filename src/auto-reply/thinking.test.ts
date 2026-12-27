@@ -89,7 +89,7 @@ it("uses one provider result for the default, explicit selection and retry eligi
   expect(mocks.profile).toHaveBeenCalledTimes(2);
 });
 
-it("keeps explicit choices inside the surviving menu across reordered, aliased and excluded levels", () => {
+it("keeps explicit choices inside the surviving menu across reordered, aliased and excluded levels", async () => {
   const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] satisfies ThinkLevel[];
   const aliases: Partial<Record<ThinkLevel, string>> = {
     minimal: "min",
@@ -97,7 +97,7 @@ it("keeps explicit choices inside the surviving menu across reordered, aliased a
     xhigh: "extra-high",
     max: "maximum",
   };
-  fc.assert(
+  await fc.assert(
     fc.property(
       fc.shuffledSubarray(levels, { minLength: 1 }),
       fc.subarray(levels),

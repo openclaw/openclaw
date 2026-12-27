@@ -455,6 +455,7 @@ async function reviewNodeHostCommand(
           const reason = outcome.state.deniedReason ?? "approval-required";
           throw execHostShared.execDeniedError(
             `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`,
+            { timedOut: reason.startsWith("approval-timeout") },
           );
         }
         inlineApprovedByAsk = true;

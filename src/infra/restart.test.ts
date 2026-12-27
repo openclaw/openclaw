@@ -80,6 +80,7 @@ const {
   scheduleGatewayRestart,
   triggerOpenClawRestart,
 } = await import("./restart.js");
+const { scheduleSafeGatewayRestart } = await import("./restart-coordinator.js");
 
 const envSnapshot = captureFullEnv();
 
@@ -269,6 +270,54 @@ it.each([500, 1500])(
     );
   },
 );
+
+it.each([
+  { path: "openclaw update", reason: "update.run", delayMs: 2_000, notes: 1 },
+  { path: "openclaw update, due first", reason: "update.run", delayMs: 0, notes: 1 },
+  { path: "openclaw update --tag", reason: "update.run", safe: true, notes: 1 },
+  { path: "an automatic update", reason: "update.auto", delayMs: 2_000, notes: 1 },
+  { path: "config.patch, which saved its own note", reason: "config.patch", delayMs: 0, notes: 0 },
+])("sends the waiting /restart note $notes time(s) after $path", async (request) => {
+  vi.useFakeTimers();
+  const beforeEmit = vi.fn(async () => {});
+  const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+  scheduleGatewayRestart({
+    delayMs: 1_000,
+    reason: "/restart",
+    sessionKey: "agent:main:asking-chat",
+    emitHooks: { beforeEmit, emitRestart },
+  });
+  if (request.safe) {
+    scheduleSafeGatewayRestart({ reason: request.reason });
+  } else {
+    scheduleGatewayRestart({ delayMs: request.delayMs, reason: request.reason });
+  }
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(beforeEmit).toHaveBeenCalledTimes(request.notes);
+});
+
+it("sends only the note of an update from the same chat that has its own", async () => {
+  vi.useFakeTimers();
+  const waiting = vi.fn(async () => {});
+  const own = vi.fn(async () => {});
+  const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+  const sessionKey = "agent:main:asking-chat";
+  scheduleGatewayRestart({
+    delayMs: 1_000,
+    reason: "/restart",
+    sessionKey,
+    emitHooks: { beforeEmit: waiting, emitRestart },
+  });
+  scheduleGatewayRestart({
+    delayMs: 0,
+    reason: "update.run",
+    sessionKey,
+    emitHooks: { beforeEmit: own, emitRestart },
+  });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(own).toHaveBeenCalledOnce();
+  expect(waiting).not.toHaveBeenCalled();
+});
 
 it("retires live recovery after a scheduled custom emission fails", async () => {
   vi.useFakeTimers();

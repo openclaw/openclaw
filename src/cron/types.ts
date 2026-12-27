@@ -196,6 +196,7 @@ export type CronRunOutcome = {
   terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
+  conflictNotice?: string;
   result?: AutomationResult;
   checks?: AutomationChecks;
   replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];

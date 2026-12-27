@@ -592,19 +592,20 @@ export async function startCodexAttemptThread(params: {
                 releaseSharedClientLease = undefined;
               }
               startupClientLease?.();
-              if (
-                !startupAbandonedBeforeThreadWrite &&
-                shouldRetireCodexStartupClient(
+              if (!startupAbandonedBeforeThreadWrite) {
+                const retire = await shouldRetireCodexStartupClient(
+                  startupClient,
                   startupAttemptError,
                   params.spawnedBy,
                   startupAbandonController.signal,
-                )
-              ) {
+                );
                 if (startupClientForAbandonedRequestCleanup === startupClient) {
                   startupClientForAbandonedRequestCleanup = undefined;
                 }
-                enterStartupStage("client-retirement");
-                await closeCodexStartupClientBestEffort(startupClient);
+                if (retire) {
+                  enterStartupStage("client-retirement");
+                  await closeCodexStartupClientBestEffort(startupClient);
+                }
               }
             }
           }
@@ -646,7 +647,14 @@ export async function startCodexAttemptThread(params: {
       releaseSharedClientLease,
     };
   } catch (error) {
-    if (shouldRetireCodexStartupClient(error, params.spawnedBy, startupAbandonController.signal)) {
+    if (
+      await shouldRetireCodexStartupClient(
+        startupClientForAbandonedRequestCleanup,
+        error,
+        params.spawnedBy,
+        startupAbandonController.signal,
+      )
+    ) {
       releaseSharedClientLease?.();
       releaseSharedClientLease = undefined;
       if (!startupAbandonedBeforeThreadWrite) {

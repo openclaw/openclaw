@@ -1,6 +1,7 @@
 import type { AuthProviderHealth, AuthProviderHealthStatus } from "../../agents/auth-health.js";
 import type { ProviderUsageSnapshot } from "../../infra/provider-usage.types.js";
 import type { ProviderNativeAuthDisplay } from "../../plugins/provider-external-auth.types.js";
+import type { ModelProviderCapability } from "../../plugins/provider-login-options.js";
 
 export type ModelAuthExpiry = {
   at: number;
@@ -67,17 +68,6 @@ export type ModelAuthStatusProvider = {
   > & {
     providerId: ProviderUsageSnapshot["provider"];
   };
-};
-
-export type ModelProviderCapability = {
-  provider: string;
-  apiKeySupported: boolean;
-  quickApiKeySetup: boolean;
-  quickApiKeyGroupLabel?: string;
-  quickApiKeyLabel?: string;
-  groupId?: string;
-  featured?: true;
-  loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];
 };
 
 export type PersonalModelAccountStatus = {

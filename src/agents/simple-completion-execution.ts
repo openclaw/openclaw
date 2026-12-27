@@ -31,6 +31,7 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
+import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import type { ResolvedProviderAuth } from "./model-auth.js";
 import type { StreamFn } from "./runtime/index.js";
 
@@ -68,6 +69,7 @@ type PreparedCompletionParams = {
   context: Parameters<typeof completeSimple>[1];
   cfg?: OpenClawConfig;
   agentId?: string;
+  purpose?: IsolatedCompletionPurpose;
   options?: SimpleCompletionModelOptions;
 };
 
@@ -164,6 +166,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       model: params.model.id,
       api: params.model.api,
       transport: "auto",
+      purpose: params.purpose,
       trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
       nextCallId: () => callId,
       suppressPluginHooks: true,

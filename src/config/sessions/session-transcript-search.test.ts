@@ -32,6 +32,7 @@ import {
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
+  markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
 } from "./session-transcript-index.js";
 import {
@@ -924,6 +925,10 @@ describe("searchSessionTranscripts", () => {
         content: [{ type: "text", text: "abandoned branch" }],
       }),
     ] as unknown as TranscriptEvent[]);
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId),
+      { agentId: "main", env: env() },
+    );
     await appendTranscriptEvent(scope, {
       type: "leaf",
       id: "leaf-large",

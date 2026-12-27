@@ -49,11 +49,11 @@
   }
 
   & > span:nth-child(2) {
-    animation-delay: 150ms;
+    animation-delay: 400ms;
   }
 
   & > span:nth-child(3) {
-    animation-delay: 300ms;
+    animation-delay: 800ms;
   }
 }
 
@@ -128,10 +128,9 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator svg {
   width: 18px;
   height: 18px;
+  overflow: visible;
   fill: currentColor;
   stroke: none;
-  animation: chatWorkingClawFlex var(--claw-cycle) ease-out infinite;
-  will-change: transform;
 
   & .claw-icon__jaw {
     transform-box: view-box;
@@ -264,11 +263,9 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator--curious svg,
 .chat-reading-indicator--omnom svg,
 .chat-reading-indicator--fakeout svg {
-  animation:
-    chatWorkingClawFlex var(--claw-cycle) ease-out infinite,
-    var(--claw-surprise-body) var(--claw-surprise-duration, 1.2s)
-      var(--claw-surprise-body-easing, ease-out) var(--claw-surprise-delay)
-      var(--claw-surprise-count, 1);
+  animation: var(--claw-surprise-body) var(--claw-surprise-duration, 1.2s)
+    var(--claw-surprise-body-easing, ease-out) var(--claw-surprise-delay)
+    var(--claw-surprise-count, 1);
 }
 
 .chat-reading-indicator--flurry svg .claw-icon__jaw,

@@ -402,7 +402,9 @@ Npm preflight validates the caller, phase, and release ref on `ubuntu-24.04`
 before any compute job can run. Its build and test jobs are prepared to use
 `boat-xlarge` (16 vCPU, 32 GiB) when `OPENCLAW_CI_RUNNER_BACKEND=boat`, while
 retaining the explicit `use_github_hosted_runners` option exposed by Full Release
-Validation as `npm_preflight_use_github_hosted_runners`. The final npm
+Validation as `npm_preflight_use_github_hosted_runners`. Scheduled main
+validation on Boat sets that option for the nine npm build and check jobs.
+Manual dispatch keeps the existing default. The final npm
 qualification job uses `ubuntu-24.04`, honoring `OPENCLAW_RELEASE_RUNNER_GROUP`.
 It validates and seals the existing artifacts without rerunning builds or tests.
 
@@ -526,7 +528,12 @@ Mantis scenario dispatch and QA actor/ref validation also use `ubuntu-24.04`.
 The QA controls honor their `runner_group` input. Reusable live/E2E and QA
 profile runtime jobs are prepared to use Boat when
 `OPENCLAW_CI_RUNNER_BACKEND=boat`. Existing source and actor admission still
-apply. Live/E2E jobs using the xlarge selector and repo E2E jobs use
+apply. The full Node Gateway build uses `boat-large` (8 vCPU, 16 GiB)
+for both scheduled and manual validations. On a machine with 15.61 GiB of
+usable memory, the private QA build took 435 seconds and peaked at 9.91 GiB.
+Packing took 15 seconds. Gateway tests stay on `boat-xlarge` as a group
+because the sequencer redistributes files across shards by estimated runtime.
+The remaining repo E2E jobs and live/E2E jobs with the xlarge selector use
 `boat-xlarge` (16 vCPU, 32 GiB). Medium live/E2E and QA profile jobs use
 `boat` (4 vCPU, 8 GiB). Explicit hosted overrides and
 runner groups retain their precedence, and other backend settings retain their
@@ -696,12 +703,10 @@ route. Rerunning all jobs creates a new GitHub-hosted plan.
 
 ### Scheduled Android CodeQL routing
 
-Android Critical Security uses `boat-xlarge` for scheduled runs on canonical
-`openclaw/openclaw` main when `OPENCLAW_CI_RUNNER_BACKEND=boat`, including retries.
-Manual dispatches use GitHub-hosted `ubuntu-24.04`, including retries and branch
-runs. Other scheduled refs and backend modes retain `blacksmith-8vcpu-ubuntu-2404`.
-The CodeQL configuration, security permissions,
-build commands, and 45-minute deadline stay unchanged.
+Android Critical Security uses GitHub-hosted `ubuntu-24.04` for scheduled and
+manual runs. Schedules run only in `openclaw/openclaw`. The job completed in
+9 minutes 29 seconds against its 45-minute deadline in the
+[December 25 hosted run](https://github.com/openclaw/openclaw/actions/runs/51716627851).
 
 ### RunsOn qualification
 

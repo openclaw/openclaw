@@ -11,12 +11,15 @@ export class ReefReviewCapacityError extends Error {
 
 export function reefReviewDecision(
   current: ReefReviewRecord | undefined,
-): "none" | "pending" | { approved: boolean } {
+): "none" | "pending" | { approved: boolean; sendFailure?: ReefReviewRecord["sendFailure"] } {
   return !current
     ? "none"
     : current.approved === undefined
       ? "pending"
-      : { approved: current.approved };
+      : {
+          approved: current.approved,
+          ...(current.sendFailure ? { sendFailure: current.sendFailure } : {}),
+        };
 }
 
 export function assertReefIdentityMigrationComplete(durable: unknown, identity: unknown): void {

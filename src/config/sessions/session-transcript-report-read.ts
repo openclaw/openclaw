@@ -1,7 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { jsonExtractText, jsonValid } from "../../infra/database-engine/json-values.js";
+import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
@@ -10,6 +11,10 @@ import {
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import type {
+  PreparedTranscriptReport,
+  TranscriptReportSelection,
+} from "./session-accessor.sqlite-transcript-reports.types.js";
 import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
@@ -21,113 +26,376 @@ import {
   projectSessionTranscriptReportFacts,
   type SessionTranscriptReportFacts,
 } from "./session-transcript-report-facts.js";
-import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
+import {
+  findLatestCustomReport,
+  readCustomReportRunId,
+  TranscriptReportNavigation,
+} from "./session-transcript-report-policy.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 
-function readReportCandidates(
+function readIndexedTranscriptHeader(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  tail?: { seq: number; linear: boolean },
 ) {
-  // Compressed facts need validation even when the requested report is absent.
-  // Skip only valid, plain messages with a stored final type.
-  const db = getSessionKysely(database.db);
-  const rows = iterateSqliteQuerySync(
-    database.db,
-    db
-      .selectFrom("transcript_events")
-      .select(["seq", "event_json"])
-      .select((eb) =>
-        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
-      )
-      .where("session_id", "=", sessionId)
-      .where((eb) => {
-        if (tail?.linear) {
-          return eb("seq", "in", [0, tail.seq]);
-        }
-        const required = eb.or([
-          eb("event_json", "is", null),
-          eb("navigation_last_type", "is", null),
-          eb("navigation_last_type", "!=", "message"),
-          eb(jsonValid(database.db, eb.ref("event_json")), "=", 0),
-        ]);
-        return tail ? required.or("seq", "=", tail.seq) : required;
-      })
-      .orderBy("seq", "asc"),
-  );
-  return readReportFacts(rows);
-}
-
-export function readUnconditionalReportParent(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-): string | undefined {
   if (isPostgresSqlConnection(database.db)) {
     return undefined;
   }
-  const controls = getSessionKysely(database.db)
+  const db = getSessionKysely(database.db);
+  const events = db.selectFrom("transcript_events").where("session_id", "=", sessionId);
+  const untypedIdentity = db
     .selectFrom("transcript_event_identities")
     .select("seq")
     .where("session_id", "=", sessionId)
-    .where("event_type", "in", ["leaf", "branch_summary", "compaction", "reset"]);
-  const tail = executeSqliteQueryTakeFirstSync(
+    .where("event_type", "is", null);
+  const index = executeSqliteQueryTakeFirstSync(
     database.db,
     selectSessionTranscriptIndexStatus(database.db, sessionId)
-      .innerJoin("transcript_events as tail", (join) =>
-        join.on("tail.session_id", "=", sessionId).onRef("tail.seq", "=", "latest.seq"),
-      )
-      .where("tail.navigation_last_type", "=", "message")
-      .select(["state.active_event_count", "state.leaf_event_id"])
-      .select((eb) => eb.exists(controls).as("has_controls")),
+      .select("state.leaf_event_id")
+      .select(events.select("event_json").orderBy("seq", "asc").limit(1).as("header_json"))
+      .select((eb) => eb.exists(untypedIdentity).as("has_untyped_identity")),
   );
-  if (!tail) {
+  if (
+    !index ||
+    index.needs_reconcile ||
+    index.has_untyped_identity ||
+    index.leaf_event_id === null ||
+    !index.header_json
+  ) {
     return undefined;
   }
-  const linear =
-    !tail.needs_reconcile && !tail.has_controls && tail.active_event_count === tail.latestSeq;
-  let parent: string | undefined;
-  for (const { seq, facts, event } of readReportCandidates(database, sessionId, {
-    seq: tail.latestSeq,
-    linear,
-  })) {
-    if (seq !== tail.latestSeq) {
-      if (linear && !findSessionTranscriptHeader([event])) {
-        return undefined;
-      }
-    } else if (facts.kind === "canonical" && facts.entry.type === "message") {
-      if (linear && facts.entry.appendMode === "side") {
-        return undefined;
-      }
-      parent = facts.entry.id;
-    } else if (facts.kind === "link") {
-      parent = facts.id;
-    }
+  const header = findSessionTranscriptHeader([JSON.parse(index.header_json)]);
+  if (!header) {
+    return undefined;
   }
-  return !linear || parent === tail.leaf_event_id ? parent : undefined;
+  assertCurrentSessionTranscriptHeader(header);
+  return { db, leafEventId: index.leaf_event_id };
 }
 
-export function canRuleOutTranscriptReport(
+function isPlainRewind(facts: SessionTranscriptReportFacts, targetId: string | null) {
+  return (
+    facts.kind === "leaf" &&
+    facts.entry.targetId === targetId &&
+    facts.entry.appendParentId === undefined &&
+    facts.entry.appendMode === undefined
+  );
+}
+
+export function readIndexedCustomBranchSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  customTypes: readonly string[],
-): boolean {
-  if (isPostgresSqlConnection(database.db)) {
-    return false;
+  leafEntryId: string | null,
+  customType: string,
+  beforeEventSeq?: number,
+): number[] | undefined {
+  const indexed = readIndexedTranscriptHeader(database, sessionId);
+  if (!indexed) {
+    return undefined;
   }
-  let scanned = false;
-  for (const { facts } of readReportCandidates(database, sessionId)) {
-    scanned = true;
-    if (
-      facts.kind === "canonical" &&
-      facts.entry.type === "custom_message" &&
-      customTypes.includes(facts.entry.customType)
-    ) {
-      return false;
+  if (leafEntryId === null) {
+    return [];
+  }
+  const { db } = indexed;
+  const leaf = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("transcript_event_identities as identity")
+      .innerJoin("session_transcript_active_events as active", (join) =>
+        join
+          .onRef("active.session_id", "=", "identity.session_id")
+          .onRef("active.event_seq", "=", "identity.seq"),
+      )
+      .innerJoin("transcript_events as event", (join) =>
+        join
+          .onRef("event.session_id", "=", "identity.session_id")
+          .onRef("event.seq", "=", "identity.seq"),
+      )
+      .select(["identity.seq", "active.active_position", "event.event_json"])
+      .select((eb) =>
+        jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+      )
+      .where("identity.session_id", "=", sessionId)
+      .where("identity.event_id", "=", leafEntryId)
+      .$if(beforeEventSeq !== undefined, (query) =>
+        query.where("identity.seq", "<", beforeEventSeq!),
+      ),
+  );
+  if (!leaf) {
+    return undefined;
+  }
+  if (readPayloadFacts(leaf).facts.kind !== "canonical") {
+    return undefined;
+  }
+  // Only use the active-event index when the prefix through leaf.seq is a single
+  // unbroken raw parent_id chain (e0 <- e1 <- ... <- leaf) with strictly increasing
+  // seq and no labels or off-path entries except plain rewinds. That guarantees exact
+  // ancestry parity with SessionEntryNavigation even across opaque links and resets.
+  const prefixCheck = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("transcript_event_identities")
+      .select((eb) => [
+        eb.fn.countAll<number>().as("identity_count"),
+        eb.fn
+          .countAll<number>()
+          .filterWhere("event_type", "not in", ["label", "reset"])
+          .as("plain_count"),
+        eb
+          .exists(
+            db
+              .selectFrom("transcript_event_identities")
+              .select("seq")
+              .where("session_id", "=", sessionId)
+              .where("seq", "<=", leaf.seq)
+              .where("event_type", "in", ["leaf", "label"]),
+          )
+          .as("has_control_or_label"),
+        eb
+          .exists(
+            db
+              .selectFrom("session_transcript_active_events as cur")
+              .innerJoin("transcript_event_identities as cur_id", (join) =>
+                join
+                  .onRef("cur_id.session_id", "=", "cur.session_id")
+                  .onRef("cur_id.seq", "=", "cur.event_seq"),
+              )
+              .leftJoin("session_transcript_active_events as prev", (join) =>
+                join
+                  .onRef("prev.session_id", "=", "cur.session_id")
+                  .on("prev.active_position", "=", (joinEb) =>
+                    joinEb(joinEb.ref("cur.active_position"), "-", 1),
+                  ),
+              )
+              .leftJoin("transcript_event_identities as prev_id", (join) =>
+                join
+                  .onRef("prev_id.session_id", "=", "prev.session_id")
+                  .onRef("prev_id.seq", "=", "prev.event_seq"),
+              )
+              .select("cur.active_position")
+              .where("cur.session_id", "=", sessionId)
+              .where("cur.active_position", "<=", leaf.active_position)
+              .where((inner) =>
+                inner.or([
+                  inner("cur.event_seq", ">", leaf.seq),
+                  inner.and([
+                    inner("cur.active_position", "=", 0),
+                    inner("cur_id.parent_id", "is not", null),
+                  ]),
+                  inner.and([
+                    inner("cur.active_position", ">", 0),
+                    inner.or([
+                      inner("prev_id.event_id", "is", null),
+                      inner("cur_id.parent_id", "is", null),
+                      inner("cur_id.parent_id", "!=", inner.ref("prev_id.event_id")),
+                      inner("cur_id.seq", "<=", inner.ref("prev_id.seq")),
+                    ]),
+                  ]),
+                ]),
+              ),
+          )
+          .as("has_non_linear_parent"),
+      ])
+      .where("session_id", "=", sessionId)
+      .where("seq", "<=", leaf.seq)
+      .where("event_type", "!=", "session"),
+  );
+  if (!prefixCheck || prefixCheck.has_non_linear_parent) {
+    return undefined;
+  }
+  const rewound =
+    prefixCheck.identity_count !== leaf.active_position + 1 || prefixCheck.has_control_or_label;
+  if (rewound) {
+    if (prefixCheck.plain_count !== leaf.seq) {
+      return undefined;
+    }
+    const returns = iterateSqliteQuerySync(
+      database.db,
+      db
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "active.session_id")
+            .onRef("identity.seq", "=", "active.event_seq"),
+        )
+        .innerJoin("transcript_events as event", (join) =>
+          join
+            .onRef("event.session_id", "=", "active.session_id")
+            .on("event.seq", "=", (eb) => eb(eb.ref("active.event_seq"), "-", 1)),
+        )
+        .leftJoin("session_transcript_active_events as previous", (join) =>
+          join
+            .onRef("previous.session_id", "=", "event.session_id")
+            .onRef("previous.event_seq", "=", "event.seq"),
+        )
+        .select(["event.seq", "event.event_json", "identity.parent_id", "identity.event_id"])
+        .select((eb) =>
+          jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+        )
+        .where("active.session_id", "=", sessionId)
+        .where("active.active_position", "<=", leaf.active_position)
+        .where("event.seq", ">", 0)
+        .where("previous.event_seq", "is", null),
+    );
+    for (const row of returns) {
+      const { facts } = readPayloadFacts(row);
+      if (isPlainRewind(facts, row.parent_id)) {
+        continue;
+      }
+      if (
+        facts.kind !== "canonical" ||
+        facts.entry.type !== "message" ||
+        facts.entry.parentId !== row.parent_id ||
+        row.seq + 2 >= leaf.seq
+      ) {
+        return undefined;
+      }
+      const [side, marker] = executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("transcript_events")
+          .select(["seq", "event_json"])
+          .select((eb) =>
+            jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
+          )
+          .where("session_id", "=", sessionId)
+          .where("seq", "in", [row.seq + 1, row.seq + 2])
+          .orderBy("seq"),
+      ).rows;
+      const selected = side && readPayloadFacts(side).facts;
+      if (
+        selected?.kind !== "canonical" ||
+        selected.entry.type !== "message" ||
+        selected.entry.appendMode !== "side" ||
+        selected.entry.id !== row.event_id ||
+        selected.entry.parentId !== row.parent_id ||
+        !marker ||
+        !isPlainRewind(readPayloadFacts(marker).facts, row.event_id)
+      ) {
+        return undefined;
+      }
     }
   }
-  return scanned;
+  const rows = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("transcript_event_identities as identity")
+      .innerJoin("session_transcript_active_events as active", (join) =>
+        join
+          .onRef("active.session_id", "=", "identity.session_id")
+          .onRef("active.event_seq", "=", "identity.seq"),
+      )
+      .innerJoin("transcript_events as event", (join) =>
+        join
+          .onRef("event.session_id", "=", "identity.session_id")
+          .onRef("event.seq", "=", "identity.seq"),
+      )
+      .select(["identity.seq", "identity.event_id", "event.event_json"])
+      .select((eb) => [
+        jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+        jsonExtractText(database.db, eb.ref("event.navigation_json"), "navigation").as(
+          "navigation_hint_json",
+        ),
+      ])
+      .where("identity.session_id", "=", sessionId)
+      .where("identity.event_type", "=", "custom")
+      .where("active.active_position", "<=", leaf.active_position)
+      .$if(beforeEventSeq !== undefined, (query) =>
+        query.where("identity.seq", "<", beforeEventSeq!),
+      )
+      .orderBy("active.active_position", "asc"),
+  );
+  const sequences: number[] = [];
+  for (const row of rows) {
+    const { facts, identity } = readPayloadFacts(row);
+    const id = "entry" in facts ? facts.entry.id : "id" in facts ? facts.id : undefined;
+    if (rewound && id !== row.event_id) {
+      return undefined;
+    }
+    if (facts.kind !== "canonical" || facts.entry.type !== "custom") {
+      continue;
+    }
+    if (facts.entry.appendMode === "side" && row.seq < leaf.seq) {
+      return undefined;
+    }
+    const hint = asOptionalRecord(
+      row.event_json !== null
+        ? identity
+        : row.navigation_hint_json == null
+          ? undefined
+          : JSON.parse(row.navigation_hint_json),
+    );
+    const storedType = hint?.customType;
+    if (storedType === customType || typeof storedType !== "string") {
+      sequences.push(row.seq);
+    }
+  }
+  return sequences;
+}
+
+export function readIndexedTranscriptReport(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  selection: Extract<TranscriptReportSelection, { kind: "custom" }>,
+  readEvent: (seq: number) => Record<string, unknown> | undefined,
+): PreparedTranscriptReport | undefined {
+  const indexed = readIndexedTranscriptHeader(database, sessionId);
+  if (!indexed) {
+    return undefined;
+  }
+  const { db, leafEventId } = indexed;
+  const prepared = { appendParentId: leafEventId, suppressed: false };
+  if (selection.customTypes.length === 0) {
+    return { ...prepared, latest: undefined };
+  }
+  const candidates = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("transcript_event_identities as identity")
+      .innerJoin("transcript_events as event", (join) =>
+        join
+          .onRef("event.session_id", "=", "identity.session_id")
+          .onRef("event.seq", "=", "identity.seq"),
+      )
+      .select(["event.seq", "event.event_json"])
+      .select((eb) =>
+        jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+      )
+      .where("identity.session_id", "=", sessionId)
+      .where("identity.event_type", "=", "custom_message")
+      .orderBy("identity.seq", "desc"),
+  );
+  const match = findLatestCustomReport(readCustomReportEntries(candidates), readEvent, selection);
+  if (!match) {
+    return { ...prepared, latest: undefined };
+  }
+  const branch = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("session_transcript_active_events as active")
+      .select("active.event_seq")
+      .where("active.session_id", "=", sessionId)
+      .where("active.event_seq", "=", match.seq)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("transcript_event_identities as child")
+              .leftJoin("transcript_event_identities as parent", (join) =>
+                join
+                  .onRef("parent.session_id", "=", "child.session_id")
+                  .onRef("parent.event_id", "=", "child.parent_id"),
+              )
+              .select("child.seq")
+              .where("child.session_id", "=", sessionId)
+              .where("child.seq", ">", match.seq)
+              .where("child.parent_id", "is not", null)
+              .where("parent.event_id", "is", null),
+          ),
+        ),
+      ),
+  );
+  return branch ? { ...prepared, latest: match.report } : undefined;
 }
 
 export function readTranscriptReportNavigation(
@@ -190,39 +458,55 @@ export function buildTranscriptReportNavigation(
   );
 }
 
+function readPayloadFacts(row: ReportPayloadRow) {
+  if (row.event_json !== null) {
+    const event: unknown = JSON.parse(row.event_json);
+    return { event, facts: projectSessionTranscriptReportFacts(event), identity: event };
+  }
+  let report: unknown;
+  let identity: unknown;
+  if (row.report_and_navigation_json != null) {
+    const [stored, hint]: [unknown, unknown?] = JSON.parse(row.report_and_navigation_json);
+    // A legacy string-valued report was returned as unquoted text by json_extract.
+    report = typeof stored === "string" ? JSON.parse(stored) : stored;
+    identity = hint;
+  } else {
+    report = row.report_json == null ? undefined : JSON.parse(row.report_json);
+  }
+  const facts = decodeSessionTranscriptReportFacts(report);
+  if (!facts) {
+    throw new Error("Invalid compressed transcript report facts");
+  }
+  return { event: undefined, facts, identity };
+}
+
+function* readCustomReportEntries(rows: Iterable<ReportPayloadRow>) {
+  for (const row of rows) {
+    const { event, facts } = readPayloadFacts(row);
+    if (facts.kind === "canonical" && facts.entry.type === "custom_message") {
+      yield {
+        seq: row.seq,
+        customType: facts.entry.customType,
+        customRunId: readCustomReportRunId(event),
+      };
+    }
+  }
+}
+
 function* readReportFacts(
   rows: Iterable<ReportPayloadRow>,
   customSelection?: CustomTranscriptSelection,
 ) {
-  function compressedFacts(report: unknown): SessionTranscriptReportFacts {
-    const facts = decodeSessionTranscriptReportFacts(report);
-    if (!facts) {
-      throw new Error("Invalid compressed transcript report facts");
-    }
-    return facts;
-  }
   let hasRows = false;
   let header: ReturnType<typeof findSessionTranscriptHeader>;
   for (const row of rows) {
     hasRows = true;
-    const event: unknown = row.event_json === null ? undefined : JSON.parse(row.event_json);
+    const { event, facts, identity } = readPayloadFacts(row);
     if (row.event_json !== null && !header) {
       header = findSessionTranscriptHeader([event]);
       if (header) {
         assertCurrentSessionTranscriptHeader(header);
       }
-    }
-    let facts: SessionTranscriptReportFacts;
-    let identity = event;
-    if (row.event_json !== null) {
-      facts = projectSessionTranscriptReportFacts(event);
-    } else if (row.report_and_navigation_json != null) {
-      const [report, hint]: [unknown, unknown?] = JSON.parse(row.report_and_navigation_json);
-      // A legacy string-valued report was returned as unquoted text by json_extract.
-      facts = compressedFacts(typeof report === "string" ? JSON.parse(report) : report);
-      identity = hint;
-    } else {
-      facts = compressedFacts(row.report_json == null ? undefined : JSON.parse(row.report_json));
     }
     if (customSelection && facts.kind === "canonical" && facts.entry.type === "custom") {
       const type = asOptionalRecord(identity)?.customType;

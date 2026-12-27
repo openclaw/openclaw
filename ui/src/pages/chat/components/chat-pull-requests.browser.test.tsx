@@ -267,8 +267,8 @@ it.each([
       name: `Hide ${branch.branch} for this session`,
       exact: true,
     });
-    const menu = page.elementLocator(row.querySelector<HTMLElement>('[role="menu"]')!);
-    await expect.element(menu).not.toBeVisible();
+    const menu = row.querySelector<HTMLElement>(".chat-pr-branch-menu")!;
+    await expect.poll(() => menu.checkVisibility()).toBe(false);
     trigger.focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(dismiss).toBeVisible();
@@ -277,19 +277,18 @@ it.each([
     const personalElement = row.querySelector<HTMLElement>(
       '[role="menuitemradio"][value="personal"]',
     )!;
-    expect(personalElement.closest('[role="menu"]')).toBe(
-      row.querySelector(".chat-pr-branch-menu"),
-    );
+    expect(personalElement.closest('[role="menu"]')).toBe(menu);
     await personalChoice.click();
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("personal");
-    await expect.element(menu).not.toBeVisible();
+    await expect.poll(() => menu.checkVisibility()).toBe(false);
+    expect(menu.isConnected).toBe(true);
     await publish.click();
     expect(onPublish).toHaveBeenCalledOnce();
     expect(onDismissBranch).not.toHaveBeenCalled();
     await page.elementLocator(trigger).click();
     await dismiss.click();
     expect(onDismissBranch).toHaveBeenCalledExactlyOnceWith(branch);
-    await expect.element(menu).not.toBeVisible();
+    await expect.poll(() => menu.checkVisibility()).toBe(false);
   },
 );
 
