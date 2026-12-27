@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveEffectiveAgentSkillsLimits } from "../discovery/agent-filter.js";
 import { isSkillPromptVisible } from "../discovery/skill-index.js";
+import { isStandaloneSkill } from "../runtime/resource-root.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import { resolveSkillKey } from "../skill-key.js";
 import type { SkillEligibilityContext, SkillEntry, SkillSnapshot } from "../types.js";
@@ -42,7 +43,11 @@ export function buildSkillSnapshotProjection(input: SkillSnapshotProjectionInput
     prompt: prepared.prompt,
     skills: eligible.map((entry) => ({
       name: entry.skill.name,
-      source: { filePath: entry.skill.filePath, fileHost: resolveSkillFileHost(entry.skill) },
+      source: {
+        filePath: entry.skill.filePath,
+        fileHost: resolveSkillFileHost(entry.skill),
+        ...(isStandaloneSkill(entry.skill) ? { source: entry.skill.source } : {}),
+      },
       gatewayFilePath:
         resolveSkillFileHost(entry.skill) === "gateway" ? entry.skill.filePath : undefined,
       skillKey: resolveSkillKey(entry),

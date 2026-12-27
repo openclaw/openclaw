@@ -1241,7 +1241,10 @@ describe("loadPluginManifestRegistry", () => {
     bundleFormat: "codex" | "claude" | "cursor";
     fixture: Omit<Parameters<typeof setupBundleFixture>[0], "bundleDir">;
     expected: Partial<
-      Pick<PluginManifestRecord, "id" | "hooks" | "skills" | "settingsFiles" | "activation">
+      Pick<
+        PluginManifestRecord,
+        "id" | "hooks" | "skills" | "settingsFiles" | "activation" | "bundleAgentRoots"
+      >
     >;
     expectedCapabilities: readonly string[];
   }> = [
@@ -1268,7 +1271,7 @@ describe("loadPluginManifestRegistry", () => {
       idHint: "claude-sample",
       bundleFormat: "claude",
       fixture: {
-        dirs: ["skill-packs/starter", "commands-pack"],
+        dirs: ["skill-packs/starter", "commands-pack", "agents", "extra-agents"],
         textFiles: {
           "settings.json": '{"hideThinkingBlock":true}',
         },
@@ -1277,30 +1280,33 @@ describe("loadPluginManifestRegistry", () => {
           activation: { onStartup: false },
           skills: ["skill-packs/starter"],
           commands: "commands-pack",
+          agents: "extra-agents",
         },
       },
       expected: {
         id: "claude-sample",
-        skills: ["skill-packs/starter", "commands-pack"],
+        skills: ["skill-packs/starter", "commands-pack", "agents", "extra-agents"],
+        bundleAgentRoots: ["agents", "extra-agents"],
         settingsFiles: ["settings.json"],
         activation: { onStartup: false },
       },
-      expectedCapabilities: ["skills", "commands", "settings"],
+      expectedCapabilities: ["skills", "commands", "agents", "settings"],
     },
     {
       idHint: "manifestless-claude",
       bundleFormat: "claude",
       fixture: {
-        dirs: ["commands"],
+        dirs: ["commands", "agents"],
         textFiles: {
           "settings.json": '{"hideThinkingBlock":true}',
         },
       },
       expected: {
-        skills: ["commands"],
+        skills: ["commands", "agents"],
+        bundleAgentRoots: ["agents"],
         settingsFiles: ["settings.json"],
       },
-      expectedCapabilities: ["skills", "commands", "settings"],
+      expectedCapabilities: ["skills", "commands", "agents", "settings"],
     },
     {
       idHint: "cursor-sample",

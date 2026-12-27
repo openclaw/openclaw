@@ -19,6 +19,7 @@ describe("prepareClaudeCliSkillsPlugin", () => {
     await fs.mkdir(skillDir, { recursive: true });
     await fs.mkdir(pluginTempRoot, { recursive: true });
     await fs.writeFile(skillFile, "# Demo\n", "utf8");
+    await fs.writeFile(path.join(skillDir, "reference.md"), "# Demo reference\n", "utf8");
     const skill = createCanonicalFixtureSkill({
       name: "demo",
       description: "Demo skill",
@@ -44,6 +45,22 @@ describe("prepareClaudeCliSkillsPlugin", () => {
   });
 
   it.each(["linked", "copied", "empty"])("delivers mixed skills (%s)", async (mode) => {
+    const agentsDir = path.join(path.dirname(pluginTempRoot), "plugin", "agents");
+    const agentFile = path.join(agentsDir, "reviewer.md");
+    await fs.mkdir(agentsDir, { recursive: true });
+    await fs.writeFile(
+      agentFile,
+      "---\nname: reviewer\ndescription: Review code.\n---\n\n# Reviewer\n",
+      "utf8",
+    );
+    await fs.writeFile(path.join(agentsDir, "unselected.md"), "# Unselected agent\n", "utf8");
+    const agent = createCanonicalFixtureSkill({
+      name: "reviewer",
+      description: "Review code.",
+      filePath: agentFile,
+      baseDir: agentsDir,
+      source: "openclaw-extra",
+    });
     const nodeDir = "node://node-a/skills/remote-demo";
     const remote = {
       ...createCanonicalFixtureSkill({
@@ -63,7 +80,8 @@ describe("prepareClaudeCliSkillsPlugin", () => {
       backendId: "claude-cli",
       skillsSnapshot: {
         ...skillsSnapshot,
-        resolvedSkills: mode === "empty" ? [remote] : [...skillsSnapshot.resolvedSkills!, remote],
+        resolvedSkills:
+          mode === "empty" ? [remote] : [...skillsSnapshot.resolvedSkills!, agent, remote],
       },
     });
     try {
@@ -73,11 +91,21 @@ describe("prepareClaudeCliSkillsPlugin", () => {
       } else {
         const skillsDir = path.join(prepared.pluginDir!, "skills");
         const localDir = path.join(skillsDir, "demo");
+        const agentDir = path.join(skillsDir, "reviewer");
+        expect(prepared.args).toEqual(["--plugin-dir", prepared.pluginDir]);
+        expect(await fs.readFile(path.join(agentDir, "SKILL.md"), "utf8")).toBe(
+          "---\nname: reviewer\ndescription: Review code.\n---\n\n# Reviewer\n",
+        );
+        expect(await fs.readdir(agentDir)).toEqual(["SKILL.md"]);
+        expect(prepared.skillCommands?.get("openclaw-skills:reviewer")).toBe(agent);
         expect(await fs.readFile(path.join(skillsDir, "remote-demo", "SKILL.md"), "utf8")).toBe(
           "# Remote Demo\n\nexec host=node node=node-a\n",
         );
         expect(prepared.skillCommands?.get("openclaw-skills:remote-demo")).toBe(remote);
         expect(await fs.readFile(path.join(localDir, "SKILL.md"), "utf8")).toBe("# Demo\n");
+        expect(await fs.readFile(path.join(localDir, "reference.md"), "utf8")).toBe(
+          "# Demo reference\n",
+        );
         expect((await fs.lstat(localDir)).isSymbolicLink()).toBe(mode === "linked");
       }
     } finally {

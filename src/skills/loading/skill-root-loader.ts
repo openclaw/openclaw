@@ -251,21 +251,30 @@ export function loadSkillRootRecords(
     }
     return record;
   };
+  let candidates = discovered.candidates;
   if (discovered.configuredRootCandidate) {
     const rootRecord = loadCandidate(discovered.configuredRootCandidate);
     if (rootRecord) {
-      return [rootRecord];
+      if (!params.markdown) {
+        return [rootRecord];
+      }
+      loadedSkills.push(rootRecord);
+      candidates = candidates.filter((candidate) => candidate.fileName);
     }
   }
 
   const additionalSkills: LoadedSkillRecord[] = [];
-  for (const candidate of discovered.candidates) {
+  for (const candidate of candidates) {
+    const rootSkill =
+      discovered.rootIsSkill &&
+      (!candidate.fileName ||
+        path.resolve(params.dir) === path.join(candidate.skillDir, candidate.fileName));
     const directSkill =
       unlimitedDirectSkills && path.dirname(candidate.skillDir) === discoveryRoot.path;
     if (
       params.mode !== "audit" &&
       !directSkill &&
-      !discovered.rootIsSkill &&
+      !rootSkill &&
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {

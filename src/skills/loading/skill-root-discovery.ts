@@ -384,14 +384,13 @@ export function canonicalSkillDirForSource(
   return shouldEnforceConfiguredSkillRootContainment(source) ? undefined : skillDirRealPath;
 }
 
-export function discoverSkillCandidates(params: {
+function discoverDirectorySkillCandidates(params: {
   dir: string;
   source: string;
   limits: ResolvedSkillDiscoveryLimits;
   unlimitedDirectSkills?: boolean;
   allowedSymlinkTargetRealPaths: readonly string[];
   terminal?: true;
-  markdown?: true;
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
 }): {
@@ -409,23 +408,6 @@ export function discoverSkillCandidates(params: {
       params.onDiagnostic?.({ kind: "read", path: rootDir, message: String(error) });
     }
     return { candidates: [], rootIsSkill: false };
-  }
-  if (
-    params.markdown &&
-    path.extname(rootDir).toLowerCase() === ".md" &&
-    fs.statSync(rootRealPath).isFile()
-  ) {
-    return {
-      candidates: [
-        {
-          skillDir: path.dirname(rootDir),
-          skillDirRealPath: path.dirname(rootRealPath),
-          name: path.basename(rootDir, path.extname(rootDir)),
-          fileName: path.basename(rootDir),
-        },
-      ],
-      rootIsSkill: true,
-    };
   }
   if (params.terminal) {
     return {
@@ -452,10 +434,9 @@ export function discoverSkillCandidates(params: {
       : undefined;
   };
   const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
-  const baseDir =
-    rootIsContainer || params.markdown
-      ? rootDir
-      : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
+  const baseDir = rootIsContainer
+    ? rootDir
+    : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
   const resolveCandidateDirectory = (candidatePath: string, boundaryRealPath: string) => {
     if (!shouldEnforceConfiguredSkillRootContainment(params.source)) {
       return tryRealpath(candidatePath);
@@ -666,34 +647,6 @@ export function discoverSkillCandidates(params: {
     }
   }
 
-  if (params.markdown && maxSkillsLoadedPerSource > 0) {
-    const markdown = walkDirectorySync(baseDir, {
-      maxDepth: 1,
-      maxEntries: resolveRawEntryScanLimit(maxCandidatesPerRoot),
-      symlinks: "skip",
-      include: ({ kind, name }) =>
-        kind === "file" &&
-        !name.startsWith(".") &&
-        name !== "SKILL.md" &&
-        name.toLowerCase().endsWith(".md"),
-    });
-    discoveryBudget.truncated ||=
-      markdown.truncated || markdown.entries.length > maxCandidatesPerRoot;
-    for (const entry of markdown.entries
-      .toSorted((a, b) => a.name.localeCompare(b.name))
-      .slice(0, maxCandidatesPerRoot)) {
-      const candidate = readCandidate(
-        baseDir,
-        baseDirRealPath,
-        path.basename(entry.name, path.extname(entry.name)),
-        undefined,
-        entry.name,
-      );
-      if (candidate) {
-        legacy.push(candidate);
-      }
-    }
-  }
   if (discoveryBudget.truncated) {
     params.onDiagnostic?.({
       kind: "invalid",
@@ -717,6 +670,69 @@ export function discoverSkillCandidates(params: {
     rootIsSkill: false,
     configuredRootCandidate,
   };
+}
+
+export function discoverSkillCandidates(
+  params: Parameters<typeof discoverDirectorySkillCandidates>[0] & { markdown?: true },
+): ReturnType<typeof discoverDirectorySkillCandidates> {
+  if (!params.markdown || params.terminal) {
+    return discoverDirectorySkillCandidates(params);
+  }
+  const rootDir = path.resolve(params.dir);
+  const rootRealPath = tryRealpath(rootDir);
+  if (!rootRealPath) {
+    return discoverDirectorySkillCandidates(params);
+  }
+  if (path.extname(rootDir).toLowerCase() === ".md" && fs.statSync(rootRealPath).isFile()) {
+    return {
+      candidates: [
+        {
+          skillDir: path.dirname(rootDir),
+          skillDirRealPath: path.dirname(rootRealPath),
+          name: path.basename(rootDir, path.extname(rootDir)),
+          fileName: path.basename(rootDir),
+        },
+      ],
+      rootIsSkill: true,
+    };
+  }
+  const discovered = discoverDirectorySkillCandidates(params);
+  const maxCandidates = Math.max(0, params.limits.maxCandidatesPerRoot);
+  if (!maxCandidates || params.limits.maxSkillsLoadedPerSource <= 0) {
+    return discovered;
+  }
+  const markdown = walkDirectorySync(rootDir, {
+    maxDepth: 1,
+    maxEntries: resolveRawEntryScanLimit(maxCandidates),
+    symlinks: "skip",
+    include: ({ kind, name }) =>
+      kind === "file" &&
+      !name.startsWith(".") &&
+      name !== "SKILL.md" &&
+      name.toLowerCase().endsWith(".md"),
+  });
+  for (const entry of markdown.entries
+    .toSorted((a, b) => a.name.localeCompare(b.name))
+    .slice(0, maxCandidates)) {
+    discovered.candidates.push({
+      skillDir: rootDir,
+      skillDirRealPath: rootRealPath,
+      name: path.basename(entry.name, path.extname(entry.name)),
+      fileName: entry.name,
+    });
+  }
+  if (markdown.truncated || markdown.entries.length > maxCandidates) {
+    params.onDiagnostic?.({
+      kind: "invalid",
+      path: rootDir,
+      message: "Agent instruction discovery reached its limit.",
+    });
+    skillsLogger.warn("Agent instruction discovery reached its limit.", {
+      dir: params.dir,
+      maxCandidatesPerRoot: maxCandidates,
+    });
+  }
+  return discovered;
 }
 
 export function* discoverPluginSkills(

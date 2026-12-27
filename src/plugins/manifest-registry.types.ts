@@ -63,6 +63,7 @@ export type PluginManifestRecord = PluginManifestRecordStatic & {
   format?: PluginFormat;
   bundleFormat?: PluginBundleFormat;
   bundleCapabilities?: string[];
+  bundleAgentRoots?: string[];
   onboardingSkill?: string;
   channels: string[];
   providers: string[];

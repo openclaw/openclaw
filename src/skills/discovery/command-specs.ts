@@ -16,7 +16,7 @@ import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { walkDirectorySync } from "../../infra/fs-safe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { readBundleComponentPaths } from "../../plugins/bundle-manifest.js";
+import { readBundleCommandPaths } from "../../plugins/bundle-manifest.js";
 import {
   hasExplicitPluginConfig,
   normalizePluginsConfig,
@@ -291,11 +291,7 @@ function assembleWorkspaceSkillCommandSpecs(
       if (!activationState.activated) {
         continue;
       }
-      for (const relativeRoot of readBundleComponentPaths(
-        record.rootDir,
-        record.bundleFormat,
-        "commands",
-      )) {
+      for (const relativeRoot of readBundleCommandPaths(record.rootDir, record.bundleFormat)) {
         const commandRoot = path.resolve(record.rootDir, relativeRoot);
         if (!fs.existsSync(commandRoot)) {
           continue;
