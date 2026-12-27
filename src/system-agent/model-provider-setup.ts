@@ -165,8 +165,6 @@ function providerSteps(input: string): string {
       return "Multiple provider entries match. Check their endpoints in Settings → Models before choosing where to sign in.";
     }
     const inspect = `Check the account and sign-in method in Settings → Models. On the Gateway host, replace AGENT_ID with the intended agent’s id. Compare \`openclaw models auth order get --provider ${providerId} --agent AGENT_ID\` with \`openclaw models auth list --provider ${providerId} --agent AGENT_ID --json\` before changing a credential. Keep account details out of chat.`;
-    // Auth aliases share profiles, but both config edits and paste-api-key can rebind the
-    // login owner's endpoint. A request for a different endpoint only warrants inspection.
     if (endpoint && id !== providerId) {
       return `This endpoint can use a shared sign-in. Review its own API key setting before changing the shared account. ${inspect}`;
     }
@@ -174,7 +172,6 @@ function providerSteps(input: string): string {
     const auth = providerConfig?.auth;
     const binding = ref ?? providerConfig?.apiKey;
     if (auth && auth !== "api-key") {
-      // A named profile can win before the declared auth method. Only the agent knows its type.
       if (binding !== undefined) {
         return inspect;
       }
@@ -229,8 +226,6 @@ function providerSteps(input: string): string {
         ? ` ${KEY_PRECEDENCE} For a shared Gateway key, set \`${path}\` to its SecretRef instead of pasting a key.`
         : "";
     const keyOnly = choices.length > 1 ? ` The next steps apply only to “${key.label}”.` : "";
-    // An agent-private profile can be absent from Gateway config. Check the agent's store
-    // before suggesting the default writer, which can replace that profile in place.
     const paste = `Masked entry can replace an existing key, including one saved only for this agent. Continue only if the agent has no saved account and the Gateway has no shared key or SecretRef for this provider. On the Gateway host, run \`openclaw models auth paste-api-key --provider ${providerId} --agent AGENT_ID\`. Other agents can inherit credentials saved for \`main\`.`;
     return `${inspect} ${signInSteps(choices)}${keyOnly} ${REPLACE_KEY}${reference} ${paste}`;
   }

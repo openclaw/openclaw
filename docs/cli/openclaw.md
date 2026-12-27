@@ -143,16 +143,19 @@ Choosing **API key** through **Add account** can replace a shared key. Check the
 In **Settings → Models**, expand the provider and choose **Replace** beside the saved key.
 For multiple keys, use **Set API key → Choose account**. If another service manages the key,
 rotate it there.
-A saved profile or environment key can [take precedence](/auth-credential-semantics#which-credential-a-request-uses)
-over a new [SecretRef](/gateway/secrets/secretref-contract). This example points Fireworks at a key in
-the Gateway’s shared secret store. Check the active account after approval.
+
+To use a shared [SecretRef](/gateway/secrets/secretref-contract) instead of pasting a key, run
+`configure model provider fireworks` in setup chat. Use the exact path it returns, including
+capitalization. If it returns no path, skip this edit.
 
 ```text
-config set-ref models.providers.fireworks.apiKey store FIREWORKS_API_KEY provider default
+config set-ref <path> store <id> provider <alias>
 ```
 
 Use the provider alias and entry name returned by the [secrets tool](/tools/secrets). For a Gateway
-environment variable, use `config set-ref <path> env <ENV_VAR>`. If the assistant proposes a file or
+environment variable, use `config set-ref <path> env <ENV_VAR>`. Check the active account after approval.
+A saved profile or environment key can [take precedence](/auth-credential-semantics#which-credential-a-request-uses)
+over the new reference. If the assistant proposes a file or
 exec reference that approval can't safely show, OpenClaw asks an administrator to configure it
 on the Gateway host. Keep private reference IDs out of ordinary chat.
 
