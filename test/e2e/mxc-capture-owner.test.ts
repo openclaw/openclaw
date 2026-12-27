@@ -11,11 +11,59 @@ import {
 import { withPluginSourceCaptureStorage } from "../../src/plugins/plugin-source-capture-context.js";
 import { createPluginSourceCaptureRoot } from "../../src/plugins/plugin-source-capture-directory.js";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
+import { withMxcFixtureGateway } from "./mxc-autoreview-gateway.test-support.js";
 import {
   inspectFixtureCaptureRoots,
   matchesFixtureRemovalFailure,
   observeFixtureClaimOwnership,
 } from "./mxc-capture-owner.test-support.js";
+
+describe("managed MXC registry and cache ownership", () => {
+  const fixture = useSandboxRegistryState("mxc-registry-retirement-");
+  it("releases an actual case-cache borrower even if its pre-retirement observation fails", async () => {
+    const cache = createPluginCache();
+    using observer = observeFixtureClaimOwnership(fixture.root);
+    const capture = createPluginSourceCaptureRoot(fixture.root, "observed-source-", "state");
+    const generation = path.dirname(path.dirname(capture.directory));
+    const observedFailure = new Error("fixture observation failed");
+    const order: string[] = [];
+    try {
+      await expect(
+        withMxcFixtureGateway(
+          fixture.root,
+          path.join(fixture.root, "agent"),
+          cache,
+          {
+            async beforeRetirement() {
+              order.push("observation");
+              expect(observer.counts(generation, cache).caseCache).toBe(1);
+              throw observedFailure;
+            },
+            async afterRetirement(summary) {
+              order.push("retired");
+              expect(summary.failures).toBe(0);
+              expect(observer.counts(generation, cache).caseCache).toBe(0);
+            },
+          },
+          async (owned) => {
+            withPluginSourceCaptureStorage({ stateDir: fixture.root, placement: "state" }, () => {
+              retainNativePath(
+                nativeAdmissionStateFor(cache),
+                path.join(capture.directory, "fixture"),
+              );
+            });
+            owned.defer(() => {
+              order.push("registry");
+            });
+          },
+        ),
+      ).rejects.toBe(observedFailure);
+      expect(order).toEqual(["registry", "observation", "retired"]);
+    } finally {
+      await capture.release();
+    }
+  });
+});
 
 describe("sandbox state removal after runtime owner retirement", () => {
   let capture: ReturnType<typeof createPluginSourceCaptureRoot> | undefined;

@@ -111,6 +111,7 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/mxc-autoreview-duplex.live.test.ts", ["OPENCLAW_E2E_MXC_AUTOREVIEW"]],
   ["test/e2e/mxc-autoreview-git.live.test.ts", ["OPENCLAW_E2E_MXC_AUTOREVIEW_GIT"]],
+  ["test/e2e/mxc-registry-capture.live.test.ts", ["OPENCLAW_E2E_MXC_REGISTRY_CAPTURE"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
   ["test/e2e/mxc-duplex.live.test.ts", ["OPENCLAW_E2E_MXC"]],
   ["test/e2e/mxc-plugin-command.live.test.ts", ["OPENCLAW_E2E_MXC"]],

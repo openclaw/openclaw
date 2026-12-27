@@ -8,40 +8,31 @@ import { createTestOperatorAuthority } from "../../src/agents/admitted-run-conte
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
 import { resolveOpenClawPluginToolsForOptionsAsync } from "../../src/agents/openclaw-plugin-tools.js";
 import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-tool-execution.js";
-import { createConfig } from "../../src/agents/sandbox/context-custody.test-support.js";
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { readConfigFileSnapshot } from "../../src/config/io.js";
 import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
-import {
-  createPluginCache,
-  retirePluginCache,
-  withPluginCache,
-} from "../../src/plugins/plugin-cache.js";
+import { createPluginCache } from "../../src/plugins/plugin-cache.js";
 import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
 import * as brokerHost from "../../src/process/spawn-broker/host.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
-import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
-import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import {
   buildFakeProvider,
   readWireRequest,
   writeReply,
 } from "../helpers/fake-model-transports.js";
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
+import {
+  withMxcFixtureGateway,
+  writeMxcFixtureConfig,
+} from "./mxc-autoreview-gateway.test-support.js";
 import { installMxcCandidate } from "./mxc-autoreview-install.test-support.js";
 import {
   requireReviewerCheck,
   ReviewerFixtureError,
   stagedFixtureFinding,
 } from "./mxc-autoreview-reviewer.test-support.js";
-import {
-  base,
-  sandboxConfig,
-  seedGitWorkspace,
-  setupMxcWorkspace,
-} from "./mxc-autoreview.test-support.js";
+import { base, seedGitWorkspace } from "./mxc-autoreview.test-support.js";
 import {
   identifyFixtureOwners,
   inspectFixtureCaptureRoots,
@@ -230,33 +221,7 @@ beforeEach(async () => {
   const origin = await listenLoopback(server);
   try {
     const provider = buildFakeProvider(api, origin);
-    const initialConfig = createConfig(sandboxConfig(state.root), {
-      agents: {
-        defaults: {
-          workspace,
-          skipBootstrap: true,
-          model: { primary: provider.modelRef },
-          models: {
-            [provider.modelRef]: { agentRuntime: { id: "openclaw" } },
-            [provider.smallModelRef]: { agentRuntime: { id: "openclaw" } },
-          },
-        },
-      },
-      update: { checkOnStart: false },
-      skills: { load: { watch: false } },
-      models: { providers: { [provider.providerId]: provider.config } },
-      plugins: {
-        allow: ["autoreview", "mxc"],
-        entries: {
-          autoreview: { enabled: true },
-          mxc: { enabled: true, config: { network: "none" } },
-        },
-      },
-      tools: { allow: ["autoreview"], sandbox: { tools: { allow: ["autoreview"] } } },
-    });
-    const configFile = path.join(state.root, "openclaw.json");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
-    await fs.writeFile(configFile, JSON.stringify(initialConfig));
+    await writeMxcFixtureConfig(state.root, workspace, provider);
     await installMxcCandidate(state.root, state.make("mxc-release-archive-"), signal);
     await logCaptureRoots("after installer readback");
     expect(unexpectedRequest).not.toHaveBeenCalled();
@@ -289,47 +254,33 @@ async function logCaptureRoots(stage: string) {
 
 function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<void>) {
   return async () => {
-    await using resources = new AsyncDisposableStack();
-    expect(await setupMxcWorkspace(resources, state.root)).toBe(prepared.workspace);
-    // Retire the registry and its source-capture cache while this fixture still
-    // owns the Gateway state. Close only databases in this test's selected root.
-    resources.defer(async () => {
-      await closeOpenClawStateDatabaseByPathAsync(
-        resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: state.root }),
-      );
-    });
-    resources.defer(() => closeOpenClawAgentDatabasesAsync(state.root));
     const cache = createPluginCache();
     caseCache = cache;
-    resources.defer(async () => {
-      const before = cache.instances.size;
-      await logCaptureRoots("before cache retirement");
-      const result = await retirePluginCache(cache, undefined, { waitForSettlement: true });
-      const brokers = observedBrokers();
-      identities = await identifyFixtureOwners(brokers).catch(() => []);
-      await logCaptureRoots("after resource retirement");
-      console.info(
-        "[mxc-autoreview] fixture cache retirement",
-        JSON.stringify({
-          before,
-          remaining: cache.instances.size,
-          failures: result.failures.length,
-          observedBrokers: brokers.length,
-          brokersWithClaims: brokers.filter((broker) => broker.hasOpenNativeResourceClaims).length,
-          identifiedBrokers: identities.filter((owner) => owner.role === "broker").length,
-          identifiedFixture: identities.some((owner) => owner.role === "fixture"),
-        }),
-      );
-      if (result.failures.length > 0) {
-        throw new Error(
-          `Reviewer fixture plugin cache retirement failed for ${result.failures.length} resources.`,
-        );
-      }
-    });
-    await withPluginCache(cache, async () => {
-      await using owned = resources.move();
-      await run(owned);
-    });
+    await withMxcFixtureGateway(
+      state.root,
+      prepared.workspace,
+      cache,
+      {
+        beforeRetirement: () => logCaptureRoots("before cache retirement"),
+        async afterRetirement(summary) {
+          const brokers = observedBrokers();
+          identities = await identifyFixtureOwners(brokers).catch(() => []);
+          await logCaptureRoots("after resource retirement");
+          console.info(
+            "[mxc-autoreview] fixture cache retirement",
+            JSON.stringify({
+              ...summary,
+              observedBrokers: brokers.length,
+              brokersWithClaims: brokers.filter((broker) => broker.hasOpenNativeResourceClaims)
+                .length,
+              identifiedBrokers: identities.filter((owner) => owner.role === "broker").length,
+              identifiedFixture: identities.some((owner) => owner.role === "fixture"),
+            }),
+          );
+        },
+      },
+      run,
+    );
   };
 }
 
