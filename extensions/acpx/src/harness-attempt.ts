@@ -911,6 +911,7 @@ export async function runAcpHarnessAttempt(params: {
       ? hookRunner
       : undefined;
   let reviewPending = Boolean(finalizeHookRunner);
+  let stopReason: string | undefined;
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
@@ -1843,6 +1844,9 @@ export async function runAcpHarnessAttempt(params: {
       onBeforePrompt: assertActive,
       onEvent: (event) => {
         lastActivityAtMs = Date.now();
+        if (event.type === "done") {
+          stopReason = event.stopReason;
+        }
         if (event.type === "status") {
           contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
           contextUsed = asPositiveFiniteNumber(event.used) ?? contextUsed;
@@ -2260,6 +2264,8 @@ export async function runAcpHarnessAttempt(params: {
     if (
       finalizeHookRunner &&
       !cancelled &&
+      stopReason !== "max_turn_requests" &&
+      stopReason !== "refusal" &&
       answer.trim() &&
       text === answer &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool &&

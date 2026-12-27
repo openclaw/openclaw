@@ -445,3 +445,30 @@ it.each([
   },
   60_000,
 );
+
+it.each([
+  { stopReasons: "max_turn_requests", prompts: 1 },
+  { stopReasons: "refusal", prompts: 1 },
+  { stopReasons: "end_turn,max_turn_requests", prompts: 2 },
+  { stopReasons: "max_tokens,max_turn_requests", prompts: 2 },
+])(
+  "revises only after a reviewable stop ($stopReasons)",
+  async ({ stopReasons, prompts }) => {
+    await withFinalizeRun(
+      "PARTIAL_ANSWER",
+      async (finalize) => {
+        finalize.revise
+          .mockReset()
+          .mockResolvedValue({ action: "revise", reason: "Add the tradeoff." });
+
+        const result = await finalize.run();
+
+        expect(result.payloads?.map((payload) => payload.text)).toEqual(["PARTIAL_ANSWER"]);
+        expect((await finalize.peerPrompts()).flat()).toHaveLength(prompts);
+        expect(finalize.revise).toHaveBeenCalledTimes(prompts - 1);
+      },
+      [`--stop-reasons=${stopReasons}`],
+    );
+  },
+  60_000,
+);

@@ -49,6 +49,11 @@ const reportedTool = process.argv.slice(3).includes("--report-edit")
   : process.argv.slice(3).includes("--report-read")
     ? { toolCallId: "read-1", title: "Read note.txt", kind: "read" }
     : undefined;
+const stopReasons = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--stop-reasons="))
+  ?.slice("--stop-reasons=".length)
+  .split(",");
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -300,7 +305,7 @@ agent()
         },
       });
     }
-    return { stopReason: "end_turn" };
+    return { stopReason: stopReasons?.[state.history.length - 1] ?? "end_turn" };
   })
   .onRequest(methods.agent.session.close, async ({ params: { sessionId } }) => {
     sessions.delete(sessionId);
