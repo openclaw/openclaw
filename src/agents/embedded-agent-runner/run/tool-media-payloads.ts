@@ -199,8 +199,16 @@ export function createPendingToolMediaCarry() {
     get hasMedia() {
       return batches.some((batch) => batch.toolMediaUrls?.length);
     },
-    includes(url: string) {
-      return batches.some((batch) => batch.toolMediaUrls?.includes(url));
+    takeForAnswer() {
+      const pending = batches.splice(0);
+      return {
+        toolMediaUrls: pending.flatMap((batch) => batch.toolMediaUrls ?? []),
+        toolAudioAsVoice: pending.some((batch) => batch.toolAudioAsVoice),
+        toolVoiceMediaUrls: pending.flatMap((batch) =>
+          batch.toolAudioAsVoice ? (batch.toolVoiceMediaUrls ?? batch.toolMediaUrls ?? []) : [],
+        ),
+        toolTrustedLocalMedia: pending.every((batch) => batch.toolTrustedLocalMedia),
+      };
     },
     filterMedia(remaining: (mediaUrls: string[]) => string[] | undefined) {
       // A later attempt can send a file from an earlier batch. Keep ownership

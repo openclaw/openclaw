@@ -1,7 +1,7 @@
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import type { InlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
 import type { FenceScanState } from "../../packages/markdown-core/src/fences.js";
-import type { ReplyMediaAttachment } from "../auto-reply/reply-payload.js";
+import type { ReplyMediaAttachment, ReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
@@ -98,6 +98,7 @@ export class EmbeddedAgentSubscribeState {
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
     pendingToolMedia?: BlockReplyPayload;
+    precedingInputSends?: ReplyPayloadMetadata["precedingInputSends"];
     followingInputMediaUrls?: Set<string>;
     followingInputSends?: {
       targets: number;

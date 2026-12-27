@@ -279,11 +279,11 @@ describe("subscribeEmbeddedAgentSession", () => {
       builtinToolNames: new Set(["tts"]),
     });
     onTestFinished(() => subscription.unsubscribe());
-    const audio = (name: string, audioAsVoice: boolean) =>
+    const audio = (name: string, audioAsVoice: boolean, toolCallId = name) =>
       emitToolRun({
         emit,
         toolName: "tts",
-        toolCallId: name,
+        toolCallId,
         args: {},
         isError: false,
         result: { details: { media: { mediaUrl: `/tmp/${name}.opus`, audioAsVoice } } },
@@ -307,6 +307,11 @@ describe("subscribeEmbeddedAgentSession", () => {
       toolMediaUrls: ["/tmp/first.opus", "/tmp/second.opus"],
       toolVoiceMediaUrls: ["/tmp/first.opus"],
     });
+    audio("first", false, "regenerated");
+    await subscription.waitForPendingEvents();
+    expect(subscription.answerSegments.at(-1)?.pendingToolMedia?.audioAsVoice).toBe(true);
+    expect(readSubscriptionCompletionEvidence(subscription).toolAudioAsVoice).toBeFalsy();
+    expect(readSubscriptionCompletionEvidence(subscription).toolVoiceMediaUrls ?? []).toEqual([]);
   });
 
   it("counts only sends after the newest user input for a continuation", async () => {

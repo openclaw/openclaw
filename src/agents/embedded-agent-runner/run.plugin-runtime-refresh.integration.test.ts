@@ -886,7 +886,8 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
     });
     const text = "Status delivered by the message tool.";
     const progress = "Checking the status.";
-    const receipts = delivered({ text });
+    const mediaUrls = duringRetry ? ["https://example.test/already-sent.pdf"] : undefined;
+    const receipts = delivered({ text, mediaUrls });
     if (scenario === "message") {
       receipts.messagingToolSentTexts.push(progress);
       receipts.messagingToolSentTargets.push(
@@ -899,6 +900,7 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
       text,
       {
         ...receipts,
+        toolMediaUrls: mediaUrls,
         sourceReplyDeliveryState: steered ? "missing" : "delivered",
         sourceReplyDelivered: duringRetry ? undefined : true,
         didDeliverSourceReplyViaMessageTool: !duringRetry,
@@ -966,12 +968,14 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
       replyToMode: "off",
     });
     expect(final.replyPayloads.map((payload) => payload.text)).toEqual(expected);
+    expect(final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
   },
 );
 
 it.each([
   "earlier answer",
   "earlier attachment",
+  "earlier implicit after refresh",
   "earlier markdown",
   "earlier voice",
   "earlier voice before audio",
@@ -1012,7 +1016,8 @@ it.each([
   const withAttachment = scenario !== "earlier answer";
   const recording = "https://example.test/recording.mp3";
   const visible = markdown ? `${earlier}\n\n![report](${selected})` : earlier;
-  const inherited = scenario === "sent after refresh";
+  const implicit = scenario === "earlier implicit after refresh";
+  const inherited = implicit || scenario === "sent after refresh";
   const receipt = delivered(
     { text: progress ? "Sending the file now." : earlier, mediaUrls: [sent] },
     other ? "telegram:999" : "telegram:123",
@@ -1027,7 +1032,10 @@ it.each([
     await writeFile(sent, scenario === "rewritten file" ? "v2" : "v1");
   }
   if (inherited) {
-    queueRefresh({ toolMetas: succeeded("write", "plugins"), toolMediaUrls: [sent, pending] });
+    queueRefresh({
+      toolMetas: succeeded("write", "plugins"),
+      toolMediaUrls: implicit ? [selected] : [sent, pending],
+    });
   }
   await queueAccountRetry(
     earlier,
@@ -1038,9 +1046,9 @@ it.each([
             // The subscriber stores visible prose separately from the raw assistant.
             assistantTexts: [visible],
             lastAssistant: assistant(
-              withAttachment && !markdown ? `${earlier}\nMEDIA:${selected}` : visible,
+              withAttachment && !markdown && !implicit ? `${earlier}\nMEDIA:${selected}` : visible,
             ),
-            toolMediaUrls: withAttachment && !standalone ? generated : [],
+            toolMediaUrls: withAttachment && !standalone && !implicit ? generated : [],
             toolAudioAsVoice: voice,
             toolTrustedLocalMedia: voice || markdown,
           }
@@ -1109,6 +1117,85 @@ it.each([
     expect(final.replyPayloads[1]?.audioAsVoice).toBeFalsy();
   }
 });
+
+it.each(["sent selection", "unsent selection", "answer before steer"] as const)(
+  "keeps the original input's send receipts through a successful retry (%s)",
+  async (scenario) => {
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const { createReplyOperation } = await import("../../sessions/session-controller.js");
+    const steered = scenario === "answer before steer";
+    const replyOperation = createReplyOperation({
+      sessionId: fixtureRunParams().sessionId,
+      sessionKey: "agent:main:retry-test",
+      resetTriggered: false,
+    });
+    onTestFinished(() => replyOperation.complete());
+    const chart = "https://example.test/chart.png";
+    const draft = "https://example.test/draft.png";
+    const sent = steered ? "https://example.test/report.pdf" : chart;
+    const requested = scenario === "unsent selection" ? draft : chart;
+    await queueAccountRetry("Sending.", {
+      ...delivered({ text: "Sending.", mediaUrls: [sent] }),
+      sourceReplyDeliveryState: "missing",
+      toolMediaUrls: steered ? [] : [chart, draft],
+    });
+    attempt.mockImplementationOnce(async () => {
+      const answer = steered ? "Checked." : `Ready.\n\n![chart](${requested})`;
+      const last = assistant(answer);
+      if (steered) {
+        replyOperation.markSteeredInputAccepted({ inboundAudio: false });
+      }
+      return makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        assistantTexts: steered ? ["Ready.", answer] : [answer],
+        answerSegments: steered
+          ? [
+              {
+                textEnd: 1,
+                messageEnd: 1,
+                finalMessageStart: 1,
+                lastAssistant: assistant(`Ready.\nMEDIA:${sent}`),
+                sourceReplyDeliveryState: "missing",
+                followingInputSends: { texts: 0, targets: 0, media: 0, sourceReplies: 0 },
+              },
+            ]
+          : undefined,
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: steered ? 2 : 1,
+      });
+    });
+    const result = await run({
+      sessionKey: replyOperation.key,
+      replyOperation,
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: result.payloads ?? [],
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messageProvider: "telegram",
+      originatingTo: "telegram:123",
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+    });
+    expect(replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
+      steered ? [[], []] : [scenario === "unsent selection" ? [draft] : []],
+    );
+    expect(replyPayloads.map((payload) => payload.text)).toEqual(
+      steered ? ["Ready.", "Checked."] : ["Ready."],
+    );
+  },
+);
 
 it.each(["mixed", "same thread", "other thread", "remaining audio", "requested again"] as const)(
   "settles each input's media at delivery (%s)",

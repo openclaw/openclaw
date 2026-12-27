@@ -493,7 +493,10 @@ export function buildEmbeddedRunPayloads(params: {
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
     });
     for (const reply of replyItems.slice(replyStart)) {
-      setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
+      setReplyPayloadMetadata(reply, {
+        precedingInputAnswer: true,
+        precedingInputSends: segment.precedingInputSends,
+      });
     }
     textStart = segment.textEnd;
   }

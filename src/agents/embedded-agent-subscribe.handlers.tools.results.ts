@@ -365,6 +365,10 @@ function queuePendingToolMedia(
     }
     if (mediaReply.audioAsVoice) {
       (ctx.state.pendingToolVoiceUrls ??= new Set()).add(normalized);
+    } else if (ctx.state.pendingToolVoiceUrls?.delete(normalized)) {
+      // The previous input keeps its snapshot. The new generation of a
+      // reused URL follows the new result's delivery setting.
+      ctx.state.pendingToolAudioAsVoice = ctx.state.pendingToolVoiceUrls.size > 0;
     }
     if (mediaReply.trustedLocalMedia) {
       ctx.state.pendingToolMediaTrustByUrl.set(normalized, true);
