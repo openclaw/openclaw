@@ -334,6 +334,9 @@ export class GatewayPendingRequests {
             if (startInitialHistoryWindow) {
               armTimeout(this.nowMs());
             }
+            if (!isPending() || pending.expireIfDue?.(this.nowMs())) {
+              return;
+            }
             inFlight = true;
             sender.send(frame);
             if (!isPending()) {
@@ -365,7 +368,7 @@ export class GatewayPendingRequests {
           pending.resend = send;
         }
         if (deferUntilHello === true) {
-          pending.afterHello = responseWindow ? () => send(true) : send;
+          pending.afterHello = options?.initialHistoryResponseWindow ? () => send(true) : send;
         } else {
           send();
         }

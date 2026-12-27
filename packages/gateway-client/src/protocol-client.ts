@@ -149,13 +149,12 @@ export class GatewayProtocolClient<TPlan> {
     if (typeof method !== "string" || method.length === 0) {
       return Promise.reject(new Error("invalid request frame: method must be a non-empty string"));
     }
-    if (this.#connectFailure && options?.initialHistoryResponseWindow === "afterHello") {
+    if (this.#connectFailure) {
       return Promise.reject(this.#connectFailure.error);
     }
     let defer: boolean | "cursor" = this.#handshake !== Handshake.Ready;
     if (
       this.#handshake === Handshake.ConnectSent &&
-      !this.#connectFailure &&
       method === "sessions.messages.subscribe" &&
       this.#challenge?.capabilities.includes(CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
       typeof asRecord(asRecord(params).initialHistory).cursor === "string"
