@@ -442,3 +442,79 @@ function defineLayoutCases({ suite }: typeof saved, actions: Action[]) {
 
 defineLayoutCases(saved, ["connect", "remove"]);
 defineLayoutCases(fresh, ["pull"]);
+
+const listed = createModelGatewayFixture({
+  name: "Models listed provider real Gateway",
+  instanceName: "models-listed-provider",
+  createUpstream: () => createServer((_req, res) => res.writeHead(404).end()),
+  config: () => ({
+    gateway: { controlUi: { enabled: true, root } },
+    agents: { defaults: { model: "openai/gpt-5" }, entries: { main: {} } },
+    plugins: {
+      allow: ["openai", "lmstudio", "ollama", "llama-cpp"],
+      entries: { lmstudio: { enabled: true } },
+    },
+  }),
+});
+
+listed.suite.define(() => {
+  it("keeps Set API key under the original pointer as local choices arrive", async () => {
+    const { suite } = listed;
+    const before = await readFile(listed.instance.configPath);
+    await suite.withPage(
+      {
+        ...ui.createControlUiE2eContextOptions(),
+        viewport: { width: 1280, height: 900 },
+        colorScheme: "light",
+        reducedMotion: "reduce",
+      },
+      async ({ page }) => {
+        const { release, replies, unexpected, received } = await gateInventory(page, listed);
+        try {
+          await enterModels(page, listed, "direct", 1280);
+          const target = '[data-provider-id="openai"] button[aria-label="Set API key: OpenAI"]';
+          const action = page.locator(target);
+          await action.waitFor();
+          await expect.poll(() => action.isEnabled()).toBe(true);
+          await expect.poll(() => replies, { timeout: 45000 }).toEqual([options]);
+          await assertServedUi(page, suite.server.baseUrl);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await action.scrollIntoViewIfNeeded();
+          await action.focus();
+          await waitForControlUiFrameLayout([action]);
+          const probe = await trackTarget(page, target);
+          const { point, initial } = await probe.evaluate((state) => ({
+            point: state.point,
+            initial: state.initial,
+          }));
+          expect(initial).toMatchObject({ enabled: true, focused: true, hit: true });
+          const local = page.locator('[data-models-catalog-provider="lmstudio"]');
+          expect(await local.count()).toBe(0);
+          release(options);
+          await expect.poll(received).toEqual([options]);
+          await local.waitFor();
+          await waitForControlUiFrameLayout([action, local]);
+          const samples = await probe.evaluate((p) => {
+            p.stop();
+            p.mark("settled");
+            return p.samples;
+          });
+          for (const sample of samples) {
+            expect(sample.state, sample.phase).toEqual(initial);
+          }
+          await page.mouse.click(point.x, point.y);
+          const editor = page
+            .locator('[data-provider-id="openai"]')
+            .getByLabel("API key", { exact: true });
+          await editor.waitFor();
+          expect(await editor.inputValue()).toBe("");
+          expect(unexpected).toEqual([]);
+          expect((await readFile(listed.instance.configPath)).equals(before)).toBe(true);
+        } finally {
+          release(options);
+          release(detect);
+        }
+      },
+    );
+  }, 90000);
+});

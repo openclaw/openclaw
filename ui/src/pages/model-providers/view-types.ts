@@ -25,6 +25,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   catalogDiscoveryError: string | null;
   providerDetailsReady?: boolean;
   initialConfigPending?: boolean;
+  localDiscoveryAvailable?: boolean;
   installedAgents: JSX.Element | typeof undefined;
   modelPull?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;

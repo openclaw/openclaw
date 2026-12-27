@@ -198,7 +198,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   });
   const providerSetUp = () => props.cards.some(isProviderUsable);
   // Keep section order stable while provider details reload.
-  const placement = createMemo<"pending" | "new" | "saved" | "connected" | undefined>(
+  const placement = createMemo<"pending" | "new" | "listed" | "connected" | undefined>(
     (previous) => {
       if (props.providerDetailsReady === false || props.loading) {
         return previous;
@@ -206,9 +206,14 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       if (providerSetUp()) {
         return "connected";
       }
-      if (props.renderCatalog && previous !== "new") {
-        if (props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)) {
-          return "saved";
+      if (props.renderCatalog) {
+        if (
+          props.cards.length > 0 &&
+          (props.localDiscoveryAvailable ||
+            (previous !== "new" &&
+              props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)))
+        ) {
+          return "listed";
         }
         if (props.initialConfigPending && props.cards.length === 0) {
           return previous ?? "pending";
@@ -217,7 +222,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       return "new";
     },
   );
-  const needsProvider = () => placement() === "new" || placement() === "saved";
+  const needsProvider = () => placement() === "new" || placement() === "listed";
   const available = (model: { available?: boolean }) => model.available !== false;
   const savedDefaults = () => {
     const saved = props.defaultModels;

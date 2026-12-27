@@ -266,6 +266,7 @@ export function ModelProvidersContent(props: {
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
           initialConfigPending={current().initialConfigPending}
+          localDiscoveryAvailable={setupAccess() === "allowed"}
           accountRecovery={<Recovery />}
           firstRunSetup={firstRunSetup}
           firstRunUnresolved={firstRunState().unresolved}
