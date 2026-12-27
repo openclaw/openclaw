@@ -9,7 +9,10 @@ import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.j
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
-import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
+import type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyReceipt,
+} from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
@@ -95,21 +98,25 @@ export function prepareSourceReplyContinuation(
   };
   const waitForCommand = () => {
     let releaseCallbacks: (() => void) | undefined;
-    let passedOn = false;
+    const handover = new AbortController();
     let answered = false;
-    const deliver = async (batch: QueuedFollowupReplyBatch) => {
+    const deliver = async (
+      batch: QueuedFollowupReplyBatch,
+    ): Promise<QueuedFollowupReplyReceipt> => {
       if (batch.completion.kind === "progress" || answered) {
-        return;
+        return { visibleReplySent: false };
       }
       answered = true;
       using resources = new DisposableStack();
       resources.defer(() => releaseCallbacks?.());
-      if (!signal.aborted) {
-        const payloads = suppressReply
-          ? []
-          : selectSourceDeliverablePayloads(batch.payloads, followupRun.run);
-        await source.deliver({ ...batch, payloads });
+      if (signal.aborted) {
+        return { visibleReplySent: false };
       }
+      const payloads = suppressReply
+        ? []
+        : selectSourceDeliverablePayloads(batch.payloads, followupRun.run);
+      // A callback without a receipt has delivered the reply.
+      return (await source.deliver({ ...batch, payloads })) ?? { visibleReplySent: true };
     };
     const deliverAnswer = (answer: QueuedFollowupReplyBatch["completion"]) =>
       deliver({
@@ -122,20 +129,23 @@ export function prepareSourceReplyContinuation(
     const reply: YieldedSourceReply = {
       finals: [],
       send: async () => {
-        if (passedOn || answered || signal.aborted) {
+        if (handover.signal.aborted) {
           return false;
         }
-        await deliverAnswer({ kind: "completed" });
-        return true;
+        return (await deliverAnswer({ kind: "completed" })).visibleReplySent;
       },
       deliver: Object.assign(deliver, {
         ownsCompletion: source.deliver.ownsCompletion,
-        onYielded: () => {
-          passedOn = true;
-        },
+        // The next wait owns the task now, so a command left from this one must not take its reply.
+        onYielded: () => handover.abort(),
       }),
     };
-    const wake = waitForExecYieldWake(runId, sessionKey, signal, reply);
+    const wake = waitForExecYieldWake(
+      runId,
+      sessionKey,
+      AbortSignal.any([signal, handover.signal]),
+      reply,
+    );
     if (!wake) {
       return undefined;
     }
@@ -143,7 +153,7 @@ export function prepareSourceReplyContinuation(
     return async (release?: () => void) => {
       releaseCallbacks = release;
       const resumed = await wake;
-      if (passedOn) {
+      if (handover.signal.aborted) {
         return;
       }
       await deliverAnswer(

@@ -8,7 +8,9 @@ import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { combineChannelAdmissionEvidence } from "../../../channels/message-access/admission-evidence.js";
 import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
+import { defaultRuntime } from "../../../runtime.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
@@ -347,17 +349,23 @@ function collectReplyDisposition(
     deliver: Object.assign(
       async (batch: QueuedFollowupReplyBatch) => {
         if (batch.completion.kind === "progress") {
-          await deliver?.(batch);
-          return;
+          return deliver?.(batch);
         }
-        const results = await Promise.allSettled([
-          ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
+        const [answer, ...others] = await Promise.allSettled([
           Promise.resolve().then(() => deliver?.(batch)),
+          ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
         ]);
-        const failure = results.find((result) => result.status === "rejected");
-        if (failure) {
+        const receipt = answer.status === "fulfilled" ? answer.value : undefined;
+        const failure = [answer, ...others].find((result) => result.status === "rejected");
+        if (failure && !receipt?.visibleReplySent) {
           throw failure.reason;
         }
+        if (failure) {
+          defaultRuntime.error?.(
+            `followup queue: one batched message was not settled: ${formatErrorMessage(failure.reason)}`,
+          );
+        }
+        return receipt;
       },
       {
         ownsCompletion: deliver?.ownsCompletion,

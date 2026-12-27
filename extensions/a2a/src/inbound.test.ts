@@ -175,7 +175,7 @@ describe("A2A channel inbound dispatch", () => {
     ).rejects.toThrow("did not store the answer");
   });
 
-  it("does not report delivery of a media-only answer with no text", async () => {
+  it("completes a media-only answer without reporting visible text", async () => {
     fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
     await fixture.run();
     const [turn] = fixture.dispatch.mock.calls[0]!;
@@ -187,42 +187,54 @@ describe("A2A channel inbound dispatch", () => {
         payloads: [{ mediaUrl: "file:///tmp/answer.png" }],
         completion: { kind: "completed" },
       }),
-    ).rejects.toThrow("did not store the answer");
+    ).resolves.toEqual({ visibleReplySent: false });
+    expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+    expect(fixture.task.artifacts).toEqual([]);
   });
 
-  it("reports delivery when a steered task stores the answer the host task refused", async () => {
-    const steered = fixture.store.create(fixture.task.contextId, "hermes", "steered");
-    fixture.store.start(steered.id);
-    fixture.dispatch
-      .mockImplementationOnce(async (turn) => dispatched(turn, "followup"))
-      .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
-    await fixture.run();
-    const [turn] = fixture.dispatch.mock.calls[0]!;
-    turn.replyOptions?.onPreparedAgentRunStart?.({ runId: "queued-run", transcriptStart: null });
-    await fixture.run({ taskId: steered.id, messageId: "steered" });
-    const complete = fixture.store.complete.bind(fixture.store);
-    vi.spyOn(fixture.store, "complete").mockImplementation(async (taskId, text) =>
-      taskId === fixture.task.id
-        ? {
-            ...fixture.task,
-            status: { state: "TASK_STATE_FAILED", timestamp: fixture.task.status.timestamp },
-          }
-        : complete(taskId, text),
-    );
-    await expect(
-      turn.replyOptions?.onQueuedFollowupReplyBatch?.({
-        kind: "queued-followup",
-        runId: "queued-run",
-        originatingChannel: "a2a",
-        payloads: [{ text: "shared answer" }],
-        completion: { kind: "completed" },
-      }),
-    ).resolves.toBeUndefined();
-    expect(steered.status.state).toBe("TASK_STATE_COMPLETED");
-    expect(steered.artifacts).toEqual([
-      { artifactId: expect.any(String), parts: [{ text: "shared answer" }] },
-    ]);
-  });
+  it.each([
+    ["the host task refuses", { host: "refuse", steered: "store" }, { visibleReplySent: true }],
+    ["the host write throws", { host: "throw", steered: "store" }, { visibleReplySent: true }],
+    ["the steered write throws", { host: "store", steered: "throw" }, { visibleReplySent: true }],
+    ["both writes throw", { host: "throw", steered: "throw" }, undefined],
+  ] as const)(
+    "attempts every task and keeps the receipt when %s",
+    async (_name, writes, receipt) => {
+      const steered = fixture.store.create(fixture.task.contextId, "hermes", "steered");
+      fixture.store.start(steered.id);
+      fixture.dispatch
+        .mockImplementationOnce(async (turn) => dispatched(turn, "followup"))
+        .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
+      await fixture.run();
+      const [turn] = fixture.dispatch.mock.calls[0]!;
+      turn.replyOptions?.onPreparedAgentRunStart?.({ runId: "queued-run", transcriptStart: null });
+      await fixture.run({ taskId: steered.id, messageId: "steered" });
+      const tasks = { host: fixture.task, steered };
+      const complete = fixture.store.complete.bind(fixture.store);
+      const write = vi.spyOn(fixture.store, "complete").mockImplementation(async (taskId, text) => {
+        const outcome = writes[taskId === steered.id ? "steered" : "host"];
+        if (outcome === "throw") {
+          throw new Error("database is gone");
+        }
+        return outcome === "store" ? complete(taskId, text) : fixture.store.fail(taskId, "refused");
+      });
+      const settled = (async () =>
+        turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+          kind: "queued-followup",
+          runId: "queued-run",
+          originatingChannel: "a2a",
+          payloads: [{ text: "shared answer" }],
+          completion: { kind: "completed" },
+        }))();
+      await (receipt
+        ? expect(settled).resolves.toEqual(receipt)
+        : expect(settled).rejects.toThrow("database is gone"));
+      expect(write.mock.calls.map(([taskId]) => taskId)).toEqual([fixture.task.id, steered.id]);
+      for (const role of ["host", "steered"] as const) {
+        expect(tasks[role].artifacts).toHaveLength(writes[role] === "store" ? 1 : 0);
+      }
+    },
+  );
 
   it("lets only the retained batch write the task after a direct dispatch failure", async () => {
     const fail = vi.spyOn(fixture.store, "fail");

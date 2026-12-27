@@ -36,7 +36,11 @@ import type { ReplyOperationObservation } from "../../sessions/reply-operation-s
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
+import type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyDelivery,
+  QueuedFollowupReplyReceipt,
+} from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
@@ -75,9 +79,10 @@ export type SessionEventOutcome = {
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
 };
 export type YieldedSourceReply = {
-  deliver: QueuedFollowupReplyDelivery;
+  deliver: ((batch: QueuedFollowupReplyBatch) => Promise<QueuedFollowupReplyReceipt>) &
+    Pick<QueuedFollowupReplyDelivery, "ownsCompletion" | "onYielded">;
   finals: ReplyPayload[];
-  /** Hands `finals` to the waiting task; false when the task no longer waits for this wake. */
+  /** Hands `finals` to the waiting task; false when no task took them. */
   send: () => Promise<boolean>;
 };
 export type SessionEventReceipt = {

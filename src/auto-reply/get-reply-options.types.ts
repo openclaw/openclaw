@@ -117,9 +117,11 @@ export type QueuedFollowupReplyBatch = {
     | { kind: "aborted"; stopReason?: string };
 };
 
+export type QueuedFollowupReplyReceipt = { visibleReplySent: boolean };
+
 export type QueuedFollowupReplyDelivery = ((
   batch: QueuedFollowupReplyBatch,
-) => Promise<void> | void) & {
+) => Promise<QueuedFollowupReplyReceipt | void> | QueuedFollowupReplyReceipt | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
   onYielded?: (runId: string) => void;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;

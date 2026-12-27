@@ -233,6 +233,57 @@ describe("session event target custody", () => {
     },
   );
 
+  it.for([
+    ["one stored it", [true, "refused"], { visibleReplySent: true }],
+    ["none could use it", [false, false], { visibleReplySent: false }],
+    ["none stored it", [false, "refused"], undefined],
+  ] as const)(
+    "reports the later answer of a wake that yielded again when %s",
+    async ([, outcomes, receipt], { receiptState: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const waiting = new Set(
+        outcomes.map((outcome) => ({
+          finals: [],
+          send: vi.fn(),
+          deliver: Object.assign(
+            vi.fn(async () => {
+              if (outcome === "refused") {
+                throw new Error("store is full");
+              }
+              return { visibleReplySent: outcome };
+            }),
+            { ownsCompletion: () => true, onYielded: vi.fn() },
+          ),
+        })),
+      );
+      dispatch.mockResolvedValueOnce({
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      });
+      await enqueueCompletion(target, { readYieldedSourceReplies: () => waiting }).settled;
+      const deliver = dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
+      const requests = [...waiting];
+      deliver.onYielded!("second-command");
+      expect(deliver.ownsCompletion!("a2a")).toBe(true);
+      const answer = (async () =>
+        deliver({
+          kind: "queued-followup",
+          runId: "second-command",
+          originatingChannel: "a2a",
+          payloads: [{ text: "answer" }],
+          completion: { kind: "completed" },
+        }))();
+      if (receipt) {
+        await expect(answer).resolves.toEqual(receipt);
+      } else {
+        await expect(answer).rejects.toThrow("store is full");
+      }
+      for (const { deliver: request } of requests) {
+        expect(request).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },
   }) => {

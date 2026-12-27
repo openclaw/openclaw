@@ -648,9 +648,14 @@ export function enqueueSessionEventForHost(
         const results = await Promise.allSettled(
           sources().map(async (reply) => reply.deliver(batch)),
         );
-        if (results.every((result) => result.status === "rejected")) {
-          throw results[0]?.status === "rejected" ? results[0].reason : undefined;
+        const visibleReplySent = results.some(
+          (result) => result.status === "fulfilled" && result.value.visibleReplySent,
+        );
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed && !visibleReplySent) {
+          throw failed.reason;
         }
+        return { visibleReplySent };
       },
       {
         ownsCompletion: (channel: string | undefined) =>

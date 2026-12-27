@@ -11,10 +11,11 @@ import type { ResolvedA2aChannelAccount } from "./types.js";
 
 type QueuedReplyBatch = Parameters<NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]>>[0];
 type RunCompletion = Exclude<QueuedReplyBatch["completion"], { kind: "progress" }>;
+type TaskAnswer = "stored" | "refused" | "none";
 type ActiveA2aRun = {
   finals: ReplyPayload[];
   completion?: RunCompletion;
-  steered: Array<(completion: RunCompletion) => Promise<boolean>>;
+  steered: Array<(completion: RunCompletion) => Promise<TaskAnswer>>;
 };
 const activeRuns = new Map<string, ActiveA2aRun>();
 
@@ -112,13 +113,16 @@ export async function dispatchA2aInbound(params: {
     extra: { CommandInterpretationSuppressed: true },
   });
 
-  const settle = async (payloads: readonly ReplyPayload[], completion: RunCompletion) => {
+  const settle = async (
+    payloads: readonly ReplyPayload[],
+    completion: RunCompletion,
+  ): Promise<TaskAnswer> => {
     if (completion.kind !== "completed") {
       // Other notices can carry host diagnostics, which a peer must not read.
       const notice =
         completion.kind === "failed" && completion.noticeIsPeerSafe ? completion.notice : undefined;
       await params.store.fail(params.taskId, notice ?? `Agent run ${completion.kind}`);
-      return true;
+      return "none";
     }
     const text = payloads
       .filter((payload) => filterA2aReplyPayload(payload) !== null)
@@ -130,34 +134,50 @@ export async function dispatchA2aInbound(params: {
     const open =
       params.store.get(params.taskId, params.peerName)?.status.state === "TASK_STATE_WORKING";
     const task = await params.store.complete(params.taskId, text);
-    if (!text && payloads.length) {
-      return false;
+    if (open && task?.status.state !== "TASK_STATE_COMPLETED") {
+      return "refused";
     }
-    return !open || task?.status.state === "TASK_STATE_COMPLETED";
+    return text ? "stored" : "none";
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
-  const finishRun = async (completion: RunCompletion) => {
+  const finishRun = async (completion: RunCompletion, own?: Promise<TaskAnswer>) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
     run.completion = completion;
-    const steered = await Promise.all(
-      run.steered.map((settleSteered) => settleSteered(completion)),
+    // Each task writes on its own, so one failed write must not stop or hide another.
+    const results = await Promise.allSettled([
+      ...(own ? [own] : []),
+      ...run.steered.map((settleSteered) => settleSteered(completion)),
+    ]);
+    const answers = results.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value] : [],
     );
-    return steered.some(Boolean);
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        continue;
+      }
+      if (!answers.includes("stored")) {
+        throw result.reason;
+      }
+      reportPersistenceError(result.reason);
+    }
+    return answers;
   };
   const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
     batch,
   ) => {
-    if (batch.completion.kind !== "progress") {
-      run.finals.push(...batch.payloads);
-      const stored = await settle(batch.payloads, batch.completion);
-      const steeredStored = await finishRun(batch.completion);
-      if (!stored && !steeredStored) {
-        throw new Error("The A2A task did not store the answer.");
-      }
+    if (batch.completion.kind === "progress") {
+      return undefined;
     }
+    run.finals.push(...batch.payloads);
+    const answers = await finishRun(batch.completion, settle(batch.payloads, batch.completion));
+    const visibleReplySent = answers.includes("stored");
+    if (!visibleReplySent && answers.includes("refused")) {
+      throw new Error("The A2A task did not store the answer.");
+    }
+    return { visibleReplySent };
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
   deliverQueuedReply.onYielded = () => {
@@ -242,7 +262,7 @@ export async function dispatchA2aInbound(params: {
       );
     } else if (dispatch.dispatchResult.deferredToActiveRun === "steer" && activeRun) {
       const from = activeRun.finals.length;
-      const settleSteered = async (completion: RunCompletion) =>
+      const settleSteered = (completion: RunCompletion) =>
         settle(activeRun.finals.slice(from), completion);
       if (activeRun.completion) {
         await settleSteered(activeRun.completion);
