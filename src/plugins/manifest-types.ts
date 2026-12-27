@@ -121,6 +121,7 @@ export type PluginManifestProviderEndpoint = {
 
 export type PluginManifestProviderRequestProvider = {
   family?: string;
+  appliesToUsage?: boolean;
   compatibilityFamily?: "moonshot";
   modelParamsSchema?: JsonSchemaObject;
   openAICompletions?: {
@@ -378,6 +379,7 @@ export type PluginManifest = {
   commandAliases?: PluginManifestCommandAlias[];
   cliCommands?: PluginManifestCliCommand[];
   providerUsageAuthEnvVars?: Record<string, string[]>;
+  providerUsageProfileTypes?: Record<string, string[]>;
   providerAuthAliases?: Record<string, string | { provider: string; baseUrls: string[] }>;
   providerAuthChoices?: PluginManifestProviderAuthChoice[];
   activation?: PluginManifestActivation;

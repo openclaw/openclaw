@@ -876,7 +876,14 @@ function createServerMcpRuntime(
         validateResult,
       });
       const followed: McpFollowedTask = {
-        cancel: task.cancel,
+        cancel: async () => {
+          const finished = await task.cancel();
+          try {
+            return finished && toLegacyMcpCallToolResult(finished);
+          } catch {
+            return undefined;
+          }
+        },
         settle: async (settleOptions) =>
           toLegacyMcpCallToolResult(await task.settle(settleOptions)),
       };
