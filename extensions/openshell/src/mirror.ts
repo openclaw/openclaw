@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { probePathCaseInsensitiveSync } from "@openclaw/fs-safe/advanced";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
 import {
   probePathSuffixAliasesSync,
@@ -36,26 +37,23 @@ export const MIRROR_ALIAS_LOOKUP_INCONCLUSIVE =
   "OpenShell mirror creation alias lookup was inconclusive";
 
 function mirrorAliasFold(name: string): string {
-  return name.normalize("NFKC").toLowerCase().replace(MIRROR_ALIAS_FOLD_IGNORED, "");
+  return name.normalize("NFC").replace(MIRROR_ALIAS_FOLD_IGNORED, "").toUpperCase();
 }
 
-function probeMissingMirrorAlias(parentDirectory: string, excluded: string, name: string): boolean {
-  try {
-    const aliases = probePathSuffixAliasesSync({
-      directory: parentDirectory,
-      left: excluded,
-      right: name,
-    });
-    if (aliases === undefined) {
-      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
-    }
-    return aliases;
-  } catch (error) {
-    if (error instanceof Error && error.message === MIRROR_ALIAS_LOOKUP_INCONCLUSIVE) {
-      throw error;
-    }
-    throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE, { cause: error });
+function mirrorAliasCaseObservation(existingDirectory: string, name: string): boolean {
+  const onDirectory = probePathCaseInsensitiveSync(existingDirectory, {
+    allowTemporaryProbe: false,
+  });
+  if (onDirectory !== undefined) {
+    return onDirectory;
   }
+  const onCandidate = probePathCaseInsensitiveSync(path.join(existingDirectory, name), {
+    allowTemporaryProbe: false,
+  });
+  if (onCandidate !== undefined) {
+    return onCandidate;
+  }
+  throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
 }
 
 function hasKnownMirrorIdentity(
@@ -146,6 +144,7 @@ export async function isMirrorHostOnlyPath(
     return true;
   }
   let parentDirectory = hostRoot;
+  let existingDirectory = hostRoot;
   if (await isMirrorOwnedRecoveryDirectory(parentDirectory)) {
     return true;
   }
@@ -160,9 +159,14 @@ export async function isMirrorHostOnlyPath(
         part,
         depthOffset + index,
         allowAliasProbe,
+        existingDirectory,
       )
     ) {
       return true;
+    }
+    const candidateStats = await statShadowEntry(candidatePath);
+    if (candidateStats?.isDirectory()) {
+      existingDirectory = candidatePath;
     }
     parentDirectory = candidatePath;
   }
@@ -199,7 +203,7 @@ export async function isMirrorHostOnlyChild(
   if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
     return true;
   }
-  return await matchesMirrorExcludedComponent(parentDirectory, name, depth);
+  return await matchesMirrorExcludedComponent(parentDirectory, name, depth, false, parentDirectory);
 }
 
 async function matchesMirrorExcludedComponent(
@@ -207,6 +211,7 @@ async function matchesMirrorExcludedComponent(
   name: string,
   depth: number,
   allowAliasProbe = false,
+  existingDirectory = parentDirectory,
 ): Promise<boolean> {
   const excludeDirs =
     depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
@@ -225,7 +230,7 @@ async function matchesMirrorExcludedComponent(
       if (mirrorAliasFold(excluded) !== foldedName) {
         continue;
       }
-      if (probeMissingMirrorAlias(parentDirectory, excluded, name)) {
+      if (mirrorAliasCaseObservation(existingDirectory, name)) {
         return true;
       }
     }

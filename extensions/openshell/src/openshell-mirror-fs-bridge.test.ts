@@ -578,3 +578,10 @@ it("preserves fs-safe size-limit details in read error causes", async () => {
   expect(cause?.message).toContain("file exceeds limit of 8 bytes (got 12)");
   expect(cause?.message).not.toContain(workspaceDir);
 });
+
+it("creates under missing ordinary parents without alias failures", async () => {
+  await write("new-project/notes.txt", "ok", true);
+  expect(await readLocal("new-project/notes.txt")).toBe("ok");
+  await write("new-project/．git/notes.txt", "dot", true);
+  expect(await readLocal("new-project/．git/notes.txt")).toBe("dot");
+});
