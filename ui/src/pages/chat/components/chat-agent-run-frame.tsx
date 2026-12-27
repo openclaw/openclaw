@@ -286,14 +286,30 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         )
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
+  const results =
+    actionOwner && /https?:|www\.|\][(:]/iu.test(extractTextCached(actionOwner.message) ?? "")
+      ? replyGroups
+          .filter((group) => group.runId === frame.runId)
+          .flatMap((group) =>
+            group.messages.flatMap(({ message }) =>
+              message == null ? [] : extractToolCardsCached(message),
+            ),
+          )
+          .filter(
+            (card) =>
+              card.runId === frame.runId &&
+              (card.name === "web_search" || card.name === "web_fetch") &&
+              resolveToolCardOutcome(card, false) === "succeeded",
+          )
+      : [];
   const sourcePreviews = actionOwner &&
-    /https?:|www\.|\][(:]/iu.test(extractTextCached(actionOwner.message) ?? "") &&
-    hasWebResult(replyGroups, frame.runId) && {
+    results.length > 0 && {
       groups: replyGroups,
       answer: actionOwner.message,
       runId: frame.runId,
       basePath: opts.basePath,
       sessionPublicOrigin: opts.sessionPublicOrigin,
+      results,
     };
   const resumes = new Map<string, PartResume>();
   let stopped: unknown;
@@ -347,22 +363,16 @@ export function AgentRunFrame(props: FrameProps) {
   );
 }
 
-function hasWebResult(groups: readonly MessageGroupData[], runId: string, href?: string) {
-  return groups.some(
-    (group) =>
-      group.runId === runId &&
-      group.messages.some(
-        ({ message }) =>
-          message != null &&
-          extractToolCardsCached(message).some(
-            (card) =>
-              card.runId === runId &&
-              (card.name === "web_search" || card.name === "web_fetch") &&
-              resolveToolCardOutcome(card, false) === "succeeded" &&
-              (!href || !card.outputText || card.outputTruncated || card.outputText.includes(href)),
-          ),
-      ),
-  );
+function previewLinks(text: string) {
+  const links = new Set<string>();
+  for (const [raw] of text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"#)]+/giu)) {
+    const href = raw.replace(/[.,;!?]+$/u, "");
+    const url = URL.parse(/^www\./iu.test(href) ? "http://" + href : href);
+    if (url) {
+      links.add(url.href);
+    }
+  }
+  return links;
 }
 
 async function loadSourceMatcher() {
@@ -379,31 +389,29 @@ function SourcePreviewSpace(props: {
   input: Exclude<ReturnType<typeof prepareFrame>["sourcePreviews"], false | null>;
 }) {
   const count = createMemo(() => {
-    const { answer, basePath, sessionPublicOrigin, groups, runId } = props.input;
-    const links = new Set<string>();
-    let sawUrl = false;
-    for (const [url] of (extractTextCached(answer) ?? "").matchAll(
-      /(?:https?:\/\/|www\.)[^\s<>#)]+/giu,
-    )) {
-      sawUrl = true;
-      const href = url.replace(/[.,;!?]+$/u, "");
-      if (
-        parseGitHubLinkTarget(href) ||
-        parseLocalMarkdownSessionUrl(href, { basePath, publicOrigin: sessionPublicOrigin }) ||
-        !hasWebResult(groups, runId, href)
-      ) {
-        continue;
-      }
-      links.add(href);
-      if (links.size === 8) {
-        break;
-      }
+    const { answer, basePath, sessionPublicOrigin, results } = props.input;
+    const links = previewLinks(extractTextCached(answer) ?? "");
+    if (!links.size) {
+      return 1;
     }
-    return sawUrl ? links.size : 1;
+    const recorded = results.map(({ outputText, outputTruncated }) =>
+      outputText && !outputTruncated && outputText.length <= 100_000
+        ? previewLinks(outputText)
+        : null,
+    );
+    return Math.min(
+      8,
+      [...links].filter(
+        (href) =>
+          !parseGitHubLinkTarget(href) &&
+          !parseLocalMarkdownSessionUrl(href, { basePath, publicOrigin: sessionPublicOrigin }) &&
+          recorded.some((urls) => !urls || urls.has(href)),
+      ).length,
+    );
   });
   return (
     <Show when={count() > 0}>
-      <div class="chat-source-reservation" aria-hidden="true">
+      <openclaw-chat-sources class="chat-source-strip chat-source-reservation" aria-hidden="true">
         <div class="chat-source-strip__label">&nbsp;</div>
         <div class="chat-source-strip__cards">
           <Repeat count={count()}>
@@ -417,7 +425,7 @@ function SourcePreviewSpace(props: {
             )}
           </Repeat>
         </div>
-      </div>
+      </openclaw-chat-sources>
     </Show>
   );
 }

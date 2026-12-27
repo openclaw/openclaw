@@ -39,7 +39,7 @@ export function sourcePreviewHistory(sessionUrl: string) {
       { title: wrapWebContent(fixture.checklistTitle, "web_search"), url: fixture.checklistUrl },
       {
         title: wrapWebContent(fixture.forecastTitle, "web_search"),
-        url: fixture.forecastUrl,
+        url: fixture.forecastUrl.replace("weather", "WEATHER"),
         snippet: wrapWebContent(
           "A light headwind on Saturday, with rain arriving on Sunday afternoon.",
           "web_search",
