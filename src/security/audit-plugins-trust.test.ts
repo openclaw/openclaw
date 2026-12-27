@@ -42,27 +42,24 @@ vi.mock("../infra/package-update-utils.js", async (importOriginal) => ({
   readInstalledPackageVersion: readInstalledPackageVersionMock,
 }));
 
-// mock-isolation: Use explicit fixture enablement without loading plugin runtime state.
-vi.mock("../plugins/config-state.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/config-state.js")>()),
-  normalizePluginsConfig: (config: OpenClawConfig["plugins"]) => ({
-    allow: config?.allow ?? [],
-    deny: config?.deny ?? [],
-    enabled: config?.enabled !== false,
-    entries: config?.entries ?? {},
-  }),
-}));
-
 vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
-  createPluginRegistryIdNormalizer: () => (id: string) => id,
+  createPluginRegistryIdNormalizer: () => (id: string) =>
+    id === "previous-demo" ? "some-plugin" : id,
   loadPluginRegistrySnapshot: () => ({
     diagnostics: [],
     plugins: [
       ...mockPluginRegistryIds,
       ...(mockPackage.rootDir ? ["pack/one", "pack/two"] : []),
     ].map((pluginId) => ({
-      rootDir: pluginId.startsWith("pack/") ? mockPackage.rootDir : undefined,
+      rootDir: pluginId.startsWith("pack/")
+        ? mockPackage.rootDir
+        : path.resolve("fixtures", pluginId),
+      installOwner: pluginId.startsWith("pack/")
+        ? "pack"
+        : pluginId === "some-plugin"
+          ? pluginId
+          : undefined,
       pluginId,
       contributions:
         pluginId === "some-plugin" && mockPluginTools.names !== undefined
@@ -204,6 +201,37 @@ describe("security audit install metadata findings", () => {
     }
   });
 
+  it("checks reachability through a legacy allowlist ID", async () => {
+    const stateDir = await makeTmpDir("legacy-id");
+    const root = await makeTmpDir("linked-demo");
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const findings = await runInstallMetadataAudit(
+      { plugins: { allow: ["previous-demo"] } },
+      stateDir,
+    );
+    expect(
+      requireInstallFinding(findings, "plugins.tools_reachable_permissive_policy").detail,
+    ).toContain("Enabled extension plugins: some-plugin.");
+  });
+
+  it("withholds uninstall advice for a shadowed owner", async () => {
+    const stateDir = await makeTmpDir("shadow");
+    const root = await makeTmpDir("shadow-package");
+    await fs.writeFile(path.join(root, "package.json"), "{");
+    await writePluginIndexInstallRecords(stateDir, {
+      discord: { source: "npm", installPath: root },
+    });
+    const findings = await collectPluginsCodeSafetyFindings({ stateDir });
+    const advice = requireInstallFinding(
+      findings,
+      "plugins.code_safety.manifest_parse_error",
+    ).remediation;
+    expect(advice).toContain("plugins doctor");
+    expect(advice).not.toContain("plugins uninstall");
+  });
+
   it("scans a shared root once without selecting a conflicting uninstall owner", async () => {
     const stateDir = await makeTmpDir("shared");
     const root = await makeTmpDir("shared-package");
@@ -219,21 +247,29 @@ describe("security audit install metadata findings", () => {
     expect(scans[0]?.remediation).not.toContain("plugins uninstall");
   });
 
-  it.each(["demo+tools", "demo tools"])("provides safe removal guidance for %s", async (id) => {
-    const stateDir = await makeTmpDir("owner");
-    const root = await makeTmpDir("owner-package");
-    await fs.writeFile(path.join(root, "package.json"), "{");
-    await writePluginIndexInstallRecords(stateDir, { [id]: { source: "path", sourcePath: root } });
-    const findings = await collectPluginsCodeSafetyFindings({ stateDir });
-    const advice = requireInstallFinding(
-      findings,
-      "plugins.code_safety.manifest_parse_error",
-    ).remediation;
-    expect(advice).not.toContain("<install-id>");
-    expect(advice).toContain(
-      id === "demo+tools" ? "plugins uninstall demo+tools --dry-run" : "plugins list",
-    );
-  });
+  it.each(["demo+tools", "demo tools", "-demo"])(
+    "provides safe removal guidance for %s",
+    async (id) => {
+      const stateDir = await makeTmpDir("owner");
+      const root = await makeTmpDir("owner-package");
+      await fs.writeFile(path.join(root, "package.json"), "{");
+      await writePluginIndexInstallRecords(stateDir, {
+        [id]: { source: "path", sourcePath: root },
+      });
+      const findings = await collectPluginsCodeSafetyFindings({ stateDir });
+      const advice = requireInstallFinding(
+        findings,
+        "plugins.code_safety.manifest_parse_error",
+      ).remediation;
+      expect(advice).not.toContain("<install-id>");
+      if (id !== "demo+tools") {
+        expect(advice).toContain("plugins uninstall --dry-run --");
+      }
+      expect(advice).toContain(
+        id === "demo+tools" ? "plugins uninstall demo+tools --dry-run" : "plugins list",
+      );
+    },
+  );
 
   it("keeps directory guidance for an unindexed extension", async () => {
     const stateDir = await makeTmpDir("unindexed");

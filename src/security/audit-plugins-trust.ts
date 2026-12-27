@@ -15,7 +15,10 @@ import {
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
+import {
+  normalizePluginsConfigWithResolverCore,
+  type NormalizePluginId,
+} from "../plugins/config-normalization-shared.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
@@ -102,8 +105,12 @@ async function isChannelPluginConfigured(
 function resolveEnabledExtensionPluginIds(params: {
   cfg: OpenClawConfig;
   pluginDirs: string[];
+  normalizePluginId: NormalizePluginId;
 }): string[] {
-  const normalized = normalizePluginsConfig(params.cfg.plugins);
+  const normalized = normalizePluginsConfigWithResolverCore(
+    params.cfg.plugins,
+    params.normalizePluginId,
+  );
   if (!normalized.enabled) {
     return [];
   }
@@ -312,6 +319,7 @@ export async function collectPluginsTrustFindings(params: {
     const enabledExtensionPluginIds = resolveEnabledExtensionPluginIds({
       cfg: params.cfg,
       pluginDirs,
+      normalizePluginId,
     });
     if (enabledExtensionPluginIds.length > 0) {
       const [

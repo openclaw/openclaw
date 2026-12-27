@@ -14,6 +14,8 @@ export async function collectDeepCodeSafetyFindings(params: {
   const auditDeep = await import("./audit.deep.runtime.js");
   return [
     ...(await auditDeep.collectPluginsCodeSafetyFindings({
+      cfg: params.cfg,
+      workspaceDir: params.workspaceDir,
       stateDir: params.stateDir,
     })),
     ...(await auditDeep.collectInstalledSkillsCodeSafetyFindings({

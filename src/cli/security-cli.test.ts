@@ -100,7 +100,7 @@ describe("security CLI", () => {
           checkId: "plugins.code_safety",
           severity: "critical",
           title,
-          detail: title,
+          detail: "Detail\nmetadata",
           remediation: title,
         },
       ],
@@ -108,10 +108,15 @@ describe("security CLI", () => {
     await run();
     const output = String(runtimeLogs.at(-1));
     expect(output).toContain("demo\\r\\ntools");
+    expect(output).toContain("  Detail\n  | metadata");
+    expect(output).not.toContain("\nmetadata");
     expect(output).not.toContain("\u001b[2J");
     expect(output).not.toContain("\u202e");
     await run("--json");
-    expect(JSON.parse(String(runtimeLogs.at(-1))).findings[0].title).toBe(title);
+    expect(JSON.parse(String(runtimeLogs.at(-1))).findings[0]).toMatchObject({
+      title,
+      detail: "Detail\nmetadata",
+    });
   });
 
   it("runs audit with read-only SecretRef resolution and prints JSON diagnostics", async () => {

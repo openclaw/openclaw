@@ -197,7 +197,7 @@ export function registerSecurityCli(program: Command) {
           lines.push(
             `${theme.muted(sanitizeTerminalText(f.checkId))} ${sanitizeTerminalText(f.title)}`,
           );
-          lines.push(`  ${f.detail.split("\n").map(sanitizeTerminalText).join("\n")}`);
+          lines.push(`  ${f.detail.split("\n").map(sanitizeTerminalText).join("\n  | ")}`);
           if (f.remediation?.trim()) {
             lines.push(`  ${muted(`Fix: ${sanitizeTerminalText(f.remediation.trim())}`)}`);
           }

@@ -4,7 +4,11 @@ import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-
 import { MANIFEST_KEY } from "../compat/legacy-names.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { readRegularFile, statRegularFile } from "../infra/fs-safe.js";
-import { collectDuplicateInstallRecordOwners } from "../plugins/installed-plugin-package-ownership.js";
+import {
+  collectDuplicateInstallRecordOwners,
+  createInstalledPluginOwnershipResolver,
+} from "../plugins/installed-plugin-package-ownership.js";
+import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { loadSkillRootRecords } from "../skills/loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../skills/loading/workspace-skill-loader.js";
@@ -154,12 +158,14 @@ function pluginRemovalAdvice(id: string, recorded: boolean, conflicts: Set<strin
     return "Use `openclaw plugins list --verbose` to identify packages sharing this path. Resolve the conflicting install records before attempting removal.";
   }
   if (!/^[a-zA-Z0-9@_][a-zA-Z0-9@_./+-]*$/.test(id)) {
-    return "Find the exact package ID with `openclaw plugins list --verbose`. Pass it as a single quoted argument to `openclaw plugins uninstall` with --dry-run, then review the preview before removing it.";
+    return "Find the exact package ID with `openclaw plugins list --verbose`. Run `openclaw plugins uninstall --dry-run --` followed by the ID as one shell-quoted argument. Review the preview before removing it.";
   }
   return `If untrusted, run \`openclaw plugins uninstall ${id} --dry-run\` to review the package, then rerun without --dry-run to uninstall it or detach its link.`;
 }
 
 export async function collectPluginsCodeSafetyFindings(params: {
+  cfg?: OpenClawConfig;
+  workspaceDir?: string;
   stateDir: string;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
@@ -177,10 +183,24 @@ export async function collectPluginsCodeSafetyFindings(params: {
     },
   });
 
+  const ownership = [...roots.values()].some((entry) => entry.recorded)
+    ? createInstalledPluginOwnershipResolver({
+        ...loadPluginRegistrySnapshot({
+          config: params.cfg,
+          stateDir: params.stateDir,
+          workspaceDir: params.workspaceDir,
+        }),
+        installRecords: pluginInstalls,
+      })
+    : undefined;
   const conflicts = collectDuplicateInstallRecordOwners({ installRecords: pluginInstalls });
   for (const [pluginPath, { id, recorded }] of roots) {
     const pluginName = recorded && conflicts.has(id) ? pluginPath : id;
-    const removal = pluginRemovalAdvice(id, recorded, conflicts);
+    const lifecycle = recorded ? ownership?.resolveLifecycle(id) : undefined;
+    const removal =
+      lifecycle && !lifecycle.ok && !conflicts.has(id)
+        ? lifecycle.error
+        : pluginRemovalAdvice(id, recorded, conflicts);
     let extensionEntries: string[] = [];
     try {
       extensionEntries = await readPluginManifestExtensions(pluginPath);
