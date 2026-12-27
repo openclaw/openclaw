@@ -15,6 +15,15 @@ import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
+const requestProgress = Symbol("mcpHttpRequestProgress");
+type RequestProgress = { started?: boolean; receivedResponse?: boolean };
+type McpRequestInit = RequestInit & { [requestProgress]?: RequestProgress };
+
+export function trackMcpHttpRequest(init: RequestInit) {
+  const progress: RequestProgress = {};
+  return { init: { ...init, [requestProgress]: progress }, progress };
+}
+
 type McpHttpFetchParams = {
   sslVerify?: boolean;
   clientCert?: string;
@@ -111,7 +120,11 @@ function buildMcpHttpFetchWithRedirectPolicy(
     return { mode: "direct", connect: customConnect };
   };
 
-  return async (url, init) => {
+  return async (url, init?: McpRequestInit) => {
+    const progress = init?.[requestProgress];
+    if (progress) {
+      progress.started ??= false;
+    }
     const request = resolveFetchRequest(url, init);
     const headers = request.init?.headers;
     if (params.observeAuthorization && headers) {
@@ -126,7 +139,17 @@ function buildMcpHttpFetchWithRedirectPolicy(
       outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
-      fetchImpl: fetchWithUndiciGuard,
+      fetchImpl: progress
+        ? (input: RequestInfo | URL, options?: RequestInit) => {
+            progress.started = true;
+            return fetchWithUndiciGuard(input, options);
+          }
+        : fetchWithUndiciGuard,
+      onResponse:
+        progress &&
+        (() => {
+          progress.receivedResponse = true;
+        }),
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
