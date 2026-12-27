@@ -128,6 +128,19 @@ it.each(["cron.run", "cron.update", "cron.remove"])(
   },
 );
 
+it.each([
+  ["a stored admin grant", ["operator.admin"], true, undefined, "operator.admin"],
+  ["a stored pairing grant", ["operator.pairing"], true, undefined, "operator.pairing"],
+  ["a shared token beside an admin grant", ["operator.admin"], true, "shared", "operator.pairing"],
+  ["an admin grant and no opt-in", ["operator.admin"], undefined, undefined, "operator.pairing"],
+])("lists devices with %s", async (_name, scopes, preferStoredAdminScope, token, expected) => {
+  state.grant = { token: "device-token", role: "operator", scopes, updatedAtMs: 1 };
+
+  await callGatewayCli({ method: "device.pair.list", token, preferStoredAdminScope });
+
+  expect(state.requestedScopes).toEqual([[expected]]);
+});
+
 function scopeUpgradeRefusal(approvedScopes: string[]) {
   return Object.assign(new Error("scope upgrade pending approval"), {
     name: "GatewayClientRequestError",

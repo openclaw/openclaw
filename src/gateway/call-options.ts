@@ -44,7 +44,7 @@ export type CallGatewayBaseOptions = Pick<
     clientVersion?: string;
     platform?: string;
     requiredStoredDeviceAuthScopes?: OperatorScope[];
-    deviceTokenSession?: boolean;
+    preferStoredAdminScope?: boolean;
     skipImplicitAuth?: boolean;
     onHelloOk?: GatewayClientOptions["onHelloOk"];
     instanceId?: string;

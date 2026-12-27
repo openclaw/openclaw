@@ -10,7 +10,7 @@ export const callDevicesGateway = async (
   params?: unknown,
   callOpts?: {
     scopes?: OperatorScope[];
-    deviceTokenSession?: boolean;
+    preferStoredAdminScope?: boolean;
     signal?: AbortSignal;
     onHelloOk?: NonNullable<Parameters<typeof callGatewayFromCliWithTransport>[3]>["onHelloOk"];
   },
@@ -19,7 +19,7 @@ export const callDevicesGateway = async (
     label: `Devices ${method}`,
     defaultTimeoutMs: DEFAULT_DEVICES_TIMEOUT_MS,
     scopes: callOpts?.scopes,
-    deviceTokenSession: callOpts?.deviceTokenSession,
+    preferStoredAdminScope: callOpts?.preferStoredAdminScope,
     signal: callOpts?.signal,
     onHelloOk: callOpts?.onHelloOk,
     sharedStateMode: "read-only",

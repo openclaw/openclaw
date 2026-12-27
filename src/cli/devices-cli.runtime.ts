@@ -85,13 +85,6 @@ type ApprovePairingGatewayContext = {
   scopes?: OperatorScope[];
 };
 
-const LIST_REQUEST = {
-  scopes: [PAIRING_SCOPE, ADMIN_SCOPE],
-  deviceTokenSession: true,
-};
-const INCOMPLETE_LIST_NOTICE =
-  "Could not load the full device list; showing this device's entries only. Rerun from a session that holds operator.admin to see every device.";
-type PairingListRead = { list: DevicePairingList; incomplete: boolean };
 const OPERATOR_ROLE = "operator";
 const OPERATOR_SCOPE_PREFIX = "operator.";
 
@@ -115,11 +108,14 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
   };
 }
 
+type AdminReadFailure = { reason: string; nextStep: string };
+
 async function readGatewayPairingList(
   opts: DevicesRpcOpts,
-  signal?: AbortSignal,
-): Promise<PairingListRead> {
-  const admitted: { method?: string; scopes?: readonly string[] } = {};
+  signal: AbortSignal | undefined,
+  onAdminReadFailed: ((failure: AdminReadFailure) => void) | undefined,
+): Promise<DevicePairingList> {
+  const admitted: { method?: string } = {};
   const list = parseDevicePairingList(
     await callGatewayCli(
       "device.pair.list",
@@ -130,45 +126,64 @@ async function readGatewayPairingList(
         signal,
         onHelloOk: (hello) => {
           admitted.method = hello.auth?.method;
-          admitted.scopes = hello.auth?.scopes;
         },
       },
     ),
   );
-  if (admitted.method !== "device-token" || admitted.scopes?.includes(ADMIN_SCOPE)) {
-    return { list, incomplete: false };
+  const [own, ...others] = list.paired;
+  const ownToken = own?.tokens?.find((token) => token.role === OPERATOR_ROLE && !token.revokedAtMs);
+  if (
+    !onAdminReadFailed ||
+    admitted.method !== "device-token" ||
+    others.length > 0 ||
+    !ownToken?.scopes?.includes(ADMIN_SCOPE)
+  ) {
+    return list;
   }
+  const adminRead: { method?: string; scopes?: readonly string[] } = {};
   try {
-    const granted: { scopes?: readonly string[] } = {};
     const full = parseDevicePairingList(
       await callGatewayCli(
         "device.pair.list",
         opts,
         {},
         {
-          ...LIST_REQUEST,
+          preferStoredAdminScope: true,
           signal,
           onHelloOk: (hello) => {
-            granted.scopes = hello.auth?.scopes;
+            adminRead.method = hello.auth?.method;
+            adminRead.scopes = hello.auth?.scopes;
           },
         },
       ),
     );
-    return { list: full, incomplete: !granted.scopes?.includes(ADMIN_SCOPE) };
+    if (adminRead.method !== "device-token" || adminRead.scopes?.includes(ADMIN_SCOPE)) {
+      return full;
+    }
+    onAdminReadFailed({
+      reason: "The Gateway admitted this device's connection without operator.admin.",
+      nextStep:
+        "Use a device that is already an administrator, or pass the Gateway token or password with --token or --password.",
+    });
+    return list;
   } catch (error) {
     signal?.throwIfAborted();
-    const grantLacksAdmin =
-      error instanceof Error && error.name === "GatewayStoredDeviceGrantInsufficientError";
-    return { list, incomplete: !grantLacksAdmin };
+    const [firstLine = ""] = normalizeErrorMessage(error).split(/\r?\n/u, 1);
+    onAdminReadFailed({
+      reason: sanitizeForLog(firstLine),
+      nextStep: "Run the command again to retry.",
+    });
+    return list;
   }
 }
 
 async function listPairingWithFallback(
   opts: DevicesRpcOpts,
   signal?: AbortSignal,
-): Promise<PairingListRead> {
+  onAdminReadFailed?: (failure: AdminReadFailure) => void,
+): Promise<DevicePairingList> {
   try {
-    return await readGatewayPairingList(opts, signal);
+    return await readGatewayPairingList(opts, signal, onAdminReadFailed);
   } catch (error) {
     signal?.throwIfAborted();
     const fallback = await resolveLocalPairingFallback(opts, error, signal);
@@ -186,7 +201,7 @@ async function listPairingWithFallback(
     if (opts.json !== true) {
       defaultRuntime.log(theme.warn(fallback.notice));
     }
-    return { list, incomplete: false };
+    return list;
   }
 }
 
@@ -476,10 +491,14 @@ async function resolveTokenManagementScopes(
 }
 
 function selectLatestPendingRequest(pending: PendingDevice[] | undefined) {
-  const ts = (request: PendingDevice) => (typeof request.ts === "number" ? request.ts : 0);
-  return pending?.length
-    ? pending.reduce((latest, current) => (ts(current) > ts(latest) ? current : latest))
-    : null;
+  if (!pending?.length) {
+    return null;
+  }
+  return pending.reduce((latest, current) => {
+    const latestTs = typeof latest.ts === "number" ? latest.ts : 0;
+    const currentTs = typeof current.ts === "number" ? current.ts : 0;
+    return currentTs > latestTs ? current : latest;
+  });
 }
 
 function formatTokenSummary(tokens: DeviceTokenSummary[] | undefined) {
@@ -569,9 +588,20 @@ function failDevicesCommand(json: boolean | undefined, ...lines: string[]): void
 }
 
 export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void> {
-  let read: PairingListRead | null;
+  let list: DevicePairingList | null;
   try {
-    read = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
+    list = await readUnlessAborted((signal) =>
+      listPairingWithFallback(opts, signal, ({ reason, nextStep }) => {
+        defaultRuntime.error(
+          [
+            theme.warn(
+              `Could not read other devices with operator.admin, so only this device's entries are shown. ${nextStep}`,
+            ),
+            terminalText`Reason: ${reason}`,
+          ].join("\n"),
+        );
+      }),
+    );
   } catch (error) {
     if (opts.json) {
       const payload = formatGatewayTransportErrorJson(error);
@@ -583,17 +613,13 @@ export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void>
     }
     throw error;
   }
-  if (!read) {
+  if (!list) {
     return;
   }
-  const list = read.list;
   const pairedByDeviceId = indexPairedDevices(list.paired);
   if (opts.json) {
-    defaultRuntime.writeJson(read.incomplete ? { ...list, incomplete: true } : list);
+    defaultRuntime.writeJson(list);
     return;
-  }
-  if (read.incomplete) {
-    defaultRuntime.error(theme.warn(INCOMPLETE_LIST_NOTICE));
   }
   if (list.pending.length) {
     const tableWidth = getTerminalTableWidth();
@@ -772,18 +798,23 @@ export async function runDevicesApproveCommand(
   const usingImplicitSelection = !resolvedRequestId || Boolean(opts.latest);
   let selectedRequest: PendingDevice | null = null;
   if (usingImplicitSelection) {
-    const read = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
-    if (!read) {
+    const adminRead: { failure?: AdminReadFailure } = {};
+    pairingList = await readUnlessAborted((signal) =>
+      listPairingWithFallback(opts, signal, (failure) => {
+        adminRead.failure = failure;
+      }),
+    );
+    if (!pairingList) {
       return;
     }
-    if (read.incomplete) {
+    if (adminRead.failure !== undefined) {
       failDevicesCommand(
         opts.json,
-        "Could not load the full device list, so the latest pending request is unknown. Use a session that holds operator.admin to review and approve it.",
+        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know, run ${formatCliCommand("openclaw devices approve <requestId>")}.`,
+        terminalText`Reason: ${adminRead.failure.reason}`,
       );
       return;
     }
-    pairingList = read.list;
     selectedRequest = selectLatestPendingRequest(pairingList.pending);
     resolvedRequestId = selectedRequest?.requestId?.trim();
   }
@@ -848,7 +879,7 @@ export async function runDevicesApproveCommand(
   let result: Record<string, unknown> | null;
   let approvalContext: ApprovePairingGatewayContext;
   try {
-    const { list } = await listPairingWithFallback(opts);
+    const list = await listPairingWithFallback(opts);
     const request = findPendingRequestById(list.pending, resolvedRequestId);
     approvalContext = {
       originalRequest: request,

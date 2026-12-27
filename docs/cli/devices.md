@@ -47,6 +47,8 @@ openclaw devices list --json
 
 If a paired device asks for more access, the list shows both the requested and the approved access. The device keeps its current access until you decide.
 
+A CLI connected with its own device token sees other devices here and in `openclaw devices approve --latest` only when that device already holds `operator.admin`.
+
 Browsers marked `(OpenClaw ID)` (`managedBy: "openclaw-id"` in JSON) sign in through [OpenClaw ID](/concepts/experimental-features#openclaw-id-remote-access). Manage them on the **Access** page. `remove` and `revoke` refuse them, and `clear` keeps them.
 
 ### `openclaw devices approve [requestId] [--latest]`
