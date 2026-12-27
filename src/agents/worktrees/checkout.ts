@@ -28,6 +28,7 @@ import { nativeWorktreeFilesystem } from "./filesystem-native.js";
 import { lockWorktreeForClone } from "./git-lock.js";
 import {
   commandError,
+  listGitWorktrees,
   worktreePathExists,
   requireGit,
   resolveGitMetadataPath,
@@ -430,7 +431,11 @@ async function savedBranchSettings(
   branch: string,
   options: Parameters<typeof runGit>[2],
 ): Promise<string | undefined> {
-  const keys = await runGit(cwd, ["config", "--name-only", "--get-regexp", "^branch\\."], options);
+  const { GIT_CONFIG: _readOnlyByGitConfig, ...baseEnv } = process.env;
+  const keys = await runGit(cwd, ["config", "--name-only", "--get-regexp", "^branch\\."], {
+    ...options,
+    baseEnv,
+  });
   if (keys.code !== 0 && keys.code !== 1) {
     return "its saved branch settings could not be read";
   }
@@ -569,13 +574,24 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const relative = path.relative(input.repoRoot, absolute);
   const gitDir = Buffer.byteLength(relative) < Buffer.byteLength(absolute) ? relative : absolute;
+  const readAttachedRegistration = async (commandOptions: Parameters<typeof requireGit>[2]) => {
+    const destination = await fs.realpath(input.destination);
+    for (const entry of await listGitWorktrees(input.repoRoot, commandOptions)) {
+      if ((await fs.realpath(entry.path).catch(() => entry.path)) === destination) {
+        return `${entry.head ?? ""}\n${entry.branch ?? "HEAD"}`;
+      }
+    }
+    throw new Error("Worktree registration changed during creation; preserve it for recovery.");
+  };
   const readRegistration = (commandOptions: Parameters<typeof requireGit>[2]) =>
     timeWorktreePreparationPhase("registrationInspect", () =>
-      requireGit(
-        input.repoRoot,
-        ["--git-dir", gitDir, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
-        commandOptions,
-      ),
+      attachedCommit
+        ? readAttachedRegistration(commandOptions)
+        : requireGit(
+            input.repoRoot,
+            ["--git-dir", gitDir, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+            commandOptions,
+          ),
     );
   const registration = await readRegistration(rollbackOptions);
   const [commit, headRef] = registration.split("\n");

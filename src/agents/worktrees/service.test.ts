@@ -566,6 +566,66 @@ exec git-upload-pack "$1"
       }
     });
 
+    it("keeps a branch whose saved settings only GIT_CONFIG hides from git config", async () => {
+      await addRemote(root, repo);
+      await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
+      const other = path.join(root, "other.gitconfig");
+      await fs.copyFile(path.join(repo, ".git", "config"), other);
+      await git(repo, "config", "branch.openclaw/config-env.remote", "origin");
+      await git(repo, "config", "branch.openclaw/config-env.merge", "refs/heads/release");
+      vi.stubEnv("GIT_CONFIG", other);
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-env", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          "it has saved settings (branch.openclaw/config-env.remote, branch.openclaw/config-env.merge)",
+        );
+        expect(registrations(command)).toEqual(["create"]);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-env");
+      } finally {
+        vi.unstubAllEnvs();
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("detaches a checkout whose own config cannot be parsed and keeps the branch", async () => {
+      await addRemote(root, repo);
+      const include = path.join(root, "broken.gitconfig");
+      await fs.writeFile(include, '[branch "x"\n');
+      await git(repo, "config", "includeIf.onbranch:openclaw/config-broken.path", include);
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-broken", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          "openclaw/config-broken was created and kept, but not attached because its saved branch settings could not be read",
+        );
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-broken");
+        const attach = command.mock.calls
+          .map(([argv]) => argv)
+          .find((argv) => isWorktreeAdd(argv) && !argv.includes("-b"));
+        const destination = attach?.[attach.indexOf("--") + 1];
+        expect(destination).toContain("config-broken");
+        await expect(fs.lstat(destination ?? "")).rejects.toThrow("ENOENT");
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-broken")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        const renamed = await service.create({
+          repoRoot: repo,
+          name: "config-broken-2",
+          baseRef: "origin/main",
+        });
+        expect(await git(renamed.path, "symbolic-ref", "HEAD")).toBe(
+          "refs/heads/openclaw/config-broken-2",
+        );
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
     it("rolls back when the caller aborts during the checkout settings read", async () => {
       await addRemote(root, repo);
       const lock = await holdLock();
