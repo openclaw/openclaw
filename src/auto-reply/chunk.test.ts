@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as breakpoints from "../../packages/markdown-core/src/text-breakpoints.js";
 import * as codeRegions from "../shared/text/code-regions.js";
 import { hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 import {
@@ -113,6 +114,17 @@ describe("resolveTextChunkLimit", () => {
 });
 
 describe("chunkMarkdownText", () => {
+  it("checks protected spans only in windows that can reach them", () => {
+    using scans = vi.spyOn(breakpoints, "scanParenAwareBreakpoints");
+    expect(chunkMarkdownText("12345678\n~~~\nx\n~~~\nnext two\nlast", 9)).toEqual([
+      "12345678",
+      "~~~\nx\n~~~",
+      "next two",
+      "last",
+    ]);
+    expect(scans.mock.calls.map((call) => Boolean(call[3]))).toEqual([false, true, false]);
+  });
+
   it.each([
     ["prefix ", "[the named link](https://example.test)"],
     ["prefix", "[the named link](https://example.test)"],
