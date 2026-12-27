@@ -600,6 +600,36 @@ export async function prepareSessionsSendCommunication(params: {
       endpoints = [...source, ...target];
       bindings = endpoints.map(communicationEndpointBinding);
     };
+    assertCurrent.onSessionResetCommitted = (transition, entry) => {
+      const previous = target[0]!;
+      const expected = previous.entry;
+      if (
+        !expected ||
+        entry.sessionId !== transition.current.sessionId ||
+        entry.lifecycleRevision !== transition.current.lifecycleRevision ||
+        entry.sessionId !== expected.sessionId ||
+        transition.previous?.sessionId !== expected.sessionId ||
+        transition.previous.lifecycleRevision !== expected.lifecycleRevision
+      ) {
+        throw new Error("Reset no longer names the admitted communication target.");
+      }
+      const previousBinding = communicationEndpointBinding(previous);
+      const committedBinding = communicationEntryBinding(entry);
+      const advance = (endpoint: CommunicationEndpoint) => {
+        if (communicationEndpointBinding(endpoint) !== previousBinding) {
+          return endpoint;
+        }
+        if (changedBindings.get(endpoint) === committedBinding) {
+          changedBindings.delete(endpoint);
+        }
+        return { ...endpoint, entry };
+      };
+      source = source.map(advance);
+      target = target.map(advance);
+      currentTarget = target[0]!;
+      endpoints = [...source, ...target];
+      bindings = endpoints.map(communicationEndpointBinding);
+    };
     await refresh();
     const callGateway = async <T>(
       request: Parameters<AgentToolGatewayRequestCaller>[0],
@@ -639,13 +669,15 @@ export async function prepareSessionsSendCommunication(params: {
         });
       }
       const expectedInput = structuredClone(input);
-      const assertAdmission = () => {
+      const assertAdmission: SessionSourceAssertion = () => {
         request.sessionMutationCommitGuard?.();
         assertCurrent();
         if (!isDeepStrictEqual(input, expectedInput)) {
           throw new Error("Approved communication input changed before admission.");
         }
       };
+      assertAdmission.onSessionResetCommitted = (transition, entry) =>
+        assertCurrent.onSessionResetCommitted?.(transition, entry);
       const dispatch = () =>
         params.callGateway<T>(
           bindInProcessSubagentResume(

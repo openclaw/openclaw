@@ -22,6 +22,7 @@ import {
   appendTranscriptMessage,
   listSessionPendingInputReceipts,
   listSessionPendingInputs,
+  loadSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { publishSystemEventStoreConfig } from "../config/sessions/session-store-path.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
@@ -84,6 +85,7 @@ async function arrangeAuthorityProof(
   name: string,
   root = tempDirs.make(`openclaw-resume-${name}-`),
   expectsCompletionMessage = true,
+  expiredAt?: number,
 ) {
   const parent = "agent:main:main";
   const unrelated = `agent:main:dashboard:${name}-unrelated`;
@@ -97,7 +99,19 @@ async function arrangeAuthorityProof(
     entries: {
       [parent]: { sessionId: `${name}-parent-session`, updatedAt: Date.now() },
       [unrelated]: { sessionId: `${name}-unrelated-session`, updatedAt: Date.now() },
-      [child]: { sessionId, updatedAt: Date.now(), spawnedBy: parent, spawnDepth: 1 },
+      [child]: {
+        sessionId,
+        updatedAt: expiredAt ?? Date.now(),
+        spawnedBy: parent,
+        spawnDepth: 1,
+        ...(expiredAt === undefined
+          ? {}
+          : {
+              lifecycleRevision: `${name}-child-lifecycle`,
+              sessionStartedAt: expiredAt,
+              lastInteractionAt: expiredAt,
+            }),
+      },
     },
   });
   await prepareGatewayReplyRuntimeForTest();
@@ -396,17 +410,32 @@ it.for(resumeChanges)("checks resume input custody after %s", async (scenario, {
   }
 });
 
-it.each(["explicit", "automatic"] as const)(
-  "resumes a visible child with write-only operator authority (%s)",
-  async (mode) => {
+it.each([
+  ["explicit", false],
+  ["automatic", false],
+  ["explicit", true],
+  ["automatic", true],
+] as const)(
+  "resumes a visible child with write-only operator authority (%s, idle-expired %s)",
+  async (mode, expired) => {
     const root = tempDirs.make("openclaw-parent-resume-gateway-");
+    const previousSessionConfig = testState.sessionConfig;
+    if (expired) {
+      testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 60 } };
+    }
     const release = createDeferred();
     const started = createDeferred();
     using announce = await mockSubagentAnnounce();
     const text = `${"Completed child task detail. ".repeat(200)}Resumed child finished.`;
     const { terminalReply } = prepareAgentRunTerminalReply({ rawText: text });
     try {
-      const proof = await arrangeAuthorityProof(`resume-gateway-${mode}`, root);
+      const name = `resume-gateway-${mode}${expired ? "-expired" : ""}`;
+      const proof = await arrangeAuthorityProof(
+        name,
+        root,
+        true,
+        expired ? Date.now() - 3 * 60 * 60_000 : undefined,
+      );
       const { parent, child, previousRunId } = proof;
       agentCommandMock.mockImplementation(async (opts) => {
         const command = opts as AgentCommandGatewayIngressOpts;
@@ -479,7 +508,16 @@ it.each(["explicit", "automatic"] as const)(
       expect(prepared.text).toBe(text);
       expect(prepared.isCurrent()).toBe(true);
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
+      if (expired) {
+        expect(
+          loadSessionEntry({ sessionKey: child, storePath: proof.scope.storePath }),
+        ).toMatchObject({
+          sessionId: proof.scope.sessionId,
+          lifecycleRevision: `${name}-child-lifecycle`,
+        });
+      }
     } finally {
+      testState.sessionConfig = previousSessionConfig;
       release.resolve();
       await settleGatewaySessionStoreFixture(root);
     }

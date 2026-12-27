@@ -103,6 +103,7 @@ export type SessionSourceAssertion = (() => void) & {
     transition: SessionAdmissionTransition,
     entry: SessionEntry,
   ) => void;
+  onSessionResetCommitted?: (transition: SessionAdmissionTransition, entry: SessionEntry) => void;
   retain?: () => () => void;
   assertScopeCurrent?: () => void;
   prepareSessionSource?: () => Promise<PreparedSessionSourceAuthority>;
@@ -240,6 +241,8 @@ export function captureExternalSessionCommitGuard(guard: SessionSourceAssertion 
         nativeSource: true,
         opaqueCommitGuard: true,
         prepareSessionSourceStorageEffect: guard.prepareSessionSourceStorageEffect?.bind(guard),
+        onSessionResetCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) =>
+          guard.onSessionResetCommitted?.(transition, entry),
       })
     : guard;
 }
@@ -350,6 +353,8 @@ export function createDynamicSessionSourceAssertion(
     {
       onSessionCompactionCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) =>
         select()?.onSessionCompactionCommitted?.(transition, entry),
+      onSessionResetCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) =>
+        select()?.onSessionResetCommitted?.(transition, entry),
       prepareSessionSource: () => prepareSelected(prepareSessionSourceAuthority),
       prepareSessionSourceScope: () => prepareSelected(prepareSessionSourceScope),
       prepareSessionSourceEffect: () =>
@@ -549,6 +554,11 @@ export function composeSessionSourceAssertion(
       ) => {
         for (const source of new Set(sources)) {
           source?.onSessionCompactionCommitted?.(transition, entry);
+        }
+      },
+      onSessionResetCommitted: (transition: SessionAdmissionTransition, entry: SessionEntry) => {
+        for (const source of new Set(sources)) {
+          source?.onSessionResetCommitted?.(transition, entry);
         }
       },
       prepareSessionSource: () => prepare(),
