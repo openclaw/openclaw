@@ -18,6 +18,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "clientCaps"
   | "lifecycleGeneration"
   | "messageChannel"
+  | "messageLocale"
   | "initialReplayState"
   | "assistantErrorTranscript"
   | "verboseLevel"

@@ -1,15 +1,18 @@
+import { resolveMessageLocale } from "./message-locale.js";
 import { escapeMarkdownText } from "./text/escape-markdown.js";
 
-const PREFIX = "LLM request rejected: ";
+const PREFIX = { en: "LLM request rejected: ", de: "Modellanfrage abgewiesen: " };
 
-export function formatProviderRejectionMarkdown(detail: string): string {
-  return PREFIX + escapeMarkdownText(detail);
+export function formatProviderRejectionMarkdown(detail: string, locale?: string): string {
+  return PREFIX[resolveMessageLocale(locale)] + escapeMarkdownText(detail);
 }
 
 export function plainTextProviderRejection(summary: string): string {
-  if (!summary.startsWith(PREFIX) || !summary.includes("\\")) {
+  const locale = summary.startsWith(PREFIX.de) ? "de" : "en";
+  const prefix = PREFIX[locale];
+  if (!summary.startsWith(prefix) || !summary.includes("\\")) {
     return summary;
   }
-  const detail = summary.slice(PREFIX.length).replace(/\\(.)/gu, "$1");
-  return formatProviderRejectionMarkdown(detail) === summary ? PREFIX + detail : summary;
+  const detail = summary.slice(prefix.length).replace(/\\(.)/gu, "$1");
+  return formatProviderRejectionMarkdown(detail, locale) === summary ? prefix + detail : summary;
 }

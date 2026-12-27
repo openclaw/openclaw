@@ -570,7 +570,13 @@ async function executeAgentTurnInternalLoop(
       });
       const text = resolveSharedProviderFailureText({
         error,
-        facts: resolveReplyFailoverFacts(error, raw, runtimeConfig),
+        locale: params.followupRun.run.messageLocale,
+        facts: resolveReplyFailoverFacts(
+          error,
+          raw,
+          runtimeConfig,
+          params.followupRun.run.messageLocale,
+        ),
         sessionCtx: params.sessionCtx,
         audience,
         toolExecutionStarted,
@@ -586,7 +592,16 @@ async function executeAgentTurnInternalLoop(
   const groupChat = isNonDirectConversationContext(params.sessionCtx);
   const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
   const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
-    showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
+    showDetail
+      ? appendProviderErrorDetail(
+          copy,
+          raw,
+          reason,
+          undefined,
+          groupChat,
+          params.followupRun.run.messageLocale,
+        )
+      : copy;
   if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
       const failure = getReplyPayloadMetadata(payload)?.providerFailure;
@@ -615,6 +630,7 @@ async function executeAgentTurnInternalLoop(
     const formattedErrorCandidate =
       candidateReason === "rate_limit" || candidateReason === "overloaded"
         ? renderRateLimitOrOverloadedCopy({
+            locale: params.followupRun.run.messageLocale,
             reason: candidateReason,
             raw: errorCandidate,
             rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,

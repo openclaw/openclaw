@@ -73,6 +73,7 @@ const ResponseUsageModeSchema = z.enum(["on", "off", "tokens", "full"]);
 
 export const MessagesSchema = z
   .strictObject({
+    locale: z.enum(["en", "de"]).optional(),
     modelFallbackNotices: z.enum(["direct", "all", "off"]).optional(),
     visibleReplies: VisibleRepliesSchema.optional(),
     providerErrorDetails: z

@@ -104,3 +104,49 @@ it.each(["auth", "auth_permanent"] as const)(
     );
   },
 );
+
+it("keeps the active German notice locale separate from the UI locale and settings permission", async () => {
+  const [payload] = (
+    await buildReplyPayloads({
+      payloads: [failure],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      providerNotice: {
+        channel: "signal",
+        messageLocale: "de",
+        cfg: { messages: { locale: "en" }, ui: { prefs: { locale: "en" } } },
+        allowedRecovery: ["switch_model"],
+        fallbackSetting: {},
+      },
+    })
+  ).replyPayloads;
+  expect(payload?.text).toContain("Sende /model");
+  expect(payload?.text).toContain("richte ein Ersatzmodell ein");
+  expect(payload?.text).toContain("Settings → Models → More settings → Fallback model");
+  expect(payload?.text).not.toMatch(
+    /Private provider diagnostic|reported a billing problem|https?:/,
+  );
+});
+
+it("localizes a shared auth failure without offering a personal recovery action", async () => {
+  const [payload] = (
+    await buildReplyPayloads({
+      payloads: [{ ...failure, failure: { provider: "openai", failoverReason: "auth" } }],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      providerNotice: {
+        channel: "telegram",
+        cfg: { messages: { locale: "de" } },
+        askGatewayOwnerOnAuth: true,
+      },
+    })
+  ).replyPayloads;
+  expect(payload?.text).toMatch(
+    /^> .*Bitte den Gateway-Betreiber, die Verbindung zum Modellanbieter zu prüfen\.$/u,
+  );
+  expect(payload?.text).not.toMatch(
+    /Private provider diagnostic|couldn’t sign in|\/(model|login)|Settings|https?:/,
+  );
+});

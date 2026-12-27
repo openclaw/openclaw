@@ -17,6 +17,7 @@ import { sanitizeForConsole } from "./console-sanitize.js";
 import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
+  projectAgentErrorKind,
 } from "./embedded-agent-error-observation.js";
 import { resolveAssistantFailoverFacts } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
@@ -302,6 +303,7 @@ export function handleAgentEnd(
   const lastAssistant = ctx.state.lastAssistant;
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
+  let errorKind: ReturnType<typeof projectAgentErrorKind>;
   let errorObservation: ReturnType<typeof projectChatErrorDetail>;
   const hasStreamedAssistantVisibleText = ctx.state.assistantTexts.some((text) =>
     hasAssistantVisibleReply({ text }),
@@ -368,8 +370,10 @@ export function handleAgentEnd(
     });
     const failoverReason = failure?.reason;
     const httpStatus = failure?.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
+    errorKind = projectAgentErrorKind(rawError, failoverReason);
     const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
       cfg: ctx.params.config,
+      locale: ctx.params.messageLocale,
       sessionKey: ctx.params.sessionKey,
       agentId: ctx.params.agentId,
       provider: lastAssistant.provider,
@@ -447,6 +451,7 @@ export function handleAgentEnd(
         ctx.params.terminalLifecyclePhase === "finishing" ? "finishing" : isError ? "error" : "end",
       ...(isError ? { error: lifecycleErrorText ?? GENERIC_ASSISTANT_ERROR_TEXT } : {}),
       ...(errorObservation ? { errorObservation } : {}),
+      ...(errorKind ? { errorKind } : {}),
       ...(terminalStopReason ? { stopReason: terminalStopReason } : {}),
       ...(ctx.state.yielded === true ? { yielded: true } : {}),
       ...(ctx.state.timeoutPhase ? { timeoutPhase: ctx.state.timeoutPhase } : {}),

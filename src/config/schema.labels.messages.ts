@@ -1,5 +1,6 @@
 export const MESSAGE_FIELD_LABELS: Record<string, string> = {
   messages: "Messages",
+  "messages.locale": "Conversation Notice Language",
   "messages.modelFallbackNotices": "Model Fallback Notices",
   "messages.visibleReplies": "Visible Replies",
   "messages.providerErrorDetails": "Provider Error Details",

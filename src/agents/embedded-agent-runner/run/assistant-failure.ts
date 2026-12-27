@@ -410,6 +410,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     !listedModelRejection && failedAssistant
       ? formatUserFacingAssistantError(failedAssistant, {
           cfg: runInput.runParams.config,
+          locale: runInput.runParams.messageLocale,
           sessionKey: runInput.runParams.sessionKey ?? runInput.runParams.sessionId,
           agentId: runInput.runParams.agentId,
           provider: activeErrorContext.provider,

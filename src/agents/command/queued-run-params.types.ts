@@ -21,6 +21,7 @@ import type { TrustedSubagentCompletionHandoff } from "../subagents/announce/sub
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 
 export type QueuedAgentRunParams = {
+  messageLocale?: import("../../shared/message-locale.js").MessageLocale;
   requesterOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   mcpRequesterProfileId?: string;
