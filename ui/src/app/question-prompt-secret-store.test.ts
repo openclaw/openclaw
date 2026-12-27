@@ -73,6 +73,7 @@ describe("store-bound question normalization", () => {
     const secretStoreExisting: NonNullable<Question["secretStoreExisting"]> = {
       updatedAtMs: 1_234,
       updatedBy: "operator@example.test",
+      allowedHosts: ["old.example.test"],
     };
     const { prompt } = createSecretPrompt(
       undefined,
@@ -96,6 +97,10 @@ describe("store-bound question normalization", () => {
     {
       label: "blank replacement writer",
       secretStoreExisting: { updatedAtMs: 1_234, updatedBy: " " },
+    },
+    {
+      label: "invalid replacement hosts",
+      secretStoreExisting: { updatedAtMs: 1_234, allowedHosts: [""] },
     },
   ])("rejects $label", ({ secretStoreExisting }) => {
     const state = createState();

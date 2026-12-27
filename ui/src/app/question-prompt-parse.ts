@@ -29,10 +29,17 @@ export function parseQuestion(value: Question): Question | null {
   }
   const existing = value.secretStoreExisting;
   const updatedBy = readNonEmptyString(existing?.updatedBy);
+  const existingHosts = existing?.allowedHosts;
   if (
     existing &&
     (asSafeIntegerInRange(existing.updatedAtMs, { min: 0 }) === undefined ||
-      (existing.updatedBy !== undefined && !updatedBy))
+      (existing.updatedBy !== undefined && !updatedBy) ||
+      (existingHosts !== undefined &&
+        (!Array.isArray(existingHosts) ||
+          existingHosts.length > 128 ||
+          existingHosts.some(
+            (host) => typeof host !== "string" || host.length < 1 || host.length > 253,
+          ))))
   ) {
     return null;
   }
@@ -48,6 +55,7 @@ export function parseQuestion(value: Question): Question | null {
           secretStoreExisting: {
             updatedAtMs: existing.updatedAtMs,
             ...(updatedBy ? { updatedBy } : {}),
+            ...(existingHosts ? { allowedHosts: [...existingHosts] } : {}),
           },
         }
       : {}),

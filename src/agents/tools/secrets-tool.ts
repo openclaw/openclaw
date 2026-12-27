@@ -29,6 +29,7 @@ import {
 import { callGatewayTool } from "./gateway.js";
 import {
   type QuestionPromptDelivery,
+  type QuestionPromptQuestion,
   QuestionPromptUnavailableError,
   sendQuestionToolPrompt,
 } from "./question-prompt-send.js";
@@ -150,6 +151,58 @@ async function fetchSecretStore(gatewayCall: GatewayQuestionCall, signal?: Abort
   return result;
 }
 
+// Display-only annotation for the owner's channel prompt: when the named
+// entry already exists, mark the prompt copy so the message can say the
+// credential exists and submitting replaces its allowed hosts. Applied
+// before delivery creation so the shared prompt state (used by both the
+// tool's own prompt and any reserved subscriber) carries it; the
+// annotated copy is never sent to the gateway (its input schema has no
+// secretStoreExisting field). Fail-open to the original questions when
+// the store lookup is unavailable.
+async function annotateSecretPromptQuestions(params: {
+  questions: QuestionRequestQuestion[];
+  gatewayCall: GatewayQuestionCall;
+  signal?: AbortSignal;
+}): Promise<QuestionPromptQuestion[]> {
+  const [question] = params.questions;
+  const binding = question?.secretStore;
+  if (!question || !binding) {
+    return params.questions;
+  }
+  try {
+    const result = await params.gatewayCall(
+      "secrets.store.list",
+      { timeoutMs: 1_000 },
+      {},
+      params.signal ? { signal: params.signal } : undefined,
+    );
+    if (!validateSecretsStoreListResult(result)) {
+      return params.questions;
+    }
+    const existing = result.entries.find((entry) => entry.name === binding.name);
+    if (!existing) {
+      return params.questions;
+    }
+    const existingHosts = existing.kind === "secret" ? existing.allowedHosts : undefined;
+    return params.questions.map((candidate, index) =>
+      index === 0
+        ? {
+            ...candidate,
+            secretStore: {
+              ...binding,
+              allowedHosts: binding.allowedHosts ?? existingHosts ?? [],
+            },
+            secretStoreExisting: {
+              allowedHosts: existingHosts ? [...existingHosts] : [],
+            },
+          }
+        : candidate,
+    );
+  } catch {
+    return params.questions;
+  }
+}
+
 export function createSecretsTool(params: {
   config?: OpenClawConfig;
   agentId?: string;
@@ -207,13 +260,18 @@ export function createSecretsTool(params: {
         throw new ToolInputError(`Unknown secrets action: ${action}`);
       }
       const request = normalizeSecretsRequestParams(input);
+      const promptQuestions = await annotateSecretPromptQuestions({
+        questions: request.questions,
+        gatewayCall,
+        signal,
+      });
       using prompt = createQuestionPromptLifetime(signal);
       const delivery = beginAskUserPromptDelivery({
         toolCallId,
         sessionKey: params.sessionKey,
         runId: params.runId,
         agentId: params.agentId,
-        questions: request.questions,
+        questions: promptQuestions,
         timeoutSeconds: request.timeoutSeconds,
         ...(publishOwnPrompt
           ? {
@@ -221,7 +279,7 @@ export function createSecretsTool(params: {
                 sendQuestionToolPrompt({
                   toolName: "secrets",
                   questionId,
-                  questions: request.questions,
+                  questions: promptQuestions,
                   config: params.config,
                   send: publishOwnPrompt,
                   signal: prompt.signal,

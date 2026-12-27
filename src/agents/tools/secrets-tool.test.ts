@@ -28,6 +28,7 @@ import {
   cancelAskUserPromptDelivery,
   reserveAskUserPromptDelivery,
   settleAskUserPromptDelivery,
+  waitForAskUserPromptReady,
 } from "./ask-user-tool.js";
 import type { GatewayQuestionCall } from "./gateway-question-lifecycle.js";
 import * as gatewayTransport from "./gateway.js";
@@ -109,7 +110,12 @@ const secretQuestion = {
   secretStore: proposedBinding,
 };
 const questions = normalizeSecretsRequestParams(secretRequest).questions;
-const storedMethods = ["question.request", "question.waitAnswer", "secrets.store.list"];
+const storedMethods = [
+  "secrets.store.list",
+  "question.request",
+  "question.waitAnswer",
+  "secrets.store.list",
+];
 
 function reservePrompt(toolCallId: string, sessionKey: string) {
   const reservation = reserveAskUserPromptDelivery({
@@ -397,7 +403,7 @@ describe("secrets tool", () => {
       );
 
       expect(result.details).toEqual({ status: "no_answer" });
-      expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(0);
+      expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(1);
       if (status === "pending") {
         expectCancellation(gateway, "wait-timeout");
       }
@@ -462,7 +468,7 @@ describe("secrets tool", () => {
               },
         );
         expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(
-          !abort && marker === "stored" ? 1 : 0,
+          !abort && marker === "stored" ? 2 : 1,
         );
         expect(methodCalls(gateway, "question.resolve")).toHaveLength(1);
       } finally {
@@ -530,7 +536,7 @@ describe("secrets tool", () => {
         );
         expect(gateway.mock).toHaveBeenLastCalledWith(
           "secrets.store.list",
-          {},
+          { timeoutMs: 1_000 },
           {},
           { signal: controller.signal },
         );
@@ -646,7 +652,7 @@ describe("secrets tool", () => {
         expect(manager.get(unrelated.id)).toEqual(unrelated);
         expect(methodCalls(gateway, "question.resolve")).toHaveLength(refused ? 0 : 1);
         expect(methodCalls(gateway, "question.request")).toHaveLength(1);
-        expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(0);
+        expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(1);
         expect(reservePrompt("call-after-registration", sessionKey)).toBeDefined();
       } finally {
         manager.close();
@@ -750,9 +756,16 @@ describe("secrets tool", () => {
     const promptReleased = createDeferred();
     const metadataStarted = createDeferred();
     const metadata = createDeferred<{ entries: (typeof secretEntry)[] }>();
+    let listCalls = 0;
     const gateway = requestGateway({
       "question.waitAnswer": async () => answer.promise,
       "secrets.store.list": async () => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          // Prompt annotation lookup before registration resolves at once;
+          // the post-answer metadata fetch below stays deferred.
+          return { entries: [secretEntry] };
+        }
         metadataStarted.resolve();
         return metadata.promise;
       },
@@ -780,6 +793,72 @@ describe("secrets tool", () => {
       metadata.resolve({ entries: [secretEntry] });
       await expect(pending).resolves.toMatchObject({ details: { status: "stored" } });
     }
+  });
+
+  it("warns on a repeat request that replaces the existing allowed hosts", async () => {
+    const sent: { text?: string }[] = [];
+    const gateway = requestGateway({
+      "question.waitAnswer": async () => storedAnswer,
+      "secrets.store.list": async () => ({
+        entries: [{ ...secretEntry, allowedHosts: ["old.example.com"] }],
+      }),
+    });
+    const tool = secretTool(
+      gateway,
+      promptOptions("agent:main:secret-repeat-warning", (payload) => {
+        sent.push(payload);
+      }),
+    );
+
+    const result = await tool.execute("call-secret-repeat-warning", proposedRequest);
+
+    expect(result.details).toMatchObject({ status: "stored" });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("already exists");
+    expect(sent[0]?.text).toContain("currently allowed: old.example.com");
+    expect(sent[0]?.text).toContain("this request: api.example.test");
+  });
+
+  it("still prompts without the warning when the store lookup is unavailable", async () => {
+    const sent: { text?: string }[] = [];
+    const gateway = requestGateway({
+      "question.waitAnswer": async () => storedAnswer,
+      "secrets.store.list": async () => {
+        throw new Error("store unavailable");
+      },
+    });
+    const tool = secretTool(
+      gateway,
+      promptOptions("agent:main:secret-lookup-fails", (payload) => {
+        sent.push(payload);
+      }),
+    );
+
+    const result = await tool.execute("call-secret-lookup-fails", proposedRequest);
+
+    expect(result.details).toMatchObject({ status: "stored" });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).not.toContain("already exists");
+  });
+
+  it("carries the existing-entry annotation to a reserved subscriber", async () => {
+    const answer = createDeferred<unknown>();
+    const gateway = requestGateway({
+      "question.waitAnswer": async () => answer.promise,
+      "secrets.store.list": async () => ({
+        entries: [{ ...secretEntry, allowedHosts: ["old.example.com"] }],
+      }),
+    });
+    const reservation = reservePrompt("call-secret-reserved", "agent:main:secret-reserved");
+    expect(reservation).toBeDefined();
+    const pending = secretTool(gateway, {
+      sessionKey: "agent:main:secret-reserved",
+    }).execute("call-secret-reserved", proposedRequest);
+
+    const readyQuestions = await waitForAskUserPromptReady(reservation!.questionId, gateway.call);
+    expect(readyQuestions?.[0]?.secretStoreExisting?.allowedHosts).toEqual(["old.example.com"]);
+    answer.resolve(storedAnswer);
+    await expect(pending).resolves.toMatchObject({ details: { status: "stored" } });
   });
 
   it("lists store metadata and environment previews", async () => {

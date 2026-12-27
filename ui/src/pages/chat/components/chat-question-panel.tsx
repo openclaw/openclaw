@@ -538,6 +538,16 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                           })}
                     </div>
                   )}
+                  {item().secretStore!.kind === "secret" &&
+                    item().secretStoreExisting?.allowedHosts && (
+                      <div class="chat-question-panel__store-hosts">
+                        {t("chat.questions.storeReplacementHosts", {
+                          hosts: item().secretStoreExisting!.allowedHosts!.length
+                            ? item().secretStoreExisting!.allowedHosts!.join(", ")
+                            : "none",
+                        })}
+                      </div>
+                    )}
                   {item().secretStore!.kind === "secret" && (
                     <label class="chat-question-panel__store-hosts">
                       <span>{t("secretsStore.allowedHosts")}</span>

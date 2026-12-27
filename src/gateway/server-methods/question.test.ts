@@ -970,7 +970,13 @@ it.each([
       const question = {
         secretStore: { name: entry.name, kind: entry.kind, allowedHosts: shown },
         ...(existing
-          ? { secretStoreExisting: { updatedAtMs: 1_000, updatedBy: entry.updatedBy } }
+          ? {
+              secretStoreExisting: {
+                updatedAtMs: 1_000,
+                updatedBy: entry.updatedBy,
+                allowedHosts: ["a.example.test"],
+              },
+            }
           : {}),
       };
       const displayed = await call("question.get", { id });
