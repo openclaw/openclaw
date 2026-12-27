@@ -1035,8 +1035,11 @@ CI approval protection works independently once Barnacle is active.
   fork run in place or start a new attempt after approval. Barnacle reads
   [jobs by attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
   in order, skipping empty attempts. The first verified execution bounds the
-  approval wait. This can include queue time, but later retries cannot restart
-  the clock. Missing execution evidence preserves the PR. Scheduled scans check
+  approval wait. This can include queue time. Retrying the same run cannot
+  restart the clock. A separate fork run can have its own approval wait even
+  if GitHub no longer shows it. Its first execution can therefore move the
+  deadline later, including after a previous run was skipped. Missing
+  execution evidence preserves the PR. Scheduled scans check
   PRs for approval waits at seven days even when the normal warning window is
   longer.
 

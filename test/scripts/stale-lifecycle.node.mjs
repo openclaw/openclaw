@@ -1437,6 +1437,8 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
     seed.comments.shift();
     seed.workflowRuns[0].created_at = RECENT;
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    seed.workflowRuns[0].pull_requests = [{ number: seed.pr.number }];
     assert.equal(evaluateItem(seed, NOW).action, "unmark");
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
   });
@@ -1451,7 +1453,11 @@ describe("Barnacle maintainer handoffs", () => {
     ];
     const head = "b".repeat(40);
     seed.pr.head.sha = head;
-    Object.assign(seed.workflowRuns[0], { head_sha: head, created_at: RECENT });
+    Object.assign(seed.workflowRuns[0], {
+      head_sha: head,
+      created_at: RECENT,
+      pull_requests: [{ number: seed.pr.number }],
+    });
     assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
     const review = seed.comments.at(-1);
     review.updated_at = new Date(NOW).toISOString();
@@ -1536,6 +1542,21 @@ describe("Barnacle maintainer handoffs", () => {
     pushed.commit_id = current;
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     h.state.timeline.splice(1, 1);
+    const pulls = h.options.github.rest.pulls;
+    const list = pulls.list;
+    pulls.list = async () => ({ data: [h.state.pr, { ...h.state.pr, number: 11 }] });
+    const skip = {
+      ...blockedCi(),
+      head_sha: current,
+      created_at: RECENT,
+      conclusion: "skipped",
+      run_attempt: 1,
+    };
+    h.state.workflowRuns = [skip];
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    skip.pull_requests = [{ number: 10 }];
+    assert.equal((await scan(deadline)).action, "warn");
+    pulls.list = list;
     h.state.workflowRuns = runs;
     h.state.timeline.push(
       statusEvent(DECISION, "2026-09-02T00:00:00Z", "unlabeled"),
@@ -2250,6 +2271,30 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline)).action, "warn");
     assert.deepEqual(h.reads, []);
     assert.deepEqual(h.writes, []);
+  });
+
+  it("does not backdate a distinct fork run to an earlier approval release", async () => {
+    const h = forkRun(RECENT);
+    const previous = { ...blockedCi(), id: 898, pull_requests: [{ number: 10 }] };
+    const skip = {
+      ...previous,
+      id: 899,
+      created_at: "2026-09-01T00:00:00Z",
+      conclusion: "skipped",
+    };
+    const next = h.run;
+    Object.assign(next, { created_at: "2026-09-02T00:00:00Z", run_attempt: 1 });
+    h.state.workflowRuns = [previous, skip];
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), "2026-09-09T00:00:00Z"));
+    h.state.workflowRuns.push(next);
+    next.conclusion = "action_required";
+    assert.equal((await scan()).task, "authorize CI");
+    next.conclusion = "failure";
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    next.run_attempt = 2;
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
   });
 
   it("retains the failed fork execution deadline across later skips", async () => {

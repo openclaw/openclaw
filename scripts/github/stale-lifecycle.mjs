@@ -111,7 +111,11 @@ function headWitnesses(snapshot) {
           warningHead(comment) === pr.head.sha,
       )
       .map((comment) => ({ at: time(comment.created_at), source: "warning-head" })),
-    ...runs.map((run) => ({ at: time(run.created_at), source: `workflow-run:${run.id}` })),
+    ...runs.map((run) => ({
+      at: time(run.created_at),
+      source: `workflow-run:${run.id}`,
+      attributed: Boolean(run.pull_requests?.length || snapshot.uniqueSource),
+    })),
     ...reviews.map((review) => ({
       at: time(review.submitted_at ?? review.submittedAt),
       source: `review:${review.id}`,
@@ -569,8 +573,7 @@ function headTransitionAt(snapshot, witnesses, after, through = Infinity) {
     return pushed;
   }
   return witnesses.find(
-    ({ source, at }) =>
-      source.startsWith("workflow-run:") && at >= pushed && at > after && at <= through,
+    ({ attributed, at }) => attributed && at >= pushed && at > after && at <= through,
   )?.at;
 }
 

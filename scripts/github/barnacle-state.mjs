@@ -155,19 +155,18 @@ async function repositoryPermission(io, login) {
   }
 }
 
-async function outstandingChangeRequests(io, pr, reviews, timeline) {
-  if (
-    !pr.head ||
-    !(
-      labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)) ||
+function hasReviewHandoff(pr, timeline) {
+  return (
+    pr.head &&
+    (labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)) ||
       timeline.some(
         (entry) =>
           entry.event === "unlabeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
-      )
-    )
-  ) {
-    return [];
-  }
+      ))
+  );
+}
+
+async function outstandingChangeRequests(io, pr, reviews) {
   const decisions = reviews.filter(
     ({ state, author, commit_id, submittedAt }) =>
       commit_id === pr.head.sha &&
@@ -594,9 +593,9 @@ async function uniqueCiSource(io, pr) {
   return matching.length === 1 && matching[0].number === pr.number;
 }
 
-async function observedCiHandoff(io, pr, workflowRuns, timeline) {
+async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource) {
   const unexecuted = new Set();
-  let uniqueSource;
+  let uniqueSource = verifiedSource;
   const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
   for (;;) {
     const ci = ciHandoff({ pr, workflowRuns, uniqueSource, unexecuted });
@@ -890,10 +889,18 @@ export async function snapshotOf(
   ) {
     editHistory.activityProtection = "unknown-activity-identity";
   }
-  const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns, timeline) : {};
-  const changeRequests = inspectChecks
-    ? await outstandingChangeRequests(io, pr, reviews, timeline)
-    : [];
+  const checkReview = inspectChecks && hasReviewHandoff(pr, timeline);
+  const uniqueSource =
+    checkReview &&
+    workflowRuns.some(
+      (run) => !run.pull_requests?.length && run.head_sha === pr.head.sha && sourceMatches(pr, run),
+    )
+      ? await uniqueCiSource(io, pr)
+      : undefined;
+  const ci = inspectChecks
+    ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
+    : {};
+  const changeRequests = checkReview ? await outstandingChangeRequests(io, pr, reviews) : [];
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -913,6 +920,7 @@ export async function snapshotOf(
     timeline,
     runs,
     workflowRuns,
+    uniqueSource,
     ci,
     statuses,
     checkRollup,
