@@ -48,7 +48,6 @@ export async function attestInstalledSkills(sandbox: SandboxContext, snapshot?: 
       materializedFile: usage.readPath,
     });
     if (attestation) {
-      // Identity-mapped backends certify the synchronized directory selected by the Gateway.
       attested.push({
         name,
         sourceFile,

@@ -56,7 +56,9 @@ it("binds the synchronized source and rechecks the actual command grants", async
   await expect(check([workspace], [])).resolves.toBeUndefined();
   await expect(check([workspace], [source])).rejects.toThrow("installation changed");
   await expect(check([source], [])).rejects.toThrow("installation changed");
-  // An operator can update a regular helper in place while leaving the marker and its inode intact.
+  const writableAlias = path.join(temp.dir, "writable-source");
+  await fs.symlink(source, writableAlias, process.platform === "win32" ? "junction" : "dir");
+  await expect(check([workspace], [writableAlias])).rejects.toThrow("installation changed");
   await fs.writeFile(copyHelper, "modified bytes");
   await expect(check([workspace], [])).rejects.toThrow("installation changed");
   expect(await binding.attest(candidate)).toBeNull();
@@ -65,4 +67,10 @@ it("binds the synchronized source and rechecks the actual command grants", async
   await fs.rename(materializedFile, path.join(copy, "previous.md"));
   await fs.writeFile(materializedFile, "replacement");
   await expect(check([workspace], [])).rejects.toThrow("installation changed");
+  await fs.unlink(sourceFile);
+  await expect(check([workspace], [])).rejects.toMatchObject({
+    message:
+      "MXC protected skill installation changed. Refresh the sandbox before running a command.",
+    cause: { code: "ENOENT" },
+  });
 });

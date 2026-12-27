@@ -334,8 +334,6 @@ export function preparePluginToolExecutionCapabilities(params: {
     const checks = new Set<SandboxInstalledSkillAttestation["assertCommand"]>();
     let roots = installedSkillRoots;
     if (installationChecks.size) {
-      // Each tool factory gets its own bindings. Enumerating names or launching unrelated
-      // commands must not acquire another installation's per-command check.
       roots = { ...installedSkillRoots };
       for (const [name, check] of installationChecks) {
         Object.defineProperty(roots, name, {

@@ -44,8 +44,6 @@ async function digestPrivateInstallation(directory: string) {
         pending.push(relative);
         continue;
       }
-      // Hash the admitted handle, including native binaries. Names and marker identities alone
-      // cannot distinguish a stale or changed helper in a previously synchronized directory.
       await using file = await tree.open(relative, { symlinks: "reject", hardlinks: "reject" });
       if (
         file.realPath !== path.join(directory, relative) ||
@@ -171,21 +169,27 @@ export function createMxcInstalledSkillAttestation(
           if (!command) {
             throw new Error("MXC command has no matching filesystem policy.");
           }
-          command.physical ??= physicalPolicy(command.policy);
-          const current = await inspect(candidate, await command.physical);
-          if (
-            !current ||
-            current.directory !== expected.directory ||
-            current.digest !== expected.digest ||
-            !current.identities.every((identity, index) => {
-              const original = expected.identities[index];
-              return original?.dev === identity.dev && original.ino === identity.ino;
-            })
-          ) {
-            throw new Error(
-              "MXC protected skill installation changed. Refresh the sandbox before running a command.",
-            );
+          let cause: unknown;
+          try {
+            command.physical ??= physicalPolicy(command.policy);
+            const current = await inspect(candidate, await command.physical);
+            if (
+              current?.directory === expected.directory &&
+              current.digest === expected.digest &&
+              current.identities.every((identity, index) => {
+                const original = expected.identities[index];
+                return original?.dev === identity.dev && original.ino === identity.ino;
+              })
+            ) {
+              return;
+            }
+          } catch (error) {
+            cause = error;
           }
+          throw new Error(
+            "MXC protected skill installation changed. Refresh the sandbox before running a command.",
+            { cause },
+          );
         },
       };
     },
