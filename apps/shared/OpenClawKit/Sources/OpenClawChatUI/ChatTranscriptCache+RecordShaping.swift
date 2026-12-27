@@ -55,14 +55,6 @@ extension OpenClawChatSQLiteTranscriptCache {
         return cached
     }
 
-    static func readableMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        #if os(iOS)
-        messages.filter { $0.role != "custom" || $0.customType != nil }
-        #else
-        messages
-        #endif
-    }
-
     private static func cacheableDetails(_ details: AnyCodable?) -> AnyCodable? {
         guard let diff = details?.dictionaryValue?["diff"]?.stringValue else { return nil }
         let capped = self.cacheableText(diff)

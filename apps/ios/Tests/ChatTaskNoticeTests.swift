@@ -4,7 +4,33 @@ import XCTest
 
 @MainActor
 final class ChatTaskNoticeTests: XCTestCase {
-    private static let wire = #"""
+    private struct Transport: OpenClawChatTransport {
+        func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
+            try JSONDecoder().decode(
+                OpenClawChatHistoryPayload.self,
+                from: Data(#"{"sessionKey":"main","messages":\#(ChatTaskNoticeTests.wire)}"#.utf8))
+        }
+
+        func sendMessage(
+            sessionKey _: String,
+            message _: String,
+            thinking _: String,
+            idempotencyKey: String,
+            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        {
+            .init(runId: idempotencyKey, status: "started")
+        }
+
+        func requestHealth(timeoutMs _: Int) async throws -> Bool {
+            true
+        }
+
+        func events() -> AsyncStream<OpenClawChatTransportEvent> {
+            AsyncStream { $0.finish() }
+        }
+    }
+
+    private nonisolated static let wire = #"""
     [
       {"role":"user","content":"Plan the trip","__openclaw":{"id":"ask"}},
       {"role":"custom","customType":"subagent-completion-notice","display":true,"content":"Task update saved.",
@@ -27,8 +53,8 @@ final class ChatTaskNoticeTests: XCTestCase {
     }
 
     private func rowTexts(_ messages: [OpenClawChatMessage]) -> [String] {
-        ChatTranscriptRow.build(from: messages).compactMap { row in
-            guard case let .message(message) = row else { return nil }
+        ChatTranscriptRow.build(from: messages).map { row in
+            guard case let .message(message) = row else { return "unexpected row" }
             return message.rawText
         }
     }
@@ -54,19 +80,37 @@ final class ChatTaskNoticeTests: XCTestCase {
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? databases.close() }
         let cache = databases.store(gatewayID: "gateway")
-        let untyped = Self.wire
-            .replacingOccurrences(of: #""customType":"subagent-completion-notice","#, with: "")
-            .replacingOccurrences(of: #""customType":"release-note","#, with: "")
+        let typed = try self.messages()
+        await cache.storeCanonicalTranscript(
+            sessionKey: "main", agentID: nil, messages: typed, canonicalMessageIdempotencyKeys: [])
+        await cache.storeHistoryPage(typed, sessionKey: "main", agentID: nil, cursor: "older", depth: 0)
+        let transcript = await cache.loadTranscript(sessionKey: "main")
+        let page = await cache.loadHistoryPage(sessionKey: "main", agentID: nil, cursor: "older")
+        XCTAssertEqual(self.rowTexts(transcript), Self.visible)
+        XCTAssertEqual(try self.rowTexts(XCTUnwrap(page)), Self.visible)
+    }
 
-        for (json, expected) in [(Self.wire, Self.visible), (untyped, ["Plan the trip", "Task update saved."])] {
-            let messages = try self.messages(json)
-            await cache.storeCanonicalTranscript(
-                sessionKey: "main", agentID: nil, messages: messages, canonicalMessageIdempotencyKeys: [])
-            await cache.storeHistoryPage(messages, sessionKey: "main", agentID: nil, cursor: "older", depth: 0)
-            let transcript = await cache.loadTranscript(sessionKey: "main")
-            let page = await cache.loadHistoryPage(sessionKey: "main", agentID: nil, cursor: "older")
-            XCTAssertEqual(self.rowTexts(transcript), expected)
-            XCTAssertEqual(try self.rowTexts(XCTUnwrap(page)), expected)
-        }
+    func testHistorySettlesNoticesSavedWithoutAType() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        let untyped = try self.messages(Self.wire
+            .replacingOccurrences(of: #""customType":"subagent-completion-notice","#, with: "")
+            .replacingOccurrences(of: #""customType":"release-note","#, with: ""))
+        await cache.storeCanonicalTranscript(
+            sessionKey: "main", agentID: nil, messages: untyped, canonicalMessageIdempotencyKeys: [])
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport(), transcriptCache: cache)
+        defer { model.detachTransport() }
+        model.messages = await cache.loadTranscript(sessionKey: "main")
+        XCTAssertEqual(self.rowTexts(model.messages), untyped.map(\.rawText))
+
+        _ = await model.refreshHistoryAfterRun()
+        await model.pendingCacheWriteTask?.value
+        XCTAssertEqual(self.rowTexts(model.messages), Self.visible)
+        let reopened = await cache.loadTranscript(sessionKey: "main")
+        XCTAssertEqual(self.rowTexts(reopened), Self.visible)
     }
 }
