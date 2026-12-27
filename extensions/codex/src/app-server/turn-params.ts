@@ -1,6 +1,7 @@
 import {
   buildTemporalContextText,
   buildHarnessVisibleReplyGuidance,
+  resolveChannelMessageToolHints,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asOptionalRecord,
@@ -117,6 +118,14 @@ export async function buildTurnStartParams(
   }
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
+  const messageToolHints =
+    options.messageToolAvailable === true
+      ? resolveChannelMessageToolHints({
+          cfg: params.config,
+          channel: params.messageChannel ?? params.messageProvider,
+          accountId: params.agentAccountId,
+        })
+      : [];
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
@@ -126,6 +135,15 @@ export async function buildTurnStartParams(
       value:
         params.hostCapabilities.activeComputerContext?.() ??
         "Current active computer: active_node=unknown (host presence unavailable)",
+    },
+    openclaw_message_tool_hints: {
+      kind: "application",
+      value: messageToolHints.length
+        ? [
+            "Channel message-tool guidance for this turn (replaces earlier channel message-tool guidance):",
+            ...messageToolHints,
+          ].join("\n")
+        : "No channel message-tool guidance applies to this turn; ignore any earlier channel message-tool guidance.",
     },
     openclaw_source_delivery: {
       kind: "application",
