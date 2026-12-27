@@ -2170,11 +2170,15 @@ describe("saved MCP aliases", () => {
     expect(calls).toEqual([other]);
   });
 
-  it.each(["inventory", "policy", "offline", "route", "model", "requester"])(
+  it.each(["inventory", "policy", "offline", "route", "model", "requester", "joined", "alone"])(
     "restores only verified direct calls after a change of %s",
     async (change) => {
       const { manager, current, calls, open, load, surface } = weatherSession();
       const turn = (raw: string[]) => open(raw, false);
+      const route = (value: string) => buildSystemPromptRouteKey({ surface: value });
+      if (change === "joined" || change === "alone") {
+        current.routeKey = route(change === "joined" ? "direct" : "direct:shared");
+      }
       const first = await turn([original]);
       expect(first.list()[0]?.name).toBe(alias);
       await first.save();
@@ -2183,6 +2187,9 @@ describe("saved MCP aliases", () => {
       }
       if (change === "route") {
         current.routeKey = "new";
+      }
+      if (change === "joined" || change === "alone") {
+        current.routeKey = route(change === "joined" ? "direct:shared" : "direct");
       }
       if (change === "requester") {
         current.requesterMcpListingKey = "bob";
