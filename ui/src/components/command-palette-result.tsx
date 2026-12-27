@@ -106,19 +106,36 @@ function renderSnippet(
 }
 
 function renderMessage(text: string, query: string, recovered?: boolean) {
-  const find = (value: string) => findExcerptMatches(value, query, recovered);
-  const message = renderSnippet(text, query);
-  const { complete, matches } = find(message.plain);
-  if (complete) {
-    return message;
+  let addresses = 0;
+  const render = (shows: (address: number) => boolean) => {
+    addresses = 0;
+    return renderSnippet(text, query, () => shows(addresses++));
+  };
+  const countMissing = ({ plain }: { plain: string }) =>
+    findExcerptMatches(plain, query, recovered).missing;
+  const labels = render(() => false);
+  const missing = countMissing(labels);
+  if (!addresses || !missing) {
+    return labels;
   }
-  const withAddresses = renderSnippet(text, query, (address) => find(address).matches.length > 0);
-  return !matches.length || find(withAddresses.plain).complete ? withAddresses : message;
+  let shown = render(() => true);
+  let fewest = countMissing(shown);
+  const hidden = new Set<number>();
+  for (let address = addresses - 1; address >= 0; address--) {
+    const without = render((index) => index !== address && !hidden.has(index));
+    const left = countMissing(without);
+    if (left <= fewest) {
+      fewest = left;
+      hidden.add(address);
+      shown = without;
+    }
+  }
+  return fewest < missing ? shown : labels;
 }
 
-function showsMatch(element: HTMLElement, query: string, recovered = false, complete = false) {
+function showsMatch(element: HTMLElement, query: string, recovered = false, missing = 0) {
   const found = findExcerptMatches(element.textContent ?? "", query, recovered);
-  if (complete && !found.complete) {
+  if (found.missing > missing) {
     return false;
   }
   const nodes: { node: Node; end: number }[] = [];
@@ -200,7 +217,7 @@ export function CommandPaletteResult(props: {
       const hidesMatch = Boolean(
         crop &&
         openingElement?.clientWidth &&
-        !showsMatch(openingElement, props.query, props.item.messageRecovered, crop.complete),
+        !showsMatch(openingElement, props.query, props.item.messageRecovered, crop.missing),
       );
       return () => setOpeningHidesMatch(hidesMatch);
     },

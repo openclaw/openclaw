@@ -101,6 +101,46 @@ it.each([
   expect(description.querySelector("a, img")).toBeNull();
 });
 
+it.each([
+  [
+    "photos restic",
+    "See photos [album](https://example.com/photos) [guide](https://example.com/restic).",
+    "See photos album guide (https://example.com/restic).",
+  ],
+  [
+    "restic",
+    "See [first](https://example.com/restic) [second](https://example.org/restic).",
+    "See first (https://example.com/restic) second.",
+  ],
+  [
+    "photos restic",
+    "See [album](https://example.com/photos) [guide](https://example.com/photos/restic).",
+    "See album guide (https://example.com/photos/restic).",
+  ],
+  [
+    "photos restic",
+    "See [album](https://example.com/photos) [guide](https://example.com/restic).",
+    "See album (https://example.com/photos) guide (https://example.com/restic).",
+  ],
+  [
+    "docker-compose restic",
+    "Use [docker](https://docs.docker.com) compose with [the guide](https://example.com/restic).",
+    "Use docker compose with the guide (https://example.com/restic).",
+  ],
+])("shows only the addresses %s needs in %s", (query, snippet, expected) => {
+  const messageHit = {
+    sessionKey: "agent:main:fixture",
+    sessionId: "fixture",
+    messageId: "message",
+    role: "user",
+    timestamp: 1,
+    snippet,
+    score: 1,
+  } as const;
+  const container = renderResult({ description: snippet, messageHit }, query);
+  expect(container.querySelector(".cmd-palette__item-desc")!.textContent).toBe(expected);
+});
+
 it.each([true, false])("uses only explicit session ownership: %s", (hasOwner) => {
   const actor = { type: "human", id: "owner", label: "Current owner" } as const;
   const container = renderResult(

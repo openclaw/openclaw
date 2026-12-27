@@ -37,7 +37,7 @@ it.each([
   ],
 ])("starts the excerpt near %s", (_name, text, query, expected) => {
   const excerpt = cropExcerpt(text, query);
-  expect(excerpt?.complete).toBe(true);
+  expect(excerpt?.missing).toBe(0);
   expect(excerpt?.text).toMatch(/^… /u);
   expect(excerpt?.text.indexOf(expected)).toBeGreaterThan(0);
   expect(excerpt?.text.indexOf(expected)).toBeLessThanOrEqual(26);
@@ -58,7 +58,7 @@ it.each([
   ],
 ])("finds %s only for recovered hits", (_name, text, query, expected) => {
   expect(cropExcerpt(text, query, true)?.text).toContain(expected);
-  expect(cropExcerpt(text, query)?.complete).toBe(false);
+  expect(cropExcerpt(text, query)?.missing).toBe(1);
 });
 
 it.each([
@@ -86,6 +86,12 @@ it.each([
     "settings communi",
     "communication … settings",
   ],
+  [
+    "punctuation inside a hyphenated term",
+    `${filler}restic${".".repeat(180)}photos`,
+    "restic-photos",
+    "restic … photos",
+  ],
   ["wide letters", `red ${"W".repeat(85)} blue`, "red blue", "red … blue"],
   [
     "Japanese words",
@@ -95,7 +101,7 @@ it.each([
   ],
 ])("shortens %s between matched words", (_name, text, query, expected) => {
   const excerpt = cropExcerpt(text, query);
-  expect(excerpt?.complete).toBe(true);
+  expect(excerpt?.missing).toBe(0);
   expect(excerpt?.text).toContain(expected);
   expect(excerpt!.text.length).toBeLessThanOrEqual(40);
 });
@@ -104,8 +110,8 @@ it.each([
   ["words", `restic protects our photos. ${filler}restic photos`, "restic photos", 2],
   ["Japanese text", `前置き青森県完了 ${filler}青森`, "青森", 2],
 ])("reports the opening match and the later one for %s", (_name, text, query, count) => {
-  const { complete, matches } = findExcerptMatches(text, query);
-  expect(complete).toBe(true);
+  const { missing, matches } = findExcerptMatches(text, query);
+  expect(missing).toBe(0);
   expect(matches.length).toBeGreaterThanOrEqual(count);
   expect(matches[0]!.end).toBeLessThan(30);
   expect(matches.at(-1)!.end).toBe(text.length);
@@ -114,6 +120,26 @@ it.each([
 it("keeps an address short before the match", () => {
   const text = `${filler}(https://example.com/restic.png)`;
   expect(cropExcerpt(text, "restic")?.text).toBe("…example.com/restic.png)");
+});
+
+it("shows every found word when another one is missing", () => {
+  const text = `Notes about restic first. ${filler}Then photos are pruned.`;
+  expect(cropExcerpt(text, "restic photos grafana")?.text).toBe(
+    "Notes about restic … photos are pruned.",
+  );
+});
+
+it("shortens small gaps when the matched words fill the excerpt", () => {
+  const [first, second] = ["a".repeat(64), "b".repeat(64)];
+  const text = `backup restic snapshot ${first} replaced ${second}`;
+  expect(cropExcerpt(text, `backup restic snapshot ${first} ${second}`)?.text).toBe(
+    `backup restic snapshot ${first} … ${second}`,
+  );
+});
+
+it("keeps a term of many short words together", () => {
+  const path = Array.from({ length: 30 }, (_, index) => `w${index}`).join("/");
+  expect(cropExcerpt(`${filler}${path} is new`, path)?.text).toContain(path);
 });
 
 it("counts a repeated search word once", () => {

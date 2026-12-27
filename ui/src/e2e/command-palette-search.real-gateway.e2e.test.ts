@@ -111,6 +111,21 @@ const excerptFixtures = [
     text: `${"checklist ".repeat(20)}Mu\u0308nchen ${"timetable ".repeat(4)}railcard`,
   },
   {
+    key: "agent:fifth:excerpt-o",
+    label: "Words split by dots",
+    text: `${"checklist ".repeat(20)}tulip${".".repeat(180)}harvest`,
+  },
+  {
+    key: "agent:fifth:excerpt-p",
+    label: "Two links in a row",
+    text: `${"checklist ".repeat(20)}apricots [album](https://example.com/apricots) [guide](https://example.com/bluebell)`,
+  },
+  {
+    key: "agent:fifth:excerpt-q",
+    label: "Word outside the snippet",
+    text: `falcon ${"checklist ".repeat(30)}glacier ${"timetable ".repeat(80)}lantern`,
+  },
+  {
     key: "agent:fifth:excerpt-h",
     label: "Archived backup note",
     text: `${"checklist ".repeat(25)}archivelate backup note`,
@@ -1007,6 +1022,8 @@ suite.define(() => {
           ["distant", "sparrow orchard", "Distant term order", "sparrow", "orchard"],
           ["address", "walnuts pecanpie", "Word beside a link", "walnuts", "pecanpie"],
           ["accent", "München railcard", "Decomposed accent note", "Mu\u0308nchen", "railcard"],
+          ["punctuation", "tulip-harvest", "Words split by dots", "tulip", "harvest"],
+          ["partial", "falcon glacier lantern", "Word outside the snippet", "falcon", "glacier"],
           ["image", "mdimageword", "Image address preview", "mdimageword"],
         ] as const) {
           await searchFor(query);
@@ -1021,6 +1038,11 @@ suite.define(() => {
         expect(await matchVisible("Opening already fits", "kestrel", "meadow")).toMatch(
           /^kestrel protects our meadow/u,
         );
+        await searchFor("apricots bluebell");
+        expect(await matchVisible("Two links in a row", "apricots", "bluebell")).toMatch(
+          /checklist apricots … bluebell\)$/u,
+        );
+        await capture("two-links");
         await searchFor("mdlinkword");
         expect(await matchVisible("Markdown link preview", "mdlinkword")).toMatch(
           /backups using mdlinkword$/u,
