@@ -144,8 +144,10 @@ struct RootSidebar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 Task {
-                    await self.appModel.retryGatewayAgentRoster {
-                        _ = await self.gatewayController.retryGatewayConnection()
+                    await self.appModel.retryGatewayAgentRoster { gatewayID in
+                        let active = GatewaySettingsStore.activeGatewayEntry()?.stableID
+                        guard GatewayStableIdentifier.matches(active, gatewayID) else { return }
+                        _ = await self.gatewayController.switchToGateway(stableID: gatewayID)
                     }
                 }
             } label: {

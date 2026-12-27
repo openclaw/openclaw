@@ -1263,7 +1263,11 @@ final class NodeAppModel {
                 displayed.first { $0.id == id } ?? AgentSummary(id: id, name: nil)
             }
         case .retired:
-            if self.lastKnownSelectableAgents == nil { self.discardAgentRoster() }
+            // An unbound live list can be used on the current connection only.
+            // It must not survive a change of credentials as a reconnect list.
+            if self.selectableGatewayAgents == nil || self.sidebarProfileID == nil {
+                self.discardAgentRoster()
+            }
         }
     }
 
@@ -2492,12 +2496,12 @@ final class NodeAppModel {
         await self.refreshAgentsFromGateway()
     }
 
-    func retryGatewayAgentRoster(reconnect: () async -> Void = {}) async {
+    func retryGatewayAgentRoster(reconnect: (String) async -> Void = { _ in }) async {
         guard self.showsGatewayAgentRosterRetry, !self.isRetryingGatewayAgentRoster else { return }
         let generation = self.operatorAuthorityGeneration
         self.isRetryingGatewayAgentRoster = true
         if self.rosterRequiresReconnection {
-            await reconnect()
+            if let gatewayID = self.chatTranscriptCacheGatewayID { await reconnect(gatewayID) }
         } else {
             await self.refreshAgentsFromGateway()
         }

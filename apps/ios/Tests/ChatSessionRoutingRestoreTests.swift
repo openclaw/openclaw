@@ -428,9 +428,9 @@ struct ChatSessionRoutingRestoreTests {
             #expect(rosterRequests.withLock { $0 } == 7)
             #expect(app.lastKnownSelectableAgents == nil)
             #expect(app.showsGatewayAgentRosterRetry)
-            var reconnect = false
-            await app.retryGatewayAgentRoster { reconnect = true }
-            #expect(reconnect)
+            var reconnect: String?
+            await app.retryGatewayAgentRoster { reconnect = $0 }
+            #expect(reconnect == gatewayID)
             #expect(rosterRequests.withLock { $0 } == 7)
         } else {
             GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: "agent-b")
@@ -517,6 +517,33 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.chatDeliveryAgentId == nil)
     }
 
+    @Test @MainActor func unboundRosterDoesNotSurviveCredentialReplacement() throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer {
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: fixture.gatewayID)
+            fixture.close()
+        }
+        let url = try #require(URL(string: "ws://draft.invalid"))
+        let options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        app.activeGatewayConnectConfig = GatewayConnectConfig(
+            url: url, stableID: fixture.gatewayID, token: "first", nodeOptions: options)
+        app.apply(.connected(.init(profileID: "first")), to: .operator, route: nil)
+        app.applyGatewayAgentRoster([AgentSummary(id: "bravo", name: "Bravo")])
+        GatewaySettingsStore.saveSelectableAgentRoster(.retired, stableID: fixture.gatewayID)
+        #expect(app.activeAgentID == "bravo")
+
+        app.apply(.dropped, to: .operator, route: nil)
+        app.activeGatewayConnectConfig = GatewayConnectConfig(
+            url: url, stableID: fixture.gatewayID, token: "second", nodeOptions: options)
+        #expect(app.displayAgents.isEmpty)
+        app.apply(.connected(.init(profileID: "second")), to: .operator, route: nil)
+        #expect(app.displayAgents.isEmpty)
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(app.newChatAgents == nil)
+        #expect(!app.isSelectableChatDraft(sessionKey: "agent:bravo:ios-draft"))
+    }
+
     @Test @MainActor func reopeningSidebarRefreshesSelectableAgentsWithoutConfigEvents() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
@@ -524,6 +551,7 @@ struct ChatSessionRoutingRestoreTests {
         defer {
             app.chatPresentation.viewModel?.detachTransport()
             app.focusChatSession(nil)
+            try? fixture.databases.removeGatewayData(gatewayID: fixture.gatewayID)
             GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: fixture.gatewayID)
             fixture.close()
         }
