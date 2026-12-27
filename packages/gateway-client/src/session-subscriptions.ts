@@ -82,7 +82,7 @@ type SessionMessageSubscriptionEntry = {
   admission: "pending" | "active" | "uncertain";
   handles: Set<GatewaySessionMessageSubscription>;
   pending: Set<PendingSubscription>;
-  earlyApproval?: { signal: AbortSignal; request: Promise<GatewaySessionMessageSubscription> };
+  earlyApproval?: { signal: AbortSignal; request?: Promise<GatewaySessionMessageSubscription> };
   cleanupRequired?: PendingSubscription;
   repair?: (replay: unknown) => void;
   backgroundCleanup?: boolean;
@@ -267,7 +267,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
 
     const joining = !opening && waiter.deadline !== undefined;
-    const takingEarly = signal && entry.earlyApproval?.signal === signal;
     const interrupted = entry.repair && !entry.includeApprovals && (opening || joining);
     entry.pending.add(waiter);
     try {
@@ -311,6 +310,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
             }
           : {}),
       };
+      if (includeApprovals) {
+        entry.earlyApproval = undefined;
+      }
       entry.handles.add(subscription);
       sessionMessageSubscriptionOwners.set(subscription, {
         coordinator: this,
@@ -327,7 +329,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (narration || !entry.mode) &&
         (!includeLiveToolOutput || entry.includeLiveToolOutput);
       if (
-        takingEarly ||
         (signal && entry.earlyApproval?.signal === signal) ||
         (interrupted && entry.admission === "uncertain") ||
         ((opening || joining) && !renewal && isSentTimeout(error))
@@ -382,6 +383,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     entry.cleanupRequired = undefined;
     const reconcile = async (retry = false): Promise<void> => {
       if (reset) {
+        entry.earlyApproval = undefined;
         while (entry.release || entry.wireRequest) {
           await Promise.allSettled([entry.release, entry.wireRequest]);
         }
@@ -742,9 +744,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const { initialHistory, includeLiveToolOutput, owner } = subscription ?? {};
     const { opening, signal } = owner ?? {};
     const early = entry.earlyApproval;
-    entry.earlyApproval = undefined;
+    entry.earlyApproval = early && { signal: early.signal };
     if (
-      early &&
+      early?.request &&
       signal === early.signal &&
       !opening &&
       !initialHistory &&
