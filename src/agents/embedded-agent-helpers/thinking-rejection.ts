@@ -25,6 +25,7 @@ import {
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
+import type { FailoverSignal } from "../failover/signal.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 
 const EFFORT_CONTROL =
@@ -298,6 +299,20 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
     offset = endIndex + 1;
   }
   return text + cleanProse(raw.slice(offset));
+}
+
+// Classifiers, provider hooks and retry checks must see the same evidence.
+// Keep the original signal intact for diagnostics and effort negotiation.
+export function resolveFailoverEvidence(input: FailoverSignal) {
+  let rejectedInput = false;
+  function clean(text: string) {
+    const filtered = withoutRejectedInput(text);
+    rejectedInput ||= filtered !== text;
+    return filtered;
+  }
+  const message = input.message && clean(input.message);
+  const details = input.details?.map(clean);
+  return { signal: rejectedInput ? { ...input, message, details } : input, rejectedInput };
 }
 
 export function readValidationContent(

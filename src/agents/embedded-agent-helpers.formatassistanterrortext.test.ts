@@ -26,6 +26,7 @@ import {
 import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
 import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
+import { classifyFailoverSignal } from "./failover/classify.js";
 import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import {
   formatBillingErrorMessage,
@@ -704,13 +705,72 @@ describe("formatAssistantErrorText", () => {
     );
   });
 
+  it("excludes rejected input from the registered Cloudflare quota hook", async () => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("cloudflare-ai-gateway")).register(api);
+    const providerPlugin = requireRegisteredProvider(providers, "cloudflare-ai-gateway");
+    const quota = "workers_ai quota limit exceeded";
+    const message = "Invalid value for 'mode': " + JSON.stringify(quota);
+    for (const status of [400, 422]) {
+      for (const signal of [
+        { status, message },
+        { status, message: "Invalid input", details: [message] },
+      ]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin });
+        expect(classification).toEqual({ kind: "reason", reason: "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      }
+      expect(
+        classifyFailoverSignal({ status, message: "workers_ai quota" }, { providerPlugin }),
+      ).toMatchObject({ reason: "rate_limit" });
+    }
+  });
+
+  it("preserves specific validation evidence and independent provider verdicts on a final 503", () => {
+    const signal = {
+      status: 503,
+      errorType: "invalid_request_error",
+      message: 'Invalid value: "HTTP 429".',
+    };
+    const explicit = { ...signal, code: "unknown_parameter" };
+    const classification = classifyFailoverSignal(explicit, { providerPlugin: null });
+    expect(classification).toMatchObject({ reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal: explicit, classification })).toBe(false);
+
+    const seen: string[] = [];
+    const providerPlugin = {
+      id: "test-provider",
+      classifyFailoverReason(error: { errorMessage: string }) {
+        seen.push(error.errorMessage);
+        return "route_unavailable" as const;
+      },
+    };
+    expect(classifyFailoverSignal(signal, { providerPlugin })).toMatchObject({
+      reason: "route_unavailable",
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toContain("HTTP 429");
+    expect(signal.message).toContain("HTTP 429");
+  });
+
   it.each([429, 503])("retains HTTP %i outside an echoed input", (status) => {
     const message = 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.';
-    const error = new APIError(status, { message }, undefined, new Headers({ "retry-after": "2" }));
-    const assistant = makeAssistantMessageFixture(projectProviderError(error));
-    const signal = buildAssistantFailoverSignal(assistant);
-    expect(signal).toMatchObject({ status, retryAfterMs: 2_000 });
-    expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(true);
+    for (const type of [undefined, "invalid_request_error"]) {
+      const error = new APIError(
+        status,
+        { type, message },
+        undefined,
+        new Headers({ "retry-after": "2" }),
+      );
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      const signal = buildAssistantFailoverSignal(assistant);
+      const classification = classifyFailoverSignal(signal);
+      expect(signal).toMatchObject({ status, retryAfterMs: 2_000 });
+      expect(classification).toMatchObject({
+        reason: status === 503 ? "server_error" : "rate_limit",
+      });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+    }
   });
 
   it("ignores retry instructions anywhere inside a rejected input", async () => {
