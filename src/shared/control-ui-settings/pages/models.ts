@@ -24,6 +24,14 @@ export const MODELS_SETTINGS = defineSettingsPage({
       label: "Utility fallback model",
       within: "modelProviders.moreSettings",
     },
+    "agents.defaults.voice.mode": {
+      label: "Voice pass",
+      within: "modelProviders.moreSettings",
+    },
+    "agents.defaults.voice.model": {
+      label: "Voice model",
+      within: "modelProviders.moreSettings",
+    },
     "agents.defaults.decisionModel": {
       label: "Decision model",
       within: "modelProviders.moreSettings",

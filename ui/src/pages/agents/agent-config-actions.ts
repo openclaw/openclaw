@@ -101,6 +101,14 @@ export function createAgentConfigActions(params: {
         setFallbacks(agentId, "model", fallbacks),
       onUtilityFallbacksChange: (agentId: string, fallbacks: string[] | null) =>
         setFallbacks(agentId, "utilityModel", fallbacks),
+      onVoiceModeChange: (agentId: string, mode: "off" | "voice" | null) =>
+        edit(agentId, mode !== null, (config, target) =>
+          stage(config, [...target.path, "voice", "mode"], mode ?? undefined),
+        ),
+      onVoiceModelChange: (agentId: string, modelId: string | null) =>
+        edit(agentId, modelId !== null, (config, target) =>
+          stage(config, [...target.path, "voice", "model"], modelId ?? undefined),
+        ),
     },
     tools: {
       onMachinesChange: (agentId: string, names: string[] | undefined) =>
