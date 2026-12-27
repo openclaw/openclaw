@@ -163,11 +163,53 @@ Otherwise it returns to `http://127.0.0.1:<gateway-port>/oauth/mcp/callback`.
 | `invalid_redirect_uri`                    | Ask the provider to allow OpenClaw's callback address.             |
 | `invalid_scope`                           | Check which scopes the provider supports.                          |
 | `insufficient_scope`                      | Run `openclaw mcp login <name>` again to approve more permissions. |
+| An error names `oauth.strictScope`        | If you accept the scope, list it and sign in again.                |
 | An older sign-in shows as needing sign-in | Sign in again once.                                                |
 | Files remain in `<state-dir>/mcp-oauth/`  | Run `openclaw doctor --fix` to import them.                        |
 
 Sign-ins are stored in `<state-dir>/state/openclaw.sqlite`. Protect this file: it
 contains access and refresh tokens.
+
+### Set a maximum for OAuth scopes
+
+By default, `oauth.scope` is what OpenClaw asks for first. The server can ask for more
+later, and OpenClaw adds `offline_access` when the provider supports it. To make
+`oauth.scope` a hard maximum, set `oauth.strictScope`:
+
+```json5
+{
+  mcp: {
+    servers: {
+      docs: {
+        url: "https://mcp.example.com/mcp",
+        transport: "streamable-http",
+        auth: "oauth",
+        oauth: {
+          scope: "docs.read",
+          strictScope: true,
+        },
+      },
+    },
+  },
+}
+```
+
+- OpenClaw asks for exactly the listed scopes, separated by spaces. If the server asks
+  for another scope, that request fails with an error that names the scope. The current
+  sign-in keeps working for everything else.
+- `offline_access` has no exception. List it if your provider needs it to keep you
+  signed in.
+- Use the scope names that the provider returns, with the same upper and lower case. If
+  a sign-in or a token refresh returns a name that is not listed, OpenClaw does not save
+  the new token. The error names the scope so that you can add it if you accept it.
+- If a token refresh is refused this way, sign in again.
+- An existing sign-in needs a new sign-in if it has a scope that is not listed, or if
+  its scopes were never recorded. The same happens when you remove a scope from the list.
+
+`strictScope` relies on the scopes that the provider reports. It does not revoke access
+that you already granted at the provider; do that in the provider's account settings.
+You cannot combine it with `oauth.authProfileId` or use it for node host servers. It
+also has no effect when a plugin supplies the server's credentials.
 
 ### Use an existing auth profile
 
