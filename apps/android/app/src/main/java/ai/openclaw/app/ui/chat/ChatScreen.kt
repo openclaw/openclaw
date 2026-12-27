@@ -51,6 +51,7 @@ import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveGatewayDefaultAgentId
+import ai.openclaw.app.chat.visibleNarration
 import ai.openclaw.app.chat.withStreamingNotes
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -1944,12 +1945,8 @@ private fun ChatMessageList(
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
-  val notes = streamingAssistant?.visibleNotes.orEmpty()
-  val transcript =
-    remember(messages, notes, refreshingReplies, fullMessageOwner) {
-      val finishing = refreshingReplies.filter { it.run.owner == fullMessageOwner }
-      withStreamingNotes(messages, notes + finishing.flatMap { it.notes })
-    }
+  val notes = visibleNarration(streamingAssistant, refreshingReplies, fullMessageOwner)
+  val transcript = remember(messages, notes) { withStreamingNotes(messages, notes) }
   val history = remember(transcript, sessionKey, mainSessionKey) { prepareChatHistory(transcript, sessionKey, mainSessionKey) }
   val anchors = rememberChatReaderAnchors(readerKey)
   val reply =

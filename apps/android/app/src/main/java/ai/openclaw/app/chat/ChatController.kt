@@ -5096,35 +5096,14 @@ class ChatController internal constructor(
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
-                if (reconcileRunState && interruptedStreams.isNotEmpty()) {
-                  val active = history.sessionInfo?.activeRunIds.orEmpty() + listOfNotNull(history.inFlightRun?.runId)
-                  for ((key, stream) in interruptedStreams) {
-                    val (transcript, run) = key
-                    if (transcript == history.sessionId && run.owner == currentChatComposerRoutingOwner() &&
-                      run.runId in active && !hasTerminalRunTelemetry(run.runId)
-                    ) {
-                      val current = cliStreams[run] ?: streamingAssistantState.value?.takeIf { it.owner == run }
-                      val text = current?.text.orEmpty().replaceFirst(cliReplyDirective, "")
-                      cliStreams[run] =
-                        stream.copy(
-                          text = text.removePrefix(stream.sealedPrefix),
-                          notes = stream.notes + current?.notes.orEmpty(),
-                          sealedPrefix = current?.sealedPrefix?.takeIf { it.startsWith(stream.sealedPrefix) } ?: stream.sealedPrefix,
-                        )
-                    }
-                  }
-                  interruptedStreams = emptyMap()
-                  val foreground = streamingAssistantState.value
-                  publishStream(cliStreams[foreground?.owner] ?: foreground)
-                }
+                val interrupted = if (reconcileRunState) recoverInterruptedStreams(history) else emptyList()
 
                 fun hasActiveNotes(id: String) = id in history.sessionInfo?.activeRunIds.orEmpty() && cliStreams[liveRunOwner(id)]?.notes?.isNotEmpty() == true
-                val notes = streamingAssistantState.value?.visibleNotes.orEmpty()
                 if (history.sessionId != null && refreshingRepliesState.value.isNotEmpty()) {
                   refreshingRepliesState.update { replies -> replies.filter { it.transcriptId == null || it.transcriptId == history.sessionId } }
                 }
                 val finishing = refreshingRepliesState.value.filter { it.run.owner == currentChatComposerRoutingOwner() }
-                val saved = withStreamingNotes(history.messages, notes + finishing.flatMap { it.notes }, includePending = false)
+                val saved = withStreamingNotes(history.messages, visibleNotes() + interrupted, includePending = false)
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
@@ -7869,7 +7848,8 @@ class ChatController internal constructor(
       val display = if (cli && cumulative) text.replaceFirst(cliReplyDirective, "") else text
       val snapshot = if (cli) (saved + display).trimStart() else saved + display
       val awaitingDisplay = cli && cumulative && "[[" in display
-      if (!replace && local.isNotEmpty() && local.startsWith(snapshot)) return
+      val alreadyShown = if (history != null) local + previous?.text.orEmpty() else local
+      if (!replace && local.isNotEmpty() && alreadyShown.startsWith(snapshot)) return
       val stream =
         StreamingAssistant(
           owner = owner,
@@ -7901,18 +7881,43 @@ class ChatController internal constructor(
         phase = "commentary",
       )
     val offset = prefix.length + live.text.takeWhile { it.isWhitespace() }.length
-    val afterId = withStreamingNotes(_messages.value, streamingAssistantState.value?.visibleNotes.orEmpty()).lastOrNull { row -> row.content.any { it.toolActivity == null } }?.id
+    val afterId = withStreamingNotes(_messages.value, visibleNotes()).lastOrNull { row -> row.content.any { it.toolActivity == null } }?.id
     val notes = live.notes + (toolCallId to StreamingNote(afterId, note, toolCallId, nextNoteOrder++, offset, live.readerKey))
     val sealed = live.copy(text = "", notes = notes, sealedPrefix = prefix + live.text)
     cliStreams[checkNotNull(owner)] = sealed
     publishStream(if (streamingAssistantState.value?.owner == owner) sealed else streamingAssistantState.value)
   }
 
+  private fun visibleNotes() = visibleNarration(streamingAssistantState.value, refreshingRepliesState.value, currentChatComposerRoutingOwner())
+
+  private fun recoverInterruptedStreams(history: ChatHistory): List<StreamingNote> {
+    if (interruptedStreams.isEmpty()) return emptyList()
+    val active = history.sessionInfo?.activeRunIds.orEmpty() + listOfNotNull(history.inFlightRun?.runId)
+    val owner = currentChatComposerRoutingOwner()
+    val saved = interruptedStreams.filterKeys { (transcript, run) -> transcript == history.sessionId && run.owner == owner }
+    interruptedStreams = emptyMap()
+    val foreground = streamingAssistantState.value
+    for ((key, prior) in saved) {
+      val run = key.second
+      if (run.runId !in active || hasTerminalRunTelemetry(run.runId)) continue
+      val current = cliStreams[run] ?: foreground?.takeIf { it.owner == run }
+      val text = current?.text.orEmpty().replaceFirst(cliReplyDirective, "")
+      cliStreams[run] =
+        prior.copy(
+          text = text.removePrefix(prior.sealedPrefix),
+          notes = prior.notes + current?.notes.orEmpty(),
+          sealedPrefix = current?.sealedPrefix?.takeIf { it.startsWith(prior.sealedPrefix) } ?: prior.sealedPrefix,
+        )
+    }
+    publishStream(cliStreams[foreground?.owner] ?: foreground)
+    // Completion while offline needs the same row identities, without restarting the run.
+    return saved.values.flatMap { it.notes.values }
+  }
+
   private fun rememberInterruptedStreams() {
     val transcript = _sessionId.value ?: return
-    if (cliStreams.isNotEmpty()) {
-      interruptedStreams = cliStreams.filterValues { it.notes.isNotEmpty() }.mapKeys { transcript to it.key }.mapValues { it.value.copy(text = "") }
-    }
+    if (cliStreams.isEmpty()) return
+    interruptedStreams = cliStreams.filterValues { it.notes.isNotEmpty() }.mapKeys { transcript to it.key }
   }
 
   private fun clearLiveRunUi(
@@ -10288,6 +10293,12 @@ private fun preserveOptimisticAudioDuration(
   }
 }
 
+internal fun visibleNarration(
+  stream: ChatController.StreamingAssistant?,
+  refreshing: List<ChatController.ReplyRefresh>,
+  owner: ChatComposerOwner?,
+) = stream?.visibleNotes.orEmpty() + refreshing.filter { it.run.owner == owner }.flatMap { it.notes }
+
 internal fun withStreamingNotes(
   messages: List<ChatMessage>,
   notes: List<ChatController.StreamingNote>,
@@ -10322,8 +10333,7 @@ internal fun withStreamingNotes(
         val full =
           note.message.content
             .single()
-            .text
-            .orEmpty()
+            .text ?: return@filter false
         val parts = source.content.filter { it.type == "text" && it.toolActivity == null }.mapNotNull { it.text }
 
         fun matches(text: String): Boolean {
@@ -10358,8 +10368,10 @@ internal fun withStreamingNotes(
     if (rest.isEmpty()) result.removeAt(saved) else result[saved] = row.copy(id = "tools:${row.id}", content = rest, narrationAfterId = null)
     result.add(anchor + 1, row.copy(content = text))
   }
+  val previous = mutableMapOf<String?, String>()
   for ((afterId, note) in pending) {
-    val anchor = result.indexOfLast { it.id == afterId }
+    val predecessor = previous.put(afterId, note.id) ?: afterId
+    val anchor = result.indexOfLast { it.id == predecessor }
     val index = if (anchor >= 0) anchor + 1 else result.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
     result.add(index, note)
   }
