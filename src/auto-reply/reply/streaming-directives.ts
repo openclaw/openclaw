@@ -91,6 +91,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
   let protocolResolved = false;
   let protocolParser: ReasoningTagTextPartitioner | undefined;
   let reasoningHold = false;
+  let reasoningHoldReleases = false;
   let probeEnvelope = true;
   let envelopeParser: ReasoningTagTextPartitioner | undefined;
   let envelopeSource = "";
@@ -113,6 +114,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     protocolResolved = false;
     protocolParser = undefined;
     reasoningHold = false;
+    reasoningHoldReleases = false;
     probeEnvelope = true;
     envelopeParser = undefined;
     envelopeSource = "";
@@ -184,8 +186,10 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
           !options?.final &&
           protocolParser.isInsideReasoning() &&
           !deltas.some((delta) => delta.kind === "text" && delta.text.trim());
-        if (heldReasoning) {
+        if (heldReasoning && reasoningHoldReleases) {
           releasedProtocol = pendingProtocol.length;
+        } else if (heldReasoning) {
+          return null;
         } else {
           reasoningHold = false;
         }
@@ -261,6 +265,10 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
           couldBeModelFramedSilentReplyText(body)
         ) {
           if (candidate || body === candidateText) {
+            if (candidate && protocolParser?.isInsideReasoning()) {
+              reasoningHold = true;
+              reasoningHoldReleases = false;
+            }
             return null;
           }
           prepared = pendingProtocol.slice(releasedProtocol);
@@ -275,6 +283,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
           }
           releasedProtocol = pendingProtocol.length;
           reasoningHold = protocolParser?.isInsideReasoning() === true;
+          reasoningHoldReleases = reasoningHold;
         } else {
           prepared = pendingProtocol.slice(releasedProtocol);
           protocolResolved = true;
@@ -285,6 +294,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         releasedProtocol = 0;
         protocolParser = undefined;
         reasoningHold = false;
+        reasoningHoldReleases = false;
       }
     }
     sourceAppend = sourceAppend === "" && prepared === raw ? raw : undefined;
