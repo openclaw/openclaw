@@ -372,10 +372,18 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     if (!name || !/^(?:.*\/)?(?:a|ba|da|k|z)?sh$/u.test(name)) {
       return false;
     }
-    return (
-      flags.every((flag) => /^-[ceux]+$/u.test(flag)) &&
-      flags.some((flag) => flag.includes("c")) === command
-    );
+    let commandString = false;
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i]!;
+      if (!/^-[ceux]*o?$/u.test(flag) || flag.length < 2) {
+        return false;
+      }
+      if (flag.endsWith("o") && !/^(?:pipefail|errexit|nounset|xtrace)$/u.test(flags[++i] ?? "")) {
+        return false;
+      }
+      commandString ||= flag.includes("c");
+    }
+    return commandString === command;
   }
   const stages = new Map<string, boolean>();
   let stage: string | undefined;
@@ -422,17 +430,17 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
         if (!terminator) {
           return offsets;
         }
-        if (script) {
+        if (script && shellForm) {
           const body = text.slice(bodyStart, terminator.index);
           const first = marker[1] ? body.replace(/^\t+/u, "") : body;
           const shebang = /^#![ \t]*([^\r\n]*)/u.exec(first)?.[1];
           const executable =
-            command.length || shebang === undefined
-              ? shellForm
-              : runsShell(
-                  splitPromptArgs(shebang.replace(/^\/usr\/bin\/env\s+(?:-S\s+)?/u, "")),
-                  false,
-                );
+            command.length > 0 ||
+            shebang === undefined ||
+            runsShell(
+              splitPromptArgs(shebang.replace(/^\/usr\/bin\/env\s+(?:-S\s+)?/u, "")),
+              false,
+            );
           if (executable) {
             for (const offset of scan(body)) {
               offsets.add(bodyStart + offset);
