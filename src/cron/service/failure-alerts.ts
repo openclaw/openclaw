@@ -6,6 +6,7 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
@@ -971,7 +972,7 @@ export function finalizeAutomationChecks(
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
-    job: CronJob;
+    job: CronStoredJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;
@@ -1000,13 +1001,22 @@ function maybeEmitFailureAlert(
   }
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  const authRunEnded =
-    terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
+  const signInFailure = isSignInFailure(params.errorReason);
+  const authRunEnded = terminal && params.job.schedule.kind === "at" && signInFailure;
   const alertConfig = params.alertConfig;
+  const savedSubscription = params.job.inferenceBinding?.authRequirement === "subscription";
+  const missingSubscription =
+    savedSubscription && readOperatorRefusalCause(params.error) === "automation-account-missing";
+  const plainSessionNotice =
+    savedSubscription &&
+    (signInFailure ||
+      missingSubscription ||
+      Boolean(params.error && classifyOAuthRefreshFailure(params.error)));
+  const sessionNotice = plainSessionNotice ? { plainSessionNotice: true as const } : {};
   if (!alertConfig) {
     if (
       params.status === "error" &&
-      isSignInFailure(params.errorReason) &&
+      (signInFailure || missingSubscription) &&
       (terminal || isJobEnabled(params.job)) &&
       params.job.failureAlert !== false &&
       resolveCronFailureAlertDefaults(
@@ -1032,12 +1042,17 @@ function maybeEmitFailureAlert(
       const accessHint = keyHint ?? accountHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
+        ...sessionNotice,
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
+        text: (missingSubscription ||
+        params.terminalAuthRecovery !== undefined ||
+        params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
-              ...cronFailureDetailLines("auth_permanent"),
+              ...(missingSubscription
+                ? [operatorRefusalGuidance("automation-account-missing")]
+                : cronFailureDetailLines("auth_permanent")),
               ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
             ]
@@ -1070,7 +1085,8 @@ function maybeEmitFailureAlert(
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
-    !isSignInFailure(params.errorReason) &&
+    !signInFailure &&
+    !plainSessionNotice &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
@@ -1093,6 +1109,7 @@ function maybeEmitFailureAlert(
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
+    ...sessionNotice,
     ...(plainOnly ? { plainOnly: true as const } : {}),
     ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
     ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
@@ -1133,9 +1150,10 @@ function maybeEmitFailureAlert(
   if (params.hadPotentialSideEffects) {
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
-  if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
+  if (ownerConversation && (signInFailure || plainSessionNotice) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
+      ...sessionNotice,
       skipRepairAfterPost: true,
       job,
       text: alert.payload.text ?? "",

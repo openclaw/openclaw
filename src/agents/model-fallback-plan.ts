@@ -33,6 +33,7 @@ type Selection = Pick<
   | "agentId"
   | "agentDir"
   | "resolveConfiguredAuthProfileId"
+  | "resolveCandidatePin"
   | "sessionKey"
   | "sessionId"
   | "provider"
@@ -53,7 +54,9 @@ export function planModelFallback(
 ) {
   const chain = resolveModelCandidateChain(params);
   const allowed = operatorModelPolicy ? chain.filter(operatorModelPolicy.allows) : chain;
-  const stickyFallback = planStickySessionFallback(params, allowed);
+  const stickyFallback = params.resolveCandidatePin
+    ? undefined
+    : planStickySessionFallback(params, allowed);
   const candidates = stickyFallback?.candidates ?? allowed;
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   return {
@@ -78,7 +81,8 @@ export function planModelFallback(
       };
       const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
       const eligiblePin = [
-        params.userLockedAuthProfileId?.trim(),
+        params.resolveCandidatePin?.(candidate, authSelection) ??
+          params.userLockedAuthProfileId?.trim(),
         candidate.configuredFallbackProfileId,
       ].find(
         (profileId) =>
@@ -105,7 +109,9 @@ export function planModelFallback(
           });
       let profileIds = profileOrder?.profileIds ?? [];
       if (eligiblePin) {
-        profileIds = [...new Set([eligiblePin, ...profileIds])];
+        profileIds = params.resolveCandidatePin
+          ? [eligiblePin]
+          : [...new Set([eligiblePin, ...profileIds])];
       }
       return {
         authSelection,

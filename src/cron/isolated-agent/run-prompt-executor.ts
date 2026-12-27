@@ -42,6 +42,7 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import { resolveCronFallbackAuth } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -63,6 +64,7 @@ import {
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import {
   prepareCronModelResolveInput,
+  resolveCronFallbackPolicy,
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
@@ -93,6 +95,10 @@ export function createCronPromptExecutor(
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??
     resolveCronFallbacksOverride({ ...params, selectedModel: params.liveSelection });
+  const jobAuth: typeof params.liveSelection & { resumedProfileId?: string } = {
+    ...params.liveSelection,
+  };
+  const fallbackPolicy = resolveCronFallbackPolicy(params.job, jobAuth);
   const fastModeStartedAtMs = Date.now();
   const fastModeAutoProgressState: FastModeAutoProgressState = {
     offAnnounced: false,
@@ -150,13 +156,18 @@ export function createCronPromptExecutor(
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
-  const resolveLiveAuth = (provider: string) =>
-    resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
-    resolveProviderIdForAuth(params.liveSelection.provider, {
-      config: params.cfgWithAgentDefaults,
-    })
-      ? params.liveSelection
+  const resolveLiveAuth = (provider: string, fallbackId?: string) => {
+    const selection = fallbackPolicy ? jobAuth : params.liveSelection;
+    const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId);
+    if (auth) {
+      return auth;
+    }
+    const scope = { config: params.cfgWithAgentDefaults };
+    return resolveProviderIdForAuth(provider, scope) ===
+      resolveProviderIdForAuth(selection.provider, scope)
+      ? selection
       : undefined;
+  };
   return async (
     promptText: string,
     runStartedAt: number,
@@ -271,6 +282,7 @@ export function createCronPromptExecutor(
             ? params.liveSelection.authProfileId
             : undefined,
         fallbacksOverride: cronFallbacksOverride,
+        ...fallbackPolicy,
       },
       identity: {
         runId,
@@ -290,7 +302,8 @@ export function createCronPromptExecutor(
             entry: params.cronSession.sessionEntry,
             cfg: params.cfgWithAgentDefaults,
           }),
-        resolveAuthProfileId: (provider) => resolveLiveAuth(provider)?.authProfileId,
+        resolveAuthProfileId: (provider, _model, profileId) =>
+          resolveLiveAuth(provider, profileId)?.authProfileId,
       },
       thinking: params.thinking,
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
@@ -300,7 +313,7 @@ export function createCronPromptExecutor(
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
-        const liveAuth = resolveLiveAuth(providerOverride);
+        const liveAuth = resolveLiveAuth(providerOverride, runOptions.authProfileId);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
@@ -605,6 +618,11 @@ export function createCronPromptExecutor(
         const result = await runCronEmbeddedAgent(embeddedRunParams, params, (snapshot) => {
           currentContextSnapshot = snapshot;
         });
+        if (fallbackPolicy) {
+          jobAuth.resumedProfileId = result.meta?.yielded
+            ? embeddedRunParams.authProfileId
+            : undefined;
+        }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,
         );

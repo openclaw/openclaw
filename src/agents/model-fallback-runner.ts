@@ -149,6 +149,7 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
+  let stopped = false;
   let requestedModelMemoryNotice: typeof MODEL_MEMORY_FAILURE_NOTICE | undefined;
   let transcriptRejection:
     | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
@@ -211,8 +212,14 @@ async function runWithModelFallbackInternal<T>(
     fallbackConfigured: hasFallbackCandidates,
   };
 
-  for (let i = 0; i < candidates.length || (await params.startsOver?.()); i += 1) {
+  for (let i = 0; ; i += 1) {
+    if (stopped) {
+      break;
+    }
     if (i >= candidates.length) {
+      if (!(await params.startsOver?.())) {
+        break;
+      }
       i = 0;
       attempts.length = 0;
       tlsFailedProviders.clear();
@@ -262,25 +269,38 @@ async function runWithModelFallbackInternal<T>(
     const observeCandidateDecision = (
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
-    ) => observeDecision({ decision, ...candObs, ...extra });
+    ) =>
+      observeDecision({
+        decision,
+        ...candObs,
+        ...extra,
+        ...(stopped ? { nextCandidate: undefined } : {}),
+      });
     let candidateAuthProfileReason: FallbackAttempt["authProfileReason"];
     const pushSkippedAttempt = (
       reason: FailoverReason,
       details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
-    ) =>
-      attempts.push({
+    ) => {
+      const attempt: FallbackAttempt = {
         ...candidateRef,
         ...details,
         ...(candidateAuthProfileReason ? { authProfileReason: candidateAuthProfileReason } : {}),
         reason,
         code: MODEL_FALLBACK_SKIPPED_CODE,
-      });
+      };
+      attempts.push(attempt);
+      stopped = params.stopAfterAttempt?.(attempt, undefined, pin) ?? false;
+    };
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
+      if (params.stopAfterAttempt) {
+        const { reason, message } = describeFailoverError(error);
+        stopped = params.stopAfterAttempt({ ...candidateRef, reason, error: message }, error, pin);
+      }
       await observeFailedCandidate({
         attempts,
         ...candObs,
         error,
-        nextCandidate: next,
+        nextCandidate: stopped ? undefined : next,
         authProfileReason: candidateAuthProfileReason,
       });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
@@ -316,6 +336,8 @@ async function runWithModelFallbackInternal<T>(
         profileIdsByCandidate.set(candidate, candidateAuthProfileIds);
       }
     }
+    const pin = eligiblePin ?? candidate.configuredFallbackProfileId;
+    const dispatchPin = params.resolveCandidatePin ? pin : candidate.configuredFallbackProfileId;
     const candidateAuthScope = resolveFallbackAuthScope({
       userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
@@ -433,9 +455,7 @@ async function runWithModelFallbackInternal<T>(
         options: {
           ...runOptions,
           ...(attempts.length ? { previousAttempts: attempts.slice() } : {}),
-          ...(candidate.configuredFallbackProfileId
-            ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
-            : {}),
+          ...(dispatchPin ? { configuredFallbackProfileId: dispatchPin } : {}),
           isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
           modelRoutingProvenance: {
             requestedProvider: params.provider,
@@ -655,6 +675,7 @@ async function runWithModelFallbackInternal<T>(
   }
 
   if (
+    !stopped &&
     transcriptRejection &&
     !(exhaustionResult && attempts.some(isProviderRefusalFallbackAttempt))
   ) {
@@ -666,7 +687,7 @@ async function runWithModelFallbackInternal<T>(
     throw transcriptRejection.error;
   }
 
-  if (exhaustionResult) {
+  if (!stopped && exhaustionResult) {
     const selected =
       latestClassifiedResult && params.mergeExhaustedResult
         ? {
@@ -686,7 +707,7 @@ async function runWithModelFallbackInternal<T>(
     };
   }
 
-  if (isAgentHarnessPreflightError(lastError)) {
+  if (!stopped && isAgentHarnessPreflightError(lastError)) {
     throw lastError;
   }
   if (operatorAuthority?.modelPolicy && attempts.length === 0) {

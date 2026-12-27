@@ -1084,6 +1084,43 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
 
+it.each(["missing", "expired"])(
+  "reports a %s saved subscription without starting a model turn",
+  async (kind) => {
+    const enqueueSessionEvent = vi.fn();
+    const { state, apply, deferredNotifications } = outcomeFixture(
+      startedAt,
+      {
+        agentId: "main",
+        delivery: { mode: "none" },
+        inferenceBinding: {
+          source: "auto",
+          provider: "openai",
+          profileId: "openai:subscriber",
+          authRequirement: "subscription",
+        },
+      },
+      { enqueueSessionEvent },
+    );
+    apply({
+      status: "error",
+      ...(kind === "missing"
+        ? { error: normalizeCronRunErrorText(refuseMissingCronPinnedAccount(new Error())) }
+        : {
+            error: "Refresh token expired",
+            errorClassification: { kind: "reason" as const, reason: "auth_permanent" as const },
+          }),
+    });
+    await runPostPersistCronNotifications(state, deferredNotifications);
+    expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(
+        kind === "missing" ? "openclaw automations edit" : 'Automation "outcome" failed',
+      ),
+      expect.objectContaining({ plainOnly: true }),
+    );
+  },
+);
+
 it.each([
   { order: "after", after: 1, owner: undefined },
   { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },

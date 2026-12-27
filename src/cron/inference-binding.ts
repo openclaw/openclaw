@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { FailoverError } from "../agents/failover/error.js";
+import { isDetachedCronSessionTarget } from "./session-target.js";
 import type { CronStoredJob } from "./types.js";
 
 export type CronInferenceBinding = Readonly<Record<string, unknown>>;
@@ -18,6 +19,42 @@ export function resolveCronLegacyPinnedProfileId(
     typeof binding.profileId === "string" &&
     binding.profileId.trim()
     ? binding.profileId
+    : undefined;
+}
+
+export function resolveCronSubscriptionPin(
+  job: CronStoredJob | undefined,
+  provider: string | undefined,
+  selectedProfileId?: string,
+): string | undefined {
+  const binding = job?.inferenceBinding;
+  return job?.payload.kind === "agentTurn" &&
+    !job.runtimeAuthority &&
+    typeof binding?.provider === "string" &&
+    (provider === undefined || binding.provider === provider) &&
+    (binding.source === "user" || (binding.source === "auto" && !selectedProfileId)) &&
+    binding.authRequirement === "subscription" &&
+    typeof binding.profileId === "string"
+    ? binding.profileId.trim() || undefined
+    : undefined;
+}
+
+export function resolveCronFallbackAuth(
+  job: CronStoredJob | undefined,
+  current: { provider: string },
+  provider: string,
+  fallbackProfileId?: string,
+) {
+  if (
+    provider === current.provider &&
+    (!fallbackProfileId ||
+      (job?.inferenceBinding?.source === "user" && !isDetachedCronSessionTarget(job.sessionTarget)))
+  ) {
+    return undefined;
+  }
+  const saved = resolveCronSubscriptionPin(job, fallbackProfileId ? undefined : provider);
+  return saved
+    ? { authProfileId: fallbackProfileId ?? saved, authProfileIdSource: "user" as const }
     : undefined;
 }
 

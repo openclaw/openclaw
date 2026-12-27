@@ -33,6 +33,7 @@ import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
+  resolveCronSubscriptionPin,
 } from "../inference-binding.js";
 import { transferredCronAuthContext } from "../owner-transfer-account.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -596,8 +597,11 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           provider === resolvedModelSelection.provider
             ? resolvedModelSelection.configuredProfileId
             : undefined;
+        const subscriptionPin = resolveCronSubscriptionPin(input.job, provider, selectedProfileId);
         const jobProfileId =
-          resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined;
+          preflight.configuredFallbackProfileId ??
+          (resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined) ??
+          subscriptionPin;
         const legacyProfileId = jobProfileId
           ? undefined
           : resolveCronLegacyPinnedProfileId(input.job, provider);
@@ -610,7 +614,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             agentRuntime: effectiveAgentRuntime,
             ...(configuredProfileId ? { configuredProfileId } : {}),
             agentDir,
-            cronSession,
+            cronSession: subscriptionPin ? undefined : cronSession,
             sessionKey: agentSessionKey,
             isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
             transferAuth: transferredCronAuthContext(
@@ -625,6 +629,17 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           ? undefined
           : await selectAuth(jobProfileId ?? legacyProfileId ?? selectedProfileId).catch(
               (error: unknown) => {
+                const canRetry = preflight.configuredFallbackProfileId
+                  ? preflight.modelFallbacksOverride?.length
+                  : input.job.inferenceBinding?.source === "auto" &&
+                    jobProfileId === subscriptionPin;
+                if (canRetry && jobProfileId && isMissingCronPinnedProfile(error, jobProfileId)) {
+                  return {
+                    profileId: jobProfileId,
+                    source: "user" as const,
+                    routeRequirement: undefined,
+                  };
+                }
                 if (isMissingCronPinnedProfile(error, legacyProfileId)) {
                   logWarn(
                     `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,

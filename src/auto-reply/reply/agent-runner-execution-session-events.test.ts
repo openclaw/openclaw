@@ -25,11 +25,14 @@ import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   createMockReplyOperation,
+  fallbackAttemptOptions,
   getRawExecuteAgentTurnForTest,
   makeTestSessionStorePath,
+  runFallbackCandidate,
   runInitialFallbackAttempt,
   type FallbackRunnerParams,
   setupAgentRunnerExecutionTestState,
+  useProductionEmbeddedRunExecutionParamsForTest,
 } from "./agent-runner-execution.test-support.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { createQueueCase } from "./queue.case.test-support.js";
@@ -119,6 +122,42 @@ describe("ordinary session event execution", () => {
     );
     expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
   });
+
+  it.each([
+    ["openai", "auto", "openai:backup"],
+    ["openai", "user", "openai:subscription"],
+    ["anthropic", "auto", "openai:subscription"],
+  ])(
+    "uses the scheduled fallback from %s with a %s binding",
+    async (provider, source, expected) => {
+      await useProductionEmbeddedRunExecutionParamsForTest();
+      const scheduledAutomation = createScheduledAutomation();
+      scheduledAutomation.job.inferenceBinding = {
+        source,
+        provider: "openai",
+        profileId: "openai:subscription",
+        authRequirement: "subscription",
+      };
+      const followupRun = createFollowupRun({
+        scheduledAutomation,
+        provider,
+        authProfileId: provider === "openai" ? "openai:subscription" : "anthropic:primary",
+        authProfileIdSource: "user",
+      });
+      state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
+        runFallbackCandidate(params, "openai", "gpt-4.1", {
+          ...fallbackAttemptOptions(params, "rate_limit"),
+          configuredFallbackProfileId: provider === "openai" ? "openai:backup" : undefined,
+        }),
+      );
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(state.runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
+        authProfileId: expected,
+        allowAuthProfileFallback: false,
+      });
+    },
+  );
 
   it("tells a queued scheduled turn when its workspace was recreated", async () => {
     const workspace = await import("../../cron/run-workspace.js");

@@ -27,6 +27,7 @@ import {
   resolveSystemMainSessionTarget,
 } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activeCronJobNoticeIds, isCronJobActive } from "../cron/active-jobs.js";
@@ -46,6 +47,7 @@ import {
   resolveDefaultCronStorePath,
 } from "../cron/store/paths.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
+import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
 import { scheduledNoticeStores } from "../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -64,6 +66,7 @@ import {
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateEntry } from "../plugin-state/plugin-state-store.types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
@@ -963,6 +966,63 @@ export function createGatewayCronTargetResolver(
     });
   };
 
+  const prepareNoticeSession = async (target: SessionEventTarget, assertCurrent?: () => void) => {
+    const { agentId, sessionKey, storePath } = target;
+    if (!agentId || !sessionKey || !storePath) {
+      throw new Error("Script notification has no original conversation; inspect its run result.");
+    }
+    const assertNoticeCurrent = () => {
+      assertCurrent?.();
+      assertSessionEventTargetCurrent(target);
+    };
+    if (!target.sessionId) {
+      const [{ prepareChatLease }, { chatRef }, { createGatewaySession }] = await Promise.all([
+        import("../config/sessions/session-delivery-generation.js"),
+        import("../sessions/chat-ref.js"),
+        import("./session-create-service.js"),
+      ]);
+      assertNoticeCurrent();
+      const lease = await prepareChatLease(chatRef({ agentId, sessionKey, storePath }), {
+        env,
+        absent: true,
+      });
+      let assertCreationCurrent = lease.assertCurrent;
+      try {
+        const created = await createGatewaySession({
+          cfg: getRuntimeConfig(),
+          getCurrentConfig: getRuntimeConfig,
+          key: sessionKey,
+          agentId,
+          commandSource: "cron",
+          operatorRoleActor: { kind: "system" },
+          creation: { via: "cron" },
+          commitGuard: () => {
+            assertNoticeCurrent();
+            assertCreationCurrent();
+          },
+          bindSharingCreation: (operation) => {
+            assertCreationCurrent = lease.bindCreation(operation);
+          },
+        });
+        if (!created.ok) {
+          throw new Error(created.error.message);
+        }
+        target.sessionId = created.entry.sessionId;
+        target.lifecycleRevision = created.entry.lifecycleRevision;
+      } finally {
+        lease.release();
+      }
+    }
+    assertNoticeCurrent();
+    return {
+      agentId,
+      sessionKey,
+      storePath,
+      sessionId: target.sessionId,
+      lifecycleRevision: target.lifecycleRevision ?? null,
+    };
+  };
+
   const enqueueSessionEvent: NonNullable<CronServiceDeps["enqueueSessionEvent"]> = (text, opts) => {
     const { agentId, sessionKey } = resolveCronTarget(opts);
     if (!agentId || !sessionKey) {
@@ -978,8 +1038,12 @@ export function createGatewayCronTargetResolver(
     }
     const enqueue = async (expectedTarget = eventOpts.expectedTarget) => {
       let posted = false;
-      if (jobId !== undefined && expectedTarget?.sessionId) {
-        const { storePath, sessionId, lifecycleRevision } = expectedTarget;
+      if (
+        jobId !== undefined &&
+        expectedTarget &&
+        (expectedTarget.sessionId || (plainOnly && eventOpts.createIfMissing))
+      ) {
+        const { storePath } = expectedTarget;
         if (
           !storePath ||
           expectedTarget.agentId !== agentId ||
@@ -988,18 +1052,12 @@ export function createGatewayCronTargetResolver(
           return { ok: false as const, error: "Cron notice target does not match its destination" };
         }
         const { postSessionNotice } = await import("../sessions/session-notice.js");
-        assertSessionEventTargetCurrent(expectedTarget);
+        const generation = await prepareNoticeSession(expectedTarget);
         try {
           const result = await postSessionNotice({
             config: getRuntimeConfig(),
             pluginId: "cron",
-            generation: {
-              agentId,
-              sessionKey,
-              storePath,
-              sessionId,
-              lifecycleRevision: lifecycleRevision ?? null,
-            },
+            generation,
             notice: { type: "system-notice", text, data: {} },
             idempotencyKey: `cron-notice:${randomUUID()}`,
             ...(eventOpts.deliver !== false && expectedTarget.deliver !== false
@@ -1067,8 +1125,42 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    return captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
-      enqueue,
+    const capture = () =>
+      captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" });
+    const post = async () => {
+      const target = await capture();
+      try {
+        return await enqueue(target);
+      } catch (error) {
+        if (
+          !plainOnly ||
+          !eventOpts.createIfMissing ||
+          target.sessionId ||
+          !isSessionDeliveryGenerationRevokedError(error)
+        ) {
+          throw error;
+        }
+        const opened = await capture();
+        if (
+          !opened.sessionId ||
+          opened.storePath !== target.storePath ||
+          !isAgentEventLifecycleGenerationCurrent(target.generation) ||
+          opened.deliveryContext ||
+          (opened.chatType && opened.chatType !== "direct") ||
+          resolveCronTarget({ agentId }).sessionKey !== sessionKey
+        ) {
+          throw error;
+        }
+        opened.deliver = false;
+        return enqueue(opened);
+      }
+    };
+    if (!plainOnly) {
+      return post();
+    }
+    return runWithGatewayDetachedWorkContinuation(
+      () => (eventOpts.createIfMissing ? turns.enqueue(`notice:${sessionKey}`, post) : post()),
+      "cron:failure-alert",
     );
   };
   return {
@@ -1107,67 +1199,12 @@ export function createGatewayCronTargetResolver(
       return undefined;
     },
     async postScriptNotice(text: string, target: SessionEventTarget, assertCurrent: () => void) {
-      const { agentId, sessionKey, storePath } = target;
-      if (!agentId || !sessionKey || !storePath) {
-        throw new Error(
-          "Script notification has no original conversation; inspect its run result.",
-        );
-      }
-      const assertNoticeCurrent = () => {
-        assertCurrent();
-        assertSessionEventTargetCurrent(target);
-      };
-      if (!target.sessionId) {
-        const [{ prepareChatLease }, { chatRef }, { createGatewaySession }] = await Promise.all([
-          import("../config/sessions/session-delivery-generation.js"),
-          import("../sessions/chat-ref.js"),
-          import("./session-create-service.js"),
-        ]);
-        assertNoticeCurrent();
-        const lease = await prepareChatLease(chatRef({ agentId, sessionKey, storePath }), {
-          env,
-          absent: true,
-        });
-        let assertCreationCurrent = lease.assertCurrent;
-        try {
-          const created = await createGatewaySession({
-            cfg: getRuntimeConfig(),
-            getCurrentConfig: getRuntimeConfig,
-            key: sessionKey,
-            agentId,
-            commandSource: "cron",
-            operatorRoleActor: { kind: "system" },
-            creation: { via: "cron" },
-            commitGuard: () => {
-              assertNoticeCurrent();
-              assertCreationCurrent();
-            },
-            bindSharingCreation: (operation) => {
-              assertCreationCurrent = lease.bindCreation(operation);
-            },
-          });
-          if (!created.ok) {
-            throw new Error(created.error.message);
-          }
-          target.sessionId = created.entry.sessionId;
-          target.lifecycleRevision = created.entry.lifecycleRevision;
-        } finally {
-          lease.release();
-        }
-      }
-      const { sessionId, lifecycleRevision } = target;
       const { postSessionNotice } = await import("../sessions/session-notice.js");
-      assertNoticeCurrent();
+      const generation = await prepareNoticeSession(target, assertCurrent);
       const result = await postSessionNotice({
         config: getRuntimeConfig(),
         pluginId: "cron",
-        generation: {
-          agentId,
-          sessionKey,
-          storePath,
-          sessionId,
-          lifecycleRevision: lifecycleRevision ?? null,
-        },
+        generation,
         notice: { type: "system-notice", text, data: {} },
         idempotencyKey: `${SCRIPT_NOTICE_IDEMPOTENCY_PREFIX}${randomUUID()}`,
       });
