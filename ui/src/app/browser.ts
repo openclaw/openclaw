@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
@@ -26,8 +25,6 @@ type QueuedHistoryAction = {
   location: RouteLocation;
 };
 
-const HISTORY_INDEX_KEY = "openclawHistoryIndex";
-const NATIVE_EMBED_DEPTH_KEY = "openclawNativeEmbedDepth";
 let navDrawerOwner: NavDrawerHistoryOwner | undefined;
 
 export function bindNavDrawerHistory(owner: NavDrawerHistoryOwner): () => void {
@@ -70,12 +67,12 @@ function writeLocation(location: RouteLocation) {
   return `${location.pathname}${location.search}${location.hash}`;
 }
 
-function readHistoryNumber(key: string): number {
+function nativeEmbedHistoryDepth(): number {
   const state: unknown = window.history.state;
-  if (isRecord(state)) {
-    const value = state[key];
-    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
-      return value;
+  if (state && typeof state === "object" && "openclawNativeEmbedDepth" in state) {
+    const depth = state.openclawNativeEmbedDepth;
+    if (typeof depth === "number" && Number.isSafeInteger(depth) && depth >= 0) {
+      return depth;
     }
   }
   return 0;
@@ -86,40 +83,33 @@ function navigationEntryIndex(): number | null {
   return entry && typeof entry.index === "number" && entry.index >= 0 ? entry.index : null;
 }
 
-function currentHistoryIndex(): number {
-  return navigationEntryIndex() ?? readHistoryNumber(HISTORY_INDEX_KEY);
-}
-
 function usesDrawerHistory(): boolean {
   return usesBrowserDrawer(isMobileNavLayout()) && !isNativeMobileHost();
 }
 
 export function canGoBackInNativeEmbed(): boolean {
-  return readHistoryNumber(NATIVE_EMBED_DEPTH_KEY) > 0;
+  return nativeEmbedHistoryDepth() > 0;
 }
 
 export function createBrowserHistory(): RouterHistory {
   const embedded = isNativeEmbedHost();
   const listeners = new Set<(location: RouteLocation) => void>();
+  let stopCurrentEntryChange: (() => void) | undefined;
   let stopPopState: (() => void) | undefined;
-  let lastIndex = currentHistoryIndex();
+  let lastIndex = navigationEntryIndex();
   let lastLocation = readLocation();
   let pendingReturn: { index: number; location: RouteLocation } | null = null;
   let pendingAction: QueuedHistoryAction | null = null;
 
   const commitWrite = (mode: "push" | "replace", location: RouteLocation) => {
-    const step = mode === "push" ? 1 : 0;
-    const state = embedded
-      ? { [NATIVE_EMBED_DEPTH_KEY]: readHistoryNumber(NATIVE_EMBED_DEPTH_KEY) + step }
-      : navigationEntryIndex() !== null
-        ? {}
-        : { [HISTORY_INDEX_KEY]: currentHistoryIndex() + step };
     window.history[mode === "push" ? "pushState" : "replaceState"](
-      state,
+      embedded
+        ? { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() + (mode === "push" ? 1 : 0) }
+        : {},
       "",
       writeLocation(location),
     );
-    lastIndex = currentHistoryIndex();
+    lastIndex = navigationEntryIndex();
     lastLocation = { ...location };
   };
 
@@ -141,11 +131,27 @@ export function createBrowserHistory(): RouterHistory {
     listen: (listener) => {
       listeners.add(listener);
       if (!stopPopState) {
+        const navigation = window.navigation;
+        if (navigation) {
+          stopCurrentEntryChange = listen(navigation, "currententrychange", (event) => {
+            const index = navigationEntryIndex();
+            if (index === null || lastIndex === null) {
+              return;
+            }
+            if (
+              pendingReturn
+                ? index === pendingReturn.index
+                : navDrawerOwner?.isOpen() && usesDrawerHistory() && index < lastIndex
+            ) {
+              event.stopImmediatePropagation();
+            }
+          });
+        }
         stopPopState = listen(window, "popstate", (event) => {
           const location = readLocation();
-          const index = currentHistoryIndex();
+          const index = navigationEntryIndex();
           if (pendingReturn) {
-            if (index === pendingReturn.index) {
+            if (index !== null && index === pendingReturn.index) {
               event.stopImmediatePropagation();
               const action = pendingAction;
               pendingReturn = null;
@@ -159,7 +165,12 @@ export function createBrowserHistory(): RouterHistory {
             }
             pendingReturn = null;
             pendingAction = null;
-          } else if (navDrawerOwner?.isOpen() && usesDrawerHistory()) {
+          } else if (
+            index !== null &&
+            lastIndex !== null &&
+            navDrawerOwner?.isOpen() &&
+            usesDrawerHistory()
+          ) {
             const delta = lastIndex - index;
             if (delta > 0) {
               event.stopImmediatePropagation();
@@ -178,6 +189,8 @@ export function createBrowserHistory(): RouterHistory {
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0) {
+          stopCurrentEntryChange?.();
+          stopCurrentEntryChange = undefined;
           stopPopState?.();
           stopPopState = undefined;
           pendingReturn = null;

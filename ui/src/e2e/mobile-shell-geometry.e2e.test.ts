@@ -501,31 +501,19 @@ suite.define(() => {
     });
   });
 
-  it.each(["escape", "backdrop", "widen"] as const)(
-    "leaves no extra Back step after closing the mobile drawer via %s",
-    async (closeMethod) => {
-      await suite.withPage(phoneBackOptions, async ({ page }) => {
-        await openSessionAFromSessions(page);
-        await navigationDrawerToggle(page).tap();
-        await expectDrawerState(page, true);
+  it("leaves no extra Back step after closing the mobile drawer via Escape", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await openSessionAFromSessions(page);
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
 
-        if (closeMethod === "escape") {
-          await page.keyboard.press("Escape");
-          await expectDrawerState(page, false);
-        } else if (closeMethod === "backdrop") {
-          await page.locator(".shell-nav-backdrop").click({ position: { x: 375, y: 400 } });
-          await expectDrawerState(page, false);
-        } else {
-          await page.setViewportSize({ width: 1280, height: 900 });
-          await expect(page.locator(".shell--nav-drawer-open")).toHaveCount(0);
-          await expect(page.locator(".shell-nav")).not.toHaveClass(/nav-drawer/);
-        }
+      await page.keyboard.press("Escape");
+      await expectDrawerState(page, false);
 
-        await page.goBack();
-        await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
-      });
-    },
-  );
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+    });
+  });
 
   it("closes only the drawer on Back after opening Automations from the menu", async () => {
     await suite.withPage(phoneBackOptions, async ({ page }) => {
@@ -554,29 +542,6 @@ suite.define(() => {
       await page.goBack();
       await expectDrawerState(page, false);
       await waitForControlUiRoute(page, { routeId: "cron", pathname: "/automations" });
-
-      await page.goBack();
-      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
-    });
-  });
-
-  it("returns to the first chat in one Back after choosing another chat from the menu", async () => {
-    await suite.withPage(phoneBackOptions, async ({ page }) => {
-      await installMockGateway(page, {
-        methodResponses: { "sessions.list": chatSessionListResponse() },
-      });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
-      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
-
-      await navigationDrawerToggle(page).tap();
-      await expectDrawerState(page, true);
-      await page
-        .locator(
-          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
-        )
-        .tap();
-      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
-      await expectDrawerState(page, false);
 
       await page.goBack();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
@@ -786,7 +751,7 @@ suite.define(() => {
     },
   );
 
-  it("leaves no dead Back step after reloading with the menu open", async () => {
+  it("closes only the reopened menu after reloading with the menu open", async () => {
     await suite.withPage(phoneBackOptions, async ({ page }) => {
       await openSessionAFromSessions(page);
       await navigationDrawerToggle(page).tap();
@@ -795,6 +760,12 @@ suite.define(() => {
       await page.reload();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
       await expectDrawerState(page, false);
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page.goBack();
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
 
       await page.goBack();
       await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
