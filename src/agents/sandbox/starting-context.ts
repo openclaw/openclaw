@@ -1,12 +1,18 @@
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import type { SandboxFsBridge } from "./fs-bridge.types.js";
-import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
+import { bindSandboxInputStager } from "./input-staging.js";
 import {
   bindSandboxPersistentExecCapability,
   getSandboxPersistentExecCapability,
 } from "./persistent-exec.types.js";
 import type { SandboxContext } from "./types.js";
+
+// These read only the configured mounts, so they need no container.
+const CONFIGURED_PATH_LOOKUPS: ReadonlySet<PropertyKey> = new Set([
+  "resolvePath",
+  "resolvePathInWorker",
+]);
 
 type StartedSandbox = SandboxContext & {
   backend: SandboxBackendHandle;
@@ -22,6 +28,7 @@ export function createStartingSandboxContext(
   start: Promise<StartedSandbox>,
 ): SandboxContext {
   let started: StartedSandbox | undefined;
+  let startFailure: unknown;
   const ready = async (signal?: AbortSignal) =>
     started ?? (await racePromiseWithAbortSignal(start, signal, (aborted) => aborted.reason));
 
@@ -36,7 +43,7 @@ export function createStartingSandboxContext(
     configLabel,
     configLabelKind,
     capabilities,
-    ready: async () => void (await ready()),
+    ready: async (signal) => void (await ready(signal)),
     buildExecSpec: async (params) => (await ready()).backend.buildExecSpec(params),
     finalizeExec: async (params) => (await ready()).backend.finalizeExec?.(params),
     runShellCommand: async (params) => (await ready(params.signal)).backend.runShellCommand(params),
@@ -49,12 +56,9 @@ export function createStartingSandboxContext(
     },
   };
 
-  bindSandboxInputStager(planned.fsBridge, async (params) => {
-    const stage = getSandboxInputStager((await ready(params.signal)).fsBridge);
-    if (!stage) {
-      throw new Error("This sandbox cannot receive private input files.");
-    }
-    return await stage(params);
+  // The started bridge owns staging; this makes the proxy offer it before then.
+  bindSandboxInputStager(planned.fsBridge, async () => {
+    throw new Error("The sandbox container has not finished starting.");
   });
   const fsBridge = new Proxy(planned.fsBridge, {
     get(target, key) {
@@ -63,11 +67,11 @@ export function createStartingSandboxContext(
       if (typeof member !== "function") {
         return member;
       }
-      if (started || key === "resolvePath" || typeof key === "symbol") {
+      if (started || CONFIGURED_PATH_LOOKUPS.has(key)) {
         return member.bind(owner);
       }
-      return async (params: { signal?: AbortSignal }) => {
-        const live = (await ready(params.signal)).fsBridge;
+      return async (params?: { signal?: AbortSignal }) => {
+        const live = (await ready(params?.signal)).fsBridge;
         return await Reflect.apply(Reflect.get(live, key, live), live, [params]);
       };
     },
@@ -81,12 +85,15 @@ export function createStartingSandboxContext(
         bindSandboxPersistentExecCapability(backend, persistent);
       }
     },
-    () => undefined,
+    (error: unknown) => {
+      startFailure = error;
+    },
   );
   return {
     ...planned,
     backend,
     fsBridge,
+    readStartFailure: () => startFailure,
     [Symbol.dispose]: () =>
       void start.then(
         (sandbox) => sandbox[Symbol.dispose]?.(),

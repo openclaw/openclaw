@@ -591,6 +591,11 @@ async function runEmbeddedAttemptOwned(
               executionResult.currentAttemptCompletedAssistant,
           )
         : undefined;
+      const sandboxStartFailure =
+        executionState.terminal.kind === "ok" ? sandbox?.readStartFailure?.() : undefined;
+      if (sandboxStartFailure) {
+        throw sandboxStartFailure;
+      }
       const catalogSession = toolSearchCatalogRef?.current;
       const providerRetry =
         preparedSessionRuntime.agentSession.settingsManager.getProviderRetrySettings();

@@ -214,8 +214,10 @@ export function preparePluginToolExecutionCapabilities(params: {
               ) {
                 throw new Error("Sandbox command output limit is outside the supported range.");
               }
-              await backend.ready?.();
-              assertCurrent();
+              if (backend.ready) {
+                await backend.ready(combined);
+                assertCurrent();
+              }
               const cleanup = prepareSandboxProcessCleanup(backend, {});
               const commandArgv = [...argv];
               const spec = await backend.buildExecSpec({

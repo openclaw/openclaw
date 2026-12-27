@@ -517,7 +517,7 @@ async function resolveSandboxContextWithAuthority(
               const failure = hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")
                 ? error
                 : toSandboxProvisioningError(error, cfg.backend);
-              sandboxLog.warn(`Sandbox start failed after the turn began: ${String(failure)}`);
+              sandboxLog.warn(`The ${cfg.backend} sandbox failed to start after its turn began.`);
               throw failure;
             }),
           );

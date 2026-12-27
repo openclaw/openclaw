@@ -146,6 +146,11 @@ export async function prepareCronStreamExecPolicy(input: {
     input.assertConfigCurrent();
   };
   assertCurrentSource();
+  const sandboxBackend = opts?.sandboxContext?.backend;
+  if (sandboxBackend?.ready) {
+    await sandboxBackend.ready(operationSignal);
+    assertCurrentSource();
+  }
   const params = {
     cfg: opts?.config,
     sessionEntry: opts?.execSession,

@@ -6,7 +6,8 @@ import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
 import { isSandboxContainerInUse } from "./container-usage.js";
 import { createConfig } from "./context-custody.test-support.js";
-import { createSandboxFsBridge } from "./fs-bridge.js";
+import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
+import { createSandboxFsBridge, resolveSandboxReferencePath } from "./fs-bridge.js";
 import { isSandboxProvisioningError } from "./provisioning-error.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -55,7 +56,10 @@ function startedBackend(overrides: Partial<SandboxBackendHandle> = {}): SandboxB
       interrupt: async () => true,
     }),
     createFsBridge: ({ sandbox }) =>
-      createSandboxFsBridge({ sandbox, containerOnlyMounts: ["/workspace/masked"] }),
+      createSandboxFsBridge({
+        sandbox: { ...sandbox, backend },
+        containerOnlyMounts: ["/workspace/masked"],
+      }),
     ...overrides,
   };
   return backend;
@@ -112,6 +116,32 @@ it("checks file operations against the mounts of the started container", async (
   await expect(read).rejects.toThrow("container-only");
 });
 
+it("resolves prompt references from the configuration while the container starts", async () => {
+  const { bridge, workspaceDir } = await open();
+  await expect(resolveSandboxReferencePath(bridge, { filePath: "docs" })).resolves.toMatchObject({
+    hostPath: path.join(workspaceDir, "docs"),
+  });
+});
+
+it("waits for the container before it identifies a file to change", async () => {
+  const { bridge, workspaceDir } = await open();
+  const identity = resolveSandboxFileMutationQueueKey({
+    bridge,
+    root: workspaceDir,
+    filePath: "a.txt",
+    cwd: workspaceDir,
+  });
+  expect(await pending(identity.catch(() => undefined))).toBe(true);
+  const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async () => ({
+    stdout: Buffer.from("/workspace/a.txt\n"),
+    stderr: Buffer.alloc(0),
+    code: 0,
+  }));
+  start.resolve(startedBackend({ runShellCommand }));
+  await identity;
+  expect(runShellCommand).toHaveBeenCalled();
+});
+
 it("reports a failed start to every operation that needed the container", async () => {
   const { sandbox, backend, bridge } = await open();
   const command = backend.runShellCommand({ script: "true" }).catch((error: unknown) => error);
@@ -120,6 +150,7 @@ it("reports a failed start to every operation that needed the container", async 
   expect(isSandboxProvisioningError(error)).toBe(true);
   expect(error).toMatchObject({ message: "no space left on device" });
   await expect(bridge.readFile({ filePath: "a" })).rejects.toThrow("no space left on device");
+  expect(sandbox.readStartFailure?.()).toBe(error);
   sandbox[Symbol.dispose]?.();
 });
 
@@ -129,6 +160,7 @@ it("lets a cancelled command stop waiting while the container still starts", asy
   const command = backend.runShellCommand({ script: "true", signal: controller.signal });
   controller.abort(new Error("stopped"));
   await expect(command).rejects.toThrow("stopped");
+  await expect(backend.ready?.(controller.signal)).rejects.toThrow("stopped");
   start.resolve(startedBackend());
   await backend.ready?.();
 });
