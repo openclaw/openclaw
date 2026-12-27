@@ -197,6 +197,7 @@ export function prepareQuestionGatewayDispatch(
 
 export type ReplyToolAuthorityContinuation = Readonly<{
   kind: "continuation";
+  imageRequesterOnly?: boolean;
   caller: Omit<ReplyToolAuthorityOverlay, "traceAuthorized" | "allowCollaborativeSteering">;
   config: OpenClawConfig;
   executionSelection: ReplyIncomingExecutionSelection;

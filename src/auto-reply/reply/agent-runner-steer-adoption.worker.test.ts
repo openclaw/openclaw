@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { withImageCompletionSteering } from "../../agents/image-completion-steering.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -21,7 +22,7 @@ import { getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
-import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import { prepareReplyRunToolAuthority, prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
 
 afterEach(() => {
@@ -29,10 +30,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function prepareOperation(run: FollowupRun) {
+async function prepareOperation(run: FollowupRun, authority = prepareReplyToolAuthority(run)) {
   const { sessionKey, sessionId } = run.run;
   const operation = createTestReplyOperation({ sessionKey, sessionId });
-  await operation.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
+  await operation.bindToolAuthoritySnapshotAsync(authority);
   const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
   return { operation, fingerprint };
 }
@@ -387,12 +388,14 @@ it.for([undefined, true])(
 );
 
 it.for([
+  { sender: "alice", command: false, image: true },
+  { sender: "bob", command: false, image: true },
   { sender: "alice", command: false },
   { sender: "alice", command: true },
   { sender: "bob", command: true },
 ])(
-  "preserves existing steering rules for sender=$sender explicit=$command",
-  async ({ sender, command }, { signal }) => {
+  "preserves existing steering rules for sender=$sender explicit=$command image=$image",
+  async ({ sender, command, image }, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const key = "agent:main:discord-steering-controls";
       const original = createQueueTestRun({
@@ -409,7 +412,36 @@ it.for([
         senderId: "alice",
         config: { messages: { queue: { allowCollaborativeSteering: true } } },
       });
-      const { operation, fingerprint } = await prepareOperation(original);
+      const sourceSessionKey = "image_generate:sample";
+      if (image) {
+        original.run.senderId = undefined;
+        original.run.inputProvenance = {
+          kind: "inter_session",
+          sourceTool: "image_generate",
+          sourceSessionKey,
+        };
+      }
+      const owner = image
+        ? createTestOperatorAuthority({
+            profileId: "gateway-owner",
+            scopes: ["operator.admin"],
+            source: {},
+          })
+        : undefined;
+      const origin = {
+        operatorProfileId: owner?.profileId,
+        sessionKey: key,
+        messageProvider: "discord",
+        conversationId: "room",
+        senderId: "alice",
+      };
+      const authority = image
+        ? withImageCompletionSteering(
+            { origin, sourceSessionKey, sessionId: original.run.sessionId },
+            () => prepareReplyRunToolAuthority(original, undefined),
+          )
+        : undefined;
+      const { operation, fingerprint } = await prepareOperation(original, authority);
       const injected: string[] = [];
       attachSteerBackend(operation, fingerprint, preparedDelivery(injected));
       const run = createQueueTestRun({
@@ -417,11 +449,13 @@ it.for([
         messageId: "correction",
         originatingChannel: "discord",
       });
-      run.run = { ...original.run, senderId: sender };
+      run.operatorAuthority = owner;
+      run.run = { ...original.run, senderId: sender, inputProvenance: undefined };
       const followed = createDeferred();
       try {
         await runActiveReplySteer(
           createSteerParams(key, run, operation, {
+            steeringIntent: { kind: "continue-existing" },
             runFollowup: async () => {
               followed.resolve();
             },

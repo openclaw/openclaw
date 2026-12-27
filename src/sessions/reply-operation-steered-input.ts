@@ -72,6 +72,13 @@ export function recordAcceptedSteeredInput(
   (readState(operation).accepted ??= new Set()).add(recorder);
 }
 
+export function* acceptedSteerOrigins(operation: object | undefined) {
+  const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
+  for (const recorder of accepted ?? []) {
+    yield recorder.getPersistedMessage?.()?.["__openclaw"]?.requesterOrigin;
+  }
+}
+
 export function readCommittedSteeredInputs(operation: object | undefined) {
   const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
   return Array.from(accepted ?? []).flatMap((recorder) => recorder.getPersistedMessage?.() ?? []);

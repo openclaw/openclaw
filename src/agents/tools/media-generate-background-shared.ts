@@ -30,6 +30,7 @@ import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   captureSessionControllerSettlement,
   captureSessionTarget,
+  getCurrentSessionControllerOwner,
 } from "../../sessions/session-controller.lifecycle.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
@@ -41,6 +42,10 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
 import type { AgentGeneratedAttachment } from "../generated-attachments.js";
+import {
+  hasSingleImageRequester,
+  imageCompletionSteeringOrigin,
+} from "../image-completion-steering.js";
 import {
   clearGeneratedMediaTaskActivity,
   createMediaGenerationOperation,
@@ -61,6 +66,7 @@ import { resolveRequesterStoreKey } from "../subagents/announce/subagent-request
 import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolCallerSteerEligible,
+  resolveGatewayToolCallerSteerNarrowed,
 } from "./gateway-caller-context.js";
 import {
   hasMediaGenerationCustodyObligation,
@@ -285,6 +291,7 @@ async function createMediaGenerationTaskRun(
       ? captureOpenClawStateWorkerContext()
       : undefined;
     const input = params.inputProvenance;
+    let inheritedSteering: MediaGenerationTaskHandle["steeringOrigin"];
     let requestedThreadOrigin: MediaGenerationTaskHandle["requestedThreadOrigin"] =
       params.inboundEventKind === "user_request" && input?.kind === "external_user"
         ? params.requesterOrigin
@@ -300,7 +307,7 @@ async function createMediaGenerationTaskRun(
         input.sourceSessionKey.slice(params.toolName.length + 1),
       );
       if (
-        source?.boundReplyOrigin &&
+        source &&
         source.requesterSessionKey === sessionKey &&
         source.requesterAgentId === params.requesterAgentId &&
         source.requesterStorePath === requesterTranscript.storePath &&
@@ -313,9 +320,25 @@ async function createMediaGenerationTaskRun(
           entry,
         )
       ) {
-        requestedThreadOrigin = source.boundReplyOrigin;
+        requestedThreadOrigin = source.boundReplyOrigin ?? "private";
+        if (!resolveGatewayToolCallerSteerNarrowed(caller)) {
+          inheritedSteering = imageCompletionSteeringOrigin({
+            sessionKey: canonicalKey,
+            sessionId: requesterTranscript.sessionId,
+            inputProvenance: input,
+          });
+        }
       }
     }
+    const imageRequester =
+      params.toolName === "image_generate" &&
+      input?.kind === "external_user" &&
+      caller?.sessionKey === canonicalKey &&
+      caller.agentId === agentId &&
+      caller.requesterOrigin?.sessionKey === canonicalKey &&
+      resolveGatewayToolCallerSteerEligible(caller)
+        ? caller.requesterOrigin
+        : inheritedSteering;
     const task = createMediaGenerationOperation({
       taskId: runId,
       status: "running",
@@ -338,13 +361,9 @@ async function createMediaGenerationTaskRun(
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
       steeringOrigin:
-        params.toolName === "image_generate" &&
-        input?.kind === "external_user" &&
-        caller?.sessionKey === canonicalKey &&
-        caller.agentId === agentId &&
-        caller.requesterOrigin?.sessionKey === canonicalKey &&
-        resolveGatewayToolCallerSteerEligible(caller)
-          ? caller.requesterOrigin
+        imageRequester &&
+        hasSingleImageRequester(imageRequester, getCurrentSessionControllerOwner())
+          ? imageRequester
           : undefined,
       requestedThreadOrigin,
       detach,
