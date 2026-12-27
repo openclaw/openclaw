@@ -58,7 +58,9 @@ import { attachGatewayWsMessageHandler } from "./message-handler.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 
-function attachHarness(params: { deferSocketSend?: boolean; startupPending?: boolean } = {}) {
+function attachHarness(
+  params: { connectPending?: boolean; deferSocketSend?: boolean; startupPending?: boolean } = {},
+) {
   const connectionWork = new GatewayConnectionWork();
   let onMessage: ((data: WebSocket.RawData) => void) | undefined;
   let finishSocketSend: (() => void) | undefined;
@@ -100,6 +102,7 @@ function attachHarness(params: { deferSocketSend?: boolean; startupPending?: boo
     connectNonce: "suspension-connect-nonce",
     getResolvedAuth: () => ({ mode: "none", allowTailscale: false }),
     isStartupPending: () => params.startupPending === true,
+    isConnectPending: () => params.connectPending === true,
     buildRequestContext: () => ({}) as GatewayRequestContext,
     refreshHealthSnapshot: vi.fn(async () => ({}) as never),
     close,
@@ -165,7 +168,7 @@ afterEach(async () => {
 });
 
 describe("WebSocket connect suspension admission", () => {
-  it.each(["a preparing suspension", "a draining restart"] as const)(
+  it.each(["a preparing suspension", "a draining restart", "a pending startup"] as const)(
     "labels a connect refused by %s with UNAVAILABLE",
     async (cause) => {
       resetDiagnosticEventsForTest();
@@ -179,7 +182,7 @@ describe("WebSocket connect suspension admission", () => {
       if (cause === "a draining restart") {
         markGatewayRestartDraining();
       }
-      const harness = attachHarness();
+      const harness = attachHarness({ connectPending: cause === "a pending startup" });
       if (cause === "a draining restart") {
         harness.sendStartupNodeConnect();
       } else {
