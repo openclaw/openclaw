@@ -127,7 +127,11 @@ export async function createCapturedChatSession({
   ) {
     return false;
   }
-  if (!canCreateChatSession(state)) {
+  const canCreate = () =>
+    canCreateChatSession(state, {
+      allowHistoryRefresh: newCommandText !== undefined && !preservesBoard,
+    });
+  if (!canCreate()) {
     setChatError(state, t("chat.sendErrors.newSessionBusy"));
     return false;
   }
@@ -166,7 +170,7 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent()) {
     return false;
   }
-  if (!nextSessionKey || state.sessionKey !== previousSessionKey || !canCreateChatSession(state)) {
+  if (!nextSessionKey || state.sessionKey !== previousSessionKey || !canCreate()) {
     if (!nextSessionKey) {
       setChatError(
         state,

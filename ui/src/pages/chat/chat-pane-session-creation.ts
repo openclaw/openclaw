@@ -334,7 +334,11 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     const scope = { context, state, client, generation: this.connectionGeneration };
     const isCurrent = () =>
       this.isConnectionScopeCurrent(scope) && this.context.sessions === sessions;
-    if (!canCreateChatSession(state)) {
+    if (
+      !canCreateChatSession(state, {
+        allowHistoryRefresh: newCommandText !== undefined && !preservesBoard,
+      })
+    ) {
       setChatError(state, t("chat.sendErrors.newSessionBusy"));
       return false;
     }
