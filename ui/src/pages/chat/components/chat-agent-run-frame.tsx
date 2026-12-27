@@ -345,7 +345,7 @@ export function AgentRunFrame(props: FrameProps) {
 function SourcePreviewSpace(props: { sources: readonly ChatSourcePreview[] }) {
   return (
     <openclaw-chat-sources class="chat-source-strip chat-source-reservation" aria-hidden="true">
-      <div class="chat-source-strip__label">&nbsp;</div>
+      <div class="chat-source-strip__label" style={{ height: "1lh" }} />
       <div class="chat-source-strip__cards">
         <For each={props.sources} keyed={(source) => source.url}>
           {(source) => (
