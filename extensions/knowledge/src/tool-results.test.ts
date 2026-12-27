@@ -1193,8 +1193,11 @@ it("saves independent lessons and retries rejected corrections atomically", asyn
   });
   const replay = c.finish(retry);
   await expect(replay).rejects.toThrow("Lifecycle conflict");
-  expect((await s.tool("knowledge_grep", { query: "wide", kind: "claim" })).hits).toHaveLength(0);
-  expect((await s.tool("knowledge_grep", { query: "narrow", kind: "claim" })).hits).toHaveLength(1);
+  const { hits: margins } = await s.tool("knowledge_grep", { query: "margins", kind: "claim" });
+  const bodies = await Promise.all(
+    margins.map(async ({ id }: { id: string }) => (await s.detail(id)).body),
+  );
+  expect(bodies.toSorted()).toEqual(["Use medium margins.", "Use narrow margins."]);
   await expect(replay).rejects.toThrow("Saved lesson1.");
   await c.unchanged(s.claim);
   expect(await c.plan()).toMatchObject({ pending: [c.sessionKey], covered: [] });
