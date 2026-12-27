@@ -12,6 +12,7 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.i18n.nativeString
@@ -58,6 +59,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -481,6 +483,67 @@ class ChatCompletedWorkLayoutTest {
       capture("$id-receipt")
       composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
       receiptGroup.performClick()
+      if (kind == "note") {
+        showToolResults(
+          listOf(call, toolResult("$id-result", "progress_card", "Receipt acknowledged", false, toolCallId = id), toolResult("$id-command", "exec", OUTPUT, false)),
+          activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":[]},{"messageId":"$id-result","items":[]},{"messageId":"$id-command","items":[{"itemId":"tool:$id-command","toolCallId":"$id-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed"}]}]""").jsonArray,
+        )
+      }
+      val liveMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
+      assertTrue(liveMessages.any { it.activity != null })
+      var cachedMessages = emptyList<ChatMessage>()
+      drainWithMainLooper {
+        val cache = ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache()
+        cache.saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, liveMessages)
+        cachedMessages = cache.loadTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION)
+      }
+      val cachedTools = cachedMessages.flatMap { it.content }.mapNotNull { it.toolActivity }
+      assertTrue(cachedMessages.isNotEmpty() && cachedMessages.all { it.activity == null })
+      assertTrue(cachedTools.isNotEmpty() && cachedTools.all { it.activity == null && !it.activityPrepared })
+      assertTrue(cachedTools.any { it.name == "progress_card" && it.arguments == Json.parseToJsonElement(arguments).jsonObject })
+      val restoredRows =
+        cachedMessages.flatMap { message ->
+          message.content.mapNotNull { it.toolActivity }.mapIndexed { index, tool ->
+            val entryId = "cached-$kind-${message.id}-$index"
+            val toolCallId = checkNotNull(tool.toolCallId)
+            if (message.role == "assistant") {
+              buildJsonObject {
+                put("role", "assistant")
+                put(
+                  "content",
+                  buildJsonArray {
+                    add(
+                      buildJsonObject {
+                        put("type", "toolCall")
+                        put("id", toolCallId)
+                        put("name", tool.name)
+                        put("arguments", tool.arguments ?: buildJsonObject {})
+                      },
+                    )
+                  },
+                )
+                put("timestamp", checkNotNull(message.timestampMs))
+                put("__openclaw", buildJsonObject { put("id", entryId) })
+              }
+            } else {
+              toolResult(entryId, tool.name, tool.result.orEmpty(), tool.isError, toolCallId = toolCallId)
+            }
+          }
+        }
+      showToolResults(restoredRows)
+      capture("cached-$kind-collapsed")
+      val cachedGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+      cachedGroup.assertIsDisplayed()
+      assertions.checkSucceeds {
+        cachedGroup.assert(hasText("Progress Card", substring = true).not())
+        if (kind == "note") {
+          cachedGroup.assert(hasText("Commands"))
+        }
+      }
+      cachedGroup.performClick()
+      capture("cached-$kind-receipt")
+      composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
+      cachedGroup.performClick()
     }
   }
 

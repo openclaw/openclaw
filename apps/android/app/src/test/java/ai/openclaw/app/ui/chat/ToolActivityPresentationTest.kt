@@ -102,7 +102,14 @@ class ToolActivityPresentationTest {
   fun `progress note uses web receipt wording`() {
     val note = tool("progress_card", buildJsonObject { put("markdown", "Still working") })
     assertEquals("Progress note updated", progressReceiptLabel(note))
-    assertEquals("Progress Card", summary(listOf(note)))
+    val command = tool("exec")
+    val lookup = tool("ToolSearch").copy(activity = ChatAgentActivity("lookup", "tool", "end", "Find tools", status = "completed"), activityPrepared = true)
+    assertEquals("", summary(listOf(note)))
+    assertEquals("Commands", summary(listOf(command, note)))
+    assertEquals("Find tools", summary(listOf(lookup, note)))
+    assertEquals("Commands", summary(listOf(command, lookup, note)))
+    assertEquals("", summary(listOf(note.copy(name = "mcp__openclaw__progress_card"))))
+    assertEquals("Progress Card (failed)", summary(listOf(note.copy(isError = true))))
   }
 
   @Test
@@ -174,6 +181,7 @@ class ToolActivityPresentationTest {
         Triple("blocked", "Blocked", false),
         Triple("failed", "Failed", true),
         Triple("completed", null, false),
+        Triple("running", null, false),
         Triple(null, null, false),
       )
     for ((status, outcome, failed) in outcomes) {
@@ -190,7 +198,15 @@ class ToolActivityPresentationTest {
           assertEquals(result ?: if (failed) "No output — tool failed." else null, presentation.output)
           assertEquals(outcome, presentation.outcome)
           val receipt = if (failed) "Progress update failed" else outcome ?: "Progress cleared"
-          assertEquals(receipt, progressReceiptLabel(call.copy(name = "progress_card")))
+          val progress = call.copy(name = "progress_card", activity = checkNotNull(call.activity).copy(summary = if (status == null) "Outcome unknown" else null))
+          assertEquals(receipt, progressReceiptLabel(progress))
+          val expectedSummary =
+            when (status) {
+              "completed", "running" -> ""
+              null -> "Outcome unknown"
+              else -> "Check draft ($status)"
+            }
+          assertEquals(expectedSummary, summary(listOf(progress)))
         }
       }
     }

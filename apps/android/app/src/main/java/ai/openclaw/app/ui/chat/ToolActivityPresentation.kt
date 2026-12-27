@@ -46,7 +46,15 @@ internal fun completedToolGroupSummary(
   tools: List<ChatTimelineTool>,
   isRunning: (ChatTimelineTool) -> Boolean = { it.activity.activity?.status == "running" },
 ): String {
-  val visible = tools.filter { entry -> entry.activity.activity?.isVisible ?: !entry.activity.activityPrepared }
+  val visible =
+    tools.filter { entry ->
+      val tool = entry.activity
+      (tool.activity?.isVisible ?: !tool.activityPrepared) &&
+        (
+          summaryToolKind(tool.name) != CompletedToolKind.Progress ||
+            (tool.activity?.let { it.status != "completed" && it.status != "running" } ?: tool.isError)
+        )
+    }
   val items =
     visible
       .filterNot { entry ->
