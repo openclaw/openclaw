@@ -29,7 +29,6 @@ import {
   modelDefaultsActions,
   modelProviderErrorMessage,
   readModelBehaviorConfig,
-  type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import {
@@ -37,7 +36,8 @@ import {
   type ModelProviderAuthReconciler,
   type ModelProviderRefreshReason,
 } from "./core-load.ts";
-import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
+import { buildModelProviderPresentation, readModelProviderConfig } from "./data.ts";
+import { getModelDefaultsSaveQueue } from "./defaults-save-queue.ts";
 import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -55,6 +55,7 @@ export function createModelProviders(
   inputs: { readonly routeData?: ModelProvidersRouteData; readonly loaderPending?: boolean },
 ) {
   const [providerQuery, setProviderQuery] = createSignal("");
+  const [defaultsQueueRevision, setDefaultsQueueRevision] = createSignal(0);
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const agents = projectAgents(context.agents);
   const gatewayState = projectGateway(context.gateway);
@@ -388,6 +389,10 @@ export function createModelProviders(
       login.synchronize();
     };
     const cleanups = [
+      defaultsQueue.subscribe(() => {
+        setDefaultsQueueRevision((value) => value + 1);
+        notify();
+      }),
       context.router.subscribe((next) => {
         if (next.location !== location) {
           mutations.retire();
@@ -557,6 +562,7 @@ export function createModelProviders(
   const setMessage = (key: string, message: ModelProviderRowMessage | null) =>
     (state.messages = updateRecordEntry(state.messages, key, message));
 
+  const defaultsQueue = getModelDefaultsSaveQueue(context);
   const configActions = createModelProviderConfigActions({
     context,
     isFirstRun: () => inputs.routeData?.firstRun === true,
@@ -571,7 +577,7 @@ export function createModelProviders(
     setBusy,
     setMessage,
   });
-  const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
+  const { closeKeyEditor, mutateApiKey } = configActions;
 
   const providerData = createMemo(() => projection.read().data);
   const selectedAgentId = createMemo(() => projection.read().selectedAgentId);
@@ -593,6 +599,7 @@ export function createModelProviders(
   });
   const presentation = createMemo(() => {
     i18nRevision();
+    defaultsQueueRevision();
     runtimeConfig.read();
     agents.read();
     gatewayState.read();
@@ -601,11 +608,13 @@ export function createModelProviders(
     catalogSnapshot();
     catalogRetired();
     const configObject = mutations.configObject();
+    const behavior = readModelBehaviorConfig(
+      asConfigRecord(asConfigRecord(configObject?.agents)?.defaults),
+    );
+    const configuredDefaults = { ...readModelProviderConfig(configObject).defaults, ...behavior };
     return buildModelProviderPresentation({
       configObject,
-      behavior: readModelBehaviorConfig(
-        asConfigRecord(asConfigRecord(configObject?.agents)?.defaults),
-      ),
+      behavior,
       catalog: modelCatalog.readAgentModelCatalog(
         readAccess ? context.gateway.snapshot.client : null,
         state.selectedAgentId,
@@ -616,12 +625,13 @@ export function createModelProviders(
       },
       agentsState: context.agents.state,
       agentId: selectedAgentId(),
-      defaultsDraft: defaultsDraft(),
+      defaultsDraft: defaultsQueue.getDraft(configuredDefaults) ?? defaultsDraft(),
     });
   });
 
   function viewProps() {
     i18nRevision();
+    defaultsQueueRevision();
     projection.read();
     runtimeConfig.read();
     agents.read();
@@ -639,17 +649,7 @@ export function createModelProviders(
     );
     const { configuredDefaults, cards, noSelectableAgents, rosterError, agentLabel, values } =
       presentation();
-    const stageDefaults = (
-      patch: Partial<DefaultsDraft>,
-      field: ModelDefaultsSaveField = "defaults",
-    ) => {
-      state.defaultsDraft = {
-        ...(state.defaultsDraft ?? configuredDefaults),
-        ...patch,
-      };
-      setMessage("defaults", null);
-      void saveDefaults(field);
-    };
+    const queueState = defaultsQueue.snapshot();
     const advertised = isGatewayMethodAdvertised(gatewaySnapshot, "models.probe");
     const usageAvailable = isGatewayMethodAdvertised(gatewaySnapshot, "codex.accountUsage");
     const props = {
@@ -678,13 +678,19 @@ export function createModelProviders(
       catalogDiscovering: core.catalogLoading || Boolean(catalog?.pendingProviders?.length),
       catalogDiscoveryError: core.catalogLoading ? null : (core.catalogError ?? data.catalogError),
       configBusy: modelProviderConfigBusy(context),
+      defaultsConfigBusy: modelProviderConfigBusy(context, {
+        ignoreSaving:
+          queueState.saving || Boolean(state.busy.defaults) || mutations.defaultsSaving(),
+      }),
       canViewProfiles: profilesVisible,
       mutationBlockedReason: mutationBlockedReason(),
       defaultsMutationBlockedReason: modelProviderConfigMutationBlockedReason(context),
       providerUsageStalled: refreshPolicy.incompleteUsageExhausted,
       probeAvailable: advertised !== false,
-      busy: state.busy,
-      messages: state.messages,
+      busy: queueState.saving ? { ...state.busy, defaults: true } : state.busy,
+      messages: queueState.message
+        ? { ...state.messages, defaults: queueState.message }
+        : state.messages,
       probeResults: state.probeResults,
       keyEditorProvider: state.keyEditorProvider,
       keyDraft: state.keyDraft,
@@ -718,7 +724,11 @@ export function createModelProviders(
       onRenameProfile: profileActions.renameProfile,
       addStartChat: state.addStartChat,
       ...configActions.addProviderActions,
-      ...modelDefaultsActions(() => state.defaultsDraft ?? configuredDefaults, stageDefaults),
+      ...modelDefaultsActions(
+        () =>
+          defaultsQueue.getDraft(configuredDefaults) ?? state.defaultsDraft ?? configuredDefaults,
+        (edit, field) => defaultsQueue.stage(edit, field),
+      ),
       onCatalogRetry: () => retryCatalog(),
       onDiscover: () => {
         setMessage("connection", null);

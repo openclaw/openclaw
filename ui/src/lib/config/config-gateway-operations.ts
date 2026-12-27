@@ -80,6 +80,21 @@ export type ConfigPatchOptions = {
   reportStartRefusal?: () => boolean;
 };
 
+export type ConfigPatchLifecycle = {
+  onDispatched?: () => void;
+  isSuperseded?: () => boolean;
+};
+
+const configPatchLifecycles = new WeakMap<ConfigPatchOptions, ConfigPatchLifecycle>();
+
+export function attachConfigPatchLifecycle<T extends ConfigPatchOptions>(
+  options: T,
+  lifecycle: ConfigPatchLifecycle,
+): T {
+  configPatchLifecycles.set(options, lifecycle);
+  return options;
+}
+
 export type ConfigPatchBuildResult = { options: ConfigPatchOptions } | { error: string };
 type ConfigPatchBuilder = (config: Readonly<Record<string, unknown>>) => ConfigPatchBuildResult;
 export type RuntimeConfigExternalMutationResult<T> =
@@ -634,7 +649,9 @@ export async function patchConfig(
   state: RuntimeConfigState,
   options: ConfigPatchOptions,
   onSubmitted: ConfigSubmissionObserver,
-): Promise<"saved" | "failed" | "reported-failure" | "start-refusal-handled"> {
+): Promise<
+  "saved" | "failed" | "reported-failure" | "start-refusal-handled" | "superseded-failure"
+> {
   const client = state.client;
   const currentSnapshot = state.configSnapshot;
   if (!client || !state.connected || !currentSnapshot) {
@@ -663,14 +680,19 @@ export async function patchConfig(
   state.configAutoSaveStatus = "saving";
   state.lastError = null;
   state.chatError = null;
+  const lifecycle = configPatchLifecycles.get(options);
   try {
-    const ack = await client.request<ConfigPatchAck>("config.patch", {
-      baseHash,
-      raw: typeof options.raw === "string" ? options.raw : JSON.stringify(options.raw),
-      sessionKey: state.applySessionKey,
-      note: options.note,
-      ...(options.replacePaths?.length ? { replacePaths: options.replacePaths } : {}),
-    });
+    const ack = await client.request<ConfigPatchAck>(
+      "config.patch",
+      {
+        baseHash,
+        raw: typeof options.raw === "string" ? options.raw : JSON.stringify(options.raw),
+        sessionKey: state.applySessionKey,
+        note: options.note,
+        ...(options.replacePaths?.length ? { replacePaths: options.replacePaths } : {}),
+      },
+      lifecycle?.onDispatched ? { onSent: () => lifecycle.onDispatched?.() } : undefined,
+    );
     const receipt = {
       config: ack.noop === true ? currentConfig : ack.config,
       hash: ack.noop === true ? baseHash : ack.hash,
@@ -726,7 +748,24 @@ export async function patchConfig(
           return "reported-failure";
         }
       }
+      const hasPublicationOutcome =
+        err instanceof GatewayRequestError &&
+        isRecord(err.details) &&
+        (err.details.publication === "partial" || err.details.publication === "complete");
       const outcome = configMutationFailure(state, err);
+      if (
+        !persisted &&
+        !hasPublicationOutcome &&
+        state.configRecoveryError === null &&
+        outcome.status !== "conflict" &&
+        lifecycle?.isSuperseded?.()
+      ) {
+        if (outcome.status === "rejected") {
+          options.onValidationRejected?.();
+        }
+        state.configAutoSaveStatus = "saving";
+        return "superseded-failure";
+      }
       state.lastError = outcome.message;
       state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
       if (outcome.status === "rejected") {

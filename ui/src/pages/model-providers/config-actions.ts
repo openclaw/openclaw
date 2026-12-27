@@ -11,8 +11,6 @@ import type { createModelProviderMutationPresentation } from "./config-mutation-
 import {
   modelProviderErrorMessage,
   runModelProviderApiKeyMutation,
-  runModelProviderDefaultsMutation,
-  type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import { openModelProviderChat } from "./login-start-chat.ts";
@@ -297,34 +295,6 @@ export function createModelProviderConfigActions(deps: {
     }
   }
 
-  async function saveDefaults(field: ModelDefaultsSaveField) {
-    const defaults = state.defaultsDraft;
-    if (!defaults) {
-      return;
-    }
-    const capturedAgentEpoch = getAgentEpoch();
-    const settled = await mutations.run(
-      field,
-      (onAdmitted) =>
-        runModelProviderDefaultsMutation(context, gateway, {
-          defaults,
-          busy: Boolean(state.busy.defaults),
-          isCurrentAgent: () => getAgentEpoch() === capturedAgentEpoch,
-          setBusy: (busy) => {
-            if (busy) {
-              onAdmitted();
-            }
-            setBusy("defaults", busy);
-          },
-          setMessage: (message) => setMessage("defaults", message),
-        }),
-      (error) => setMessage("defaults", { kind: "error", text: modelProviderErrorMessage(error) }),
-    );
-    if (settled != null && state.defaultsDraft === defaults) {
-      state.defaultsDraft = null;
-    }
-  }
-
   const addProviderActions = {
     onAddProviderToggle: () => {
       state.addProvider = null;
@@ -379,5 +349,5 @@ export function createModelProviderConfigActions(deps: {
     },
   };
 
-  return { closeKeyEditor, mutateApiKey, saveDefaults, addProviderActions };
+  return { closeKeyEditor, mutateApiKey, addProviderActions };
 }

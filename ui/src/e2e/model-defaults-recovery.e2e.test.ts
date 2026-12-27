@@ -106,4 +106,165 @@ suite.define(() => {
       });
     },
   );
+
+  it("saves the newest Effort choice made during a held save and isolates later edits after a rejected model save", async () => {
+    await suite.withPage(providerPageOptions(1440, 1050), async ({ page }) => {
+      const initialConfig = {
+        agents: {
+          defaults: {
+            model: { primary: "openai/gpt-4.1" },
+            thinkingDefault: "medium",
+          },
+          entries: { main: {} },
+        },
+      };
+      const highSavedConfig = {
+        ...initialConfig,
+        agents: {
+          ...initialConfig.agents,
+          defaults: {
+            model: { primary: "openai/gpt-4.1" },
+            thinkingDefault: "high",
+          },
+        },
+      };
+      const gateway = await installMockGateway(page, {
+        defaultAgentId: "main",
+        assistantAgentId: "main",
+        assistantName: "QA Main",
+        models: [
+          {
+            ...catalogModel("openai", "gpt-4.1", "GPT-4.1"),
+            thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          },
+          {
+            ...catalogModel("openai", "gpt-4.1-mini", "GPT-4.1 mini"),
+            thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          },
+        ],
+        methodResponses: {
+          "agents.list": agentRoster({ main: "QA Main" }, "main", "per-sender"),
+          "config.get": sourceConfigSnapshot(initialConfig, "qa-effort-initial"),
+          "models.authStatus": {
+            ts: 1,
+            providers: [configAuth("openai")],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/model-providers`);
+      await waitForControlUiRoute(page, { routeId: "model-providers" });
+
+      const effortGroup = page.locator('.model-providers__defaults [role="radiogroup"]').first();
+      const lowRadio = effortGroup.locator('input[value="low"]');
+      const highLabel = effortGroup.locator('label:has(input[value="high"])');
+      const lowLabel = effortGroup.locator('label:has(input[value="low"])');
+
+      await expect.poll(() => effortGroup.locator('input[value="medium"]').isChecked()).toBe(true);
+
+      // Hold the first Effort save (High), then click Low while it is still pending.
+      await gateway.deferNext("config.patch");
+      await highLabel.click();
+      await gateway.waitForRequest("config.patch");
+      await expect.poll(() => lowRadio.isEnabled()).toBe(true);
+
+      await lowLabel.click();
+      await expect.poll(() => lowRadio.isChecked()).toBe(true);
+      expect((await gateway.getRequests("config.patch")).length).toBe(1);
+
+      await gateway.setMethodResponse(
+        "config.get",
+        sourceConfigSnapshot(highSavedConfig, "qa-effort-high"),
+      );
+      await gateway.deferNext("config.patch");
+      await gateway.resolveDeferred("config.patch", {
+        ok: true,
+        config: highSavedConfig,
+        hash: "qa-effort-high",
+      });
+
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(2);
+      const patchesAfterQueued = await gateway.getRequests("config.patch");
+      const secondParams = requireRecord(patchesAfterQueued[1]?.params);
+      expect(secondParams.baseHash).toBe("qa-effort-high");
+      const secondPatch = JSON.parse(String(secondParams.raw));
+      expect(secondPatch).toMatchObject({
+        agents: { defaults: { thinkingDefault: "low" } },
+      });
+
+      const acceptedLowConfig = {
+        ...highSavedConfig,
+        agents: {
+          ...highSavedConfig.agents,
+          defaults: {
+            ...highSavedConfig.agents.defaults,
+            thinkingDefault: secondPatch.agents.defaults.thinkingDefault,
+          },
+        },
+      };
+      await gateway.setMethodResponse(
+        "config.get",
+        sourceConfigSnapshot(acceptedLowConfig, "qa-effort-low"),
+      );
+      await gateway.resolveDeferred("config.patch", {
+        ok: true,
+        config: acceptedLowConfig,
+        hash: "qa-effort-low",
+      });
+      await expect.poll(() => lowRadio.isChecked()).toBe(true);
+
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "model-providers" });
+      await expect
+        .poll(() =>
+          page
+            .locator('.model-providers__defaults [role="radiogroup"]')
+            .first()
+            .locator('input[value="low"]')
+            .isChecked(),
+        )
+        .toBe(true);
+
+      // Reject a primary-model change while a valid Effort choice (High) is queued.
+      const primary = page.locator(".model-providers__defaults .model-picker").first();
+      const trigger = primary.locator(".picker-select__trigger");
+      const modelLabel = trigger.locator(".picker-select__label");
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      const reloadedEffortGroup = page
+        .locator('.model-providers__defaults [role="radiogroup"]')
+        .first();
+      const reloadedHighLabel = reloadedEffortGroup.locator('label:has(input[value="high"])');
+
+      await gateway.deferNext("config.patch");
+      await trigger.click();
+      await primary.getByRole("option", { name: /GPT-4.1 mini/ }).click();
+      await gateway.waitForRequest("config.patch");
+
+      await reloadedHighLabel.click();
+      await gateway.setMethodResponse(
+        "config.get",
+        sourceConfigSnapshot(highSavedConfig, "qa-effort-high-final"),
+      );
+      await gateway.setMethodResponse("config.patch", {
+        ok: true,
+        config: highSavedConfig,
+        hash: "qa-effort-high-final",
+      });
+      await gateway.rejectDeferred("config.patch", {
+        code: "INVALID_REQUEST",
+        message: "Synthetic invalid primary model",
+      });
+
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(2);
+      const finalPatches = await gateway.getRequests("config.patch");
+      const secondAfterReloadPatch = JSON.parse(String(requireRecord(finalPatches[1]?.params).raw));
+      expect(secondAfterReloadPatch).toMatchObject({
+        agents: { defaults: { model: "openai/gpt-4.1", thinkingDefault: "high" } },
+      });
+      await expect.poll(() => retry.count()).toBe(0);
+      await expect.poll(() => modelLabel.textContent()).toBe("GPT-4.1");
+      await expect
+        .poll(() => reloadedEffortGroup.locator('input[value="high"]').isChecked())
+        .toBe(true);
+    });
+  });
 });

@@ -220,7 +220,13 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         {...props}
         models={props.configuredModels}
         selection={props.defaultModels}
-        canMutate={props.defaultsMutationBlockedReason === null && !props.configBusy}
+        canMutate={
+          props.defaultsMutationBlockedReason === null &&
+          !(
+            props.defaultsConfigBusy ??
+            (props.configBusy && !props.defaultsSaving && !props.busy.defaults)
+          )
+        }
         mutationBlockedReason={props.defaultsMutationBlockedReason}
         message={props.messages.defaults}
         catalogDiscoveryError={

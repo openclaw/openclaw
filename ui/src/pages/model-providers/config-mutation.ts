@@ -14,24 +14,38 @@ import {
   modelSettingPatch,
   withModelSettingPrimary,
 } from "../../lib/model-setting.ts";
-import type { DefaultModelSelection, DefaultsDraft, ModelBehaviorConfig } from "./data.ts";
+import type {
+  DefaultModelSelection,
+  DefaultsDraft,
+  ModelBehaviorConfig,
+  ModelRuntimeEdit,
+} from "./data.ts";
 
 export type ModelDefaultsSaveField = "thinking" | "fastMode" | "defaults";
 export type ModelRuntimePick = { id: string; base: string };
+export type DefaultsEdit =
+  | Partial<DefaultsDraft>
+  | ((current: DefaultsDraft) => Partial<DefaultsDraft>);
 
 function replaceFirstFallback(fallbacks: string[], model: string | null): string[] {
   return model ? [model, ...fallbacks.slice(1).filter((fallback) => fallback !== model)] : [];
 }
 
 export function modelDefaultsActions(
-  getDefaults: () => DefaultModelSelection,
-  stageDefaults: (patch: Partial<DefaultsDraft>, field?: ModelDefaultsSaveField) => void,
+  _getDefaults: () => DefaultModelSelection & {
+    runtimeEdits?: Record<string, ModelRuntimeEdit>;
+  },
+  stageDefaults: (edit: DefaultsEdit, field?: ModelDefaultsSaveField) => void,
 ) {
-  function runtimePatch(model: string, pick?: ModelRuntimePick): Partial<DefaultsDraft> {
+  function runtimePatch(
+    current: DefaultModelSelection & { runtimeEdits?: Record<string, ModelRuntimeEdit> },
+    model: string,
+    pick?: ModelRuntimePick,
+  ): Partial<DefaultsDraft> {
     if (!pick) {
       return {};
     }
-    const runtimes = getDefaults().runtimes;
+    const runtimes = current.runtimes;
     const prior = runtimes?.[model];
     const previous = prior?.id ?? pick.base;
     const choices = prior?.pickerRuntimes;
@@ -39,46 +53,56 @@ export function modelDefaultsActions(
       previous !== pick.id && choices?.includes(pick.id) && !choices.includes(previous)
         ? choices.map((id) => (id === pick.id ? previous : id))
         : undefined;
-    const changed = { id: pick.id, ...(pickerRuntimes ? { pickerRuntimes } : {}) };
+    const existingEdit = current.runtimeEdits?.[model];
+    const effectivePickerRuntimes = pickerRuntimes ?? existingEdit?.pickerRuntimes;
+    const changed: ModelRuntimeEdit = {
+      id: pick.id,
+      ...(effectivePickerRuntimes ? { pickerRuntimes: effectivePickerRuntimes } : {}),
+    };
     return {
-      runtimes: { ...runtimes, [model]: { ...prior, ...changed } },
-      runtimeEdit: { model, ...changed },
+      runtimes: { [model]: { ...prior, ...changed } },
+      runtimeEdits: { [model]: changed },
     };
   }
   return {
     onPrimaryChange: (model: string, runtime?: ModelRuntimePick) => {
-      stageDefaults({
-        ...runtimePatch(model, runtime),
+      stageDefaults((current) => ({
+        ...runtimePatch(current, model, runtime),
         primary: model,
-        fallbacks: getDefaults().fallbacks.filter((fallback) => fallback !== model),
-      });
+        fallbacks: current.fallbacks.filter((fallback) => fallback !== model),
+      }));
     },
     onFallbackChange: (model: string | null, runtime?: ModelRuntimePick) => {
-      stageDefaults({
-        ...(model ? runtimePatch(model, runtime) : {}),
-        fallbacks: replaceFirstFallback(getDefaults().fallbacks, model),
-      });
+      stageDefaults((current) => ({
+        ...(model ? runtimePatch(current, model, runtime) : {}),
+        fallbacks: replaceFirstFallback(current.fallbacks, model),
+      }));
     },
     onUtilityChange: (model: string | null) =>
-      stageDefaults({ utilityModel: withModelSettingPrimary(getDefaults().utilityModel, model) }),
+      stageDefaults((current) => ({
+        utilityModel: withModelSettingPrimary(current.utilityModel, model),
+      })),
     onUtilityFallbackChange: (model: string | null) => {
-      const current = getDefaults().utilityModel;
-      const primary = modelSettingPrimary(current);
-      stageDefaults({
-        utilityModel: {
-          ...(primary !== undefined ? { primary } : {}),
-          fallbacks: replaceFirstFallback(modelSettingFallbacks(current), model),
-        },
+      stageDefaults((current) => {
+        const primary = modelSettingPrimary(current.utilityModel);
+        return {
+          utilityModel: {
+            ...(primary !== undefined ? { primary } : {}),
+            fallbacks: replaceFirstFallback(modelSettingFallbacks(current.utilityModel), model),
+          },
+        };
       });
     },
     onDecisionChange: (model: string | null) => stageDefaults({ decisionModel: model }),
     onSubagentChange: (model: string | null) => {
-      const current = getDefaults().subagentModel;
-      const fallbacks = typeof current === "object" ? current?.fallbacks : undefined;
-      stageDefaults({
-        subagentModel: fallbacks
-          ? { ...(model !== null ? { primary: model } : {}), fallbacks }
-          : model,
+      stageDefaults((current) => {
+        const subagent = current.subagentModel;
+        const fallbacks = typeof subagent === "object" ? subagent?.fallbacks : undefined;
+        return {
+          subagentModel: fallbacks
+            ? { ...(model !== null ? { primary: model } : {}), fallbacks }
+            : model,
+        };
       });
     },
     onThinkingChange: (level: string) =>
@@ -154,12 +178,15 @@ export type ModelProviderRowMessage = {
   help?: { url: string; label: string };
 };
 
-export function modelProviderConfigBusy(context: ApplicationContext): boolean {
+export function modelProviderConfigBusy(
+  context: ApplicationContext,
+  options?: { ignoreSaving?: boolean },
+): boolean {
   const runtimeState = context.runtimeConfig.state;
   const update = context.overlays.snapshot;
   return (
     runtimeState.configLoading ||
-    runtimeState.configSaving ||
+    (!options?.ignoreSaving && runtimeState.configSaving) ||
     runtimeState.configApplying ||
     update.updateRunning ||
     update.updateReconciliationPending
@@ -172,6 +199,30 @@ type ModelProviderConfigMutation = {
   replacePaths?: string[];
 };
 
+export function applyDefaultsPatches(
+  base: DefaultsDraft,
+  edits: readonly DefaultsEdit[],
+): DefaultsDraft {
+  const next: DefaultsDraft = { ...base };
+  for (const edit of edits) {
+    const patch = typeof edit === "function" ? edit(next) : edit;
+    const runtimes =
+      patch.runtimes || next.runtimes ? { ...next.runtimes, ...patch.runtimes } : undefined;
+    const runtimeEdits =
+      patch.runtimeEdits || next.runtimeEdits
+        ? { ...next.runtimeEdits, ...patch.runtimeEdits }
+        : undefined;
+    Object.assign(next, patch);
+    if (runtimes) {
+      next.runtimes = runtimes;
+    }
+    if (runtimeEdits) {
+      next.runtimeEdits = runtimeEdits;
+    }
+  }
+  return next;
+}
+
 type ModelProviderConfigMutationOwner = {
   runtimeConfig: RuntimeConfigCapability;
   isCurrentClient: () => boolean;
@@ -179,6 +230,58 @@ type ModelProviderConfigMutationOwner = {
   setBusy: (busy: boolean) => void;
   setMessage: (message: ModelProviderRowMessage | null) => void;
 };
+
+export function buildModelProviderDefaultsMutation(
+  params: DefaultsDraft,
+): ModelProviderConfigMutation {
+  const runtimeEntries = Object.entries(params.runtimeEdits ?? {});
+  const runtimeModels = runtimeEntries.length
+    ? {
+        models: Object.fromEntries(
+          runtimeEntries.map(([model, edit]) => [
+            model,
+            {
+              agentRuntime: { id: edit.id },
+              ...(edit.pickerRuntimes ? { pickerRuntimes: edit.pickerRuntimes } : {}),
+            },
+          ]),
+        ),
+      }
+    : {};
+  const runtimeReplacePaths = runtimeEntries.flatMap(([model, edit]) =>
+    edit.pickerRuntimes ? [`agents.defaults.models.${model}.pickerRuntimes`] : [],
+  );
+  return {
+    raw: {
+      agents: {
+        defaults: {
+          ...runtimeModels,
+          ...(params.primary
+            ? {
+                model:
+                  params.fallbacks.length > 0
+                    ? { primary: params.primary, fallbacks: [...params.fallbacks] }
+                    : params.primary,
+              }
+            : {}),
+          utilityModel: modelSettingPatch(params.utilityModel),
+          ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
+          ...(params.subagentModel !== undefined
+            ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
+            : {}),
+          thinkingDefault:
+            params.thinkingOverridden && params.thinkingLevel ? params.thinkingLevel : null,
+          fastModeDefault:
+            params.fastModeOverridden && params.fastMode !== undefined ? params.fastMode : null,
+        },
+      },
+    },
+    note: t("modelProviders.notes.defaultModel"),
+    replacePaths: runtimeReplacePaths.length
+      ? [...DEFAULT_MODELS_REPLACE_PATHS, ...runtimeReplacePaths]
+      : DEFAULT_MODELS_REPLACE_PATHS,
+  };
+}
 
 export function runModelProviderDefaultsMutation(
   context: ApplicationContext,
@@ -197,7 +300,6 @@ export function runModelProviderDefaultsMutation(
   ) {
     return Promise.resolve(null);
   }
-  const params = owner.defaults;
   return runModelProviderConfigMutation(
     {
       runtimeConfig: context.runtimeConfig,
@@ -206,50 +308,7 @@ export function runModelProviderDefaultsMutation(
       setBusy: owner.setBusy,
       setMessage: owner.setMessage,
     },
-    {
-      raw: {
-        agents: {
-          defaults: {
-            ...(params.runtimeEdit
-              ? {
-                  models: {
-                    [params.runtimeEdit.model]: {
-                      agentRuntime: { id: params.runtimeEdit.id },
-                      ...(params.runtimeEdit.pickerRuntimes
-                        ? { pickerRuntimes: params.runtimeEdit.pickerRuntimes }
-                        : {}),
-                    },
-                  },
-                }
-              : {}),
-            ...(params.primary
-              ? {
-                  model:
-                    params.fallbacks.length > 0
-                      ? { primary: params.primary, fallbacks: [...params.fallbacks] }
-                      : params.primary,
-                }
-              : {}),
-            utilityModel: modelSettingPatch(params.utilityModel),
-            ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
-            ...(params.subagentModel !== undefined
-              ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
-              : {}),
-            thinkingDefault:
-              params.thinkingOverridden && params.thinkingLevel ? params.thinkingLevel : null,
-            fastModeDefault:
-              params.fastModeOverridden && params.fastMode !== undefined ? params.fastMode : null,
-          },
-        },
-      },
-      note: t("modelProviders.notes.defaultModel"),
-      replacePaths: params.runtimeEdit?.pickerRuntimes
-        ? [
-            ...DEFAULT_MODELS_REPLACE_PATHS,
-            `agents.defaults.models.${params.runtimeEdit.model}.pickerRuntimes`,
-          ]
-        : DEFAULT_MODELS_REPLACE_PATHS,
-    },
+    buildModelProviderDefaultsMutation(owner.defaults),
   );
 }
 

@@ -9,7 +9,11 @@ type SharedModelProvidersProps = Omit<DefaultModelsViewProps, "models" | "select
   ProviderProfilesViewProps;
 type ModelProvidersOwnerProps = Omit<
   ReturnType<ModelProvidersOwner["viewProps"]>["props"],
-  keyof SharedModelProvidersProps | "installedAgents" | "defaultModels" | "providerQuery"
+  | keyof SharedModelProvidersProps
+  | "installedAgents"
+  | "defaultModels"
+  | "providerQuery"
+  | "defaultsConfigBusy"
 >;
 
 export type ModelProvidersViewProps = SharedModelProvidersProps & {
@@ -20,6 +24,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
     : ModelProvidersOwnerProps[Key];
 } & {
   defaultModels: DefaultModelSelection;
+  defaultsConfigBusy?: boolean;
   loading: boolean;
   catalogDiscovering: boolean;
   catalogDiscoveryError: string | null;
