@@ -3801,9 +3801,47 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       "Checking.\n⚠ PERMISSION_DENIED (code 403): Denied.",
     );
     expect(streamMock.consume).toHaveBeenCalledTimes(2);
-    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: {
+        status: 403,
+        code: "PERMISSION_DENIED",
+        userMessage: expect.stringContaining("HTTP 403"),
+        summaryAsTitle: true,
+      },
+    });
     expect(onPartialReply).toHaveBeenLastCalledWith({ text: "Checking." });
     expect(result.replayMetadata?.replaySafe).toBe(false);
+  });
+
+  it.each([invalid, exhausted])(
+    "delivers a new reply after a complete notice: %s",
+    async (notice) => {
+      const { result, onPartialReply } = await streamNotice([notice, "All checks passed."]);
+      expect(result.terminal.kind).toBe("ok");
+      expect(result.assistantTexts).toEqual(["All checks passed."]);
+      expect(onPartialReply).toHaveBeenCalledWith({ text: "All checks passed." });
+    },
+  );
+
+  it("keeps the executor notice out of the tool handoff preamble", async () => {
+    const progress: unknown[] = [];
+    const unsubscribe = subscribeAgentEvent(({ stream, data }) => {
+      if (stream === "item" && data.kind === "preamble") {
+        progress.push(data.progressText);
+      }
+    });
+    try {
+      const { result } = await streamNotice(
+        ["Checking.\n" + exhausted, "All checks passed."],
+        undefined,
+        "tool",
+      );
+      expect(result.assistantTexts).toEqual(["All checks passed."]);
+      expect(progress).toEqual(["Checking."]);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("blocks replay after a host tool call without an ACP tool update", async () => {

@@ -88,6 +88,7 @@ export async function settleAgentFallbackCycle(params: {
   const terminalErrorMessage =
     deferredTerminal.error ??
     hostMissingReplyError ??
+    embeddedError?.notice ??
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
     if (settledLifecycleTerminal) {

@@ -154,6 +154,10 @@ const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the 
 
 type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
 
+function isAgyExhausted(notice: RegExpExecArray) {
+  return notice[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
+}
+
 function isSummaryMessage(message: AgentMessage): message is SummaryMessage {
   return message.role === "compactionSummary" || message.role === "branchSummary";
 }
@@ -663,9 +667,19 @@ export async function runAcpHarnessAttempt(params: {
         text = joinedText();
       }
       terminalNotice = antigravity ? trailingNotice(text) : null;
-      heldNotice = terminalNotice
-        ? { match: terminalNotice, messageId: segmentMessageId ?? heldNotice?.messageId }
-        : null;
+      const body = terminalNotice?.[1] ?? "";
+      if (
+        terminalNotice &&
+        (isAgyExhausted(terminalNotice) ||
+          (body.startsWith("agent executor error:") && AGY_BACKEND_ERROR.test(body)))
+      ) {
+        text = text.slice(0, terminalNotice.index).trimEnd();
+        heldNotice = null;
+      } else {
+        heldNotice = terminalNotice
+          ? { match: terminalNotice, messageId: segmentMessageId ?? heldNotice?.messageId }
+          : null;
+      }
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -675,9 +689,8 @@ export async function runAcpHarnessAttempt(params: {
   let reasoning = "";
   let started = false;
   let backendFailed = false;
-  let generationFailure: Error | undefined;
+  let executorFailure: (Error & { status?: number; code?: string }) | undefined;
   let backendReplayBlocked = false;
-  let sawExecutorFailure = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -1961,7 +1974,7 @@ export async function runAcpHarnessAttempt(params: {
       terminalNotice = null;
       heldNotice = null;
       const body = notice?.[1] ?? "";
-      const exhausted = notice?.[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
+      const exhausted = notice && isAgyExhausted(notice);
       const backend = AGY_BACKEND_ERROR.exec(body);
       if (
         !notice ||
@@ -1973,21 +1986,16 @@ export async function runAcpHarnessAttempt(params: {
       ) {
         return undefined;
       }
-      sawExecutorFailure ||= Boolean(exhausted || body.startsWith("agent executor error:"));
-      if (!text) {
-        text = preToolFallbackText;
-        preToolFallbackText = "";
-      }
       text = text.slice(0, notice.index).trimEnd();
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
       }
       if (exhausted) {
-        generationFailure = new Error(
+        executorFailure = new Error(
           `${params.label} generation failed. ${notice[2]}. Check earlier actions before resending with another model.`,
         );
-        return { retry: false, error: generationFailure };
+        return { retry: false, error: executorFailure };
       }
       if (!backend) {
         return {
@@ -2005,6 +2013,13 @@ export async function runAcpHarnessAttempt(params: {
       }
       const [, code, httpStatus, message] = backend;
       const status = Number(httpStatus);
+      const error = Object.assign(
+        new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
+        { status, code },
+      );
+      if (executorFailure || body.startsWith("agent executor error:")) {
+        executorFailure = error;
+      }
       return {
         retry:
           mayRetry &&
@@ -2014,10 +2029,7 @@ export async function runAcpHarnessAttempt(params: {
               Boolean(
                 text || preToolFallbackText || sawSilentSegment || reasoning || toolUpdates.size,
               ))),
-        error: Object.assign(
-          new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
-          { status, code },
-        ),
+        error,
       };
     };
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
@@ -2268,12 +2280,21 @@ export async function runAcpHarnessAttempt(params: {
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
   const hadPotentialSideEffects = toolMetas.length > 0 || toolCallCount > 0;
-  backendReplayBlocked ||= sawExecutorFailure && hasPublishedAssistantText;
+  backendReplayBlocked ||= Boolean(executorFailure && hasPublishedAssistantText);
   const canReplay =
     !hadPotentialSideEffects && (replaySafe || (backendFailed && !backendReplayBlocked));
-  if (!canReplay && generationFailure && failure === generationFailure) {
-    const message = generationFailure.message;
-    failure = new AgentHarnessPreflightError(message, { userMessage: message });
+  if (!canReplay && executorFailure && failure === executorFailure) {
+    const { message, status, code } = executorFailure;
+    const userMessage = status
+      ? `${params.label} request failed (HTTP ${status}). Check earlier actions before resending with another model.`
+      : message;
+    failure = Object.assign(
+      new AgentHarnessPreflightError(userMessage, { userMessage, summaryAsTitle: true }),
+      {
+        status,
+        code,
+      },
+    );
   }
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
