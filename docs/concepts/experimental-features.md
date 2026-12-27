@@ -263,7 +263,7 @@ If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` remo
 
 ### Join a v2 claw
 
-1. Open the invitation link in the browser you want to use and continue with the invited OpenClaw ID. If you're already signed in, check the account shown before you continue.
+1. Open the invitation link in the browser you want to use and continue with the invited OpenClaw ID. If already signed in, check the account shown first.
 2. Compare both groups of four characters with the owner.
 3. Wait for the owner to check your account and role in **People → Remote access** and approve. An invitation or sign-in alone gives no access.
 
@@ -273,9 +273,10 @@ Under **Your devices**:
 - To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
 - [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
-- Removing a device also removes the devices it approved. Removing an owner device, which you must do from a different owner device, also disconnects its linked tool node, but not separately invited nodes.
+- Removing a device also removes the devices it approved and, for an owner device, its linked tool node. Separately invited nodes stay. Remove owner devices from another owner device.
+- [Expiry](/gateway/config-gateway#openclaw-id-protocol) removes only the idle device and its linked tool node. If you no longer trust an expired device, remove any others you don't trust.
 
-Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that depended on your old access does not restart by itself. If the owner invites you again while you are a member, approval adds the new device and applies the new invitation's role.
+Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that used your old access doesn't resume automatically. If you're invited again while a member, approval adds the new device and applies the new role.
 
 ### Invite someone who already has a profile
 
@@ -299,7 +300,7 @@ If status reports `keys_missing` or `key_mismatch`, for example after a restore 
 
 ### Owner alerts
 
-Owners get an alert for sign-in requests, join requests, recovery-kit uses, and refused keys. It appears in **Notifications**, through Web Push, and as a chat app direct message to the linked owner. You can approve only on an owner device. See [OpenClaw ID owner alerts](/web/notifications#openclaw-id-owner-alerts).
+Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in requests, join requests, recovery-kit uses, and refused keys: in **Notifications**, Web Push, and a chat app direct message to the linked owner. You can approve only on an owner device.
 
 ### Membership
 
