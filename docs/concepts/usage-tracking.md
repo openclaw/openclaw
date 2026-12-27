@@ -44,7 +44,7 @@ the saved credential behind a measurement. `usage.status` omits it.
 
 ## Control UI Usage page
 
-**Usage** opens with the last 30 calendar days. Use **Today**, **7d**, **30d**, **90d**, **1y**, **All**, or the date inputs to change the range. Filter by provider, model, channel, tool, creator, or `key:value` terms. Filters and totals cover every matching session, not only the 50 rows loaded at a time. Exports require complete usage data.
+**Usage** opens with the last 30 calendar days. Use **Today**, **7d**, **30d**, **90d**, **1y**, **All**, or the date inputs to change the range. Filter by provider, model, channel, tool, creator, or `key:value` terms. Filters and totals cover every matching session, not only the 50 rows loaded at a time. Exports require complete usage data. JSON exports include a versioned `context` with the date range, effective timezone, grouping, and filters.
 
 - **Partial totals.** A report that takes longer than 15 seconds is marked partial, and its totals are incomplete. Narrow the date range or select one session, then select **Refresh**. `usage.cost` returns an unavailable error when no summary is ready in time.
 - **Empty values.** **—** means a session has no usage summary yet. **Unpriced** means the usage has no known price; a recorded zero cost still shows as zero.
