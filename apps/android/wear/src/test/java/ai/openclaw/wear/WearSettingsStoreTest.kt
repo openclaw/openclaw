@@ -65,6 +65,7 @@ class WearSettingsStoreTest {
       val store = freshPreferences()
       OperationTimeoutSettings.install(store, watch = true)
       val client = WearProxyClient(WearNodeResolver { "phone" }, WearMessageTransport { _, _, _ -> })
+
       suspend fun assertWait(expected: Long) {
         val started = testScheduler.currentTime
         val error = runCatching { client.request(WearRpcMethod.ProxyStatus, buildJsonObject {}, expectedNodeId = null) }.exceptionOrNull()

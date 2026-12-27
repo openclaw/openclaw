@@ -99,7 +99,7 @@
     return track;
   }
 
-  async function selectMicrophone(labels) {
+  async function selectMicrophone(labels = []) {
     // WebView exposes labels only after permission. Never attach the discovery stream to the peer.
     const initial = await openMicrophone();
     if (!initial || !labels.length) return initial;

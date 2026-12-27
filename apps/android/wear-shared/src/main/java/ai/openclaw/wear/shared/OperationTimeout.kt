@@ -122,7 +122,10 @@ object OperationTimeoutSettings {
 
   val text: String get() = JsonObject(overrides.mapKeys { it.key.key }.mapValues { JsonPrimitive(it.value) }).toString()
 
-  fun install(store: SharedPreferences, watch: Boolean) {
+  fun install(
+    store: SharedPreferences,
+    watch: Boolean,
+  ) {
     preferences = store
     keys = OperationTimeout.entries.filter { (it in watchKeys) == watch }
     overrides = parse(store.getString(preferenceKey, null) ?: "{}") ?: emptyMap()
