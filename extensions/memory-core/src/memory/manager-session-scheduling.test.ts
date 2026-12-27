@@ -226,6 +226,33 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
+  it("reports a rebuild only while a full pass is due or running", async () => {
+    const active = () => harness["isIndexRebuildActive"]();
+    const passes: Array<{ reason?: string; active: boolean }> = [];
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockImplementation(async ({ reason }) => {
+      passes.push({ reason, active: active() });
+    });
+    await append("small");
+    await advanceSessionTime(30_000);
+    expect(passes).toEqual([{ reason: "session-delta", active: false }]);
+
+    harness["fullReindexRetryBackoff"].retryAt = performance.now() + 30_000;
+    harness["requestIndexRecovery"]();
+    expect(active()).toBe(false);
+    await advanceSessionTime(30_001);
+    expect(passes.slice(1)).toEqual([{ reason: "reconcile", active: true }]);
+    expect(active()).toBe(false);
+
+    harness["fullReindexRetryBackoff"].retryAt = 0;
+    harness["requestIndexRecovery"]();
+    expect(active()).toBe(true);
+    sync.mockRestore();
+  });
+
   it("lets a search retry when the rebuild backoff ends", async () => {
     await append("delayed");
     const start = performance.now();

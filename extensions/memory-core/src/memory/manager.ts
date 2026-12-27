@@ -666,6 +666,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         providerState: this.providerLifecycle,
         providerUnavailableReason: this.providerUnavailableReason,
         indexIdentity: this.indexIdentityState,
+        indexRebuildActive:
+          this.canDeferFormatUpgrade(this.indexIdentityState, this.database.facts.meta) &&
+          this.isIndexRebuildActive(),
         automaticRebuildNotice: this.automaticRebuildNotice,
         embeddingRefusal: refusal,
       },

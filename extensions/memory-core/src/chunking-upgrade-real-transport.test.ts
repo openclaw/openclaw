@@ -313,6 +313,9 @@ it("serves keyword results while a slow upgrade rebuild is still running", async
     const result = await tool.execute("slow", { query: "UpgradeSlowRebuild", corpus: "memory" });
     expect(result.details).toMatchObject({
       results: [expect.objectContaining({ path: "memory/UpgradeSlowRebuild.md" })],
+      stale: true,
+      warning: expect.stringContaining("rebuild is in progress"),
+      action: "Retry the search after the rebuild finishes.",
     });
     expect(result.details).not.toHaveProperty("timedOut");
     expect(identity()).toMatchObject({ status: "mismatched", chunkingVersionOnly: true });

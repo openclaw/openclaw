@@ -73,6 +73,24 @@ describe("memory search staleness", () => {
     });
   });
 
+  it("reports an active rebuild instead of the failure it is retrying", () => {
+    const status = withIdentity(
+      mismatch("index chunking implementation changed", "chunking_version"),
+      {
+        lastSyncError: "connect ECONNREFUSED",
+      },
+    );
+    const custom = { ...status.custom, indexRebuildActive: true };
+    expect(staleness({ ...status, custom }, "main")).toEqual({
+      stale: true,
+      warning:
+        "Memory index rebuild is in progress. Results use the last published index and may be incomplete.",
+      action: "Retry the search after the rebuild finishes.",
+    });
+    custom.indexRebuildActive = false;
+    expect(staleness({ ...status, custom }, "main")?.warning).toContain("connect ECONNREFUSED");
+  });
+
   it("keeps newer-index recovery visible after a prior sync failure", () => {
     const status: MemoryProviderStatus = {
       backend: "builtin",

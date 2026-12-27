@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { MEMORY_CHUNKING_VERSION } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  MEMORY_CHUNKING_VERSION,
+  resolveMemorySearchStaleness,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { describe, expect, it, vi } from "vitest";
 import {
   createManagerIndexFixture,
@@ -176,12 +179,19 @@ describe("memory maintenance reindex backoff", () => {
     expect(indexedModel()).toMatchObject({ model: "mock-embed" });
     memoryIndexFixtureWriter(manager).exec(oldChunking);
     await reviseMemory("recovery");
+    const guidance = () => resolveMemorySearchStaleness(manager.status(), "main");
+    const rebuilding = {
+      warning: expect.stringContaining("rebuild is in progress"),
+      action: "Retry the search after the rebuild finishes.",
+    };
+    const failed = { warning: expect.stringContaining("repair failed: provider outage") };
     const maintenance = vi.spyOn(fields, "syncPublishedIndexInBackground");
     expect(await manager.search("zebra")).toEqual(hit);
     await vi.waitFor(() => expect(maintenance).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     await fields.awaitManagerIdle();
     expect(await manager.search("zebra")).toEqual(hit);
     await fields.awaitManagerIdle();
+    expect(guidance()).toMatchObject(failed);
     expect(maintenance).toHaveBeenCalledTimes(1);
     expect(indexedModel()).toMatchObject({ model: "mock-embed", version: 0 });
 
@@ -206,6 +216,8 @@ describe("memory maintenance reindex backoff", () => {
       );
       await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(1), { timeout: 10_000 });
       expect(await manager.search("zebra")).toEqual(hit);
+      expect(guidance()).toMatchObject(rebuilding);
+      expect(manager.status().lastSyncError).toContain("provider outage");
       expect(maintenance).toHaveBeenCalledTimes(2);
     } finally {
       release.resolve();
@@ -218,6 +230,7 @@ describe("memory maintenance reindex backoff", () => {
           searchMode: "hybrid",
           indexIdentity: { status: "valid" },
         });
+        expect(guidance()).toBeNull();
       },
       { timeout: 30_000, interval: 50 },
     );

@@ -377,6 +377,14 @@ export function resolveMemorySearchStaleness(
 ): { stale: true; warning: string; action: string } | null {
   const diagnostic = resolveMemoryIndexIdentityDiagnostic(status);
   if (diagnostic) {
+    if (status.custom?.indexRebuildActive === true) {
+      return {
+        stale: true,
+        warning:
+          "Memory index rebuild is in progress. Results use the last published index and may be incomplete.",
+        action: "Retry the search after the rebuild finishes.",
+      };
+    }
     return resolveMemoryIndexSearchDiagnostic(diagnostic, status, agentId).staleness;
   }
   const reason = status.lastSyncError?.trim();

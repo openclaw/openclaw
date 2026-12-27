@@ -54,6 +54,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionFullSyncPending = false;
   private sessionRetryAttempt = 0;
   private sessionRetryAt = 0;
+  private sessionFullSyncActive = false;
   private sessionIndexRetryRequested = false;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
@@ -442,6 +443,12 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     this.runInBackgroundContext(() => this.scheduleSessionIndexPass());
   }
 
+  protected isIndexRebuildActive(): boolean {
+    return this.sessionBackgroundIndexing
+      ? this.sessionFullSyncActive
+      : performance.now() >= Math.max(this.sessionRecoveryAt, this.sessionRetryAt);
+  }
+
   private scheduleSessionIndexPass(): void {
     if (this.sessionWatchTimer) {
       clearTimeout(this.sessionWatchTimer);
@@ -523,6 +530,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (fullSync || pending.length > 0 || pendingTargets.length > 0) {
       this.sessionsDirty ||= !recovery;
       this.sessionBackgroundIndexing = true;
+      this.sessionFullSyncActive = fullSync;
       this.sessionIndexRetryRequested = false;
       let completed = false;
       let interrupted = false;
