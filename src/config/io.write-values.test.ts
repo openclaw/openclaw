@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.test-support.js";
 import { prepareConfigWriteValues } from "./io.write-prepare.js";
 import { createSnapshot } from "./mutate.test-support.js";
 

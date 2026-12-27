@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.test-support.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,

@@ -18,7 +18,7 @@ import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-conte
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { connectMcpClient, isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
 import { Client as TracingClient, traceMcpHandshake } from "./mcp-tool-call.js";
-import { mcpStdioTraceTarget } from "./mcp-trace-target.js";
+import { mcpStdioTraceTarget } from "./mcp-trace-target.test-support.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);

@@ -57,13 +57,6 @@ function resolveWindowsTraceExecutable(
   return native;
 }
 
-export function mcpStdioTraceTarget(
-  ...args: Parameters<typeof resolveStdioTraceTarget>
-): string | undefined {
-  const result = resolveStdioTraceTarget(...args);
-  return result && "target" in result ? result.target : undefined;
-}
-
 export function resolveStdioTraceTarget(
   name: string,
   server: unknown,
@@ -176,8 +169,11 @@ export function resolveMcpTraceTarget(
   const full = mcp.traceContextTargets;
   const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
   if (typeof target === "string" && target.startsWith("stdio:")) {
-    return sameMcpStdioLaunch(servers[name], effectiveServer) &&
-      mcpStdioTraceTarget(name, effectiveServer, launchEnv, started) === target
+    if (!sameMcpStdioLaunch(servers[name], effectiveServer)) {
+      return undefined;
+    }
+    const resolved = resolveStdioTraceTarget(name, effectiveServer, launchEnv, started);
+    return resolved && "target" in resolved && resolved.target === target
       ? { target: "stdio", full: true }
       : undefined;
   }

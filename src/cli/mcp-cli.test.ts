@@ -1094,7 +1094,7 @@ it.runIf(process.platform === "linux")(
     const cwd = path.dirname(configPath);
     const name = "trace-script";
     const script = path.join(cwd, name);
-    await fs.writeFile(script, "#!/bin/sh\ntouch started\n", { mode: 0o755 });
+    await fs.writeFile(script, '#!/bin/sh\n: > "$0.started"\n', { mode: 0o755 });
     await writeMcpServers({
       absolute: { command: script, cwd },
       relative: { command: "./" + name, cwd },
@@ -1110,7 +1110,7 @@ it.runIf(process.platform === "linux")(
       expect(JSON.stringify(failure)).not.toContain(script);
     }
     expect(await readJson("show", "explicit", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);
-    await expect(fs.stat(path.join(cwd, "started"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(script + ".started")).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
 

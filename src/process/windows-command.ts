@@ -199,7 +199,7 @@ export function resolveWindowsChildCommand(
     : candidate.command;
 }
 
-export function resolveWindowsCommandShim(params: {
+function resolveWindowsCommandShim(params: {
   command: string;
   cmdCommands: readonly string[];
 }): string {
