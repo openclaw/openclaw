@@ -25,6 +25,7 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { completeSessionDelivery } from "../infra/session-delivery-queue-storage.js";
 import { enqueueUnclaimedSessionDeliveryFixture as enqueueSessionDelivery } from "../infra/session-delivery-queue.test-helpers.js";
 import { readImageProbeFromHeader, resizeToJpeg } from "../media/image-ops.js";
+import * as localMedia from "../media/local-media-access.js";
 import {
   disposeStoreRemoteFixtures,
   withStoreRemoteFixture,
@@ -829,27 +830,47 @@ describe("createManagedOutgoingImageBlocks", () => {
       const dir = path.join(stateDir, "workspace");
       await writeSource(path.join(dir, "fix.patch"), Buffer.from("diff --git a/a.ts b/a.ts\n"));
       const controller = new AbortController();
+      const revocation = new Error("requester access revoked");
+      let revoked = false;
+      const read = localMedia.readLocalMediaFile;
+      let snapshotRead: ReturnType<typeof read> | undefined;
+      using reader = vi.spyOn(localMedia, "readLocalMediaFile");
       if (mode === "abort") {
         controller.abort();
+      } else {
+        const originalsSuffix = path.join(path.sep, MANAGED_OUTGOING_ORIGINALS_SUBDIR);
+        reader.mockImplementation(async (...args) => {
+          const [filePath] = args;
+          if (!path.dirname(filePath).endsWith(originalsSuffix)) {
+            return read(...args);
+          }
+          expect((await fs.stat(filePath)).isFile()).toBe(true);
+          expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+          revoked = true;
+          snapshotRead = read(...args);
+          return snapshotRead;
+        });
       }
       const assertCurrent = () => {
-        if (mode === "revoke") {
-          throw new Error("requester access revoked");
+        if (revoked) {
+          throw revocation;
         }
       };
 
-      await expect(
-        createManagedOutgoingImageBlocksActual({
-          sessionKey: "agent:main:main",
-          items: [
-            { url: path.join(dir, "fix.patch"), mimeType: "text/x-diff", trustedLocal: true },
-          ],
-          stateDir,
-          localRoots: [dir],
-          assertCurrent,
-          abortSignal: controller.signal,
-        }),
-      ).rejects.toThrow();
+      const publication = createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, "fix.patch"), mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        assertCurrent,
+        abortSignal: controller.signal,
+      });
+      if (mode === "revoke") {
+        await expect(publication).rejects.toBe(revocation);
+        await expect(snapshotRead).rejects.toBe(revocation);
+      } else {
+        await expect(publication).rejects.toThrow();
+      }
       expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
     },
   );

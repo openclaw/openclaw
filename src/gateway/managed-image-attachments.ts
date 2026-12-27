@@ -1138,9 +1138,14 @@ export async function createManagedOutgoingMediaBlocks(params: {
             });
         savedOriginalPath = savedOriginal.path;
         let savedOriginalContentType = savedOriginal.contentType ?? item.mimeType;
+        const genericLocalHint =
+          localMediaPath &&
+          item.trustedLocal &&
+          !savedOriginal.contentType &&
+          normalizeMimeType(item.mimeType) === "application/octet-stream";
         if (
           normalizeMimeType(savedOriginalContentType) === PATCH_MIME ||
-          (!savedOriginalContentType && isPatchFileName(savedOriginal.path))
+          ((!savedOriginalContentType || genericLocalHint) && isPatchFileName(savedOriginal.path))
         ) {
           const documentMaxBytes = maxBytesForManagedMediaKind(
             "document",
