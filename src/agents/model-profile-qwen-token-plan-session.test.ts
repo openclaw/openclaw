@@ -628,6 +628,65 @@ it("validates edits to a shared thinking object like edits to a deep copy", asyn
   expect(configured.thinking.type).toBe("enabled");
 });
 
+it.each(["method", "accessor", "lazy"])(
+  "uses the validated instance for a custom %s serializer",
+  async (style) => {
+    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+    let reads = 0;
+    let calls = 0;
+    class Replacement {
+      #note = "preserved";
+      #effort: unknown = null;
+      constructor(input: object) {
+        Object.assign(this, input, { thinking: { type: "disabled" } });
+        if (style !== "method") {
+          Object.defineProperty(this, "reasoning_effort", {
+            enumerable: true,
+            get: () => this.#effort,
+            set: (value) => {
+              this.#effort = value;
+            },
+          });
+        }
+        if (style === "lazy") {
+          Object.defineProperty(this, "toJSON", {
+            get: () => {
+              reads++;
+              return function (this: Replacement) {
+                return Replacement.prototype.toJSON.call(this);
+              };
+            },
+          });
+        }
+      }
+      toJSON() {
+        calls++;
+        return Object.assign({ note: this.#note }, this);
+      }
+    }
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      return new Replacement(input);
+    });
+    expect(sent).toMatchObject({
+      note: "preserved",
+      reasoning_effort: "high",
+      thinking: { type: "enabled" },
+    });
+    expect(calls).toBe(1);
+    expect(reads).toBe(style === "lazy" ? 1 : 0);
+  },
+);
+
+it("handles ordinary JSON with a non-callable toJSON key as data", async () => {
+  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+  const sent = await send((input) => {
+    assert(input && typeof input === "object");
+    return { ...input, toJSON: null };
+  });
+  expect(sent).toMatchObject({ toJSON: null, reasoning_effort: null });
+});
+
 it("leaves unrelated getters unread until a copied request is serialized", async () => {
   let reads = 0;
   let templateReads = 0;

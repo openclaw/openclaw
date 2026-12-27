@@ -65,6 +65,17 @@ function retainsConfiguredKeys(configured: object, copy: Record<string, unknown>
   return Object.keys(configured).every((key) => Object.hasOwn(copy, key));
 }
 
+// A custom serializer must see provider edits on the original instance.
+// A detached descriptor copy lacks private fields. Leave an inherited or
+// lazy serializer alone without invoking it before transport encoding.
+function hasPayloadSerializer(value: object) {
+  if (!("toJSON" in value)) {
+    return false;
+  }
+  const own = Object.getOwnPropertyDescriptor(value, "toJSON");
+  return !own || own.get !== undefined || typeof own.value === "function";
+}
+
 function captureCopiedEdits(
   original: Record<string, unknown>,
   merged: Record<string, unknown>,
@@ -199,7 +210,9 @@ function createCopiedClearPolicy(
           // The configured key order also applies to utility completions.
           // Only a provider that validates copied clears can override it.
           const scalar =
-            state.enabled && Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
+            state.enabled &&
+            !hasPayloadSerializer(replacement) &&
+            Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
           const retained = original && scalar && replacement.reasoning_effort === null;
           // A switch setter can share state with the scalar getter. Snapshot
           // the clear before any provider writes a switch or removes a tier.
