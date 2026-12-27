@@ -8,10 +8,7 @@ import {
   reorderChatQueueItems,
 } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import {
-  hasValidQueuedRoutingSessionKey,
-  sameQueuedDeliveryVersion,
-} from "../../lib/chat/outbox-store-codec.ts";
+import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -299,18 +296,10 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       ) {
         return;
       }
-      const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
-        await retryControlUiImport(() => import("./chat-send-delivery.runtime.ts"));
-      const latest = owner.locate(host, id);
-      if (!current() || !latest?.durable || !sameQueuedDeliveryVersion(latest.item, item)) {
-        return;
-      }
-      await scheduleStoredChatOutboxDrain(host, located.scope, chatOutboxDrainDependencies, id, {
-        routingSessionKey: host.sessionKey,
-        userInitiated,
-        canDispatch: current,
-        retryAbortedAttempt: item.retryAbortedAttempt,
-      });
+      const { retryStoppedChatDelivery } = await retryControlUiImport(
+        () => import("./chat-outbox-readiness.ts"),
+      );
+      await retryStoppedChatDelivery(host, item, located.scope, owner, current);
     } finally {
       decision.release();
     }

@@ -10,7 +10,10 @@ import {
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
+import {
+  storedChatOutboxScopeKey,
+  type StoredChatOutboxScope,
+} from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import {
@@ -106,6 +109,25 @@ const resetRetryState = (
 export type ChatRetryIntent =
   | { source: "user" }
   | { source: "automatic"; canDispatch: () => boolean };
+
+export async function retryStoppedChatDelivery(
+  host: ChatHost,
+  item: ChatQueueItem,
+  scope: StoredChatOutboxScope,
+  owner: ReturnType<typeof chatOutboxOwner>,
+  current: () => boolean,
+) {
+  const latest = owner.locate(host, item.id);
+  if (!current() || !latest?.durable || !sameQueuedDeliveryVersion(latest.item, item)) {
+    return;
+  }
+  await scheduleStoredChatOutboxDrain(host, scope, chatOutboxDrainDependencies, item.id, {
+    routingSessionKey: host.sessionKey,
+    userInitiated: true,
+    canDispatch: current,
+    retryAbortedAttempt: item.retryAbortedAttempt,
+  });
+}
 
 export async function retryChatDelivery(
   host: ChatHost,

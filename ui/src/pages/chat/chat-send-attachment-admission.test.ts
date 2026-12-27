@@ -16,7 +16,10 @@ import {
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
@@ -1482,7 +1485,7 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = []) {
   vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id));
   const original = "agent:main:original";
   const elsewhere = "agent:main:elsewhere";
-  const send = vi.fn((_method: string, params: unknown) => ({
+  const send = createGatewayRequestMock((_method, params) => ({
     runId: requireRecord(params, "send").idempotencyKey,
     status: "ok",
     messageSeq: 1,
@@ -1714,6 +1717,13 @@ it.each([
           message: caption,
           idempotencyKey: rows[0]!.sendRunId,
           attachments: [{ fileName: file.fileName, content: bytes.split(",")[1] }],
+        },
+        {
+          onSent: expect.any(Function),
+          resentOnReconnect: true,
+          retainSentResultOnAbort: true,
+          signal: expect.any(AbortSignal),
+          timeoutMs: 300_000,
         },
       ],
     ]);

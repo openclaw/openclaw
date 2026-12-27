@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { createMemo, Loading, Show } from "solid-js";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import "../../../components/tooltip.ts";
@@ -8,8 +8,6 @@ import { formatBytes } from "../../../lib/agents/display.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { getChatAttachmentVideoPosterUrl } from "../attachment-payload-store.ts";
-import type { ChatProps } from "../chat-view-frame.ts";
-import { CompactAttachmentCard } from "./chat-attachment-card.tsx";
 import { attachmentContextCopyRef } from "./chat-attachment-context-copy.ts";
 import { resolveAttachmentFileIcon } from "./chat-attachment-file-icon.ts";
 
@@ -166,38 +164,5 @@ export function CompactAttachmentFile(props: {
     >
       {content()}
     </Show>
-  );
-}
-
-export function CatalogAttachmentCards(props: {
-  files: ChatProps["catalogAttachments"];
-  onDownload?: ChatProps["onDownloadCatalogAttachment"];
-}) {
-  return (
-    <For each={props.files}>
-      {(file) => {
-        const [pending, setPending] = createSignal(false);
-        const download = async () => {
-          setPending(true);
-          try {
-            await props.onDownload?.(file);
-          } finally {
-            setPending(false);
-          }
-        };
-        return (
-          <div class="chat-thread-inner">
-            <CompactAttachmentCard
-              kind="document"
-              label={file.name}
-              mimeType={file.mimeType}
-              sizeBytes={file.sizeBytes}
-              downloadPending={pending()}
-              onDownload={() => void download()}
-            />
-          </div>
-        );
-      }}
-    </For>
   );
 }

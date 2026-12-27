@@ -115,37 +115,11 @@ export async function hydrateDurableComposerAttachments(
 }
 
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
-  const payloadUnavailable = snapshot.storedAttachments === null;
   const store = await loadDurableComposerStore().catch(() => undefined);
-  if (!store) {
-    return { result: { status: "storage-failed" as const }, payloadUnavailable };
-  }
-  const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
-  const result = await store.writeDurableComposerDraft(
-    snapshot.scope,
-    {
-      revision: snapshot.revision,
-      ...(snapshot.attachmentVersion !== undefined
-        ? { attachmentVersion: snapshot.attachmentVersion }
-        : {}),
-      text: preserveText ? snapshot.text : "",
-      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
-      ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
-      ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
-      ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
-      ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
-      attachments: snapshot.storedAttachments ?? [],
-      goalAttachments: snapshot.storedGoalAttachments ?? undefined,
-    },
-    {
-      expectedRevision: snapshot.expectedRevision,
-      ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
-      ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
-      writeId: snapshot.writeId,
-      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
-    },
-  );
-  return { result, payloadUnavailable };
+  const result = store
+    ? await store.writeDurableComposerDraft(...store.durableComposerWriteArgs(snapshot))
+    : { status: "storage-failed" as const };
+  return { result, payloadUnavailable: snapshot.storedAttachments === null };
 }
 
 export class DurableChatComposerPersistence {

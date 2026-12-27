@@ -1,3 +1,14 @@
+import {
+  draftMetadata,
+  loadCapturedChatComposerState,
+  persistCapturedChatComposerStateResult,
+} from "../../pages/chat/composer-draft-storage.ts";
+import {
+  isChatComposerOwnerCurrent,
+  type ChatComposerDraftSnapshot,
+  type ChatComposerPersistenceState,
+} from "../../pages/chat/composer-persistence-state.ts";
+import type { DurableChatComposerSnapshot } from "../../pages/chat/durable-composer-persistence.ts";
 import { listen } from "../reactive/listener.ts";
 import { attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
 import type {
@@ -22,6 +33,7 @@ import {
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
 import { restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
+import { nextDraftRevision } from "./outbox-store-draft-state.ts";
 import { parseStoredChatOutboxScope, storedChatOutboxScopeKey } from "./outbox-store.ts";
 
 export type {
@@ -740,4 +752,78 @@ export async function retireDurableComposerDrafts(
     return { status: "completed" };
   });
   return result.status;
+}
+
+export async function retireSubmittedComposerDraft(
+  state: ChatComposerPersistenceState,
+  captured: ChatComposerDraftSnapshot,
+  current: () => boolean,
+): Promise<void> {
+  const durable = captured.durable;
+  const owned = () => current() && isChatComposerOwnerCurrent(state, captured.owner);
+  if (!durable || captured.incognito || !owned()) {
+    return;
+  }
+  const { snapshot: saved, revisions } = loadCapturedChatComposerState(state, captured.scope);
+  if (
+    revisions.committed !== captured.draftRevision ||
+    !saved ||
+    saved.draft !== captured.chatMessage ||
+    saved.attachmentVersion !== durable.attachmentVersion ||
+    draftMetadata(saved.mentions, saved.goalMode, saved.replyTarget) !==
+      draftMetadata(captured.mentions, captured.goalMode, captured.replyTarget)
+  ) {
+    return;
+  }
+  const revision = nextDraftRevision(captured.draftRevision);
+  const result = await writeDurableComposerDraft(
+    durable.scope,
+    { text: "", attachments: [], revision },
+    {
+      writeId: `admitted:${durable.writeId}`,
+      expectedRevision: durable.revision,
+      expectedWriteId: durable.writeId,
+    },
+  );
+  if (result.status === "persisted" && owned()) {
+    persistCapturedChatComposerStateResult(state, captured, {
+      draft: "",
+      mentions: [],
+      goalMode: null,
+      replyTarget: null,
+      draftRevision: revision,
+      expectedDraftRevision: captured.draftRevision,
+    });
+  }
+}
+
+export function durableComposerWriteArgs(
+  snapshot: DurableChatComposerSnapshot,
+): Parameters<typeof writeDurableComposerDraft> {
+  const payloadUnavailable = snapshot.storedAttachments === null;
+  const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
+  return [
+    snapshot.scope,
+    {
+      revision: snapshot.revision,
+      ...(snapshot.attachmentVersion !== undefined
+        ? { attachmentVersion: snapshot.attachmentVersion }
+        : {}),
+      text: preserveText ? snapshot.text : "",
+      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
+      ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
+      ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
+      ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
+      ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
+      attachments: snapshot.storedAttachments ?? [],
+      goalAttachments: snapshot.storedGoalAttachments ?? undefined,
+    },
+    {
+      expectedRevision: snapshot.expectedRevision,
+      ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
+      ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
+      writeId: snapshot.writeId,
+      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
+    },
+  ];
 }

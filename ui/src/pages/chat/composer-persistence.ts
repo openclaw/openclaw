@@ -172,41 +172,11 @@ export class ChatComposerPersistence {
     return {
       current,
       clearStored: async () => {
-        const durable = captured.durable;
-        const owned = () => current() && isChatComposerOwnerCurrent(state, captured.owner);
-        if (!durable || captured.incognito || !owned()) {
+        if (!captured.durable || captured.incognito || !current()) {
           return;
         }
-        const { snapshot: saved, revisions } = loadCapturedChatComposerState(state, captured.scope);
-        if (
-          revisions.committed !== captured.draftRevision ||
-          !saved ||
-          saved.draft !== captured.chatMessage ||
-          saved.attachmentVersion !== durable.attachmentVersion ||
-          !matchesStoredMetadata(saved, captured.mentions, captured.goalMode, captured.replyTarget)
-        ) {
-          return;
-        }
-        const revision = nextDraftRevision(captured.draftRevision);
-        const { result } = await writeDurableComposerSnapshot({
-          scope: durable.scope,
-          text: "",
-          storedAttachments: [],
-          revision,
-          writeId: `admitted:${durable.writeId}`,
-          expectedRevision: durable.revision,
-          expectedWriteId: durable.writeId,
-        });
-        if (result.status === "persisted" && owned()) {
-          persistCapturedChatComposerStateResult(state, captured, {
-            draft: "",
-            mentions: [],
-            goalMode: null,
-            replyTarget: null,
-            draftRevision: revision,
-            expectedDraftRevision: captured.draftRevision,
-          });
-        }
+        const store = await loadDurableComposerStore().catch(() => undefined);
+        await store?.retireSubmittedComposerDraft(state, captured, current);
       },
     };
   }

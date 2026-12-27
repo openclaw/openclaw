@@ -7,7 +7,7 @@ import {
 } from "../../../test-helpers/control-ui-e2e.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
-import { CompactAttachmentCard } from "./chat-attachment-card.tsx";
+import { CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 
 const chromiumExecutablePath = resolvePlaywrightChromiumExecutablePath(chromium.executablePath());
 const describeDownloadVisibility = canRunPlaywrightChromium(chromiumExecutablePath)

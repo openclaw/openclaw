@@ -32,7 +32,7 @@ import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts"
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
-import { AttachmentPreviewSkeleton } from "./chat-attachment-card.tsx";
+import { AttachmentPreviewSkeleton } from "./chat-attachment-card-solid.tsx";
 import { readAttachmentText } from "./chat-attachment-text-reader.ts";
 import { HtmlPreview } from "./chat-html-preview-view.tsx";
 import { isHtmlDocument } from "./chat-html-preview.ts";

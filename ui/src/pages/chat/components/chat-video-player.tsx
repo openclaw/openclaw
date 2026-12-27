@@ -6,12 +6,11 @@ import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
+import { AttachmentCardHeader, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import {
-  AttachmentCardHeader,
-  CompactAttachmentCard,
   openAttachmentCardFromClick,
   type AttachmentCardHeaderOptions,
-} from "./chat-attachment-card.tsx";
+} from "./chat-attachment-card.ts";
 import { attachmentContextCopyRef } from "./chat-attachment-context-copy.ts";
 import { safeMediaAttachmentHref } from "./chat-attachment-href.ts";
 import { createChatAttachmentViewportRef } from "./chat-attachment-viewport.ts";
