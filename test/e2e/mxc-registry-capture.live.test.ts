@@ -124,6 +124,7 @@ it.runIf(enabled)(
         const activated = await observe("after plugin activation");
         expect(activated.capped).toBe(false);
         expect(activated.ordinary.journals).toBeGreaterThan(0);
+        expect(journals.size).toBeGreaterThan(0);
       },
     );
     expect(contact).not.toHaveBeenCalled();
