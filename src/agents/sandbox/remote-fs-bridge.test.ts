@@ -691,6 +691,67 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "fails closed when an alternate remote path probe is indeterminate",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const agentRoot = path.join(fixture.root, "agent-root");
+      await fs.symlink(fixture.workspaceDir, agentRoot);
+      const candidatePath = path.join(agentRoot, "reports", "note.txt");
+      const fakeBin = path.join(fixture.root, "fake-bin");
+      await fs.mkdir(fakeBin);
+      const fakeStat = path.join(fakeBin, "stat");
+      await fs.writeFile(
+        fakeStat,
+        [
+          "#!/bin/sh",
+          'if [ "$4" = ' +
+            JSON.stringify(candidatePath) +
+            ' ]; then printf "stat: cannot statx %s: Permission denied\\n" "$4" >&2; exit 1; fi',
+          'exec /usr/bin/stat "$@"',
+        ].join("\n"),
+      );
+      await fs.chmod(fakeStat, 0o755);
+      const runtimeBase = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentRoot,
+      }).runtime;
+      const originalRun = runtimeBase.runRemoteShellScript.bind(runtimeBase);
+      const runtime = {
+        ...runtimeBase,
+        async runRemoteShellScript(command: Parameters<typeof originalRun>[0]) {
+          const nextCommand = command.script.includes("openclaw-remote-copy-admission")
+            ? {
+                ...command,
+                script: `PATH=${JSON.stringify(fakeBin)}:$PATH\n${command.script}`,
+              }
+            : command;
+          return await originalRun(nextCommand);
+        },
+      };
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      let error: Error | undefined;
+      try {
+        await bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/note.txt" });
+      } catch (caught) {
+        error = caught instanceof Error ? caught : new Error(String(caught));
+      }
+      expect(error?.message).toContain("remote mount identity lookup failed for copy source ");
+      expect(error?.message).toContain("reports/note.txt");
+      expect(error?.message).not.toContain("Permission denied");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "fails closed when a remote mount identity probe fails",
     async () => {
       const fixture = await createFixture();
