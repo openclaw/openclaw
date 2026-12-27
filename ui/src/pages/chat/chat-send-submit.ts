@@ -702,6 +702,9 @@ async function submitChat(
     };
     if (attachments) {
       const payload = await prepareOutboxPayload(host, queued);
+      if (guard.earlierAdmissions) {
+        await guard.earlierAdmissions;
+      }
       if (!submissionOwnerIsCurrent() || !editIsCurrent()) {
         if (payload.status === "ready") {
           retireOutboxPayload(payload.update);
@@ -723,7 +726,6 @@ async function submitChat(
       }
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
     }
-    queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
       ...clearComposer(
         rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
@@ -731,6 +733,31 @@ async function submitChat(
       ),
       previousGoalDraftMode,
     };
+    if (!attachments && guard.earlierAdmissions) {
+      const composer = captureChatCommandComposerRecovery(host, admission.scope, recovery);
+      const request = chatOutboxOwner(host).admissions.beginRequest(
+        host,
+        submitGuardOptions.scope,
+        sendRunId,
+      );
+      try {
+        await guard.earlierAdmissions;
+      } finally {
+        request.release();
+      }
+      if (request.signal.aborted || !submissionOwnerIsCurrent()) {
+        return false;
+      }
+      const hold = admissionHoldReason();
+      if (hold) {
+        settleChatCommandComposer(host, composer, false, recovery.previousAttachments);
+        recordHistory();
+        setChatError(host, hold);
+        return false;
+      }
+      pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
+    }
+    queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     recordHistory();
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
@@ -745,17 +772,23 @@ async function submitChat(
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    if (admittedDurably) {
-      guard.releaseAttachments();
-      if (fromComposer && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
-        const retained = host.chatAttachments.filter(
-          (attachment) =>
-            (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
-        );
-        if (retained.length !== host.chatAttachments.length) {
-          host.chatAttachments = retained;
-          host.composerDraftChanged?.();
-        }
+    if (admittedDurably || (!attachments && guard.earlierAdmissions)) {
+      guard.releaseAdmission();
+    }
+    if (
+      admittedDurably &&
+      fromComposer &&
+      !rawParsedCommand &&
+      !intent &&
+      submissionOwnerIsCurrent()
+    ) {
+      const retained = host.chatAttachments.filter(
+        (attachment) =>
+          (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
+      );
+      if (retained.length !== host.chatAttachments.length) {
+        host.chatAttachments = retained;
+        host.composerDraftChanged?.();
       }
     }
     if (inlineEdit && admissionResult !== "unverified") {
@@ -845,6 +878,7 @@ async function submitChat(
     {
       ...submitGuardOptions,
       isCurrent: submissionIsCurrent,
+      kind: connectionBound ? undefined : attachments ? "payload" : "text",
       action: submissionAction,
     },
     submitMessage,

@@ -12,6 +12,7 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
+import { findPrimaryButton, renderComposerFixture } from "./chat-composer.test-support.ts";
 import {
   createDeliveryAttachmentBatch,
   createStagedAttachment,
@@ -23,6 +24,7 @@ import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { moveQueuedChatMessage } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 
@@ -685,6 +687,168 @@ it.each(["guarded", "described"])(
       expectedLeafEntryId: "anchor",
     });
     expect(listStoredChatOutboxes(next)).toEqual([]);
+  },
+);
+
+it("preserves attachment and text submission order while payload storage is pending", async () => {
+  const send = vi.fn((params: unknown) => ({
+    runId: requireRecord(params, "send").idempotencyKey,
+    status: "ok",
+    messageSeq: 1,
+  }));
+  const history = idleChatHistory();
+  history.sessionInfo.sessionId = "conversation";
+  const { host, attachments, dataUrls } = admissionFixture("Read the files", {
+    connected: true,
+    currentSessionId: "conversation",
+    requestHandlers: { "chat.send": send, "chat.history": history },
+  });
+  const target = storageTargetForComposer(host);
+  const rawQueue = () =>
+    Object.values(readStoredOutboxStore(sessionStorage, target).sessions).flatMap(
+      (session) => session.queue ?? [],
+    );
+  const firstStored = new Set<string>();
+  onTestFinished(
+    subscribeStoredChatOutboxChanges(() => {
+      for (const item of rawQueue()) {
+        firstStored.add(item.text);
+      }
+    }),
+  );
+  const click = () => handleSendChat(host, undefined, undefined, new MouseEvent("click"));
+  const gate = holdPayloadWrite();
+  const first = click();
+  let second: ReturnType<typeof click> | undefined;
+  try {
+    await enteredBeforeSettling(gate.entered.promise, first);
+    host.chatAttachments = [];
+    host.chatMessage = "Then summarize";
+    const { container } = renderComposerFixture({
+      draft: host.chatMessage,
+      getDraft: () => host.chatMessage,
+      onDraftChange: (text, mentions) => handleChatDraftChange(host, text, mentions),
+      onSend: (followUpMode, action) => {
+        second = handleSendChat(host, undefined, { followUpMode }, action);
+        return second;
+      },
+    });
+    document.body.append(container);
+    onTestFinished(() => container.remove());
+    const input = expectDefined(container.querySelector("textarea"), "composer textarea");
+    expect(input.value).toBe("Then summarize");
+    findPrimaryButton(container).click();
+    expect(input.value).toBe("");
+    input.value += "Not submitted";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    expect(host.chatMessage).toBe("Not submitted");
+    expect.soft([...firstStored]).toEqual([]);
+  } finally {
+    gate.release.resolve();
+    await Promise.all([first, second]);
+  }
+  await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+  expect([...firstStored]).toEqual(["Read the files", "Then summarize"]);
+  const received = send.mock.calls.map(([params]) => requireRecord(params, "send"));
+  expect(received.map((params) => params.message)).toEqual(["Read the files", "Then summarize"]);
+  expect(received[0]?.attachments).toMatchObject(
+    attachments.map(({ fileName, mimeType }, index) => ({
+      fileName,
+      mimeType,
+      content: dataUrls[index]!.split(",")[1],
+    })),
+  );
+  expect(received[1]?.attachments).toBeUndefined();
+  expect(rawQueue()).toEqual([]);
+  expect(host.chatMessage).toBe("Not submitted");
+});
+
+it("accepts retyped identical text clicks and keeps an identical unsent draft", async () => {
+  const { host } = admissionFixture("With files");
+  const gate = holdPayloadWrite();
+  const click = () => handleSendChat(host, undefined, undefined, new MouseEvent("click"));
+  const first = click();
+  const submissions = [first];
+  try {
+    await enteredBeforeSettling(gate.entered.promise, first);
+    host.chatAttachments = [];
+    for (let i = 0; i < 2; i++) {
+      host.chatMessage += "Again";
+      submissions.push(click());
+      expect(host.chatMessage).toBe("");
+    }
+    host.chatMessage += "Again";
+  } finally {
+    gate.release.resolve();
+    await Promise.all(submissions);
+  }
+  const queued = listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+  expect(queued.map(({ text }) => text)).toEqual(["With files", "Again", "Again"]);
+  expect(new Set(queued.map(({ id }) => id)).size).toBe(3);
+  expect(host.chatMessage).toBe("Again");
+});
+
+it.each([
+  ["hold", ""],
+  ["hold", "Newer draft"],
+  ["storage failure", ""],
+  ["storage failure", "Newer draft"],
+] as const)("recovers waiting text after %s without replacing %j", async (failure, nextDraft) => {
+  const { host } = admissionFixture("With files");
+  let second: ReturnType<typeof handleSendChat> | undefined;
+  await duringAdmission(host, true, () => {
+    host.chatAttachments = [];
+    host.chatMessage = "Without files";
+    second = handleSendChat(host);
+    expect(host.chatMessage).toBe("");
+    host.chatMessage += nextDraft;
+    if (failure === "hold") {
+      host.isRouteSessionPending = () => true;
+    } else {
+      vi.spyOn(chatOutboxOwner(host), "admit").mockReturnValueOnce("storage-failed");
+    }
+  });
+  expect(await second).toBe(false);
+  expect(host.chatMessage).toBe(nextDraft || "Without files");
+  expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe("Without files");
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(host.request).not.toHaveBeenCalled();
+});
+
+it.each(["write fails", "conversation changes", "submission is cancelled"] as const)(
+  "settles a waiting text submission when the %s",
+  async (outcome) => {
+    const { host } = admissionFixture("With files");
+    const gate = holdPayloadWrite(outcome === "write fails");
+    const first = handleSendChat(host);
+    let second: ReturnType<typeof handleSendChat> | undefined;
+    try {
+      await enteredBeforeSettling(gate.entered.promise, first);
+      host.chatMessage = "Without files";
+      host.chatAttachments = [];
+      second = handleSendChat(host);
+      if (outcome === "conversation changes") {
+        host.sessionKey = "agent:main:elsewhere";
+      } else if (outcome === "submission is cancelled") {
+        chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
+      }
+      host.chatMessage += "Newer draft";
+    } finally {
+      gate.release.resolve();
+      await Promise.all([first, second]);
+    }
+    const stored = listStoredChatOutboxes(host).flatMap(({ queue }) =>
+      queue.map((item) => item.text),
+    );
+    expect(stored).toEqual(
+      outcome === "write fails"
+        ? ["Without files"]
+        : outcome === "submission is cancelled"
+          ? ["With files"]
+          : [],
+    );
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(host.request).not.toHaveBeenCalled();
   },
 );
 

@@ -1,3 +1,4 @@
+import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
@@ -17,15 +18,18 @@ import { chatAttachmentDraftSignature } from "./composer-draft.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 const submissionActionIds = new WeakMap<Event, string>();
-type AttachmentAdmission = {
+type PendingAdmission = {
   key: string;
   signatures: ReadonlySet<string>;
+  kind?: "payload" | "text";
+  settled?: Deferred;
   isCurrent(): boolean;
 };
-const pendingAttachmentAdmissions = new WeakMap<ChatHost, Set<AttachmentAdmission>>();
+const pendingAdmissions = new WeakMap<ChatHost, Set<PendingAdmission>>();
 
 export type ChatSubmitGuard = {
-  releaseAttachments(): void;
+  earlierAdmissions?: Promise<void[]>;
+  releaseAdmission(): void;
   canRetireAttachment(attachment: ChatAttachment): boolean;
 };
 
@@ -108,6 +112,7 @@ export async function withChatSubmitGuard<T>(
   options: {
     action?: Event;
     attachments?: readonly ChatAttachment[];
+    kind?: PendingAdmission["kind"];
     scope: StoredChatOutboxScope;
     isCurrent(): boolean;
   },
@@ -121,18 +126,29 @@ export async function withChatSubmitGuard<T>(
     guardKey = `${key}\0${actionId}`;
   }
   const guards = (host.chatSubmitGuards ??= new Set<string>());
-  let pending = pendingAttachmentAdmissions.get(host);
+  let pending = pendingAdmissions.get(host);
+  const earlier =
+    options.kind && pending
+      ? [...pending].flatMap((claim) =>
+          claim.settled && (options.kind === "text" || claim.kind === "text") && claim.isCurrent()
+            ? [claim.settled.promise]
+            : [],
+        )
+      : [];
   if (
     guards.has(guardKey) ||
-    (options.attachments?.length &&
+    (options.kind !== "text" &&
+      options.attachments?.length &&
       [...(pending ?? [])].some((claim) => claim.key === key && claim.isCurrent()))
   ) {
     return undefined;
   }
   guards.add(guardKey);
   const scopeKey = storedChatOutboxScopeKey(scope);
-  const attachments: AttachmentAdmission = {
+  const admission: PendingAdmission = {
     key,
+    kind: options.kind,
+    settled: options.kind === "payload" || earlier.length ? createDeferredCore() : undefined,
     signatures: new Set(
       options.attachments?.map((attachment) => chatAttachmentDraftSignature("", [attachment])),
     ),
@@ -140,35 +156,37 @@ export async function withChatSubmitGuard<T>(
       options.isCurrent() &&
       storedChatOutboxScopeKey(resolveUiConversationIdentity(host, host.sessionKey)) === scopeKey,
   };
-  if (attachments.signatures.size) {
+  if (admission.signatures.size || admission.settled) {
     pending ??= new Set();
-    pending.add(attachments);
-    pendingAttachmentAdmissions.set(host, pending);
+    pending.add(admission);
+    pendingAdmissions.set(host, pending);
   }
-  const releaseAttachments = () => {
-    if (!pending?.delete(attachments)) {
+  const releaseAdmission = () => {
+    if (!pending?.delete(admission)) {
       return;
     }
+    admission.settled?.resolve();
     if (!pending.size) {
-      pendingAttachmentAdmissions.delete(host);
+      pendingAdmissions.delete(host);
     }
   };
   try {
     return await run({
-      releaseAttachments,
+      earlierAdmissions: earlier.length ? Promise.all(earlier) : undefined,
+      releaseAdmission,
       canRetireAttachment: (attachment) => {
         const signature = chatAttachmentDraftSignature("", [attachment]);
         return (
-          attachments.isCurrent() &&
-          attachments.signatures.has(signature) &&
-          ![...(pendingAttachmentAdmissions.get(host) ?? [])].some(
+          admission.isCurrent() &&
+          admission.signatures.has(signature) &&
+          ![...(pendingAdmissions.get(host) ?? [])].some(
             (claim) => claim.isCurrent() && claim.signatures.has(signature),
           )
         );
       },
     });
   } finally {
-    releaseAttachments();
+    releaseAdmission();
     guards.delete(guardKey);
   }
 }
