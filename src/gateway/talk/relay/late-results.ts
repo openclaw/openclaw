@@ -83,11 +83,12 @@ export class RelayLateResults {
 
   join(runId: string, joinedRunId: string): void {
     const run = this.runs.get(runId);
-    if (!run || run.joined || runId === joinedRunId) {
+    const joined = this.runs.get(joinedRunId) ?? { source: run, answered: false, late: true };
+    if (!run || run.joined || joined === run) {
       return;
     }
-    run.joined = this.runs.get(joinedRunId) ?? { source: run, answered: false, late: true };
-    this.track(joinedRunId, run.joined);
+    run.joined = joined;
+    this.track(joinedRunId, joined);
   }
 
   discard(): void {

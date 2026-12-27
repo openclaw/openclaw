@@ -2,7 +2,7 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
-import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
+import type { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { isStringOption } from "../utils/string-readers.js";
 
 const INPUT_PROVENANCE_KIND_VALUES = ["external_user", "inter_session", "internal_system"] as const;
@@ -30,10 +30,12 @@ export function isHostGeneratedInputProvenance(provenance: InputProvenance | und
   return provenance?.kind === "internal_system" || provenance?.kind === "inter_session";
 }
 
+const TALK_CONSULT_SOURCE_TOOL: typeof REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME =
+  "openclaw_agent_consult";
+
 export function isTalkConsultInputProvenance(provenance: InputProvenance | undefined): boolean {
   return (
-    provenance?.kind === "internal_system" &&
-    provenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+    provenance?.kind === "internal_system" && provenance.sourceTool === TALK_CONSULT_SOURCE_TOOL
   );
 }
 
