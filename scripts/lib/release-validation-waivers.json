@@ -1,4 +1,12 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.22",
+      "childRole": "productPerformance",
+      "jobName": "QA Lab mock provider performance",
+      "step": "Run isolated QA Lab performance",
+      "reason": "The stable patch accepts the measured performance regression while retaining the raw report and separate correctness gates."
+    }
+  ]
 }
