@@ -166,12 +166,13 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   config: GoogleMeetConfig;
   fullConfig?: OpenClawConfig;
 }): Promise<GoogleMeetBrowserCreateResult> {
-  const timeoutMs = resolveTimeoutMs(
+  const createTimeoutMs = resolveTimeoutMs(
     "plugin.google-meet.browser.create",
-    Math.max(60_000, params.config.chrome.joinTimeoutMs),
+    0,
     params.fullConfig,
   );
-  const deadline = performance.now() + timeoutMs;
+  const fallbackWindowMs = Math.max(60_000, params.config.chrome.joinTimeoutMs);
+  let deadline = createTimeoutMs ? performance.now() + createTimeoutMs : undefined;
   const stepTimeoutMs = resolveTimeoutMs(
     "plugin.google-meet.browser.create-step",
     10_000,
@@ -187,14 +188,17 @@ export async function createMeetWithBrowserProxyOnNode(params: {
       }`,
     );
   };
-  const remainingMs = () => {
-    const ms = Math.ceil(deadline - performance.now());
+  const remainingMs = (end: number) => {
+    const ms = Math.ceil(end - performance.now());
     return ms > 0 ? ms : timedOut();
   };
   const withinDeadline = async <T>(run: (remaining: number) => Promise<T>) => {
-    const remaining = remainingMs();
+    if (deadline === undefined) {
+      return run(fallbackWindowMs);
+    }
+    const remaining = remainingMs(deadline);
     const result = await raceWithTimeout(() => run(remaining), remaining, timedOut);
-    remainingMs();
+    remainingMs(deadline);
     return result;
   };
   const nodeId = await withinDeadline(() =>
@@ -248,6 +252,7 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   if (!targetId) {
     throw new Error("Browser fallback opened Google Meet but did not return a targetId.");
   }
+  deadline ??= performance.now() + fallbackWindowMs;
   const notes = new Set<string>();
   while (true) {
     try {
@@ -284,13 +289,15 @@ export async function createMeetWithBrowserProxyOnNode(params: {
           },
         });
       }
-      await sleep(Math.min(result.retryAfterMs ?? GOOGLE_MEET_BROWSER_POLL_MS, remainingMs()));
+      await sleep(
+        Math.min(result.retryAfterMs ?? GOOGLE_MEET_BROWSER_POLL_MS, remainingMs(deadline)),
+      );
     } catch (error) {
       if (!isBrowserNavigationInterruption(error) || performance.now() >= deadline) {
         throw error;
       }
       lastError = error;
-      await sleep(Math.min(GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS, remainingMs()));
+      await sleep(Math.min(GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS, remainingMs(deadline)));
     }
   }
 }

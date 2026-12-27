@@ -18,6 +18,7 @@ import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   readJsonBodyWithLimit,
+  resolveWebhookBodyReadTimeoutMs,
   sendHttpRequestRejection,
   WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -73,6 +74,7 @@ function hasMatchingToken(request: IncomingMessage, expected: string): boolean {
 async function readWakePayload(request: IncomingMessage): Promise<Record<string, unknown>> {
   const body = await readJsonBodyWithLimit(request, {
     ...WEBHOOK_BODY_READ_DEFAULTS.postAuthResponseFirst,
+    timeoutMs: resolveWebhookBodyReadTimeoutMs("response-first"),
     maxBytes: MAX_WAKE_BODY_BYTES,
   });
   if (!body.ok) {

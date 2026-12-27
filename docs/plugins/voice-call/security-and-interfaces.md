@@ -28,6 +28,11 @@ forwarded headers are trusted:
 
 The plugin rejects requests without valid provider signatures and ignores replayed ones.
 
+Voice Call allows up to 5,000 ms to read a webhook body before verifying its signature.
+To shorten that window, set `"webhook.body.pre-auth"` in the top-level
+[operation timeouts map](/gateway/configuration-reference#operation-timeouts).
+The next request uses the reloaded value; larger values do not extend the five-second limit.
+
 Example with a stable public host:
 
 ```json5

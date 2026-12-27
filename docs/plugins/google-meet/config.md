@@ -64,6 +64,16 @@ The common Chrome agent path only needs the plugin enabled, BlackHole, SoX, a re
 
 If you have an older config with `realtime.provider: "google"`, run `openclaw doctor --fix`. It sets `realtime.voiceProvider: "google"` and `realtime.transcriptionProvider: "openai"` when they are unset.
 
+### Browser meeting creation timeouts
+
+By default, OpenClaw starts waiting for the meeting URL **after** it prepares
+the browser tab. It waits up to 60 seconds, or `chrome.joinTimeoutMs` if that
+is longer. To limit the whole operation instead, including finding a node and
+preparing the tab, set `plugin.google-meet.browser.create` in the top-level
+[timeouts map](/gateway/configuration-reference#operation-timeouts), in milliseconds.
+`plugin.google-meet.browser.create-step` limits each browser request (default:
+10,000 ms); a longer step cannot extend the evaluation or explicit create deadline.
+
 ### GPT-Live with Cove
 
 Select `bidi` mode for GPT-Live speech. `agent` mode continues to use realtime

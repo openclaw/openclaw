@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { asSafeIntegerInRange, MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import {
   resolveQaConvexBrokerConnection,
@@ -6,10 +6,17 @@ import {
   type QaConvexLookup,
 } from "./qa-credentials-bootstrap.js";
 
-const runQaConvexCliLookup: QaConvexLookup = async (args, options) =>
-  runQaConvexLookup(
+const runQaConvexCliLookup: QaConvexLookup = async (args, options) => {
+  const { getRuntimeConfigSnapshot } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+  return runQaConvexLookup(
     args,
-    { ...options, timeoutMs: resolveTimeoutMs("plugin.qa-lab.credential-cli-lookup", 15_000) },
+    {
+      ...options,
+      timeoutMs: asSafeIntegerInRange(
+        getRuntimeConfigSnapshot()?.timeouts?.["plugin.qa-lab.credential-cli-lookup"],
+        { min: 1, max: MAX_TIMER_TIMEOUT_MS },
+      ),
+    },
     async (command, argv, execution) => {
       const result = await runUtf8CommandWithTimeout([command, ...argv], {
         cwd: execution.cwd,
@@ -34,6 +41,7 @@ const runQaConvexCliLookup: QaConvexLookup = async (args, options) =>
       };
     },
   );
+};
 
 export async function resolveQaConvexCredentialEnv(
   env: NodeJS.ProcessEnv,

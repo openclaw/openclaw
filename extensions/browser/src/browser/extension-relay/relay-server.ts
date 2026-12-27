@@ -8,8 +8,8 @@ import {
   rawDataToString,
   readRequestBodyWithLimit,
   resolveRequestClientIp,
-  WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-ingress";
+import { resolveWebhookBodyReadTimeoutMs } from "openclaw/plugin-sdk/webhook-request-guards";
 import {
   rejectWebSocketUpgrade,
   WebSocketServer,
@@ -146,8 +146,8 @@ function rejectHttp(res: ServerResponse, status: number, message: string): void 
 async function readAuthBody(req: IncomingMessage): Promise<string | null> {
   try {
     return await readRequestBodyWithLimit(req, {
-      ...WEBHOOK_BODY_READ_DEFAULTS.preAuth,
       maxBytes: MAX_AUTH_BODY_BYTES,
+      timeoutMs: resolveWebhookBodyReadTimeoutMs("pre-auth"),
       destroyOnLimit: false,
     });
   } catch {

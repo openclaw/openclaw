@@ -266,6 +266,7 @@ Start with FaceTime Audio:
 4. Ask the agent to hang up, or end the call yourself.
 
 The agent uses `facetime_call` and requests one-shot approval before dialing.
+An unanswered request expires after two minutes. Operation timeout settings do not change that approval window.
 You can also call the Gateway Mac's FaceTime account from a configured owner
 handle.
 

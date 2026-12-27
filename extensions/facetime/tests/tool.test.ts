@@ -44,24 +44,31 @@ it.each(["get_status", "check_readiness"])("returns compact status for %s", asyn
   expect(ensureRuntime).not.toHaveBeenCalled();
 });
 
-it("requires trusted one-shot approval for outbound dialing", () => {
-  expect(
-    resolveFaceTimeToolApproval({
-      action: "initiate_call",
-      handle: "owner@example.com",
-      mode: "video",
-    }),
-  ).toEqual({
-    requireApproval: {
-      title: "Place FaceTime call",
-      description: "Place a video FaceTime call to owner@example.com.",
-      severity: "warning",
-      allowedDecisions: ["allow-once", "deny"],
-      timeoutMs: 120_000,
-    },
-  });
-  expect(resolveFaceTimeToolApproval({ action: "get_status" })).toBeUndefined();
-});
+it.for([undefined, 500, 600_000])(
+  "keeps outbound dialing approval valid for two minutes regardless of the operation budget (%s)",
+  (budget, { onTestFinished }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.facetime.approval": budget }));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    expect(
+      resolveFaceTimeToolApproval({
+        action: "initiate_call",
+        handle: "owner@example.com",
+        mode: "video",
+      }),
+    ).toEqual({
+      requireApproval: {
+        title: "Place FaceTime call",
+        description: "Place a video FaceTime call to owner@example.com.",
+        severity: "warning",
+        allowedDecisions: ["allow-once", "deny"],
+        timeoutMs: 120_000,
+      },
+    });
+    expect(resolveFaceTimeToolApproval({ action: "get_status" })).toBeUndefined();
+  },
+);
 
 it("dials an authorized owner target without exposing helper internals", async () => {
   const target = { handle: "owner@example.com", mode: "audio" };

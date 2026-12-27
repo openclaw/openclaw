@@ -169,6 +169,10 @@ describe("operation timeout catalog", () => {
       [
         { file: "extensions/qa-lab/src/suite-runtime-probe.ts", text: suite },
         {
+          file: "extensions/qa-lab/src/qa-credentials-bootstrap.ts",
+          text: 'function resolveLaunchTimeout(key, fallback, env) {return fallback;} const timeoutMs = options.timeoutMs ?? resolveLaunchTimeout("plugin.qa-lab.credential-cli-lookup", 15_000, options.env);',
+        },
+        {
           file: "extensions/knowledge/skills/knowledge-source-ingest/scripts/gmail-read.mjs",
           text: 'import {resolveTimeoutMs} from "./ingest-options.mjs"; resolveTimeoutMs("plugin.knowledge.gmail-cli", 900_000);',
         },
@@ -192,6 +196,8 @@ describe("operation timeout catalog", () => {
     expect(entries.map(({ surface, key, fallback }) => [surface, key, fallback])).toEqual([
       ["config", "tools.readTimeoutMs", 5000],
       ["environment operation", "plugin.knowledge.gmail-cli", 900_000],
+      ["environment operation", "plugin.qa-lab.credential-cli-lookup", 15_000],
+      ["operation", "plugin.qa-lab.credential-cli-lookup", 15_000],
       ["operation", "qa.fetch", 2000],
     ]);
   });

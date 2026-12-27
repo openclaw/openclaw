@@ -11,8 +11,8 @@ import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normal
 import { resolveRequestClientIp } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   readJsonBodyWithLimit,
+  resolveWebhookBodyReadTimeoutMs,
   sendHttpRequestRejection,
-  WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-request-guards";
 import { WIDGET_CDN_ORIGINS } from "openclaw/plugin-sdk/widget-html";
 import { parseDiscordActivityCustomId } from "../component-custom-id.js";
@@ -175,7 +175,6 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
     ? path.join(path.dirname(api.runtimeSource), sdkAsset)
     : api.resolvePath(sdkAsset);
   const limiter = new TokenRateLimiter();
-  const bodyTimeoutMs = WEBHOOK_BODY_READ_DEFAULTS.preAuth.timeoutMs;
   let vendorAsset: Promise<Buffer> | undefined;
   let pendingLaunchFailureLogged = false;
 
@@ -215,7 +214,7 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
       }).catch(() => undefined);
     const bodyResult = await readJsonBodyWithLimit(req, {
       maxBytes: BODY_MAX_BYTES,
-      timeoutMs: bodyTimeoutMs,
+      timeoutMs: resolveWebhookBodyReadTimeoutMs("pre-auth"),
       emptyObjectOnEmpty: true,
       destroyOnLimit: false,
     });

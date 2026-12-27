@@ -9,6 +9,7 @@ import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   readJsonBodyWithLimit,
+  resolveWebhookBodyReadTimeoutMs,
   sendHttpRequestRejection,
   WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -115,6 +116,7 @@ export async function handleAdminHttpRpcRequest(
 
   const body = await readJsonBodyWithLimit(req, {
     ...WEBHOOK_BODY_READ_DEFAULTS.postAuthResponseFirst,
+    timeoutMs: resolveWebhookBodyReadTimeoutMs("response-first"),
     emptyObjectOnEmpty: false,
   });
   if (!body.ok) {

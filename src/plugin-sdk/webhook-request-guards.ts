@@ -37,27 +37,38 @@ export {
   requestBodyErrorToText,
 } from "../infra/http-body.js";
 
+const MAX_PRE_AUTH_BODY_TIMEOUT_MS = 5_000;
+const DEFAULT_POST_AUTH_BODY_TIMEOUT_MS = 30_000;
+
 export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
   preAuth: {
     maxBytes: 64 * 1024,
-    get timeoutMs() {
-      return resolveTimeoutMs("webhook.body.pre-auth", 5_000);
-    },
+    timeoutMs: MAX_PRE_AUTH_BODY_TIMEOUT_MS,
   },
   postAuth: {
     maxBytes: 1024 * 1024,
-    get timeoutMs() {
-      return resolveTimeoutMs("webhook.body.post-auth", 30_000);
-    },
+    timeoutMs: DEFAULT_POST_AUTH_BODY_TIMEOUT_MS,
   },
   postAuthResponseFirst: {
     maxBytes: 1024 * 1024,
-    get timeoutMs() {
-      return resolveTimeoutMs("webhook.body.response-first", 30_000);
-    },
+    timeoutMs: DEFAULT_POST_AUTH_BODY_TIMEOUT_MS,
     destroyOnLimit: false,
   },
 });
+
+export function resolveWebhookBodyReadTimeoutMs(
+  profile: WebhookBodyReadProfile | "response-first",
+): number {
+  if (profile === "pre-auth") {
+    return Math.min(
+      MAX_PRE_AUTH_BODY_TIMEOUT_MS,
+      resolveTimeoutMs("webhook.body.pre-auth", MAX_PRE_AUTH_BODY_TIMEOUT_MS),
+    );
+  }
+  return profile === "response-first"
+    ? resolveTimeoutMs("webhook.body.response-first", DEFAULT_POST_AUTH_BODY_TIMEOUT_MS)
+    : resolveTimeoutMs("webhook.body.post-auth", DEFAULT_POST_AUTH_BODY_TIMEOUT_MS);
+}
 
 export const WEBHOOK_IN_FLIGHT_DEFAULTS = Object.freeze({
   maxInFlightPerKey: 8,
@@ -84,7 +95,10 @@ function resolveWebhookBodyReadLimits(params: {
   const timeoutMs = asPositiveFiniteNumber(params.timeoutMs);
   return {
     maxBytes: maxBytes === undefined ? defaults.maxBytes : Math.floor(maxBytes),
-    timeoutMs: timeoutMs === undefined ? defaults.timeoutMs : Math.floor(timeoutMs),
+    timeoutMs:
+      timeoutMs === undefined
+        ? resolveWebhookBodyReadTimeoutMs(params.profile ?? "post-auth")
+        : Math.floor(timeoutMs),
   };
 }
 

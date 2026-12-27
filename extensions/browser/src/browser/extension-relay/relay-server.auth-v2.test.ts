@@ -1,11 +1,17 @@
 import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { createMockIncomingRequest } from "openclaw/plugin-sdk/test-env";
+import * as webhookIngress from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
@@ -23,6 +29,7 @@ import {
   parseRelayAuthHello,
 } from "./auth-v2.js";
 import { readServingRelayStatus } from "./owner-client.js";
+import * as relayAuth from "./relay-auth.js";
 import {
   authenticateExtension,
   authenticateRelayHttp,
@@ -95,7 +102,7 @@ async function messageAfter(socket: WebSocket, action: () => unknown) {
   const pending = once(socket, "message");
   await action();
   const [raw] = (await pending) as [RawData];
-  return JSON.parse(rawDataToString(raw)) as Record<string, unknown>;
+  return JSON.parse(webhookIngress.rawDataToString(raw)) as Record<string, unknown>;
 }
 
 async function openExtensionSocket(
@@ -247,6 +254,60 @@ describe("extension relay WebSocket auth v2 frame boundary", () => {
     expect(f.close).not.toHaveBeenCalled();
     f.socket.emit("close");
   });
+});
+
+it("reloads the capped pre-auth body budget on the registered relay listener", async () => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    clearRuntimeConfigSnapshot();
+    invalidateBrowserRelayAuthAuthority();
+  });
+  using relayToken = vi.spyOn(relayAuth, "readExtensionRelayToken").mockReturnValue(KEY);
+  using read = vi.spyOn(webhookIngress, "readRequestBodyWithLimit");
+  using listen = vi.spyOn(http.Server.prototype, "listen").mockImplementation(function (
+    this: http.Server,
+    ...args
+  ) {
+    const ready = args.at(-1);
+    if (typeof ready === "function") {
+      ready();
+    }
+    return this;
+  });
+  const relay = await startExtensionRelayServer({ port: 0, token: KEY });
+  onTestFinished(relay.close);
+  const server = listen.mock.contexts[0];
+  if (!(server instanceof http.Server)) {
+    throw new Error("expected a registered relay server");
+  }
+  for (const [configured, expected] of [
+    [undefined, 5_000],
+    [350, 350],
+    [12_000, 5_000],
+  ] as const) {
+    setRuntimeConfigSnapshot({
+      timeouts: configured ? { "webhook.body.pre-auth": configured } : {},
+    });
+    const req = createMockIncomingRequest([JSON.stringify(httpHello())]);
+    req.method = "POST";
+    req.url = CHALLENGE_PATH;
+    const res = new http.ServerResponse(req);
+    const ended = createDeferred<void>();
+    vi.spyOn(res, "end").mockImplementation(() => {
+      ended.resolve();
+      return res;
+    });
+    server.emit("request", req, res);
+    await ended.promise;
+    expect(res.statusCode).toBe(200);
+    expect(read.mock.lastCall?.[1]).toEqual({
+      maxBytes: 8192,
+      timeoutMs: expected,
+      destroyOnLimit: false,
+    });
+  }
+  expect(relayToken).toHaveBeenCalled();
 });
 
 describe("extension relay HTTP auth v2", { concurrent: false }, () => {
@@ -500,7 +561,9 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
       await once(client, "open");
       const clientFrames: Array<Record<string, unknown>> = [];
       client.on("message", (raw: RawData) => {
-        clientFrames.push(JSON.parse(rawDataToString(raw)) as Record<string, unknown>);
+        clientFrames.push(
+          JSON.parse(webhookIngress.rawDataToString(raw)) as Record<string, unknown>,
+        );
       });
 
       const attachCommand = await messageAfter(extension, () =>

@@ -13,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/meeting-runtime";
 import type { RealtimeTranscriptionProviderPlugin } from "openclaw/plugin-sdk/realtime-transcription";
 import type { RealtimeVoiceProviderPlugin } from "openclaw/plugin-sdk/realtime-voice";
+import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createRequireRecord, useMeetingTestState } from "openclaw/plugin-sdk/test-fixtures";
@@ -2678,7 +2679,8 @@ describe("google-meet plugin", () => {
       [undefined, 1_500, 1_500, 1_500],
       [undefined, 24_000, 24_000, 24_000],
       [5_000, undefined, 3_000, 2_000],
-      [undefined, 120_000, 58_000, 57_000],
+      [undefined, 120_000, 60_000, 60_000],
+      [60_000, 120_000, 58_000, 57_000],
       [90_000, 120_000, 88_000, 87_000],
     ] as const)(
       "reuses the create tab within the remaining budget (create=%s, step=%s)",
@@ -2750,6 +2752,57 @@ describe("google-meet plugin", () => {
             params: expect.objectContaining({ path: "/tabs/open" }),
           }),
         );
+      },
+    );
+
+    it.each(["unset", "config", "environment"] as const)(
+      "returns the URL within the saved join window only when the create deadline is unset (%s)",
+      async (source) => {
+        vi.useFakeTimers();
+        const timeouts = { "plugin.google-meet.browser.create": 90_000 };
+        vi.stubEnv(
+          "OPENCLAW_TIMEOUTS",
+          source === "environment" ? JSON.stringify(timeouts) : undefined,
+        );
+        let evaluations = 0;
+        const proxy = createBrowserProxyHandler({
+          act: () => (++evaluations === 9 ? browserCreateResult(MEET_URL) : { retryAfterMs: 500 }),
+        });
+        const { methods, nodesList } = setupCreate(
+          { chrome: { joinTimeoutMs: 90_000 } },
+          {
+            fullConfig: source === "config" ? { timeouts } : {},
+            nodesInvokeHandler: async (request) => {
+              const browserRequest = requireRecord(request.params, "browser request");
+              await sleep(browserRequest.path === "/act" ? 9_000 : 4_000);
+              return proxy(request);
+            },
+          },
+        );
+        const inventory = await nodesList();
+        nodesList.mockImplementationOnce(async () => {
+          await sleep(4_000);
+          return inventory;
+        });
+        const outcome = vi.fn();
+        void invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.create", {
+          join: false,
+        }).then(outcome, outcome);
+        await vi.advanceTimersByTimeAsync(89_999);
+        expect(outcome).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        if (source === "unset") {
+          await vi.advanceTimersByTimeAsync(7_000);
+          expect(outcome).toHaveBeenCalledWith(
+            expect.objectContaining({ meetingUri: MEET_URL, joined: false, source: "browser" }),
+          );
+        } else {
+          expect(outcome).toHaveBeenCalledWith(
+            expect.objectContaining({ message: expect.stringContaining("before timeout") }),
+          );
+          await vi.advanceTimersByTimeAsync(7_000);
+          expect(outcome).toHaveBeenCalledTimes(1);
+        }
       },
     );
 
