@@ -523,6 +523,22 @@ const binaryTemplate = {
   supportsReasoningEffort: false,
 };
 const templateOff = { chat_template_kwargs: { enable_thinking: false } };
+// Qwen validates returned templates after the host merge. A partial body
+// can therefore gain defaults that the original request did not include.
+function qwenTemplateCopy(payload: unknown, enabled: boolean) {
+  assert(payload && typeof payload === "object" && "chat_template_kwargs" in payload);
+  const template = payload.chat_template_kwargs;
+  assert(template && typeof template === "object");
+  return {
+    ...payload,
+    chat_template_kwargs: {
+      ...template,
+      enable_thinking: "enable_thinking" in template ? template.enable_thinking : enabled,
+      preserve_thinking: true,
+    },
+  };
+}
+
 const templateWithClear = { chat_template_kwargs: { language: "en" }, reasoning_effort: null };
 const templateOn = { chat_template_kwargs: { enable_thinking: true } };
 const templateOnCamel = { chatTemplateKwargs: templateOn.chat_template_kwargs };
@@ -595,8 +611,10 @@ it.each([
 it.each([
   ["qwen", "extra_body", "off", false],
   ["qwen-token-plan", "extraBody", "high", true],
+  ["qwen", "extraBody", "high", undefined],
+  ["qwen-token-plan", "extra_body", "off", undefined],
 ] as const)(
-  "keeps the provider switch in a partial %s template for %s at %s",
+  "keeps the provider switch in a partial %s template for %s at %s with switch %s",
   async (providerId, key, level, enabled) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id: "qwen4-max",
@@ -608,7 +626,11 @@ it.each([
     });
     const { send } = captureCompletion(model, level);
     for (const template of [{ language: "en" }, { language: "en", preserve_thinking: false }]) {
-      const body = { ...clearEffort, enable_thinking: enabled, chat_template_kwargs: template };
+      const body = {
+        ...clearEffort,
+        ...(enabled === undefined ? {} : { enable_thinking: enabled }),
+        chat_template_kwargs: template,
+      };
       const stream = configuredTransport(model, level, { [key]: body });
       expect(await send(stream)).toMatchObject(body);
       for (const deep of [false, true]) {
@@ -619,7 +641,11 @@ it.each([
         expect(sent).not.toHaveProperty("enable_thinking");
         expect(sent).toMatchObject({
           ...clearEffort,
-          chat_template_kwargs: { ...template, enable_thinking: enabled },
+          chat_template_kwargs: {
+            preserve_thinking: true,
+            ...template,
+            enable_thinking: level !== "off",
+          },
         });
       }
       expect(await send(stream)).toMatchObject(body);
@@ -853,7 +879,9 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
         }
         return input;
       });
-      expect(replacement).toEqual(original);
+      expect(replacement).toEqual(
+        key === "extra_body" ? qwenTemplateCopy(original, true) : original,
+      );
     }
 
     const offTemplate = { ...template, enable_thinking: false };
@@ -1165,7 +1193,11 @@ it.each([
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
     if (effort === null) {
-      await completion.checkCopiedClear(stream, body);
+      const copy =
+        "chat_template_kwargs" in extraBody && extraBody.chat_template_kwargs
+          ? qwenTemplateCopy(body, reasoning !== "off")
+          : body;
+      await completion.checkCopiedClear(stream, copy);
     }
   },
 );
@@ -1378,13 +1410,17 @@ it.each([
       expect(shared).toEqual(changed);
     }
     if (expected.reasoning_effort === null) {
-      await completion.checkCopiedClear(stream, payload);
+      const copy =
+        "chat_template_kwargs" in body && body.chat_template_kwargs
+          ? qwenTemplateCopy(payload, reasoning !== "off")
+          : payload;
+      await completion.checkCopiedClear(stream, copy);
       if (providerId === "qwen" || providerId === "qwen-token-plan") {
         const conflicting = await completion.send(stream, (input) => {
           assert(input && typeof input === "object");
           return { ...input, reasoning: { effort: "high" } };
         });
-        expect(conflicting).toEqual(payload);
+        expect(conflicting).toEqual(copy);
       }
     }
     if (!("reasoning_effort" in expected)) {

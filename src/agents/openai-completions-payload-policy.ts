@@ -67,8 +67,7 @@ function prepareCopiedClear(
   switches: WeakMap<object, unknown> | undefined,
   thinking: WeakMap<object, object> | undefined,
 ) {
-  const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
-  const configured = bodyTemplate ?? template;
+  const configured = asOptionalRecord(body.chat_template_kwargs) ?? template;
   const input = asOptionalRecord(payload.chat_template_kwargs);
   const returnedThinking = asOptionalRecord(payload.thinking);
   const reasoning = isDeepStrictEqual(payload.reasoning, body.reasoning)
@@ -107,9 +106,8 @@ function prepareCopiedClear(
       if (input.enable_thinking !== enabled) {
         return;
       }
-      // The provider can move a top-level switch into its template. An
-      // unrelated template option must not drop the only switch on the wire.
-      const movedSwitch = keepSwitch && !Object.hasOwn(checked, "enable_thinking");
+      // An omitted template field belongs to the provider. Only restore
+      // explicit settings, leaving its switch and replay defaults intact.
       const output = { ...validated };
       if (
         Object.hasOwn(configured, "reasoning_effort") &&
@@ -119,16 +117,6 @@ function prepareCopiedClear(
       }
       if (hasSwitch) {
         output.enable_thinking = enabled;
-      } else if (bodyTemplate && !movedSwitch) {
-        delete output.enable_thinking;
-      }
-      if (
-        bodyTemplate &&
-        !movedSwitch &&
-        !Object.hasOwn(bodyTemplate, "preserve_thinking") &&
-        !Object.hasOwn(input, "preserve_thinking")
-      ) {
-        delete output.preserve_thinking;
       }
       checked.chat_template_kwargs = applyValidatedPayload({ ...input }, output);
     }
