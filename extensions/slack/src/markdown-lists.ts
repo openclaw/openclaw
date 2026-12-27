@@ -1,18 +1,24 @@
-import type { KnownBlock, RichTextBlock, RichTextElement, RichTextList } from "@slack/types";
-import type { MarkdownIR } from "openclaw/plugin-sdk/text-chunking";
+import type {
+  KnownBlock,
+  RichTextBlock,
+  RichTextElement,
+  RichTextLink,
+  RichTextList,
+} from "@slack/types";
+import type { MarkdownIR, MarkdownLinkSpan } from "openclaw/plugin-sdk/text-chunking";
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
 const SLACK_INLINE_TOKEN =
-  /<([^<>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
+  /<([^>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
 
 export type SlackNativeListProjection = {
   text: string;
   excludedRanges: Array<{ start: number; end: number }>;
 };
 
-function isSlackRichTextUrl(url: string): boolean {
+export function isSlackRichTextUrl(url: string): boolean {
   return /^(?:https?:\/\/|slack:\/\/|mailto:|tel:)/iu.test(url);
 }
 
@@ -30,10 +36,7 @@ function trimBareLink(raw: string): string {
   }
 }
 
-function bareLinkElement(
-  link: string,
-  style: RichTextElement["style"],
-): RichTextElement | undefined {
+function bareLinkElement(link: string, style?: RichTextElement["style"]): RichTextLink | undefined {
   if (/^https?:\/\//iu.test(link)) {
     return /^https?:\/\/[^/?#]*\w/iu.test(link) ? { type: "link", url: link, style } : undefined;
   }
@@ -87,6 +90,9 @@ function pushInlineText(
       token = bareLinkElement(tokenText, style);
     } else {
       if (!isAllowedSlackAngleToken(match[0])) {
+        if (match[1]?.includes("<")) {
+          return false;
+        }
         continue;
       }
       token = slackInlineToken(match[1] ?? "", style);
@@ -122,6 +128,43 @@ function bareLinkCrossesBoundary(
     const end = start + trimBareLink(match[2]).length;
     return [...boundaries].some((boundary) => boundary > start && boundary < end);
   });
+}
+
+function resolveProseBareLinks(
+  ir: MarkdownIR,
+  proseStart: number,
+  proseEnd: number,
+): MarkdownLinkSpan[] | undefined {
+  const resolved: MarkdownLinkSpan[] = [];
+  for (const match of ir.text.slice(proseStart, proseEnd).matchAll(SLACK_INLINE_TOKEN)) {
+    const start = proseStart + match.index;
+    if (match[1] && !isAllowedSlackAngleToken(match[0]) && /:\/\/|www\.|@/iu.test(match[1])) {
+      return undefined;
+    }
+    if (!match[2]) {
+      continue;
+    }
+    const label = trimBareLink(match[2]);
+    const end = start + label.length;
+    const link = bareLinkElement(label);
+    const owned = (span: { start: number; end: number }) => span.start <= start && span.end >= end;
+    if (
+      !link ||
+      ir.links.some(owned) ||
+      ir.styles.some((span) => isCodeStyle(span.style) && owned(span))
+    ) {
+      continue;
+    }
+    if (
+      [...ir.styles, ...ir.links].some((span) =>
+        [span.start, span.end].some((boundary) => boundary > start && boundary < end),
+      )
+    ) {
+      return undefined;
+    }
+    resolved.push({ start, end, href: link.url });
+  }
+  return resolved;
 }
 
 function renderListItem(
@@ -255,7 +298,7 @@ export function projectSlackNativeListText(
 
 export function renderSlackMarkdownLists(
   ir: MarkdownIR,
-  renderMrkdwn: (start: number, end: number) => string,
+  renderMrkdwn: (source: MarkdownIR, start: number, end: number) => string,
 ): KnownBlock[] | undefined {
   if (ir.annotations?.length) {
     return undefined;
@@ -270,14 +313,20 @@ export function renderSlackMarkdownLists(
   let cursor = 0;
   const appendProse = (end: number) => {
     if (!ir.text.slice(cursor, end).trim()) {
-      return;
+      return true;
     }
-    const text = renderMrkdwn(cursor, end).trim();
+    const bareLinks = resolveProseBareLinks(ir, cursor, end);
+    if (!bareLinks) {
+      return false;
+    }
+    const links = [...ir.links, ...bareLinks].toSorted((a, b) => a.start - b.start);
+    const text = renderMrkdwn({ ...ir, links }, cursor, end).trim();
     if (text) {
-      blocks.push({ type: "section", text: { type: "mrkdwn", text } });
+      blocks.push({ type: "section", text: { type: "mrkdwn", text, verbatim: true } });
       richText = undefined;
       list = undefined;
     }
+    return true;
   };
   for (const [index, item] of items.entries()) {
     const start = item.start ?? 0;
@@ -295,7 +344,9 @@ export function renderSlackMarkdownLists(
     ) {
       return undefined;
     }
-    appendProse(start);
+    if (!appendProse(start)) {
+      return undefined;
+    }
     if (!richText) {
       richText = { type: "rich_text", elements: [] };
       blocks.push(richText);
@@ -333,7 +384,9 @@ export function renderSlackMarkdownLists(
   if (blocks.length === 0) {
     return undefined;
   }
-  appendProse(ir.text.length);
+  if (!appendProse(ir.text.length)) {
+    return undefined;
+  }
   return blocks.length > SLACK_MAX_BLOCKS ||
     blocks.some(
       (block) =>

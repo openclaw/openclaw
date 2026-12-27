@@ -19,7 +19,11 @@ import {
   sliceMarkdownIR,
 } from "openclaw/plugin-sdk/text-chunking";
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
-import { projectSlackNativeListText, renderSlackMarkdownLists } from "./markdown-lists.js";
+import {
+  isSlackRichTextUrl,
+  projectSlackNativeListText,
+  renderSlackMarkdownLists,
+} from "./markdown-lists.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
 const SLACK_ANGLE_TOKEN_RE = /<[^>\n]+>/g;
@@ -65,7 +69,7 @@ function escapeSlackMrkdwnText(text: string, mentions?: SlackMentionPolicy): str
     .join("\n");
 }
 
-function buildSlackLink(link: MarkdownLinkSpan, text: string) {
+function buildSlackLink(link: MarkdownLinkSpan, text: string, linkBareUrls = false) {
   const href = link.href.trim();
   if (!href || /^[@#!]/u.test(href)) {
     return null;
@@ -74,7 +78,9 @@ function buildSlackLink(link: MarkdownLinkSpan, text: string) {
   const trimmedLabel = label.trim();
   const comparableHref = href.startsWith("mailto:") ? href.slice("mailto:".length) : href;
   const useMarkup =
-    trimmedLabel.length > 0 && trimmedLabel !== href && trimmedLabel !== comparableHref;
+    trimmedLabel.length > 0 &&
+    ((linkBareUrls && isSlackRichTextUrl(href)) ||
+      (trimmedLabel !== href && trimmedLabel !== comparableHref));
   if (!useMarkup) {
     return null;
   }
@@ -391,7 +397,7 @@ function buildSlackRenderOptions({ enclosingStyle, mentions }: SlackMarkdownOpti
       code_block: { open: "```\n", close: "```" },
     },
     escapeText: (text: string) => escapeSlackMrkdwnText(text, mentions),
-    buildLink: buildSlackLink,
+    buildLink: (link: MarkdownLinkSpan, text: string) => buildSlackLink(link, text),
   };
 }
 
@@ -574,8 +580,17 @@ function renderSlackMarkdownChunks(
         : rendered;
     const blocks =
       nativeLists && source.listItems?.length
-        ? renderSlackMarkdownLists(source, (start, end) =>
-            protectSlackAssistantTranscriptRoleHeaders(render(sliceMarkdownIR(source, start, end))),
+        ? renderSlackMarkdownLists(source, (prose, start, end) =>
+            protectSlackAssistantTranscriptRoleHeaders(
+              renderMarkdownWithMarkers(
+                sliceMarkdownIR(prose, start, end),
+                {
+                  ...renderOptions,
+                  buildLink: (link, content) => buildSlackLink(link, content, true),
+                },
+                SLACK_FORMAT_PROFILE,
+              ),
+            ),
           )
         : undefined;
     return blocks && !slackNativeListsNeedRoleProtection(text, blocks)
