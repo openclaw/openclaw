@@ -122,12 +122,14 @@ function workshopFileByteLimit(config: OpenClawConfig, filePath: string): number
     : MAX_SKILL_SUPPORT_FILE_BYTES;
 }
 
+type RestorableFile = [filePath: string, content: Buffer, mode: number];
+
 async function readRestorableVersion(
   config: OpenClawConfig,
   name: string,
   versionId: string,
   versionDir: string,
-): Promise<Array<[string, Buffer]>> {
+): Promise<RestorableFile[]> {
   const refuse = (problem: string) =>
     new WorkshopWriteError(
       `Cannot restore "${name}" version ${versionId}: ${problem} The live skill is unchanged; restore a different version instead.`,
@@ -136,7 +138,7 @@ async function readRestorableVersion(
     throw refuse("the saved version is not a directory.");
   }
   const versionRoot = await root(versionDir);
-  const files: Array<[string, Buffer]> = [];
+  const files: RestorableFile[] = [];
   const entries = await listDirectoryTreeStrict(versionDir, {
     skipDirectory: ({ dirent }) => dirent.name === "node_modules",
   });
@@ -159,24 +161,22 @@ async function readRestorableVersion(
         throw refuse(`${filePath} is not a valid skill file path.`);
       }
     }
-    let content: Buffer;
+    let file;
     try {
-      content = (
-        await versionRoot.read(filePath, {
-          hardlinks: "reject",
-          maxBytes: workshopFileByteLimit(config, filePath),
-          symlinks: "reject",
-        })
-      ).buffer;
+      file = await versionRoot.read(filePath, {
+        hardlinks: "reject",
+        maxBytes: workshopFileByteLimit(config, filePath),
+        symlinks: "reject",
+      });
     } catch (error) {
       throw refuse(`${filePath} could not be read safely (${formatErrorMessage(error)}).`);
     }
     try {
-      validateWorkshopSkillFile(config, name, filePath, content.toString("utf8"));
+      validateWorkshopSkillFile(config, name, filePath, file.buffer.toString("utf8"));
     } catch (error) {
       throw refuse(formatErrorMessage(error));
     }
-    files.push([filePath, content]);
+    files.push([filePath, file.buffer, file.stat.mode & 0o777]);
   }
   if (!files.some(([filePath]) => filePath === SKILL_FILE)) {
     throw refuse("SKILL.md is missing.");
@@ -478,7 +478,7 @@ async function readRestoreUndoBundle(
   return live;
 }
 
-function matchesUndoBundle(files: Array<[string, Buffer]>, live: Map<string, Buffer>) {
+function matchesUndoBundle(files: RestorableFile[], live: Map<string, Buffer>) {
   return (
     files.length === live.size && files.every(([file, bytes]) => live.get(file)?.equals(bytes))
   );
@@ -499,7 +499,7 @@ async function archivedRestoreUndoVersion(
   }
   const live = await readRestoreUndoBundle(ctx.config, paths.skillDir, name);
   for (const { id } of await listVersions(paths.versionsDir)) {
-    let files: Array<[string, Buffer]>;
+    let files: RestorableFile[];
     try {
       files = await readRestorableVersion(ctx.config, name, id, path.join(paths.versionsDir, id));
     } catch (error) {
@@ -620,8 +620,8 @@ export async function restoreWorkshopSkill(
       path.join(paths.versionsDir, target.id),
     );
     const versionId = await publishSkillBundle(paths, "restore", async (staging) => {
-      for (const [filePath, content] of files) {
-        await writeStagedFile(staging, filePath, content);
+      for (const file of files) {
+        await writeStagedFile(staging, ...file);
       }
     });
     const summary =
@@ -653,10 +653,18 @@ export async function publishSkillOverlay(
   });
 }
 
-async function writeStagedFile(staging: string, filePath: string, content: string | Buffer) {
+async function writeStagedFile(
+  staging: string,
+  filePath: string,
+  content: string | Buffer,
+  mode?: number,
+) {
   const destination = path.join(staging, ...filePath.split("/"));
   await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.writeFile(destination, content);
+  await fs.writeFile(destination, content, { mode });
+  if (mode !== undefined && (mode & process.umask()) !== 0) {
+    await fs.chmod(destination, mode);
+  }
 }
 
 async function publishSkillBundle(

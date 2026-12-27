@@ -410,16 +410,24 @@ it("never lists or reads a symlinked saved version", async () => {
   await refuses(view(undefined, id), /has no version/);
 });
 
-it("restores a saved package manifest without its installed dependencies", async () => {
+it("restores an executable script and its manifest without installed dependencies", async () => {
   await create("Run the script.");
   await write("scripts/package.json", "{}");
+  const scripts = skillPath(liveSkillName, "scripts");
+  const script = path.join(scripts, "report.sh");
+  await fs.writeFile(script, "#!/bin/sh\necho ready\n");
+  await fs.chmod(script, 0o750);
   const { versionId = "" } = await archive();
   const installed = skillPath(".archive", liveSkillName, versionId, "scripts/node_modules/kleur");
   await fs.mkdir(installed, { recursive: true });
   await fs.writeFile(path.join(installed, "package.json"), "{}");
 
   await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
-  expect(await fs.readdir(skillPath(liveSkillName, "scripts"))).toEqual(["package.json"]);
+  expect((await fs.readdir(scripts)).toSorted()).toEqual(["package.json", "report.sh"]);
+  if (process.platform !== "win32") {
+    expect((await fs.stat(script)).mode & 0o777).toBe(0o750);
+    expect((await fs.stat(path.join(scripts, "package.json"))).mode & 0o111).toBe(0);
+  }
 });
 
 it("refuses to restore a tampered saved version and leaves the live skill untouched", async () => {
