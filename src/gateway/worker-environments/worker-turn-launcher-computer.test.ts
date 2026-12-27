@@ -364,6 +364,7 @@ describe("remote-exec computer and settlement", () => {
             source: snapshot,
             snapshot,
             mounts: [],
+            skillUsagePaths: [],
             assertCurrent: () => {},
             cleanup: async () => {
               resourceCleanup.entered.resolve();

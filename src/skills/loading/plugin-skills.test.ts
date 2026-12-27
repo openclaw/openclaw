@@ -27,6 +27,7 @@ import { readSkillResourceFiles } from "../runtime/resources.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { mergeSkillRecords } from "./skill-precedence.js";
+import { loadSkillRootRecords } from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 
 const hoisted = vi.hoisted(() => {
@@ -217,6 +218,7 @@ describe("resolvePluginSkillRoots", () => {
         "agents/wrapped/SKILL.md": "name: wrapped-agent\ndescription: Wrapped agent",
         "agents/unnamed/SKILL.md": "description: Directory fallback",
         "custom/review/SKILL.md": "name: custom-review\ndescription: Custom directory",
+        "custom/anonymous/SKILL.md": "description: Custom directory fallback",
         "extra/special.md": "name: special\ndescription: Special review",
         "declared/SKILL.md": "name: declared-file\ndescription: Single instruction",
         "declared/unselected.md": "name: unselected\ndescription: Unselected sibling",
@@ -237,7 +239,12 @@ describe("resolvePluginSkillRoots", () => {
           "---\n" + frontmatter + "\n---\nInstructions for " + file + ".\n",
         );
       }
-      for (const directory of ["agents/wrapped", "agents/unnamed", "custom/review"]) {
+      for (const directory of [
+        "agents/wrapped",
+        "agents/unnamed",
+        "custom/review",
+        "custom/anonymous",
+      ]) {
         await fs.writeFile(
           path.join(f.p, directory, "reference.txt"),
           `Support for ${path.basename(directory)}`,
@@ -262,6 +269,7 @@ describe("resolvePluginSkillRoots", () => {
             "agents/wrapped/SKILL.md",
             "agents/unnamed/SKILL.md",
             "custom/review/SKILL.md",
+            "custom/anonymous/SKILL.md",
             "custom",
           ],
         }),
@@ -297,6 +305,7 @@ describe("resolvePluginSkillRoots", () => {
       });
       register(plugin);
       const expected = [
+        "anonymous",
         "code-reviewer",
         "custom-review",
         ...(symlinked ? [] : ["declared-file"]),
@@ -321,7 +330,7 @@ describe("resolvePluginSkillRoots", () => {
           )
           .map(({ skill }) => skill.name)
           .toSorted(),
-      ).toEqual(["SKILL", ...expected]);
+      ).toEqual(expected);
       for (const [name, file] of [
         ["code-reviewer", "agents/reviewer.md"],
         ["declared-file", "declared/SKILL.md"],
@@ -344,6 +353,7 @@ describe("resolvePluginSkillRoots", () => {
         ["wrapped-agent", "agents/wrapped"],
         ["unnamed", "agents/unnamed"],
         ["custom-review", "custom/review"],
+        ["anonymous", "custom/anonymous"],
       ] as const) {
         const content = `Support for ${path.basename(directory)}`;
         const runtimeSkill = loaded.find(({ skill }) => skill.name === name)!.skill;
@@ -361,6 +371,38 @@ describe("resolvePluginSkillRoots", () => {
           content,
         });
       }
+      const standalonePath = "agents/unnamed/SKILL.md";
+      const standalonePlugin = {
+        ...plugin,
+        skills: [standalonePath],
+        bundleAgentRoots: [standalonePath],
+      };
+      expect(inspectSkills(standalonePlugin).skills).toEqual(["SKILL"]);
+      const standalone = mergeSkillRecords(
+        loadSkillRootRecords({
+          dir: path.join(f.p, standalonePath),
+          source: "openclaw-extra",
+          markdown: true,
+        }),
+        "standalone-agent",
+        false,
+      );
+      expect(standalone.map(({ skill }) => skill.name)).toEqual(["SKILL"]);
+      const standaloneFiles = await readSkillResourceFiles(standalone[0]!.skill, {
+        allowMissingRoot: false,
+      });
+      expect(standaloneFiles?.map((file) => file.path)).toEqual(["SKILL.md"]);
+      const standalonePreview = await readPluginSkill(standalonePlugin, "SKILL");
+      expect(standalonePreview.files).toMatchObject([
+        {
+          path: "SKILL.md",
+          status: "ready",
+          content: await fs.readFile(path.join(f.p, standalonePath), "utf8"),
+        },
+      ]);
+      await expect(
+        readPluginSkill(standalonePlugin, "SKILL", { path: "reference.txt" }),
+      ).rejects.toThrow("Plugin skill file not found");
       const directory = loaded.find(({ skill }) => skill.name === "custom-review")!;
       const fileScoped = {
         ...directory.skill,
@@ -387,6 +429,14 @@ describe("resolvePluginSkillRoots", () => {
           false,
         )[0]?.skill,
       ).toBe(laterFile);
+      for (const skill of [directory.skill, fileScoped]) {
+        const alias = { ...skill, name: "separate-name" };
+        expect(
+          mergeSkillRecords([{ skill }, { skill: alias }], "overlapping-plugin-roots", false).map(
+            (entry) => entry.skill.name,
+          ),
+        ).toEqual(["custom-review", "separate-name"]);
+      }
       if (!symlinked) {
         await expect(
           readPluginSkill(plugin, "declared-file", { path: "unselected.md" }),

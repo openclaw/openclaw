@@ -105,24 +105,24 @@ export function reportSkillPrecedenceCollisions(
 
 type SkillRecord = { skill: Skill; syncSourceDir?: string };
 
+function skillRecordIdentity(record: SkillRecord): string {
+  const filePath =
+    record.syncSourceDir === undefined
+      ? record.skill.filePath
+      : path.join(record.syncSourceDir, path.relative(record.skill.baseDir, record.skill.filePath));
+  return JSON.stringify([record.skill.fileHost, record.skill.source, filePath]);
+}
+
 export function shouldKeepDirectorySkill(
   existing: SkillRecord | undefined,
   incoming: SkillRecord,
 ): boolean {
-  if (
-    !existing ||
-    existing.skill.resourceScope === "file" ||
-    incoming.skill.resourceScope !== "file" ||
-    existing.skill.fileHost !== incoming.skill.fileHost ||
-    existing.skill.source !== incoming.skill.source
-  ) {
-    return false;
-  }
-  const filePath = (record: SkillRecord) =>
-    record.syncSourceDir === undefined
-      ? record.skill.filePath
-      : path.join(record.syncSourceDir, path.relative(record.skill.baseDir, record.skill.filePath));
-  return filePath(existing) === filePath(incoming);
+  return (
+    existing !== undefined &&
+    existing.skill.resourceScope !== "file" &&
+    incoming.skill.resourceScope === "file" &&
+    skillRecordIdentity(existing) === skillRecordIdentity(incoming)
+  );
 }
 
 export function mergeSkillRecords<T extends { skill: Skill }>(
@@ -131,12 +131,18 @@ export function mergeSkillRecords<T extends { skill: Skill }>(
   collisions?: SkillCollision[] | false,
 ): T[] {
   const discoveredCollisions = collisions ?? [];
+  let directoryFiles: Set<string> | undefined;
   const merged = new Map<string, T>();
   for (const record of records) {
-    const replaced = merged.get(record.skill.name);
-    if (shouldKeepDirectorySkill(replaced, record)) {
-      continue;
+    if (record.skill.resourceScope === "file") {
+      directoryFiles ??= new Set(
+        records.filter(({ skill }) => skill.resourceScope !== "file").map(skillRecordIdentity),
+      );
+      if (directoryFiles.has(skillRecordIdentity(record))) {
+        continue;
+      }
     }
+    const replaced = merged.get(record.skill.name);
     if (discoveredCollisions && replaced && record.skill.filePath !== replaced.skill.filePath) {
       discoveredCollisions.push({ winner: record.skill, loser: replaced.skill });
     }

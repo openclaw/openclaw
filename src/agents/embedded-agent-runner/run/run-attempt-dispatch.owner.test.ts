@@ -11,6 +11,8 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { CODEX_APP_SERVER_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { readLocalWorkspaceProjection } from "../../../gateway/worker-environments/local-workspace-store.test-support.js";
+import { transferSkillResources } from "../../../gateway/worker-environments/skill-resource-transfer.js";
+import { createNodeCarrier } from "../../../gateway/worker-environments/skill-resource-transfer.test-support.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
@@ -18,6 +20,10 @@ import {
 import { flushLogger, resetLogger, setLoggerOverride } from "../../../logging/logger.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
+import { skillCommandsToExplicitSelections } from "../../../skills/discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../../../skills/discovery/command-specs.js";
+import { loadSkillRootRecords } from "../../../skills/loading/skill-root-loader.js";
+import { loadWorkspaceSkills } from "../../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../../skills/loading/workspace-skill-prompt.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../../trajectory/runtime-store.sqlite.js";
@@ -43,6 +49,7 @@ import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
 } from "../../session-placement-admission.js";
+import { withSessionSkillResources } from "../../session-placement-skill-resources.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import * as workspaceSandbox from "../../workspace-sandbox.js";
 import { requireGit } from "../../worktrees/git.js";
@@ -126,6 +133,7 @@ it.each(dispatchCases)(
     transcriptTargetInvalidation,
     targetField,
   }) => {
+    const attachedSkillTransfer = remoteSkills && hostMedia === "allowed";
     const gitCoauthorPrompt =
       "Git co-authors: add these exact trailers to every commit you make from this session.\n" +
       "Co-authored-by: ada <20+ada@users.noreply.github.com>";
@@ -229,18 +237,30 @@ it.each(dispatchCases)(
       }
       const skillDir = path.join(workspaceDir, "skills", "demo");
       const flatAgentFile = path.join(pluginRoot, "agents", "reviewer.md");
+      let canonicalFlatAgentFile = flatAgentFile;
       const flatAgentInstructions =
         "---\nname: reviewer\ndescription: Review changes\n---\nReview the submitted changes.\n";
-      if (skillCatalog !== "none") {
+      if (skillCatalog !== "none" || attachedSkillTransfer) {
         await fs.mkdir(skillDir, { recursive: true });
         await fs.writeFile(
           path.join(skillDir, "SKILL.md"),
           "---\nname: demo\ndescription: Demo skill\n---\n\n# Demo\n",
         );
       }
-      if (skillCatalog === "sandbox") {
+      if (skillCatalog === "sandbox" || attachedSkillTransfer) {
         await fs.mkdir(path.join(pluginRoot, ".claude-plugin"), { recursive: true });
-        await fs.mkdir(path.dirname(flatAgentFile));
+        if (attachedSkillTransfer) {
+          const realAgentsDir = path.join(pluginRoot, "real-agents");
+          await fs.mkdir(realAgentsDir);
+          await fs.symlink(
+            realAgentsDir,
+            path.dirname(flatAgentFile),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+          canonicalFlatAgentFile = path.join(await fs.realpath(realAgentsDir), "reviewer.md");
+        } else {
+          await fs.mkdir(path.dirname(flatAgentFile));
+        }
         await fs.writeFile(
           path.join(pluginRoot, ".claude-plugin", "plugin.json"),
           JSON.stringify({ name: "sandbox-reviewer" }),
@@ -448,15 +468,45 @@ it.each(dispatchCases)(
       const registeredHarness = getRegisteredAgentHarness(harnessId)?.harness;
       assert(registeredHarness);
       const runtimePluginToolGrant = { pluginId: "owner-tools", toolNames: ["owner_only"] };
+      const attachedSkillEntries = attachedSkillTransfer
+        ? [
+            ...loadWorkspaceSkills(workspaceDir, { workspaceOnly: true }),
+            ...loadSkillRootRecords({
+              dir: flatAgentFile,
+              source: "openclaw-extra",
+              markdown: true,
+            }),
+          ]
+        : undefined;
+      const attachedSkillCommands = attachedSkillEntries
+        ? buildWorkspaceSkillCommandSpecs(workspaceDir, { entries: attachedSkillEntries })
+        : [];
+      const attachedSkillSelections = attachedSkillEntries
+        ? skillCommandsToExplicitSelections(
+            ["reviewer", "demo"].map((name) => {
+              const command = attachedSkillCommands.find((entry) => entry.skillName === name);
+              assert(command);
+              return command;
+            }),
+          )
+        : undefined;
       const skillsSnapshot =
-        skillCatalog === "none"
+        skillCatalog === "none" && !attachedSkillTransfer
           ? undefined
           : await buildSkillSnapshot(workspaceDir, {
               agentId,
               bundledSkillsDir: state.path("missing-bundled-skills"),
               managedSkillsDir: state.path("missing-managed-skills"),
               ...(skillCatalog === "sandbox" ? { config } : {}),
+              ...(attachedSkillEntries ? { entries: attachedSkillEntries } : {}),
             });
+      if (attachedSkillTransfer) {
+        expect(
+          skillsSnapshot?.resolvedSkills?.find((skill) => skill.name === "reviewer")?.filePath,
+        ).toBe(flatAgentFile);
+        expect(attachedSkillSelections?.[0]?.path).toBe(canonicalFlatAgentFile);
+        expect(canonicalFlatAgentFile).not.toBe(flatAgentFile);
+      }
       const baselineEntered = createDeferred();
       const baseline = createDeferred();
       const params = {
@@ -491,16 +541,21 @@ it.each(dispatchCases)(
             }
           : {}),
         sessionFile: "global",
-        prompt: remoteSkills
-          ? "Use the skill at /host/skills/demo/SKILL.md."
-          : skillCatalog === "sandbox"
-            ? `Use "${flatAgentFile}" and "${path.join(skillDir, "reference.txt")}"; leave "${flatAgentFile}.bak" unchanged. Then read ${flatAgentFile}.`
-            : "hello",
+        prompt:
+          skillCatalog === "sandbox" || attachedSkillTransfer
+            ? `Use "${flatAgentFile}" and "${path.join(skillDir, "reference.txt")}"; ` +
+              (attachedSkillTransfer ? `also "${canonicalFlatAgentFile}". ` : "") +
+              `leave "${flatAgentFile}.bak" unchanged. Then read ${flatAgentFile}.`
+            : remoteSkills
+              ? "Use the skill at /host/skills/demo/SKILL.md."
+              : "hello",
         ...(skillsSnapshot ? { skillsSnapshot } : {}),
         ...(remoteSkills
           ? {
               explicitSkillSelections: [
-                { name: "demo", path: "/host/skills/demo/SKILL.md" },
+                ...(attachedSkillSelections ?? [
+                  { name: "demo", path: "/host/skills/demo/SKILL.md" },
+                ]),
                 { name: "native", path: "node://worker/skills/native/SKILL.md" },
               ],
             }
@@ -696,13 +751,27 @@ it.each(dispatchCases)(
       const remoteBridgeCommand = vi.fn(async () => {
         throw new Error("Host attachments must not use the remote filesystem bridge");
       });
+      let transferredSkills: Awaited<ReturnType<typeof transferSkillResources>>;
+      if (attachedSkillTransfer) {
+        const carrierRoot = state.path("attached-skill-carrier");
+        await fs.mkdir(carrierRoot, { recursive: true });
+        const carrier = await createNodeCarrier(carrierRoot);
+        transferredSkills = await transferSkillResources({
+          snapshot: skillsSnapshot,
+          explicitSelections: params.explicitSkillSelections,
+          tunnel: carrier,
+          remoteWorkspaceDir: carrier.workspace,
+          assertCurrent: () => {},
+        });
+        assert(transferredSkills);
+      }
       const remoteSandbox = remoteSkills
         ? createSandboxTestContext({
             overrides: {
               workspaceDir: imagePath ? remoteWorkspace : workspaceDir,
               agentWorkspaceDir: imagePath ? remoteWorkspace : workspaceDir,
               containerWorkdir: "/native/guest",
-              readOnlyResourceMounts: [
+              readOnlyResourceMounts: transferredSkills?.mounts ?? [
                 { hostPath: "/host/skills/demo", containerPath: "/remote/inbound/0" },
               ],
             },
@@ -787,7 +856,11 @@ it.each(dispatchCases)(
               return createHost(...args);
             })
         : undefined;
-      const pending = prepareAndDispatchEmbeddedRunAttempt(input);
+      const pending = transferredSkills
+        ? withSessionSkillResources(transferredSkills, () =>
+            prepareAndDispatchEmbeddedRunAttempt(input),
+          )
+        : prepareAndDispatchEmbeddedRunAttempt(input);
       void pending.catch(() => {});
       const expectNoDispatch = () => {
         for (const operation of [resolvePlacementSandbox, localBackend, runAttempt]) {
@@ -935,16 +1008,40 @@ it.each(dispatchCases)(
             sessionRoot: workspaceDir,
             sandbox: remoteSandbox,
           });
-          expect(dispatched?.prompt).toBe(
-            hostMedia === "outside"
-              ? `Use the skill at /remote/inbound/0/SKILL.md.\n\n${buildPromptImageFailureNotice(1)}`
-              : "Use the skill at /remote/inbound/0/SKILL.md.",
-          );
-          expect(dispatched?.explicitSkillSelections).toEqual([
-            { name: "demo", path: "/remote/inbound/0/SKILL.md" },
-            { name: "native", path: "node://worker/skills/native/SKILL.md" },
-          ]);
-          expect(params.explicitSkillSelections?.[0]?.path).toBe("/host/skills/demo/SKILL.md");
+          if (attachedSkillTransfer) {
+            assert(dispatched);
+            const [flatReference, directoryReference, canonicalReference, backupReference] = [
+              ...dispatched.prompt.matchAll(/"([^"]+)"/gu),
+            ].map((match) => match[1]);
+            assert(flatReference);
+            assert(directoryReference);
+            assert(canonicalReference);
+            expect(canonicalReference).toBe(flatReference);
+            expect(await fs.readFile(flatReference, "utf8")).toBe(flatAgentInstructions);
+            expect(await fs.readFile(canonicalReference, "utf8")).toBe(flatAgentInstructions);
+            expect(await fs.readFile(directoryReference, "utf8")).toBe("Directory companion");
+            expect(backupReference).toBe(flatAgentFile + ".bak");
+            expect(dispatched.prompt.endsWith(`Then read ${flatReference}.`)).toBe(true);
+            expect(dispatched.explicitSkillSelections).toEqual([
+              { name: "reviewer", path: flatReference },
+              { name: "demo", path: path.join(path.dirname(directoryReference), "SKILL.md") },
+              { name: "native", path: "node://worker/skills/native/SKILL.md" },
+            ]);
+            expect(path.basename(flatReference)).toBe("SKILL.md");
+            expect(await fs.readdir(path.dirname(flatReference))).toEqual(["SKILL.md"]);
+            expect(params.explicitSkillSelections?.[0]?.path).toBe(canonicalFlatAgentFile);
+          } else {
+            expect(dispatched?.prompt).toBe(
+              hostMedia === "outside"
+                ? `Use the skill at /remote/inbound/0/SKILL.md.\n\n${buildPromptImageFailureNotice(1)}`
+                : "Use the skill at /remote/inbound/0/SKILL.md.",
+            );
+            expect(dispatched?.explicitSkillSelections).toEqual([
+              { name: "demo", path: "/remote/inbound/0/SKILL.md" },
+              { name: "native", path: "node://worker/skills/native/SKILL.md" },
+            ]);
+            expect(params.explicitSkillSelections?.[0]?.path).toBe("/host/skills/demo/SKILL.md");
+          }
           if (hostMedia === "allowed") {
             expect(dispatched?.images).toMatchObject([{ mimeType: "image/png" }]);
           }
@@ -1070,15 +1167,24 @@ it.each(dispatchCases)(
         baseline.resolve();
         await pending.catch(() => undefined);
         await retainedTranscript?.dispose();
-        await flushLogger();
-        setLoggerOverride(null);
-        resetLogger();
-        hostObserver?.mockRestore();
-        preparation?.mockRestore();
-        remoteImageRead?.mockRestore();
-        restorePlacement();
-        admission.close();
-        restoreSandbox();
+        try {
+          if (transferredSkills) {
+            await transferredSkills.cleanup();
+            await expect(
+              fs.stat(path.dirname(transferredSkills.mounts[0]!.containerPath)),
+            ).rejects.toMatchObject({ code: "ENOENT" });
+          }
+        } finally {
+          await flushLogger();
+          setLoggerOverride(null);
+          resetLogger();
+          hostObserver?.mockRestore();
+          preparation?.mockRestore();
+          remoteImageRead?.mockRestore();
+          restorePlacement();
+          admission.close();
+          restoreSandbox();
+        }
       }
     });
   },

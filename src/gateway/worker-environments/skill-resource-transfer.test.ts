@@ -7,23 +7,33 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
 import { readCodeModeSkill, resolveCodeModeSkills } from "../../agents/code-mode-skills.js";
-import { resolveSandboxSkillRuntimeInputs } from "../../agents/embedded-agent-runner/sandbox-skills.js";
+import {
+  remapExplicitSkillSelectionPath,
+  remapSkillReferencePaths,
+  resolveSandboxSkillRuntimeInputs,
+} from "../../agents/embedded-agent-runner/sandbox-skills.js";
+import { preparePluginHarnessSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
 import { bindHostSkillCatalog } from "../../agents/harness/host-skills.js";
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
 import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
 import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
+import { recordExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { formatSkillsCompactForPrompt } from "../../skills/loading/skill-contract.js";
+import { loadSkillRootRecords } from "../../skills/loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { readWorkspaceSkillSources } from "../../skills/loading/workspace-skill-source-reader.js";
 import { resolveWorkspaceSkillSourcePlan } from "../../skills/loading/workspace-skill-sources.js";
 import { resolveSkillEnvFromSnapshot } from "../../skills/runtime/env-overrides.js";
+import { closeSkillsWatchers } from "../../skills/runtime/refresh.js";
 import {
   readSkillResourceFiles,
   resolveExplicitSkillResource,
 } from "../../skills/runtime/resources.js";
+import { recordSkillFileHost } from "../../skills/skill-file-host.js";
+import { resolveSkillReadPath } from "../../skills/workspace-skill-read-path.js";
 import { transferSkillResources } from "./skill-resource-transfer.js";
 import {
   createNodeCarrier,
@@ -33,7 +43,12 @@ import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { WORKER_ATTACHMENT_DIRECTORY_PREFIX } from "./workspace-path-exclusions.js";
 
-const temps = useAutoCleanupTempDirTracker(afterEach);
+const temps = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeSkillsWatchers(true);
+    cleanup();
+  }),
+);
 const tunnel: Pick<WorkerWorkspaceTunnelHandle, "runWorkspaceCommand"> = {
   runWorkspaceCommand: async (command) => {
     command.assertCurrent?.();
@@ -244,17 +259,43 @@ async function expectRejectedResourceRequest(
 it.each(["prompt", "discovery"])(
   "shares delivered paired-node %s instructions with search and read",
   async (mode) => {
-    const { snapshot, filePath } = await createSource(16);
+    const { workspace, filePath } = await createSource(16);
+    const agentsDir = path.join(workspace, "agents");
+    const reviewerFile = path.join(agentsDir, "reviewer.md");
+    const manualFile = path.join(agentsDir, "manual.md");
+    const reviewer = "---\ndescription: Review changes\n---\nReviewer instructions.\n";
+    const manual =
+      "---\ndescription: Manual review\ndisable-model-invocation: true\n---\nManual instructions.\n";
+    await writeFile(agentsDir, "reviewer.md", reviewer);
+    await writeFile(agentsDir, "manual.md", manual);
+    const snapshot = await buildSkillSnapshot(workspace, {
+      entries: [
+        ...loadWorkspaceSkills(workspace, { workspaceOnly: true }),
+        ...loadSkillRootRecords({ dir: agentsDir, source: "openclaw-extra", markdown: true }),
+      ].map((entry) =>
+        Object.assign({}, entry, {
+          skill: recordSkillFileHost(Object.assign({}, entry.skill), "gateway"),
+        }),
+      ),
+    });
+    const selections = [
+      { name: "reviewer", path: reviewerFile },
+      { name: "manual", path: manualFile },
+    ].map((selection) => recordExplicitSkillSelectionFileHost(selection, "gateway"));
     await fs.writeFile(
       filePath,
       "---\ndescription: Transfer\n---\n# Resources\nRead data.bin and run scripts/check.sh.\n",
     );
     const stale = Object.freeze({
-      ...snapshot.resolvedSkills![0]!,
+      ...snapshot.resolvedSkills!.find((skill) => skill.name === "source")!,
       readContent: "Stale host cache must not be read",
     });
-    snapshot.resolvedSkills = [stale];
-    snapshot.discoverySkills = [stale];
+    snapshot.resolvedSkills = snapshot.resolvedSkills!.map((skill) =>
+      skill.name === "source" ? stale : skill,
+    );
+    snapshot.discoverySkills = snapshot.discoverySkills!.map((skill) =>
+      skill.name === "source" ? stale : skill,
+    );
     if (mode === "discovery") {
       snapshot.prompt = "";
       snapshot.resolvedSkills = [];
@@ -271,6 +312,7 @@ it.each(["prompt", "discovery"])(
       remoteWorkspaceDir: carrier.workspace,
       assertCurrent,
       tunnel: carrier,
+      explicitSelections: selections,
     });
     expect(resources).toBeDefined();
     expect(stale.filePath).toBe(filePath);
@@ -282,6 +324,30 @@ it.each(["prompt", "discovery"])(
           resources!,
           carrier.workspace,
         );
+        const prepared = await preparePluginHarnessSkills({
+          attempt: { skillsSnapshot: snapshot },
+          effectiveWorkspace: carrier.workspace,
+          sandbox,
+          sessionAgentId: "main",
+          assertCurrent,
+        });
+        const sourceScript = path.join(path.dirname(filePath), "scripts/check.sh");
+        const rewritten = remapSkillReferencePaths(
+          `Read "${reviewerFile}", "${manualFile}", and "${sourceScript}". Keep "${reviewerFile}.bak".`,
+          prepared.skillReferencePaths,
+        );
+        const locations = [...rewritten.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+        for (const [index, content] of [reviewer, manual, "#!/bin/sh\nprintf ready\n"].entries()) {
+          expect(await fs.readFile(locations[index]!, "utf8")).toBe(content);
+        }
+        expect(locations[3]).toBe(reviewerFile + ".bak");
+        for (const [index, selection] of selections.entries()) {
+          const target = remapExplicitSkillSelectionPath(selection, prepared.skillReferencePaths);
+          expect(target).toBe(locations[index]);
+          expect(path.basename(target)).toBe("SKILL.md");
+          expect(await fs.readFile(target, "utf8")).toBe(index === 0 ? reviewer : manual);
+          expect(await fs.readdir(path.dirname(target))).toEqual(["SKILL.md"]);
+        }
         expect(
           bindHostSkillCatalog({
             ...catalogOptions,
@@ -300,17 +366,26 @@ it.each(["prompt", "discovery"])(
           candidates: inputs.skillsSnapshot!.resolvedSkills ?? [],
         });
         if (mode === "prompt") {
-          expect(await readCodeModeSkill(promptSkills[0]!)).toBe(
-            await readText(resources!.mounts[0]!.containerPath, "SKILL.md"),
+          expect(
+            await readCodeModeSkill(promptSkills.find((skill) => skill.name === "source")!),
+          ).toBe(
+            "---\ndescription: Transfer\n---\n# Resources\nRead data.bin and run scripts/check.sh.\n",
           );
         } else {
           expect(promptSkills).toEqual([]);
         }
         const catalog = getCatalog();
-        expect(catalog.map((skill) => skill.name)).toEqual(["source"]);
-        expect(catalog[0]!.location).toBe(`${resources!.mounts[0]!.containerPath}/SKILL.md`);
-        expect(catalog[0]!.location).not.toBe(filePath);
-        expect(catalog[0]!.promptListed).toBe(mode === "prompt");
+        expect(catalog.map((skill) => skill.name).toSorted()).toEqual([
+          "manual",
+          "reviewer",
+          "source",
+        ]);
+        const sourceCatalog = catalog.find((skill) => skill.name === "source")!;
+        expect(sourceCatalog.location).toBe(
+          path.join(path.dirname(path.dirname(locations[2]!)), "SKILL.md"),
+        );
+        expect(sourceCatalog.location).not.toBe(filePath);
+        expect(sourceCatalog.promptListed).toBe(mode === "prompt");
         const tools = createInstalledSkillTools(catalog);
         finalizeAgentToolAvailability(tools);
         expect((await tools[0]!.execute("search", { query: "data.bin" })).details).toMatchObject({
@@ -366,11 +441,52 @@ it("keeps node-hosted discovery instructions when they are omitted from the prom
 
 it("transfers host bytes rather than stale Gateway bytes", async () => {
   const source = await createSource(16);
+  const agentsDir = path.join(source.workspace, "agents");
+  const agentFile = path.join(agentsDir, "reviewer.md");
+  const gatewayInstructions =
+    "---\nname: gateway-reviewer\ndescription: Gateway review\n---\nGateway instructions.\n";
+  const hostInstructions =
+    "---\nname: host-reviewer\ndescription: Host review\n---\nHost instructions.\n";
+  await writeFile(agentsDir, "reviewer.md", gatewayInstructions);
   const hostRoot = temps.make("skill-resource-host-");
   await fs.cp(source.workspace, hostRoot, { recursive: true });
   const script = "#!/bin/sh\nprintf host-script\n";
   await fs.writeFile(path.join(hostRoot, "skills/source/scripts/check.sh"), script);
   const hostPath = (file: string) => path.join(hostRoot, path.relative(source.workspace, file));
+  await fs.writeFile(hostPath(agentFile), hostInstructions);
+  const gatewayEntries = loadSkillRootRecords({
+    dir: agentFile,
+    source: "openclaw-extra",
+    markdown: true,
+  });
+  const hostEntries = loadSkillRootRecords({
+    dir: hostPath(agentFile),
+    source: "openclaw-extra",
+    markdown: true,
+  });
+  const snapshot = await buildSkillSnapshot(source.workspace, {
+    entries: [
+      ...loadWorkspaceSkills(source.workspace, { workspaceOnly: true }),
+      ...gatewayEntries.map((entry) =>
+        Object.assign({}, entry, {
+          skill: recordSkillFileHost(Object.assign({}, entry.skill), "gateway"),
+        }),
+      ),
+      ...hostEntries.map((entry) =>
+        Object.assign({}, entry, {
+          skill: recordSkillFileHost(
+            Object.assign({}, entry.skill, { filePath: agentFile, baseDir: agentsDir }),
+            "workspace",
+          ),
+        }),
+      ),
+    ],
+  });
+  const workspaceSkill = snapshot.resolvedSkills!.find((skill) => skill.name === "host-reviewer")!;
+  const selections = [
+    recordExplicitSkillSelectionFileHost({ name: "gateway-reviewer", path: agentFile }, "gateway"),
+    recordExplicitSkillSelectionFileHost({ name: "host-reviewer", path: agentFile }, "workspace"),
+  ];
   const unexpected = async () => {
     throw new Error("Unexpected document bridge access");
   };
@@ -392,8 +508,47 @@ it("transfers host bytes rather than stale Gateway bytes", async () => {
   const carrier = await createCarrier("node");
   try {
     await withResources(
-      await transfer(carrier, source.snapshot, { workspaceDir: source.workspace }),
-      async (_resources, remote) => expect(await readText(remote, "scripts/check.sh")).toBe(script),
+      await transfer(carrier, snapshot, {
+        workspaceDir: source.workspace,
+        explicitSelections: selections,
+      }),
+      async (resources) => {
+        const sourceMount = resources.mounts.find(
+          (mount) => mount.hostPath === path.dirname(source.filePath),
+        );
+        expect(sourceMount).toBeDefined();
+        expect(await readText(sourceMount!.containerPath, "scripts/check.sh")).toBe(script);
+        await withSessionSkillResources(resources, async () => {
+          const { sandbox } = resourceCatalog(resources, carrier.workspace);
+          const prepared = await preparePluginHarnessSkills({
+            attempt: { skillsSnapshot: snapshot },
+            effectiveWorkspace: carrier.workspace,
+            sandbox,
+            sessionAgentId: "main",
+          });
+          const prompt = remapSkillReferencePaths(
+            `Read "${agentFile}" and "${resolveSkillReadPath(workspaceSkill)}". Keep "${agentFile}.bak".`,
+            prepared.skillReferencePaths,
+          );
+          const locations = [...prompt.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+          expect(locations[0]).not.toBe(locations[1]);
+          expect(locations[2]).toBe(agentFile + ".bak");
+          for (const [index, selection] of selections.entries()) {
+            const target = remapExplicitSkillSelectionPath(selection, prepared.skillReferencePaths);
+            expect(target).toBe(locations[index]);
+            expect(await fs.readFile(target, "utf8")).toBe(
+              index === 0 ? gatewayInstructions : hostInstructions,
+            );
+          }
+          expect(prepared.skillsSnapshot?.prompt).not.toContain(
+            resolveSkillReadPath(workspaceSkill),
+          );
+          expect(
+            prepared.skillsSnapshot?.resolvedSkills?.find((skill) => skill.name === "host-reviewer")
+              ?.filePath,
+          ).toBe(locations[1]);
+        });
+      },
     );
   } finally {
     release();
