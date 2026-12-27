@@ -3908,9 +3908,9 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           };
         },
       );
-      const runtime = makeRuntime();
+      const runtime = toolsRuntime();
       vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-      const { terminal } = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+      const { terminal } = await runAttempt(withTools(), runtime, ["fixture"], "antigravity");
       expect(requests).toBe(2);
       if (scenario.failed) {
         expect(terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
