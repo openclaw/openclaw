@@ -21,7 +21,7 @@ export {
   isNonValidationStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorPayload,
-  rejectionStatus,
+  rejectionClientStatus,
 } from "../../packages/ai/src/utils/provider-failure.js";
 export { extractLeadingHttpStatus, extractErrorHttpStatus, parseApiErrorInfo, stripRetryTiming };
 

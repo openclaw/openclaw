@@ -1126,15 +1126,16 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
-  it.each(["record", "serialized"])(
-    "preserves the selected upstream rate limit in a %s detail behind a 503",
-    (style) => {
-      const invalid = { param: "mode", message: 'Invalid value: "ultra".' };
-      const detail = { ...invalid, response: { statusCode: 429 } };
-      const limited = {
-        status: 503,
-        details: style === "record" ? detail : JSON.stringify(detail),
-      };
+  it.each([
+    ["detail", { status: 503 }, { response: { statusCode: 429 } }],
+    ["attempt", { status: 503, response: { statusCode: 429 } }, {}],
+    ["wrapped detail", { status: 503 }, { status: 503, response: { status: 429 } }],
+    ["attempt status code", { status: 503, statusCode: 429 }, {}],
+  ] as const)("keeps the selected 429 on the %s behind a 503", (_, wrapper, status) => {
+    const invalid = { param: "mode", message: 'Invalid value: "ultra".' };
+    const detail = { ...invalid, ...status };
+    for (const details of [detail, JSON.stringify(detail)]) {
+      const limited = { ...wrapper, details };
       for (const attempts of [[limited], [{ details: invalid }, limited]]) {
         const body = { attempts };
         const message = "503 " + JSON.stringify(body);
@@ -1151,8 +1152,29 @@ describe("formatAssistantErrorText", () => {
           expect(signal).toMatchObject({ status: 503, message: original });
         }
       }
-    },
-  );
+    }
+  });
+
+  it("does not let a nested rate limit override a 403", () => {
+    // A conflicting 403 and 429 on the same attempt leave a transport 503
+    // on the existing server-error path. Neither one promotes a rate limit.
+    for (const [status, attempt, reason, shouldRetry] of [
+      [403, 503, "auth", false],
+      [400, 403, "auth", false],
+      [503, 403, "server_error", true],
+    ] as const) {
+      const limited = {
+        status: attempt,
+        response: { statusCode: 429 },
+        details: { param: "mode", message: 'Invalid value: "ultra".' },
+      };
+      const signal = { status, message: JSON.stringify({ attempts: [limited] }) };
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).not.toMatchObject({ reason: "rate_limit" });
+      expect(classification).toMatchObject({ reason });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(shouldRetry);
+    }
+  });
 
   it("does not promote a 429 from a superseded attempt, trace or rejected value", () => {
     const limited = { response: { statusCode: 429 } };

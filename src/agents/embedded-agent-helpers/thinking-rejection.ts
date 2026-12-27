@@ -12,7 +12,7 @@ import {
   isNonValidationStatus,
   isPublicProviderFailureCode,
   parseApiErrorInfo,
-  rejectionStatus,
+  rejectionClientStatus,
   stripRetryTiming,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
@@ -382,11 +382,14 @@ function rejectedInputKind(raw: string, text: string) {
   function rejectsField(
     diagnostic: Record<string, unknown>,
     namesField: boolean,
+    selectedAttempt?: Record<string, unknown>,
     depth = 0,
   ): boolean {
-    // Only read a status on the selected diagnostic, never inside a rejected
-    // value or trace. The same object can arrive as a serialized detail.
-    if (rejectionStatus(diagnostic) === 429 && canUseUpstreamStatus(innerStatus, 429)) {
+    // An attempt owns its response status even when its validation message
+    // lives in details. Ignore traces, rejected values and previous attempts.
+    const clientStatus =
+      rejectionClientStatus(selectedAttempt) ?? rejectionClientStatus(diagnostic);
+    if (clientStatus === 429 && canUseUpstreamStatus(innerStatus, 429)) {
       innerStatus = 429;
     }
     let rejected =
@@ -406,15 +409,15 @@ function rejectedInputKind(raw: string, text: string) {
                 "detail",
               )
             : value;
-        const inner = parseApiErrorInfo(content, "rejection", (record, field, source) => {
+        const inner = parseApiErrorInfo(content, "rejection", (record, field, attempt) => {
           // Ordinary details share their parent's field. A selected attempt
           // owns all the rejection evidence, including the diagnostic text.
-          if (source === "attempt") {
+          if (attempt) {
             selectedDepth = depth + 1;
             prose.length = 0;
             innerStatus = undefined;
           }
-          return rejectsField(record, field || (source === "payload" && namesField), depth + 1);
+          return rejectsField(record, field || (!attempt && namesField), attempt, depth + 1);
         });
         if (inner) {
           innerStatus ??= nonValidationStatus(inner.upstreamStatus, inner.message);
@@ -434,9 +437,7 @@ function rejectedInputKind(raw: string, text: string) {
     return rejected;
   }
 
-  const selected = parseApiErrorInfo(raw, "rejection", (record, field) =>
-    rejectsField(record, field),
-  );
+  const selected = parseApiErrorInfo(raw, "rejection", rejectsField);
   if (!selected) {
     prose.push(text);
   }
