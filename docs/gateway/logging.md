@@ -158,7 +158,7 @@ agent model: openai/gpt-6-astra (thinking=medium, fast=on)
 
 ## Gateway WebSocket logs
 
-By default, `openclaw gateway` logs failed requests, parse errors, and requests that take at least one second. With `--verbose`, it logs all requests. Fast successful requests are logged at `debug`.
+By default, `openclaw gateway` logs failed requests, parse errors, and requests that take at least one second. With `--verbose`, it logs all requests. Fast successful requests are logged at `debug`. A request that fails with `errorCode=UNAVAILABLE` is logged at `warn`, unless the Gateway already logged that failure as an error.
 
 | Flag               | Behavior                                    |
 | ------------------ | ------------------------------------------- |

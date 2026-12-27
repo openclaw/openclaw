@@ -170,6 +170,52 @@ test("keeps failures and one-second responses at info while retaining successful
 });
 
 test.each([
+  [true, undefined, undefined, [], ["log"]],
+  [false, "INVALID_REQUEST", undefined, ["log"], ["log"]],
+  [false, "FORBIDDEN", undefined, ["log"], ["log"]],
+  [false, "UNAVAILABLE", true, ["log"], ["log"]],
+  [false, "UNAVAILABLE", undefined, ["warn"], ["warn"]],
+] as const)(
+  "logs ok=%s code=%s alreadyLogged=%s through console %j, or %j when verbose",
+  (ok, errorCode, failureLogged, optimizedSinks, verboseSinks) => {
+    for (const [style, expected] of [
+      ["optimized", optimizedSinks],
+      ["full", verboseSinks],
+    ] as const) {
+      setLogStyle(style);
+      setLoggerOverride({ level: "silent", consoleLevel: "info" });
+      const sinks = { log: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      loggingState.rawConsole = sinks;
+      logWs("out", "res", {
+        connId: "response-level",
+        id: `response-${style}`,
+        method: "sessions.create",
+        ok,
+        errorCode,
+        failureLogged,
+      });
+      const calls = Object.entries(sinks).filter(([, fn]) => fn.mock.calls.length > 0);
+      expect(calls.map(([name]) => name)).toEqual(expected);
+      for (const [, fn] of calls) {
+        expect(String(fn.mock.calls[0]?.[0])).not.toContain("failureLogged");
+      }
+    }
+  },
+);
+
+test("keeps only server failures when logging shows warnings only", () => {
+  setVerbose(false);
+  setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+  const output = captureConsole();
+  for (const errorCode of ["UNAVAILABLE", "INVALID_REQUEST", undefined]) {
+    const ok = errorCode === undefined;
+    logWs("out", "res", { connId: "warn-only", id: `${errorCode}`, method: "x", ok, errorCode });
+  }
+  expect(output).toHaveBeenCalledTimes(1);
+  expect(output).toHaveBeenCalledWith(expect.stringContaining("errorCode=UNAVAILABLE"));
+});
+
+test.each([
   ["compact", "compact"],
   ["dashboard", "dashboard"],
   ["sidebar", "sidebar"],

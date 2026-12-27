@@ -369,6 +369,32 @@ openclaw_gateway_rpc_outcomes_total{outcome="ok",phase="response"} 1`);
     expect(rendered).not.toContain("private-untrusted");
   });
 
+  it("counts sent error responses by method and error code", () => {
+    using metrics = createMetricsHarness();
+    const failure = {
+      type: "gateway.rpc",
+      method: "sessions.create",
+      phase: "response",
+      outcome: "error",
+      durationMs: 5,
+      errorCode: "UNAVAILABLE",
+    } as const;
+    metrics.record(failure);
+    metrics.record(failure);
+    metrics.record({ ...failure, method: "other", errorCode: "INVALID_REQUEST" });
+    metrics.record({ ...failure, method: "sessions.dispatch", firstResponse: false });
+    metrics.record({ ...failure, outcome: "ok", errorCode: undefined });
+    metrics.record({ ...failure, outcome: "unavailable", errorCode: undefined });
+    metrics.record({ ...failure, method: "private-untrusted" }, untrusted);
+    const rendered = metrics.render();
+    expectMetrics(rendered)(`# TYPE openclaw_gateway_rpc_failures_total counter
+openclaw_gateway_rpc_failures_total{error_code="UNAVAILABLE",method="sessions.create"} 2
+openclaw_gateway_rpc_failures_total{error_code="INVALID_REQUEST",method="other"} 1
+openclaw_gateway_rpc_failures_total{error_code="UNAVAILABLE",method="sessions.dispatch"} 1`);
+    expect(rendered.match(/^openclaw_gateway_rpc_failures_total\{/gm)).toHaveLength(3);
+    expect(rendered).not.toContain("private-untrusted");
+  });
+
   it("records hook-blocked run metrics with safe blocker originator only", () =>
     expectRecordedMetrics(
       [

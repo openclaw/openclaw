@@ -36,6 +36,7 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_gateway_main_thread_stalls_dropped_total: 128,
   openclaw_gateway_rpc_admission_seconds: 256,
   openclaw_gateway_rpc_client_requests_total: 512,
+  openclaw_gateway_rpc_failures_total: 256,
   openclaw_gateway_rpc_first_response_seconds: 256,
   openclaw_gateway_rpc_handler_heap_delta_bytes: 256,
   openclaw_gateway_rpc_handler_heap_delta_exclusive_total: 256,
