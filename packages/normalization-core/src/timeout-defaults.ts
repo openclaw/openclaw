@@ -2,6 +2,9 @@ import { isRecord } from "./record-coerce.ts";
 
 export const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 
+declare const OPENCLAW_BROWSER_BUILD: boolean;
+const browserBuild = typeof OPENCLAW_BROWSER_BUILD === "boolean" && OPENCLAW_BROWSER_BUILD;
+
 type TimeoutSettings = { timeouts?: Readonly<Record<string, number>> };
 const timeoutSettingsKey = "openclaw.timeoutDefaults";
 let runtimeTimeouts: TimeoutSettings["timeouts"];
@@ -10,7 +13,7 @@ let previousTimeoutEnv: string | undefined;
 let environmentTimeouts: ReadonlyMap<string, number> | undefined;
 
 function workerThreads() {
-  return typeof process !== "undefined"
+  return !browserBuild && typeof process !== "undefined"
     ? process.getBuiltinModule?.("node:worker_threads")
     : undefined;
 }
@@ -36,6 +39,9 @@ export function captureTimeoutEnvironmentData() {
 }
 
 function publishedTimeouts() {
+  if (browserBuild) {
+    return runtimeTimeouts;
+  }
   const inherited: unknown = captureTimeoutEnvironmentData()[1];
   if (inherited !== previousPublishedTimeouts) {
     previousPublishedTimeouts = inherited;
@@ -77,7 +83,7 @@ function environmentTimeoutMs(key: string): number | undefined {
 function configuredTimeoutMs(key: string, cfg: TimeoutSettings | undefined) {
   const values = cfg === undefined ? publishedTimeouts() : cfg.timeouts;
   const value = values && Object.hasOwn(values, key) ? values[key] : undefined;
-  return timeoutMilliseconds(value) ?? environmentTimeoutMs(key);
+  return timeoutMilliseconds(value) ?? (browserBuild ? undefined : environmentTimeoutMs(key));
 }
 
 export function resolvePackageTimeoutMs(

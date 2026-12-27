@@ -1,4 +1,5 @@
 /** @vitest-environment node */
+import { getGatewaySessionMessageSubscriptionCoordinator } from "@openclaw/gateway-client/browser";
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import { downloadBrowserDocument } from "../components/browser/browser-client.ts";
@@ -308,6 +309,22 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(wsInstances).toHaveLength(2);
     },
   );
+
+  it("applies the browser request deadline to a stalled session subscription", async () => {
+    onTestFinished(bindUiTimeouts((key) => (key === "ui.gateway.request" ? 420 : undefined)));
+    const client = createClient();
+    const ws = await connect(client);
+    const coordinator = getGatewaySessionMessageSubscriptionCoordinator(client);
+    let failure: unknown;
+    void coordinator.acquire("main").catch((error: unknown) => {
+      failure = error;
+    });
+    expect(JSON.parse(ws.sent.at(-1)!).method).toBe("sessions.messages.subscribe");
+    await vi.advanceTimersByTimeAsync(419);
+    expect(failure).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+  });
 
   it("times a pipelined subscription from the send, without probing during the handshake", async () => {
     const client = createClient();

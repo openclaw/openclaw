@@ -61,6 +61,10 @@ export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
 const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
 const COMPACT_FILL_TIMEOUT_MS = 18_000;
 
+function historyRetryWindow() {
+  return resolveUiRequestTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
+}
+
 export type ChatHistoryRecovery = Promise<
   ChatHistoryResponse & { observation?: ChatHistoryObservation }
 >;
@@ -186,7 +190,7 @@ export function requestSharedHistory(
         : undefined;
     const controller = new AbortController();
     const deadline = new AbortController();
-    const window = resolveUiRequestTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
+    const window = historyRetryWindow();
     const attemptBudget = resolveUiRequestTimeoutMs(
       "ui.chat.history-request",
       DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
@@ -322,7 +326,7 @@ export async function requestOlderChatHistoryPage(
 ): Promise<ChatHistoryResult> {
   const window = compactFill
     ? resolveUiRequestTimeoutMs("ui.chat.history-compact-fill", COMPACT_FILL_TIMEOUT_MS)
-    : resolveUiRequestTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
+    : historyRetryWindow();
   const attemptOverride = configuredUiTimeoutMs("ui.chat.history-request");
   const result = attachHistoryActivity(
     await retryChatHistoryRead({

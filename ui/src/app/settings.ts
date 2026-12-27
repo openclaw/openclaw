@@ -86,7 +86,7 @@ type PersistedUiSettings = Omit<
 > &
   Partial<ProfileNavigation> & {
     token?: never;
-    timeoutsByProfile?: Record<string, Record<string, number>>;
+    timeoutsByProfile?: Record<string, Record<string, number> | undefined>;
     sessionsByGateway?: Record<string, ScopedSessionSelection>;
     navigationByProfile?: Record<string, Partial<ProfileNavigation> & Record<string, unknown>>;
     sidebarEntries?: unknown;
@@ -221,15 +221,22 @@ export function readSettingsForGateway(
   };
 }
 
+function profileTimeouts(
+  parsed: Partial<PersistedUiSettings> | undefined,
+  profileId?: string | null,
+) {
+  return projectControlUiTimeouts(
+    profileId ? parsed?.timeoutsByProfile?.[profileId] : parsed?.timeouts,
+  );
+}
+
 export function readLocalUiTimeouts(
   gatewayUrl: string,
   profileId: string | null | undefined,
 ): Record<string, number> | undefined {
   try {
     const parsed = readSettingsForGateway(getSafeLocalStorage(), gatewayUrl)?.parsed;
-    return projectControlUiTimeouts(
-      profileId ? parsed?.timeoutsByProfile?.[profileId] : parsed?.timeouts,
-    );
+    return profileTimeouts(parsed, profileId);
   } catch {
     return undefined;
   }
@@ -425,9 +432,7 @@ export function loadUiPreferences(
       sessionKey: scopedSessionSelection.sessionKey,
       lastActiveSessionKey: scopedSessionSelection.lastActiveSessionKey,
       selectedAgentId: scopedSessionSelection.selectedAgentId,
-      timeouts: projectControlUiTimeouts(
-        profileId ? parsed.timeoutsByProfile?.[profileId] : parsed.timeouts,
-      ),
+      timeouts: profileTimeouts(parsed, profileId),
       theme: theme === "custom" && !customTheme ? "claw" : theme,
       themeMode: mode,
       accent: normalizeAccentColor(parsed.accent),
@@ -586,7 +591,13 @@ export function saveSettings(
       options.writeTimeouts && !profileId
         ? projectControlUiTimeouts(next.timeouts)
         : source?.parsed.timeouts,
-    timeoutsByProfile: source?.parsed.timeoutsByProfile,
+    timeoutsByProfile:
+      profileId && options.writeTimeouts
+        ? {
+            ...source?.parsed.timeoutsByProfile,
+            [profileId]: projectControlUiTimeouts(next.timeouts),
+          }
+        : source?.parsed.timeoutsByProfile,
     theme: next.theme,
     themeMode: next.themeMode,
     accent: normalizeAccentColor(next.accent),
@@ -668,16 +679,6 @@ export function saveSettings(
     openGitHubLinksExternally: next.openGitHubLinksExternally,
     openLinksExternally: next.openLinksExternally === true ? true : undefined,
   };
-  if (profileId && options.writeTimeouts) {
-    const byProfile = new Map(Object.entries(source?.parsed.timeoutsByProfile ?? {}));
-    const timeouts = projectControlUiTimeouts(next.timeouts);
-    if (timeouts) {
-      byProfile.set(profileId, timeouts);
-    } else {
-      byProfile.delete(profileId);
-    }
-    persisted.timeoutsByProfile = Object.fromEntries(byProfile);
-  }
   saveBackgroundPreference(next.gatewayUrl, next.background);
   const serialized = JSON.stringify(persisted);
   settingsFallback = { key: scopedKey, record: persisted, pendingNavigation };

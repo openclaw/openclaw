@@ -26,18 +26,18 @@ if (
   );
 } else if (!unsupportedControlUiBrowser) {
   const initial = prepareApplicationStartup();
-  const bootstrap = documentGatewayMatcher(initial.resourceBasePath)(initial.settings.gatewayUrl)
-    ? readDocumentBootstrapConfig(initial.resourceBasePath)
-    : undefined;
+  const { resourceBasePath, settings, startup } = initial;
+  const bootstrap = readDocumentBootstrapConfig(resourceBasePath);
   const timeouts = projectControlUiTimeouts(bootstrap?.timeouts);
+  const isLocal = documentGatewayMatcher(resourceBasePath)(settings.gatewayUrl);
+  const profileId = isLocal ? bootstrap?.preferences?.profileId : undefined;
   const local =
-    bootstrap?.preferences?.profileId &&
-    !initial.settings.token &&
-    !initial.startup.password &&
-    !initial.startup.pendingBootstrapToken
-      ? readLocalUiTimeouts(initial.settings.gatewayUrl, bootstrap.preferences.profileId)
-      : initial.settings.timeouts;
-  const releaseEarlyTimeouts = bindUiTimeouts((key) => readUiTimeout(key, local, timeouts));
+    profileId && !settings.token && !startup.password && !startup.pendingBootstrapToken
+      ? readLocalUiTimeouts(settings.gatewayUrl, profileId)
+      : settings.timeouts;
+  const releaseEarlyTimeouts = bindUiTimeouts((key) =>
+    readUiTimeout(key, local, isLocal ? timeouts : undefined),
+  );
   initializeControlUiDocumentHead();
   const early = startEarlyApplicationGateway(initial);
   initial.prewarmChatSnapshot();
@@ -47,6 +47,6 @@ if (
       : Promise.resolve()
   )
     .then(() => import("./main.runtime.ts"))
-    .then(({ startControlUi }) => startControlUi(initial, early))
+    .then(({ startControlUi }) => startControlUi(initial, early, timeouts))
     .finally(releaseEarlyTimeouts);
 }

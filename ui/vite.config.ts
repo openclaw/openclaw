@@ -859,6 +859,7 @@ export default function controlUiViteConfig(
       },
     },
     define: {
+      OPENCLAW_BROWSER_BUILD: "true",
       ...controlUiRuntimeDefines(options.command, buildInfo),
       "globalThis.OPENCLAW_UI_DEV_GATEWAY": devGateway
         ? JSON.stringify(devGateway.gateway)

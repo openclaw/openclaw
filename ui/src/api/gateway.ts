@@ -189,9 +189,10 @@ export class GatewayBrowserClient {
   #silenceCheckedAt = this.#lastInboundActivityAt;
   #silentSendAt: WatchTime | null = null;
   readonly #unrepeatable = new Set<Promise<unknown>>();
-  readonly #awaitingReply = new Map<string, WatchTime & { timeoutMs: number }>();
-  #nextFirstReply: string | undefined;
-  #firstReplyTimer?: ReturnType<typeof setTimeout>;
+  readonly #awaitingReply = new Map<
+    string,
+    WatchTime & { timer?: ReturnType<typeof setTimeout> }
+  >();
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
@@ -386,9 +387,8 @@ export class GatewayBrowserClient {
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
-          if (this.#awaitingReply.delete(responseId) && responseId === this.#nextFirstReply) {
-            this.#armFirstReplyTimer(this.#lastInboundActivityAt);
-          }
+          clearTimeout(this.#awaitingReply.get(responseId)?.timer);
+          this.#awaitingReply.delete(responseId);
         }
       },
       onRequestTiming: (timing) => this.#opts.onRequestTiming?.(timing),
@@ -670,28 +670,6 @@ export class GatewayBrowserClient {
     }, INBOUND_SILENCE_CHECK_INTERVAL_MS);
   }
 
-  #armFirstReplyTimer(now: WatchTime): void {
-    clearTimeout(this.#firstReplyTimer);
-    this.#nextFirstReply = undefined;
-    let remaining = Infinity;
-    for (const [id, sent] of this.#awaitingReply) {
-      const wait = sent.timeoutMs - elapsedMs(sent, now);
-      if (wait < remaining) {
-        remaining = wait;
-        this.#nextFirstReply = id;
-      }
-    }
-    if (this.#nextFirstReply !== undefined) {
-      this.#firstReplyTimer = setTimeout(
-        () => {
-          this.#firstReplyTimer = undefined;
-          this.checkInboundSilence();
-        },
-        resolveSafeTimeoutDelayMs(remaining, { minMs: 0 }),
-      );
-    }
-  }
-
   checkInboundSilence(wake?: boolean): void {
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
@@ -707,9 +685,11 @@ export class GatewayBrowserClient {
       }
       return;
     }
-    if (this.#firstReplyTimer === undefined && this.#awaitingReply.size > 0) {
-      this.forceReconnect("gateway first reply timeout");
-      return;
+    for (const pending of this.#awaitingReply.values()) {
+      if (pending.timer === undefined) {
+        this.forceReconnect("gateway first reply timeout");
+        return;
+      }
     }
     let probe = this.#inboundSilenceProbe;
     if (probe && elapsedMs(probe.started, now) >= probe.expiresAfterMs) {
@@ -857,9 +837,10 @@ export class GatewayBrowserClient {
     this.#inboundSilenceTimer = undefined;
     this.#clearInboundSilenceProbe();
     this.#silentSendAt = null;
-    clearTimeout(this.#firstReplyTimer);
+    for (const pending of this.#awaitingReply.values()) {
+      clearTimeout(pending.timer);
+    }
     this.#awaitingReply.clear();
-    this.#nextFirstReply = undefined;
     this.#lastProbeRoundTripMs = 0;
     this.#maxInboundSilenceMs = null;
   }
@@ -1012,7 +993,11 @@ export class GatewayBrowserClient {
         watchBudgetMs = configuredUiTimeoutMs("ui.talk.catalog");
       } else if (discussionTitleMs !== undefined) {
         watchBudgetMs = resolveSafeTimeoutDelayMs(discussionTitleMs + 10_000);
-      } else if (!options?.defaultTimeout) {
+      } else if (
+        !options?.defaultTimeout ||
+        method === "sessions.messages.subscribe" ||
+        method === "sessions.messages.unsubscribe"
+      ) {
         watchBudgetMs = configuredUiTimeoutMs("ui.gateway.request");
       }
     }
@@ -1028,24 +1013,20 @@ export class GatewayBrowserClient {
       timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
+        const now = watchTime();
+        this.#silentSendAt ??= now;
         if (
           !presenceReport &&
           !options?.background &&
           ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
         ) {
-          const now = watchTime();
-          this.#silentSendAt ??= now;
-          const next = this.#nextFirstReply && this.#awaitingReply.get(this.#nextFirstReply);
-          this.#awaitingReply.set(requestId, { ...now, timeoutMs: watchMs });
-          if (
-            !next ||
-            watchMs < next.timeoutMs - elapsedMs(next, now) ||
-            requestId === this.#nextFirstReply
-          ) {
-            this.#armFirstReplyTimer(now);
-          }
-        } else {
-          this.#silentSendAt ??= watchTime();
+          clearTimeout(this.#awaitingReply.get(requestId)?.timer);
+          const pending: WatchTime & { timer?: ReturnType<typeof setTimeout> } = now;
+          pending.timer = setTimeout(() => {
+            pending.timer = undefined;
+            this.checkInboundSilence();
+          }, watchMs);
+          this.#awaitingReply.set(requestId, pending);
         }
         options?.onSent?.(requestId);
       },
