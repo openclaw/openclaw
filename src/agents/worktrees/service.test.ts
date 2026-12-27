@@ -566,29 +566,36 @@ exec git-upload-pack "$1"
       }
     });
 
-    it("keeps a branch whose saved settings only GIT_CONFIG hides from git config", async () => {
-      await addRemote(root, repo);
-      await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
-      const other = path.join(root, "other.gitconfig");
-      await fs.copyFile(path.join(repo, ".git", "config"), other);
-      await git(repo, "config", "branch.openclaw/config-env.remote", "origin");
-      await git(repo, "config", "branch.openclaw/config-env.merge", "refs/heads/release");
-      vi.stubEnv("GIT_CONFIG", other);
-      const lock = await holdLock();
-      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
-      try {
-        await expect(
-          service.create({ repoRoot: repo, name: "config-env", baseRef: "origin/main" }),
-        ).rejects.toThrow(
-          "it has saved settings (branch.openclaw/config-env.remote, branch.openclaw/config-env.merge)",
-        );
-        expect(registrations(command)).toEqual(["create"]);
-        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-env");
-      } finally {
-        vi.unstubAllEnvs();
-        await fs.rm(lock, { force: true });
-      }
-    });
+    it.each(process.platform === "win32" ? ["GIT_CONFIG", "Git_Config"] : ["GIT_CONFIG"])(
+      "keeps a branch whose saved settings only %s hides from git config",
+      async (configKey) => {
+        await addRemote(root, repo);
+        await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
+        const other = path.join(root, "other.gitconfig");
+        await fs.copyFile(path.join(repo, ".git", "config"), other);
+        await git(repo, "config", "branch.openclaw/config-env.remote", "origin");
+        await git(repo, "config", "branch.openclaw/config-env.merge", "refs/heads/release");
+        vi.stubEnv(configKey, other);
+        const lock = await holdLock();
+        const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+        try {
+          await expect(
+            service.create({ repoRoot: repo, name: "config-env", baseRef: "origin/main" }),
+          ).rejects.toThrow(
+            "it has saved settings (branch.openclaw/config-env.remote, branch.openclaw/config-env.merge)",
+          );
+          expect(registrations(command)).toEqual(["create"]);
+          expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-env")).toBe(
+            await git(repo, "rev-parse", "origin/main"),
+          );
+          expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-env");
+          expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+        } finally {
+          vi.unstubAllEnvs();
+          await fs.rm(lock, { force: true });
+        }
+      },
+    );
 
     it("detaches a checkout whose own config cannot be parsed and keeps the branch", async () => {
       await addRemote(root, repo);

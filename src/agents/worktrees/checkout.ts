@@ -4,6 +4,7 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
+import { mergeProcessEnv } from "../../infra/process-env.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
@@ -431,7 +432,7 @@ async function savedBranchSettings(
   branch: string,
   options: Parameters<typeof runGit>[2],
 ): Promise<string | undefined> {
-  const { GIT_CONFIG: _readOnlyByGitConfig, ...baseEnv } = process.env;
+  const baseEnv = mergeProcessEnv([process.env, { GIT_CONFIG: undefined }]);
   const keys = await runGit(cwd, ["config", "--name-only", "--get-regexp", "^branch\\."], {
     ...options,
     baseEnv,
