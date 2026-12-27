@@ -119,6 +119,7 @@ export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
   contextTokenBudget: number;
   reserveTokens: number;
+  clientHistoryTokens?: number;
   engineRequest?: {
     owner: Pick<ContextEngine, "info">;
     compactionRequested: () => boolean;
@@ -481,12 +482,18 @@ export function createRequestBoundaryCompaction(params: {
       outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
     const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     const overWindow = promptTokens > window;
-    if (!historyGuard.shouldCompact && !overWindow && conservativeInputTokens < softTriggerTokens) {
-      return undefined;
-    }
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
+    const omitted = afterToolResult ? (params.clientHistoryTokens ?? 0) : 0;
+    const retryInputTokens =
+      conservativeInputTokens +
+      (maintenance.pressureSource === "transcript_estimate"
+        ? Math.ceil(omitted * SAFETY_MARGIN)
+        : omitted);
+    if (!historyGuard.shouldCompact && !overWindow && retryInputTokens < softTriggerTokens) {
+      return undefined;
+    }
     // A hook can replace the cap before transmission. Do not reject a possible
     // retry or assume a proxy will clamp the resulting, unverified request.
     const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
@@ -522,8 +529,7 @@ export function createRequestBoundaryCompaction(params: {
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
-      conservativeInputTokens + unmeasuredInput + maxOutputTokens <=
-        Math.min(contextTokens, window) &&
+      retryInputTokens + unmeasuredInput + maxOutputTokens <= Math.min(contextTokens, window) &&
       deferBoundaryMaintenanceOnce(params.runId)
     ) {
       return undefined;

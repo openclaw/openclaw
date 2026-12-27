@@ -144,7 +144,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 Hold the microphone and choose **Record Voice Note**. **Send** sends only audio; × discards it. Your draft stays intact. Recording has no time limit. Interruptions or leaving the app stop recording without sending. The note stays available.
 
-Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits apply:
+Add images via Photos, Camera, Files, paste, sharing, or drag screenshot previews into the composer. **+ → File** accepts audio/video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits:
 
 | Limit                                                        | Value                                                  |
 | ------------------------------------------------------------ | ------------------------------------------------------ |
