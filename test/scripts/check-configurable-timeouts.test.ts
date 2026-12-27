@@ -28,6 +28,32 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "option-identity",
+      "const opts={};opts.timeout=5000;const alias=opts;opts.timeout=cfg.timeout;axios.get(url,alias)",
+      null,
+    ],
+    [
+      "ts",
+      "option-write-alias",
+      "const opts={};const alias=opts;alias.timeout=5000;axios.get(url,opts)",
+      true,
+    ],
+    [
+      "ts",
+      "option-copy",
+      "const opts={};opts.timeout=5000;const copy={...opts};opts.timeout=cfg.timeout;axios.get(url,copy)",
+      true,
+    ],
+    [
+      "ts",
+      "option-branch",
+      "const opts={timeout:cfg.value};opts.timeout=5000;if(flag){opts.timeout=cfg.other;}axios.get(url,opts)",
+      true,
+    ],
+    ["ts", "option-counter", "const opts={};opts.timeoutRetries=3;axios.get(url,opts)", null],
+    ["ts", "option-counter-inline", "axios.get(url,{timeoutRetries:3});", null],
+    [
+      "ts",
       "overwrite",
       'const http=require("axios");const opts={timeout:5000};opts.timeout=cfg.timeout ?? opts.timeout;http(opts);',
       false,

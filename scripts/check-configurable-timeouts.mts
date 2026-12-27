@@ -739,7 +739,21 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     constants.has(name.text)
       ? (lists ??= namedJsonLists(source, constants, checker))(name)
       : undefined;
-  const writes = new Map<string, Map<string, ts.BinaryExpression>>();
+  const deadlineField = /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u;
+  function resolveObjectInitializer(binding: ts.Identifier) {
+    const seen = new Set<string>();
+    let value: ts.Expression = binding;
+    while (ts.isIdentifier(value)) {
+      const initial = constants.get(value.text);
+      if (!initial || seen.has(value.text)) {
+        return undefined;
+      }
+      seen.add(value.text);
+      value = unwrapExpression(initial);
+    }
+    return value;
+  }
+  const writes = new Map<ts.Expression, { key: string; write: ts.BinaryExpression }[]>();
   const appliedWrites = new Map<ts.BinaryExpression, string>();
   function recordWrite(node: ts.BinaryExpression) {
     if (
@@ -755,18 +769,18 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     ) {
       return;
     }
-    const name = target.expression.text;
+    const object = resolveObjectInitializer(target.expression);
     const key = ts.isPropertyAccessExpression(target)
       ? target.name.text
       : ts.isStringLiteral(target.argumentExpression)
         ? target.argumentExpression.text
         : undefined;
-    if (!key || !constants.has(name) || !/timeout/iu.test(key)) {
+    if (!key || !object || !deadlineField.test(key)) {
       return;
     }
-    const fields = writes.get(name) ?? new Map<string, ts.BinaryExpression>();
-    fields.set(key, node);
-    writes.set(name, fields);
+    const history = writes.get(object) ?? [];
+    history.push({ key, write: node });
+    writes.set(object, history);
   }
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
@@ -784,9 +798,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     }
     seen.add(node);
     if (ts.isIdentifier(node)) {
-      const initializer = constants.get(node.text);
+      const initializer = resolveObjectInitializer(node);
       if (initializer) {
-        for (const [key, write] of writes.get(node.text) ?? []) {
+        for (const { key, write } of writes.get(initializer)?.toReversed() ?? []) {
           const scope = write.parent.parent;
           if (
             form === "options" &&
@@ -1070,7 +1084,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           ? node.elements[0].text
           : undefined
         : getPropertyNameText(node.name);
-      if (name && /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u.test(name)) {
+      if (name && deadlineField.test(name)) {
         check(name, optionValue(node), advisory);
       }
     } else if (ts.isBinaryExpression(node)) {
