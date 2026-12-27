@@ -1,4 +1,4 @@
-import { copyDiagnosticTraceOrigin } from "./diagnostic-trace-context.js";
+import { copyDiagnosticTraceOrigin } from "./diagnostic-trace-origin.js";
 
 const immutableSnapshots = new WeakSet<object>();
 
