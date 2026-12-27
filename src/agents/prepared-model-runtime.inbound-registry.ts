@@ -4,7 +4,10 @@ import {
   createRuntimePluginManifestLookup,
 } from "../plugins/active-runtime-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { getPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
+import {
+  getPluginRegistryGatewayOwner,
+  isPluginRegistryRecordSetAdmitting,
+} from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getReusablePluginRuntimeActivation } from "../plugins/runtime/load-context.js";
@@ -86,6 +89,7 @@ export function loadPreparedInboundPluginRegistry(
   // metadata or changed activation inputs to reuse already-registered callbacks.
   const reusableGatewayRegistry =
     gatewayRegistry &&
+    isPluginRegistryRecordSetAdmitting(gatewayRegistry) &&
     getReusablePluginRuntimeActivation(gatewayRegistry, {
       config: input.config,
       env: process.env,
