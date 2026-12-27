@@ -263,7 +263,6 @@ if (!gatewayRun) {
       if (stopping || budgetExpired) return;
       if (message?.type === "openclaw.usage-error") {
         usageExitCode = message.exitCode;
-        return;
       }
       if (message?.type !== "openclaw.ready" && message?.type !== "openclaw.trial") return;
       const current = readChildTrial();
