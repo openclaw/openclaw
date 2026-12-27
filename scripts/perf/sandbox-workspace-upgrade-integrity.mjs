@@ -35,6 +35,21 @@ export function getSandboxPreparedEngineRegressions(before, after, sample, phase
   return regressions;
 }
 
+export function getSandboxBenchmarkPreparationOutcome(record) {
+  const match = /\boutcome=(returned|threw) errorDetails=(\{[^\n]*?\}) durationMs=/u.exec(record);
+  assert(match, "Invalid sandbox preparation completion record");
+  const details = JSON.parse(match[2]);
+  if (match[1] === "returned") {
+    return "returned";
+  }
+  if (details?.errorClass === "Error" && details.errorPhase === "unattributed") {
+    return "foreground-ended";
+  }
+  throw new Error(
+    `Sandbox preparation failed: ${details?.errorClass ?? "unknown error"} at ${details?.errorPhase ?? "unknown phase"}`,
+  );
+}
+
 export function readSandboxUpgradeBuildInfo(file, run) {
   const info = JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
   assert(

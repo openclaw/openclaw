@@ -23,6 +23,7 @@ import {
 import {
   assertSandboxUpgradeRegistration,
   getSandboxBenchmarkDistribution as stats,
+  getSandboxBenchmarkPreparationOutcome,
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
@@ -569,6 +570,28 @@ async function measuredFiles(sessionKey, expected) {
   }
   return { startedAtMs, finishedAtMs, settledAtMs: finishedAtMs, ms };
 }
+async function waitForPreparations(offset, expectedCount, label) {
+  let records = [];
+  let log = "";
+  await waitForSandboxBenchmarkProcess(
+    gateway,
+    () => {
+      log = readFileSync(gatewayLog).subarray(offset).toString("utf8");
+      records = log.match(/managed worktree preparation kind=sandbox [^\n]*\n/gu) ?? [];
+      return records.length >= expectedCount;
+    },
+    label,
+    180_000,
+    { signal: cancellation.signal },
+  );
+  assert.equal(records.length, expectedCount, `${label}: unexpected number of preparation records`);
+  const outcomes = records.map(getSandboxBenchmarkPreparationOutcome);
+  assert(
+    !log.includes(`The ${backend} sandbox failed to start after its turn began.`),
+    `${label}: the Gateway reported a sandbox startup failure`,
+  );
+  return outcomes;
+}
 async function measured(name, sessionKey, expected, waitForPreparation = true) {
   await connect();
   const logOffset = waitForPreparation ? (await fs.stat(gatewayLog)).size : 0;
@@ -611,16 +634,12 @@ async function measured(name, sessionKey, expected, waitForPreparation = true) {
     "Gateway health failed during admission",
   );
   let settledAtMs;
+  let preparationOutcome;
   if (waitForPreparation) {
-    await waitForSandboxBenchmarkProcess(
-      gateway,
-      () =>
-        readFileSync(gatewayLog)
-          .subarray(logOffset)
-          .includes("managed worktree preparation kind=sandbox "),
+    [preparationOutcome] = await waitForPreparations(
+      logOffset,
+      1,
       `Gateway ${currentArm} waiting for ${name} sandbox preparation`,
-      180_000,
-      { signal: cancellation.signal },
     );
     settledAtMs = performance.timeOrigin + performance.now();
   }
@@ -641,7 +660,7 @@ async function measured(name, sessionKey, expected, waitForPreparation = true) {
     sessionKey,
     startedAtMs,
     finishedAtMs,
-    ...(settledAtMs !== undefined && { settledAtMs }),
+    ...(settledAtMs !== undefined && { settledAtMs, preparationOutcome }),
     ms: elapsedMs,
     runtimeRefreshed: row.lastUsedAtMs >= startedAtMs,
     ...(afterResources && {
@@ -1016,6 +1035,7 @@ for line in sys.stdin:
       const filesKey = key(managed < count ? managed : 0);
       const filesRuntime = runtimeFor(filesKey);
       const firstFiles = !contention && (await measuredFiles(filesKey, filesRuntime));
+      const contentionOffset = contention ? (await fs.stat(gatewayLog)).size : 0;
       const first = await measured("first", key(0), runtimeFor(key(0)), !contention);
       const warmFiles = [];
       const warm = [];
@@ -1026,6 +1046,13 @@ for line in sys.stdin:
         }
       }
       const load = os.loadavg();
+      const idlePreparationOutcomes = contention
+        ? await waitForPreparations(
+            contentionOffset,
+            warm.length + 1,
+            `Gateway ${arm} waiting for idle-contention sandbox preparations`,
+          )
+        : undefined;
       await stop(gateway, true);
       const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
       const allCommands = commands().filter((command) => command.trace === gatewayTrace);
@@ -1057,6 +1084,7 @@ for line in sys.stdin:
         idleSettled,
         ...(contention && {
           idleChatOverlaps: getSandboxIdleChatOverlaps(allCommands, idleSettled, [first, ...warm]),
+          idlePreparationOutcomes,
         }),
         readyMs,
         measurementReadyMs,

@@ -14,6 +14,7 @@ import {
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
   getSandboxBenchmarkDistribution,
+  getSandboxBenchmarkPreparationOutcome,
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
@@ -107,6 +108,36 @@ it("charges a completed engine call once when its overlap moves between Files re
   expect(early[1]?.counts).toEqual({});
   expect(late[1]?.counts).toEqual({ inspect: 1 });
   expect(getSandboxPreparedEngineRegressions(early, late, 0, "preparedFiles")).toEqual([]);
+});
+
+it("rejects a failed managed preparation after a successful text-only reply", () => {
+  const completion = (outcome: string, errorDetails: Record<string, string>) =>
+    `managed worktree preparation kind=sandbox template=reused templateDetails={} copyDetails={} outcome=${outcome} errorDetails=${JSON.stringify(errorDetails)} durationMs=30`;
+  expect(getSandboxBenchmarkPreparationOutcome(completion("returned", {}))).toBe("returned");
+  expect(
+    getSandboxBenchmarkPreparationOutcome(
+      completion("threw", { errorClass: "Error", errorPhase: "unattributed" }),
+    ),
+  ).toBe("foreground-ended");
+  expect(() =>
+    getSandboxBenchmarkPreparationOutcome(
+      completion("threw", { errorClass: "SandboxProvisioningError", errorPhase: "containerStart" }),
+    ),
+  ).toThrow(/SandboxProvisioningError.*containerStart/u);
+  expect(() =>
+    getSandboxBenchmarkPreparationOutcome(
+      completion("threw", { errorClass: "Error", errorPhase: "containerStart" }),
+    ),
+  ).toThrow(/Error.*containerStart/u);
+  expect(() =>
+    getSandboxBenchmarkPreparationOutcome(
+      completion("threw", {
+        errorClass: "SandboxStateOwnerRequiredError",
+        errorPhase: "unattributed",
+      }),
+    ),
+  ).toThrow(/SandboxStateOwnerRequiredError.*unattributed/u);
+  expect(() => getSandboxBenchmarkPreparationOutcome(completion("unknown", {}))).toThrow();
 });
 
 it("retries transient startup probes and reports a terminal child exit", async () => {
