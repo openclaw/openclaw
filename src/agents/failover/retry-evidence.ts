@@ -226,6 +226,49 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
   );
 }
 
+export function resolveThroughputRetryAfterMs(message: string, nowMs: number): number | undefined {
+  const detail = (message.split(/\nError details:\s*/i).at(-1) ?? message)
+    .replace(/\s+/g, " ")
+    .replace(/\btry again after\b/gi, "try again in");
+  if (
+    LONG_WINDOW_RATE_LIMIT_RE.test(message) ||
+    isPeriodicUsageLimitErrorMessage(message) ||
+    /all (?:image )?models failed|quota|usage[_ -]limit|too large|per[- ](?:hour|year)/i.test(
+      message,
+    ) ||
+    !/\b(?:(?:tokens?|requests?) per (?:min(?:ute)?|sec(?:ond)?)|[tr]pm)\b/i.test(detail)
+  ) {
+    return undefined;
+  }
+  const counts = [
+    ...detail.matchAll(/\b(limit|requested)\s*[:=]?\s*(\d+(?:,\d{3})*)(?=\s|[.,;](?:\s|$)|$)/gi),
+  ];
+  if (counts.length || /\brequested\b/i.test(detail)) {
+    const count = (label: string) =>
+      Number(counts.find((m) => m[1]?.toLowerCase() === label)?.[2]?.replaceAll(",", ""));
+    const requested = count("requested");
+    if (counts.length !== 2 || !(requested > 0 && requested <= count("limit"))) {
+      return undefined;
+    }
+  }
+  let delay = 0;
+  for (const sentence of detail.split(/\.(?=[\s;]|$)|;|\s+\|/u)) {
+    const value = RETRY_AFTER_VALUE_RE.exec(sentence)?.[1]?.trim();
+    if (value === undefined) {
+      continue;
+    }
+    if (/^\d/.test(value) && !/^\d+(?:\.\d+)?\s*[a-z]*(?:,\s+[a-z][^\d]*)?$/i.test(value)) {
+      return undefined;
+    }
+    const seconds = parseRetryAfterTextSeconds(value, nowMs);
+    if (seconds === undefined) {
+      return undefined;
+    }
+    delay = Math.max(delay, Math.ceil(seconds * 1000));
+  }
+  return delay;
+}
+
 export function classifyRateLimitWindow(
   message: string | Pick<FailoverSignal, "message" | "errorType"> | undefined,
   nowMs = Date.now(),

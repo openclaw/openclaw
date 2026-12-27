@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { RETRY_AFTER_TEXT_RE, parseRetryAfterTextSeconds } from "@openclaw/ai/internal/retry-after";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   isBillingErrorMessage,
   isRateLimitErrorMessage,
 } from "../../agents/failover/message-patterns.js";
+import { resolveThroughputRetryAfterMs } from "../../agents/failover/retry-evidence.js";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
@@ -78,48 +78,11 @@ function learningLimitOutcome(
   if (reason !== "rate_limit") {
     return rateLimitResetAt !== undefined || isRateLimitErrorMessage(error) ? pause : undefined;
   }
-  if (
-    result.deliveryError ||
-    result.errorKind === "delivery-target" ||
-    /all (?:image )?models failed|quota|daily|weekly|monthly|subscription|usage[_ -]limit|per day|too large/i.test(
-      error,
-    )
-  ) {
+  const delay = resolveThroughputRetryAfterMs(error, endedAt);
+  if (delay === undefined || result.deliveryError || result.errorKind === "delivery-target") {
     return pause;
   }
-  const detail = error.split(/\nError details:\s*/i).at(-1) ?? error;
-  if (!/\b(?:(?:tokens?|requests?) per (?:min(?:ute)?|sec(?:ond)?)|[tr]pm)\b/i.test(detail)) {
-    return pause;
-  }
-  const counts = [...detail.matchAll(/\b(limit|requested)\s*[:=]?\s*(\d[\d,]*)/gi)];
-  if (counts.length || /\brequested\b/i.test(detail)) {
-    const [limit, requested] = counts;
-    const max = Number(limit?.[2]?.replaceAll(",", ""));
-    const size = Number(requested?.[2]?.replaceAll(",", ""));
-    if (
-      counts.length !== 2 ||
-      limit?.[1]?.toLowerCase() !== "limit" ||
-      requested?.[1]?.toLowerCase() !== "requested" ||
-      !(max > 0 && size > 0 && size <= max)
-    ) {
-      return pause;
-    }
-  }
-  let due = Math.max(rateLimitResetAt ?? 0, endedAt + errorBackoffMs(attempts));
-  for (const sentence of detail.split(/\.(?=[\s;]|$)|[\r\n;]|\s+\|/u)) {
-    const duration = RETRY_AFTER_TEXT_RE.exec(sentence)?.[1]?.trim();
-    if (duration === undefined) {
-      continue;
-    }
-    if (/^\d/.test(duration) && !/^\d+(?:\.\d+)?\s*[a-z]*$/i.test(duration)) {
-      return pause;
-    }
-    const seconds = parseRetryAfterTextSeconds(duration, endedAt);
-    if (seconds === undefined) {
-      return pause;
-    }
-    due = Math.max(due, endedAt + Math.ceil(seconds * 1000));
-  }
+  const due = Math.max(rateLimitResetAt ?? 0, endedAt + Math.max(errorBackoffMs(attempts), delay));
   return asDateTimestampMs(due + ACTIVE_WINDOW_LOOKAHEAD_MS) === undefined ? pause : due;
 }
 
