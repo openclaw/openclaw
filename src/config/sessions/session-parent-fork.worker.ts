@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   assertModelSelectionUnlocked,
   MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE,
@@ -91,7 +92,7 @@ function readThreadContextSource(
   return readSqliteParentForkContextSource(
     database,
     { agentId: database.agentId, path: database.path, sessionId },
-    { forkFrom, carryCustomEntries: true, skipLabels },
+    { forkFrom, threadFork: true, skipLabels },
   );
 }
 
@@ -291,12 +292,17 @@ function forkSessionEntryInTransaction(
   if (tailDecision?.status === "skip") {
     return { skip: { decision: tailDecision, base: freshBase, parentEntry: freshParent } };
   }
+  let omitted: { reason: string; bytes: number } | undefined;
   const context = params.contextOnly
-    ? readSqliteParentForkContextSource(writeDatabase, {
-        ...resolved,
-        sessionId: freshParent.sessionId,
-        sessionKey: parentTarget.canonicalKey,
-      })
+    ? readSqliteParentForkContextSource(
+        writeDatabase,
+        {
+          ...resolved,
+          sessionId: freshParent.sessionId,
+          sessionKey: parentTarget.canonicalKey,
+        },
+        { onOlderOmitted: (value) => void (omitted = value) },
+      )
     : null;
   const source =
     context && hasCliResumeCheckpoints(context, cliSessionBindings)
@@ -324,6 +330,9 @@ function forkSessionEntryInTransaction(
       result:
         fork.status === "missing-parent" ? { status: "missing-parent" } : { status: "failed" },
     };
+  }
+  if (omitted && source === context) {
+    createSubsystemLogger("session-sqlite").warn("fork leaves out older plugin entries", omitted);
   }
   const forkIdentityPatch: Partial<InternalSessionEntry> = {
     ...patch,
