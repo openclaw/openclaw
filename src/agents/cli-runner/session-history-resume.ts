@@ -1,8 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  readCliTranscriptRunMetadata,
-  resolveCliTranscriptResumeStart,
-} from "../../config/sessions/cli-session-binding.js";
+import { resolveCliTranscriptResumeStart } from "../../config/sessions/cli-session-binding.js";
+import { readTranscriptRunMetadata } from "../../config/sessions/transcript-message-identity.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
 import {
   normalizeInputProvenance,
@@ -37,7 +35,7 @@ export function classifyCliReplies(entries: SessionEntry[], provider: string | u
           ? "preserved"
           : "background";
     } else if (message.role === "assistant" && message.provider === provider) {
-      const runId = readCliTranscriptRunMetadata(message)?.runId;
+      const runId = readTranscriptRunMetadata(message)?.runId;
       const announced = typeof runId === "string" && runId.startsWith("announce:");
       replies.push({
         index,
@@ -66,7 +64,7 @@ function stoppedPromptKey(message: object): string | undefined {
 }
 
 function steeredPromptKey(message: object): string | undefined {
-  const runId = readCliTranscriptRunMetadata(message)?.steerTargetRunId;
+  const runId = readTranscriptRunMetadata(message)?.steerTargetRunId;
   return typeof runId === "string" ? buildRunUserTurnIdempotencyKey(runId) : undefined;
 }
 
@@ -208,7 +206,7 @@ export function selectCliResumeEntries(
   for (const entry of entries.slice(start)) {
     const runId =
       entry.type === "message" && entry.message.role !== "user"
-        ? readCliTranscriptRunMetadata(entry.message)?.runId
+        ? readTranscriptRunMetadata(entry.message)?.runId
         : undefined;
     if (typeof runId === "string") {
       answeredInputs.add(buildRunUserTurnIdempotencyKey(runId));

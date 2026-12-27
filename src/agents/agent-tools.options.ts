@@ -120,6 +120,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  childToolPolicyScope?: () => "conversation" | "restricted-conversation" | undefined;
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: () => boolean;
   runWaitsForJobs?: true;

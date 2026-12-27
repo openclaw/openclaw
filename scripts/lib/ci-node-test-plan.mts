@@ -4494,7 +4494,6 @@ export function createSelectedNodeTestShardBundles(
       });
       const projectedGroup = {
         ...group,
-        env: groupEnv,
         configs: selectedConfigs,
         includePatterns,
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),

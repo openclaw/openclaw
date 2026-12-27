@@ -244,6 +244,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var preparedProgressCardTarget: (session: SessionSnapshot, generation: UInt64, target: OpenClawChatSessionTarget)?
     @ObservationIgnored
+    var loadedProgressCardTarget: (generation: UInt64, pendingRuns: Set<String>, target: OpenClawChatSessionTarget)?
+    @ObservationIgnored
     var lastIssuedProgressCardRequestID: UInt64 = 0
     @ObservationIgnored
     var legacyProgressCardRevision = 0
@@ -774,6 +776,8 @@ public final class OpenClawChatViewModel {
     }
 
     var lastHealthPollAt: Date?
+    /// Set on entering the background; kept until chat history has applied again.
+    @ObservationIgnored var needsForegroundCatchUp = false
 
     public init(
         sessionKey: String,

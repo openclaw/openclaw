@@ -11,6 +11,7 @@ import type {
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ContinuationTrigger } from "../../auto-reply/types.js";
 import type { ChannelOutboundTargetMode } from "../../channels/plugins/types.public.js";
+import type { ConversationEntry } from "../../gateway/agent-prompt.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { ImageContent as LlmImageContent } from "../../llm/types.js";
@@ -59,6 +60,7 @@ export type AgentRunContext = {
 
 export type AgentCommandOpts = {
   message: string;
+  clientConversation?: ConversationEntry[];
   transcriptMessage?: string;
   transcriptMedia?: UserTurnInput["media"];
   images?: ImageContent[];
@@ -201,6 +203,7 @@ export type AgentCommandOpts = {
 };
 
 export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
+  clientConversation: undefined,
   clientCaps: undefined,
   gatewayUiCommandTarget: undefined,
   toolBindings: undefined,

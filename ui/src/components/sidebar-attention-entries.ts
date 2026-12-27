@@ -48,7 +48,13 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals">
     | { kind: "gatewayHealth"; facts: string[]; canOpenChat: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdStandby" }
-    | { kind: "openClawIdBrowserApproval"; remote: boolean; enrollment?: boolean; label: string };
+    | {
+        kind: "openClawIdBrowserApproval";
+        remote: boolean;
+        enrollment?: boolean;
+        operationId?: string;
+        label: string;
+      };
   inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };
   signature: string;
 };

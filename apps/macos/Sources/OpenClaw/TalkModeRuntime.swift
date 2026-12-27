@@ -909,7 +909,9 @@ extension TalkModeRuntime {
                         "talk TTS failed: \(error.localizedDescription, privacy: .public); " +
                             "retrying gateway talk.speak")
             }
-            await self.playGatewayTalkSpeakOrSystemVoice(input: input)
+            var gatewayRetry = input
+            gatewayRetry.modelOverride = nil
+            await self.playGatewayTalkSpeakOrSystemVoice(input: gatewayRetry)
             return
         case .gatewayTalkSpeakThenSystemVoice:
             await self.playGatewayTalkSpeakOrSystemVoice(input: input)
@@ -989,6 +991,7 @@ extension TalkModeRuntime {
         let voiceId: String?
         let voicePreset: String?
         let voiceOverride: String?
+        var modelOverride: String?
         let language: String?
         let referenceAudioPath: String?
         let referenceText: String?
@@ -1016,12 +1019,10 @@ extension TalkModeRuntime {
         }
         let provider = self.config?.snapshot.activeProvider ?? Self.defaultTalkProvider
         let voiceOverride = directive?.once == true ? nil : resolvedVoice
-        if provider != Self.defaultTalkProvider, let voiceOverride {
-            self.voiceOverride = voiceOverride
-        }
-
-        if let model = directive?.modelId, directive?.once != true {
-            self.modelOverride = model
+        let modelOverride = directive?.once == true ? nil : directive?.modelId
+        if provider != Self.defaultTalkProvider {
+            if let voiceOverride { self.voiceOverride = voiceOverride }
+            if let modelOverride { self.modelOverride = modelOverride }
         }
 
         let apiKey = self.config?.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1064,16 +1065,18 @@ extension TalkModeRuntime {
             voiceId: voiceId,
             voicePreset: preferredVoice,
             voiceOverride: voiceOverride,
+            modelOverride: modelOverride,
             language: language,
             referenceAudioPath: self.config?.referenceAudioPath,
             referenceText: self.config?.referenceText,
             synthTimeoutSeconds: synthTimeoutSeconds)
     }
 
-    private func acceptElevenLabsVoice(_ input: TalkPlaybackInput) {
-        guard let voice = input.voiceOverride, self.isCurrent(input.generation),
+    private func acceptElevenLabsOverrides(_ input: TalkPlaybackInput) {
+        guard self.isCurrent(input.generation),
               self.config?.snapshot.activeProvider == Self.defaultTalkProvider else { return }
-        self.voiceOverride = voice
+        if let voice = input.voiceOverride { self.voiceOverride = voice }
+        if let model = input.modelOverride { self.modelOverride = model }
     }
 
     private func playElevenLabs(
@@ -1123,7 +1126,7 @@ extension TalkModeRuntime {
                 NSLocalizedDescriptionKey: "audio playback failed",
             ])
         }
-        self.acceptElevenLabsVoice(input)
+        self.acceptElevenLabsOverrides(input)
         if result.finished { self.assistantSpeechCompleted = true }
         if !result.finished, let interruptedAt = result.interruptedAt, phase == .speaking {
             if self.config?.interruptOnSpeech ?? true {
@@ -1202,7 +1205,7 @@ extension TalkModeRuntime {
             ])
         }
         if result.provider == Self.defaultTalkProvider {
-            self.acceptElevenLabsVoice(input)
+            self.acceptElevenLabsOverrides(input)
         }
     }
 
