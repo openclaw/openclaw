@@ -2205,23 +2205,31 @@ ensure_default_node_active_shell() {
 }
 
 load_nvm_for_node_detection() {
-    NVM_DETECTED=0
     local nvm_dir="${NVM_DIR:-}" profile
-    if [[ -n "$nvm_dir" || -d "$HOME/.nvm" ]] || command -v nvm >/dev/null 2>&1; then
-        NVM_DETECTED=1
+    # Keep the reasons for protecting nvm so recovery describes the same scan.
+    NVM_TRACES=()
+    if [[ -n "$nvm_dir" ]]; then
+        NVM_TRACES+=('NVM_DIR is set. If stale, run unset NVM_DIR in this terminal.')
+    fi
+    if [[ -d "$HOME/.nvm" ]]; then
+        NVM_TRACES+=('Directory ~/.nvm exists. Move it aside only if you no longer use it.')
     fi
 
     for profile in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
         "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zprofile"; do
         if [[ -r "$profile" ]] && grep -Eq '^[[:space:]]*([^#[:space:]].*)?(NVM_DIR|nvm[.]sh)' "$profile"; then
-            NVM_DETECTED=1
+            NVM_TRACES+=("Check the nvm lines in ${profile} and remove only stale entries.")
         fi
     done
+    NVM_DETECTED=0
+    if (( ${#NVM_TRACES[@]} )) || command -v nvm >/dev/null 2>&1; then
+        NVM_DETECTED=1
+    fi
+
     if [[ ! -s "$nvm_dir/nvm.sh" && -s "$HOME/.nvm/nvm.sh" ]]; then
         nvm_dir="$HOME/.nvm"
     fi
     if [[ -n "$nvm_dir" && -s "$nvm_dir/nvm.sh" ]]; then
-        NVM_DETECTED=1
         export NVM_DIR="$nvm_dir"
 
         # shellcheck disable=SC1090,SC1091
@@ -2252,33 +2260,24 @@ use_supported_nvm_node() {
 }
 
 install_node_with_existing_nvm() {
-    local reason="${1:-no compatible Node.js runtime is available}"
+    local reason="no compatible Node.js runtime is available"
+    local retry="Rerun the installer to resume Node.js setup."
+    if [[ "${1:-}" == npm-prefix ]]; then
+        reason="the active npm prefix is not writable"
+        retry="Rerun the installer to configure ~/.npm-global for user-local npm installs."
+    fi
     if ! command -v nvm >/dev/null 2>&1; then
-        ui_warn "nvm traces detected, but the nvm command is not available; ${reason}"
-        echo "Detected nvm traces:"
-        if [[ -n "${NVM_DIR:-}" ]]; then
-            echo "  NVM_DIR=${NVM_DIR}"
-        fi
-        if [[ -d "$HOME/.nvm" ]]; then
-            echo "  directory: ${HOME}/.nvm"
-        fi
-        local profile
-        for profile in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
-            "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zprofile"; do
-            if [[ -r "$profile" ]] && grep -Eq '^[[:space:]]*([^#[:space:]].*)?(NVM_DIR|nvm[.]sh)' "$profile"; then
-                echo "  nvm lines in: ${profile}"
-            fi
-        done
-        echo "The nvm command is not loaded, so nvm install/use cannot run here."
-        echo "If nvm was uninstalled, remove the leftover traces above (directory and profile lines), then rerun the installer to install Node.js ${NODE_DEFAULT_MAJOR} automatically."
-        echo "If nvm is installed elsewhere, load it in your shell (source its nvm.sh), then rerun the installer."
-        ui_error "Installation stopped without changing Node.js; resolve the nvm traces above, then rerun the installer"
+        ui_warn "Detected nvm traces but could not load nvm (${reason})"
+        echo "Still using nvm? Set and export NVM_DIR to the directory containing nvm.sh, then rerun the installer."
+        echo "If you uninstalled nvm, clear only the stale settings listed below."
+        printf '  %s\n' "${NVM_TRACES[@]}"
+        echo "  ${retry}"
+        ui_error "Installation stopped without changing Node.js or npm settings"
         return 1
     fi
-    local default_version="" default_note="Your existing default alias setting will be preserved."
-    if command -v nvm >/dev/null 2>&1; then
-        default_version="$(nvm version default 2>/dev/null || true)"
-    fi
+
+    local default_version default_note="Your existing default alias setting will be preserved."
+    default_version="$(nvm version default 2>/dev/null || true)"
     case "$default_version" in
         v*|system) default_note="Keep current default ${default_version}; if nvm refreshes aliases, pin default to ${default_version}." ;;
         *)
@@ -2295,7 +2294,7 @@ install_node_with_existing_nvm() {
     echo "Then rerun the installer. Shell profiles will not be changed."
 
     local answer=""
-    if command -v nvm >/dev/null 2>&1 && is_promptable; then
+    if is_promptable; then
         answer="$(prompt_choice "Install Node.js ${NODE_DEFAULT_MAJOR} in your existing nvm (${NVM_DIR}) for this session? ${default_note} [y/N]" || true)"
     fi
     case "$answer" in
@@ -2339,14 +2338,14 @@ check_node() {
             return 0
         else
             if [[ -n "$NODE_VERSION" ]]; then
-                ui_info "Node.js $(node -v) found, upgrading to a supported version"
+                ui_info "Node.js $(node -v) found, but it doesn't meet the runtime requirements"
             else
-                ui_info "Node.js found but version could not be parsed; reinstalling a supported version"
+                ui_info "Node.js found but its version could not be parsed"
             fi
             return 1
         fi
     else
-        ui_info "Node.js not found, installing it now"
+        ui_info "Node.js not found"
         return 1
     fi
 }
@@ -2634,7 +2633,7 @@ fix_npm_permissions() {
     if [[ "${NVM_DETECTED:-0}" == "1" ]]; then
 
         ui_warn "npm global prefix is not writable: ${npm_prefix}; preserving nvm-compatible npm settings"
-        use_supported_nvm_node || install_node_with_existing_nvm "the active npm prefix is not writable" || return 1
+        use_supported_nvm_node || install_node_with_existing_nvm npm-prefix || return 1
         npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
         if [[ -n "$npm_prefix" && ( -w "$npm_prefix" || -w "$npm_prefix/lib" ) ]]; then
             return 0

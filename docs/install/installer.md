@@ -138,8 +138,18 @@ The installer uses a Node version you already have in nvm when it qualifies, and
 `nvm use <version>` command to run later. Your default version does not change.
 
 If none qualifies, it asks before it runs `nvm install 26`. If you decline, or run without a
-terminal, it exits with an error and prints the commands to run. If it does not find nvm,
-load nvm in your shell and run the installer again.
+terminal, it exits with an error and prints the commands to run.
+
+If the installer finds nvm settings but cannot load nvm, it stops when it needs to install
+Node.js or fix an unwritable Linux npm prefix. It leaves Node.js and your npm settings alone.
+
+- **Still using nvm?** Set and export `NVM_DIR` to the directory containing `nvm.sh`, then
+  run the installer again.
+- **Uninstalled nvm?** Remove only obsolete nvm lines from the listed profiles. Move
+  `~/.nvm` aside only if you no longer use it. Run `unset NVM_DIR` in the same terminal,
+  then rerun the installer. Normal Node.js setup resumes. On Linux, if Node.js already
+  qualifies but npm's global prefix is unwritable, the installer configures `~/.npm-global`
+  for your user instead.
 
 ### Git installs
 
