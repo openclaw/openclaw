@@ -8,6 +8,7 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { extractErrorCode, formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { runFatalErrorHooks } from "../infra/fatal-error-hooks.js";
+import { isUnconfirmedStateOwnerError } from "../infra/gateway-state-owner-errors.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
   isBenignUncaughtExceptionError,
@@ -311,6 +312,7 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const stateBusy = errors.some(
     (error) => error instanceof Error && error.name === "GatewayStateOwnerContentionError",
   );
+  const unconfirmedOwner = errors.find(isUnconfirmedStateOwnerError);
   const credentialBusy = errors.some(
     (error) => error instanceof Error && error.name === "ClientCredentialBusyError",
   );
@@ -337,6 +339,9 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
     if (stateRefusal) {
       return [`[openclaw] ${options.title}`, reason(stateRefusal)];
+    }
+    if (unconfirmedOwner) {
+      return [`[openclaw] ${options.title}`, reason(unconfirmedOwner)];
     }
     if (extractErrorCode(options.error) === "CONFIG_READ_FAILED") {
       return [`[openclaw] ${options.title}`, reason(options.error)];

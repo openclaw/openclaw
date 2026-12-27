@@ -4,12 +4,37 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/io.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
+import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
-import { createUpdateConfigFailure } from "./update-command-config-failure.js";
+import {
+  createUpdateConfigFailure,
+  resolveUpdateOwnershipFailure,
+} from "./update-command-config-failure.js";
+import { updateMaintenanceError } from "./update-maintenance-error.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("update config failure guidance", () => {
+  it("only advises stopping a verified holder when the state owner is unconfirmed", () => {
+    const owner = new GatewayStateOwnerContentionError(
+      "/synthetic/openclaw.sqlite",
+      undefined,
+      "recovery steps",
+      { pid: 42, role: "gateway" },
+      "unconfirmed",
+    );
+    const error = new Error("maintenance lock", { cause: new Error("lock", { cause: owner }) });
+
+    expect(String(updateMaintenanceError(error))).toContain("recovery steps");
+    expect(String(updateMaintenanceError(error))).not.toContain("gateway stop");
+    const failure = resolveUpdateOwnershipFailure(error);
+    expect(failure?.failureFacts[0]?.code).toBe("gateway-ownership-unverified");
+    expect(failure?.nextAction).toMatch(
+      /PID 42.*only if it is an OpenClaw process that uses this state directory.*recover-lock/u,
+    );
+    expect(failure?.nextAction).not.toContain("service manager");
+  });
+
   it.each([
     {
       kind: "syntax error",

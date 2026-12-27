@@ -2,6 +2,7 @@ import { TICK_INTERVAL_MS } from "../gateway/server-constants.js";
 import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { acquireGatewayLock, GatewayLockError } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { isUnconfirmedStateOwnerError } from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "../infra/restart-budget.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
@@ -40,6 +41,9 @@ export function formatDoctorWaitSeconds(ms: number) {
 
 function describeHolder(error: GatewayStateOwnerContentionError) {
   const { holder } = error;
+  if (isUnconfirmedStateOwnerError(error)) {
+    return `the unconfirmed holder ${holder?.pid ?? "(unknown PID)"}`;
+  }
   return `the OpenClaw ${holder?.role ? `${holder.role} ` : ""}process ${holder?.pid ?? "(unknown PID)"}`;
 }
 
@@ -139,7 +143,7 @@ export async function acquireDoctorGatewayMaintenanceOwner(
             params.runtime.log(
               waiting === "transient"
                 ? `Still waiting for ${describeHolder(error)} to release ${error.databasePath} (${formatDoctorWaitSeconds(now - startedAt)} of ${formatDoctorWaitSeconds(transientDeadlineMs - startedAt)}).`
-                : `Waiting up to ${formatDoctorWaitSeconds(transientDeadlineMs - now)} for ${describeHolder(error)} to release ${error.databasePath} before Doctor maintenance. Let it finish, or stop it to continue sooner.`,
+                : `Waiting up to ${formatDoctorWaitSeconds(transientDeadlineMs - now)} for ${describeHolder(error)} to release ${error.databasePath} before Doctor maintenance. ${isUnconfirmedStateOwnerError(error) ? error.holderDetail : "Let it finish, or stop it to continue sooner."}`,
             );
             nextProgressAt = now + DOCTOR_MAINTENANCE_WAIT_PROGRESS_INTERVAL_MS;
           }
@@ -172,6 +176,7 @@ export async function acquireDoctorGatewayMaintenanceOwner(
         error,
         `Doctor waited ${formatDoctorWaitSeconds(performance.now() - startedAt)} for ${describeHolder(error)} to finish; ${error.holderDetail ?? "it is still running."}`,
         error.holder,
+        error.holderLock,
       );
     }
     throw error;

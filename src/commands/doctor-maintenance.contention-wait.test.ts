@@ -8,6 +8,7 @@ import {
   type GatewayLockRole,
 } from "../infra/gateway-lock-payload.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
+import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner-errors.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger.js";
@@ -154,6 +155,32 @@ it.each([
     expect(message).toContain("then run openclaw doctor --fix from an independent shell.");
   },
 );
+
+it("waits for an unconfirmed holder without advising the operator to stop it", async () => {
+  using state = holdState("agent-embedded", false);
+  vi.spyOn(gatewayLock, "acquireGatewayLock").mockRejectedValue(
+    new gatewayLock.GatewayLockError(
+      "lock",
+      new GatewayStateOwnerContentionError(
+        state.databasePath,
+        undefined,
+        "recovery steps",
+        { pid: 42, role: "agent-embedded" },
+        "unconfirmed",
+      ),
+    ),
+  );
+  const doctor = state.startDoctor(0, true);
+  await doctor.firstWait;
+  expect(doctor.log).toHaveBeenCalledWith(
+    `Waiting up to 1200 s for the unconfirmed holder 42 to release ${state.databasePath} before Doctor maintenance. recovery steps`,
+  );
+  await doctor.advanceTo(FALLBACK_DEADLINE_MS);
+  const completed = await doctor.result;
+  const message = "error" in completed ? String(completed.error) : "";
+  expect(message).toContain("recovery steps");
+  expect(message).not.toMatch(/stop the gateway/iu);
+});
 
 it.runIf(process.platform === "linux")(
   "keeps a legacy Gateway lock and explains how to retry the update",

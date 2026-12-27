@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { z } from "zod";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 import { isContainerEnvironment } from "./container-environment.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
@@ -78,10 +79,15 @@ function isForeignLinuxNamespace(
   );
 }
 
+export function describeUnconfirmedHolderRecovery(env: NodeJS.ProcessEnv = process.env) {
+  return `Check which program uses that PID, and stop it only if it is an OpenClaw process that uses this state directory. If it is not, and no other OpenClaw process uses this state on this host or in a container sharing it, run \`${formatRecoveryCommand("openclaw gateway recover-lock", env)}\` with the same state directory`;
+}
+
 export function describeGatewayLockHolder(
   holder: GatewayLockHolder,
   lockPath?: string,
-  localState?: "live" | "unknown" | "unverifiable",
+  localState?: "live" | "unknown" | "unconfirmed" | "unverifiable",
+  env: NodeJS.ProcessEnv = process.env,
 ) {
   const namespace = GatewayProcessNamespaceSchema.safeParse(holder.processNamespace).data;
   const heartbeatAt = (lockPath ? readLockHeartbeat(lockPath) : undefined) ?? holder.heartbeatAt;
@@ -92,9 +98,11 @@ export function describeGatewayLockHolder(
       ? `The holder ${holder.pid} is alive on this host, stop it first`
       : localState === "unknown"
         ? "Stop the holder before retrying"
-        : localState === "unverifiable"
-          ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
-          : "Run this command inside the Gateway container or with a shared PID namespace";
+        : localState === "unconfirmed"
+          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. ${describeUnconfirmedHolderRecovery(env)}`
+          : localState === "unverifiable"
+            ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
+            : "Run this command inside the Gateway container or with a shared PID namespace";
   return `holder ${holder.pid ?? "unknown"} at ${location}, last renewed ${ageMs === undefined ? "at an unknown time" : `${Math.max(0, Math.floor(ageMs / 1000))} s ago`}. ${action}.`;
 }
 

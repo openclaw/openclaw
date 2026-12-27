@@ -592,6 +592,71 @@ describe("gateway lock namespaces", () => {
     }
   });
 
+  it.each([
+    { owner: "reused by a foreign thread", tgid: 41, startTime: 222, reclaim: true },
+    { owner: "reused by a foreign process", tgid: 42, startTime: 222, reclaim: true },
+    { owner: "live under another user", tgid: 42, startTime: 111, reclaim: false },
+    { owner: "hidden by unreadable procfs", reclaim: false },
+  ])("checks a PID it may not signal: $owner", async ({ tgid, startTime, reclaim }) => {
+    const env = { ...(await makeEnv()), OPENCLAW_PROFILE: "work" };
+    const processNamespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const kill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid === 42) {
+        throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+      }
+      return kill(pid, signal);
+    });
+    const readFile = fsSync.readFileSync.bind(fsSync);
+    vi.spyOn(fsSync, "readFileSync").mockImplementation((file, options) => {
+      if (file === "/proc/self/status") {
+        return `NSpid:\t${process.pid}\n`;
+      }
+      if (typeof file !== "string" || !file.startsWith("/proc/42/")) {
+        return readFile(file, options);
+      }
+      if (tgid !== undefined && file === "/proc/42/status") {
+        return `State:\tS (sleeping)\nTgid:\t${tgid}\nThreads:\t2\n`;
+      }
+      if (tgid !== undefined && file === "/proc/42/stat") {
+        return `42 (other) S ${"0 ".repeat(18)}${startTime}`;
+      }
+      throw Object.assign(new Error("not readable"), { code: "EACCES" });
+    });
+    const paths = resolveGatewayLockPaths(env, resolveTestLockDir(env));
+    const record = JSON.stringify({
+      ...createLockPayload({ configPath: paths.configPath, startTime: 111 }),
+      pid: 42,
+      role: "gateway",
+      processNamespace,
+    });
+    for (const file of [paths.ownerLockPath, paths.stateLockPath]) {
+      fsSync.mkdirSync(path.dirname(file), { recursive: true });
+      fsSync.writeFileSync(file, record);
+    }
+    if (reclaim) {
+      const acquired = await acquireForTest(env);
+      try {
+        expect(JSON.parse(fsSync.readFileSync(paths.ownerLockPath, "utf8")).pid).toBe(process.pid);
+      } finally {
+        await acquired?.release();
+      }
+      return;
+    }
+    const refusal = await acquireForTest(env).catch((error: unknown) => String(error));
+    if (startTime === undefined) {
+      expect(refusal).toMatch(
+        /stop it only if it is an OpenClaw process that uses this state directory.*openclaw --profile work gateway recover-lock/u,
+      );
+      expect(refusal).not.toContain("gateway stop");
+    } else {
+      expect(refusal).toContain("The holder 42 is alive on this host, stop it first");
+    }
+    expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(record);
+    expect(fsSync.readFileSync(paths.stateLockPath, "utf8")).toBe(record);
+  });
+
   it("recovers automatically after a verified boot change on the same non-Windows host", async () => {
     const env = await makeEnv();
     const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
