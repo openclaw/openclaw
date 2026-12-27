@@ -194,17 +194,20 @@ export class GatewayPendingRequests {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       let startupRetry: ReturnType<typeof setTimeout> | undefined;
       let startupRetryDelayMs = 0;
-      let requestSent = false;
+      let inFlight = false;
+      let deadline: number | undefined;
       const pending: GatewayPendingRequest = {
         resolve: (value) => resolve(value as T),
         reject,
         expectFinal: options?.expectFinal === true,
         onAccepted: options?.onAccepted,
-        unbounded: requestMs === undefined,
+        get unbounded() {
+          return deadline === undefined;
+        },
         method,
         startedAtMs: this.nowMs(),
         prepareRetry: () => {
-          requestSent = false;
+          inFlight = false;
           if (signal?.aborted) {
             onAbort();
             return false;
@@ -237,7 +240,7 @@ export class GatewayPendingRequests {
             new Error(`gateway request aborted for ${method}`),
         );
       const onAbort = () => {
-        if (options?.retainSentResultOnAbort && requestSent) {
+        if (options?.retainSentResultOnAbort && inFlight) {
           return;
         }
         if (!retire("CLIENT_ABORTED")) {
@@ -251,8 +254,7 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       const mode = options?.initialHistoryResponseWindow;
-      const separate = mode === "afterHello" || typeof mode === "object";
-      let deadline: number | undefined;
+      const split = mode === "afterHello" || typeof mode === "object";
       const armTimeout = (start = this.deadlineNow(), timeoutMs = requestMs) => {
         clearTimeout(timeout);
         if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
@@ -264,15 +266,14 @@ export class GatewayPendingRequests {
           if (!retire("CLIENT_TIMEOUT")) {
             return false;
           }
+          const requestSent = inFlight;
           reject(
             this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
               new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
           );
           return true;
         };
-        if (separate) {
-          pending.expireIfDue = (now) => now >= (deadline ?? Infinity) && expire();
-        }
+        pending.expireIfDue = split ? (at) => at >= (deadline ?? Infinity) && expire() : undefined;
         timeout = setTimeout(expire, Math.ceil(deadline - this.deadlineNow()));
         timeout.unref?.();
       };
@@ -290,7 +291,7 @@ export class GatewayPendingRequests {
       }
       if (deferUntilHello && typeof mode === "object") {
         armTimeout(undefined, resolveSafeTimeoutDelayMs(mode.beforeHelloMs, { minMs: 0 }));
-      } else if (!separate && (deferUntilHello !== "cursor" || mode === false)) {
+      } else if (!split && (deferUntilHello !== "cursor" || mode === false)) {
         armTimeout();
       }
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -309,7 +310,7 @@ export class GatewayPendingRequests {
         // Accepted edge case: a request within ~70 bytes of the payload limit can exceed it
         // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
         const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
-        let startOnSend = deferUntilHello === true ? Boolean(mode) : !deferUntilHello && separate;
+        let startOnSend = deferUntilHello === true ? Boolean(mode) : !deferUntilHello && split;
         const send = () => {
           if (
             !isPending() ||
@@ -341,7 +342,7 @@ export class GatewayPendingRequests {
             if (!isPending() || pending.expireIfDue?.(this.deadlineNow())) {
               return;
             }
-            requestSent = true;
+            inFlight = true;
             sender.send(frame);
             if (!isPending()) {
               return;
