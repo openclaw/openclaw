@@ -15,6 +15,7 @@ import { createChatSendLateFollowupDisposition } from "../../gateway/server-meth
 import type { WorkerSessionPlacementRecord } from "../../gateway/worker-environments/placement-record.js";
 import { localPlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
 import {
@@ -423,6 +424,41 @@ describe("Goal queue custody", () => {
     expect(enqueueFollowupRun).toHaveBeenCalledOnce();
   });
 
+  it("does not resume a stale goal after a direct agent turn fails", async () => {
+    const f = fixture();
+    const starter = f.reserveInput();
+    f.params.base.controllerInput = starter;
+    const first = f.reserveInput();
+    first.protocolRunId = "ordinary-agent-turn";
+    const second = f.reserveInput();
+    first.custody.rpcAccepted = true;
+    second.custody.rpcAccepted = true;
+    expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+      false,
+    );
+    f.operation.complete();
+    retireSessionControllerInput(starter);
+    await starter.settlement.promise;
+    const failure = new Error("direct agent request failed");
+    await expect(
+      withSessionTurn(
+        {
+          controllerInput: first,
+          sessionKey: f.params.sessionKey,
+          sessionId: identity.sessionId,
+          target: first.target,
+        },
+        async (operation) => {
+          expect(operation).toBeDefined();
+          throw failure;
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(holdSessionControllerSourceWithdrawal(second).commit("rpc")).toBe(true);
+    await resumeGoalAfterWithdrawal(f.params.sessionKey, second);
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+
   it.each(["channel", "rpc"] as const)(
     "does not revive the starter when a queued %s turn fails and the second is withdrawn",
     async (kind) => {
@@ -755,6 +791,7 @@ describe("Goal parked behind a command turn", () => {
       const input = f.reserveInput();
       input.custody.rpcAccepted = true;
       const runId = "child-command";
+      input.protocolRunId = runId;
       const select = () => claimSessionControllerTask(input, () => {}, "direct");
       await deliverGoalCommandResult(
         { sessionKey, runId, input: timing === "after" ? input : undefined },

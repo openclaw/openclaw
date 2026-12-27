@@ -100,11 +100,12 @@ export function installReplyOperationAdmission(
     }
     mailboxClaim.operation = operation;
   }
-  if (
-    owner.mailbox?.replyTakeovers?.size &&
-    operation[sessionControllerOperationState].turnKind !== "direct"
-  ) {
-    notifyListeners(owner.mailbox.replyTakeovers, undefined);
+  if (owner.mailbox?.replyTakeovers?.size) {
+    const direct = operation[sessionControllerOperationState].turnKind === "direct";
+    notifyListeners(
+      owner.mailbox.replyTakeovers,
+      direct ? (mailboxClaim?.inputs ?? []) : undefined,
+    );
   }
   if (peekDiagnosticSessionState({ sessionKey: operation.key, sessionId })?.state === "waiting") {
     logSessionStateChange({

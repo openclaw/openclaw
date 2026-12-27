@@ -616,7 +616,7 @@ export type SessionControllerMailbox = {
   readonly owner: SessionControllerEntry;
   clearing?: boolean;
   nextSequence: number;
-  replyTakeovers?: Set<() => void>;
+  replyTakeovers?: Set<(direct: readonly SessionControllerInput[] | undefined) => void>;
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;

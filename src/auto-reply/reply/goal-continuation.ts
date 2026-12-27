@@ -63,6 +63,7 @@ type ParkedGoal = {
   goalId: string;
   holds: DisposableStack;
   drop: () => void;
+  onTakeover: (inputs: readonly SessionControllerInput[] | undefined) => void;
   settled: Map<string, SettledCommand>;
 };
 
@@ -397,6 +398,19 @@ function parkGoal(
     goalId,
     holds: holds.move(),
     drop: () => dropIfCurrent(parked),
+    onTakeover: (direct) => {
+      if (
+        !direct ||
+        direct.some(
+          (input) =>
+            input.protocolRunId &&
+            !commandInputs.has(input) &&
+            !resultRuns.has(JSON.stringify([parked.turn.sessionKey, input.protocolRunId])),
+        )
+      ) {
+        dropIfCurrent(parked);
+      }
+    },
     settled: new Map(),
   };
   parkedGoals.set(params.sessionKey, parked);
@@ -432,8 +446,8 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
     }
     parked.queuedInputs.add(input);
     const listeners = (input.mailbox.replyTakeovers ??= new Set());
-    if (!listeners.has(drop)) {
-      parked.holds.defer(registerListener(listeners, drop));
+    if (!listeners.has(parked.onTakeover)) {
+      parked.holds.defer(registerListener(listeners, parked.onTakeover));
     }
     void input.settlement.promise.catch(drop);
   }
