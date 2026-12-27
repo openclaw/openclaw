@@ -19,12 +19,14 @@ import {
 } from "../../../talk/agent-consult-tool.js";
 import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import { isTalkAgentConsultFinalMessage } from "../agent-consult-transcript.js";
+import { buildAlreadyDeliveredToolResult } from "./forced-consults.js";
 import { stopRelayToolCalls, type RelayAgentRunRegistration, type RelaySession } from "./state.js";
 
 const MAX_FOLLOWED_RUNS = 64;
 
 type FollowedRun = {
   source?: FollowedRun;
+  joined?: FollowedRun;
   answered: boolean;
   late: boolean;
   reply?: string;
@@ -79,6 +81,15 @@ export class RelayLateResults {
     }
   }
 
+  join(runId: string, joinedRunId: string): void {
+    const run = this.runs.get(runId);
+    if (!run || run.joined || runId === joinedRunId) {
+      return;
+    }
+    run.joined = this.runs.get(joinedRunId) ?? { source: run, answered: false, late: true };
+    this.track(joinedRunId, run.joined);
+  }
+
   discard(): void {
     this.runs.clear();
     this.waiting = [];
@@ -123,11 +134,20 @@ export class RelayLateResults {
     const answered =
       (readSpeakableRealtimeVoiceToolResult(result) ?? REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT) !==
       REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
+    const joined = !failed && !answered ? run.joined : undefined;
+    if (joined?.reply) {
+      if (joined.source !== run) {
+        return { result: buildAlreadyDeliveredToolResult() };
+      }
+      joined.late = false;
+      return { result: { result: joined.reply } };
+    }
     const late =
       !run.reply &&
       (failed
         ? registration.isRunning()
-        : !answered && [...this.runs.keys()].some(hasPendingExecResultFromRun));
+        : !answered &&
+          (joined !== undefined || [...this.runs.keys()].some(hasPendingExecResultFromRun)));
     const answer = failed && run.reply ? { result: run.reply } : result;
     return {
       result: late ? REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT : answer,

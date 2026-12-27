@@ -1,6 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
+import {
+  getAttachedBackend,
+  getSessionControllerOperation,
+} from "../../../sessions/session-controller.state.js";
 import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
@@ -49,7 +54,11 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
   const slot = [...session.activeAgentToolCalls].find(
     ([, { run, isCurrent }]) => run === activeRun && isCurrent(),
   );
-  if (!target?.signal || !slot || slot[0] === followUpCallId) {
+  if (followUpCallId && (!slot || slot[0] === followUpCallId)) {
+    followJoinedRun(session, followUpCallId);
+    return;
+  }
+  if (!target?.signal || !slot) {
     return;
   }
   const [callId, registration] = slot;
@@ -228,6 +237,19 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
   });
   unsubscribes.push(unsubscribeEvents);
   signal.addEventListener("abort", onAbort, { once: true });
+}
+
+function followJoinedRun(session: RelaySession, followUpCallId: string): void {
+  const { agentId, canonicalKey, storePath } = session.sessionTarget;
+  const operation = getSessionControllerOperation(
+    canonicalKey,
+    captureSessionTarget({ storeScope: storePath, sessionKey: canonicalKey, agentId }),
+  );
+  const joinedRunId = operation && getAttachedBackend(operation)?.runId;
+  const followUp = session.activeAgentToolCalls.get(followUpCallId);
+  if (joinedRunId && followUp) {
+    session.lateResults.join(followUp.run.runId, joinedRunId);
+  }
 }
 
 export function followSteeredRelayConsult(runId: string): void {

@@ -3459,6 +3459,40 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it.each(["before", "after"] as const)(
+    "speaks once the answer of a turn the voice did not start when a follow-up joins it (answer %s the voice request ends)",
+    async (answerArrives) => {
+      const sendUserMessage = vi.fn();
+      const submitToolResult = vi.fn();
+      const { captured, ...fixture } = await createRunRelay(
+        { sendUserMessage, submitToolResult },
+        { backend: { ...embeddedBackend(), runId: "wake-1" } },
+      );
+      askForTests(captured.request);
+      followSteeredRelayRun(
+        expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay session"),
+        "call-1",
+      );
+      if (answerArrives === "before") {
+        commitAnswer("wake-1", "42 tests passed");
+      }
+      await fixture.submit({ text: "OpenClaw finished with no text." });
+      if (answerArrives === "after") {
+        expect(submitToolResult).toHaveBeenLastCalledWith(
+          "call-1",
+          { result: expect.stringContaining("still working") },
+          undefined,
+        );
+        commitAnswer("wake-1", "42 tests passed");
+      }
+      const heard = [
+        ...sendUserMessage.mock.calls.map(([text]) => String(text)),
+        ...submitToolResult.mock.calls.map(([, result]) => JSON.stringify(result)),
+      ].filter((text) => text.includes("42 tests passed"));
+      expect(heard).toHaveLength(1);
+    },
+  );
+
   it.each([
     { label: "stays quiet about work the voice starts on its own", speaks: false, spoken: 0 },
     { label: "speaks the result of a new spoken request", speaks: true, spoken: 1 },

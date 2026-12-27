@@ -417,6 +417,7 @@ export type RelaySession = {
   keptQueuedRunIds?: ReadonlySet<string>;
   lateResults: {
     follow: (runId: string) => void;
+    join: (runId: string, joinedRunId: string) => void;
     settle: (
       registration: RelayAgentRunRegistration | undefined,
       result: unknown,
