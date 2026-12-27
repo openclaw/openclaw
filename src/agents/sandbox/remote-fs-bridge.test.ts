@@ -213,30 +213,38 @@ describe("remote sandbox fs bridge", () => {
     "rejects copyFile sources that changed after authorization",
     async () => {
       const fixture = await createFixture();
-      await fixture.put("from.txt", "admitted");
+      await fixture.put("real/from.txt", "admitted");
       await fixture.put("other.txt", "other");
-      await fs.symlink("from.txt", fixture.at("alias.txt"));
-      const admitted = path.join(fixture.workspaceDir, "from.txt");
+      await fs.symlink("real", fixture.at("aliasdir"));
+      await fs.symlink("real/from.txt", fixture.at("alias-leaf.txt"));
+      const admitted = path.join(fixture.workspaceDir, "real/from.txt");
       const copyFile = fixture.bridge.copyFile?.bind(fixture.bridge);
       expect(copyFile).toBeTypeOf("function");
       await expect(
         copyFile!({
-          sourcePath: "alias.txt",
+          sourcePath: "aliasdir/from.txt",
           destinationPath: "copy.txt",
           expectedPolicyPath: path.join(fixture.workspaceDir, "other.txt"),
         }),
       ).rejects.toThrow("changed after authorization");
       await expect(
         copyFile!({
-          sourcePath: "alias.txt",
+          sourcePath: "alias-leaf.txt",
+          destinationPath: "leaf-copy.txt",
+          expectedPolicyPath: admitted,
+        }),
+      ).rejects.toThrow();
+      await expect(
+        copyFile!({
+          sourcePath: "aliasdir/from.txt",
           destinationPath: "copy.txt",
           expectedPolicyPath: admitted,
         }),
       ).resolves.toBeUndefined();
       await fixture.contents("copy.txt", "admitted");
-      const copyCall = fixture.calls.find((call) => call.args?.[0] === "copy");
+      const copyCall = fixture.calls.filter((call) => call.args?.[0] === "copy").at(-1);
       expect(copyCall?.args?.[1]).toBe(await fs.realpath(fixture.workspaceDir));
-      expect(copyCall?.args?.[2]).toBe("");
+      expect(copyCall?.args?.[2]).toBe("real");
       expect(copyCall?.args?.[3]).toBe("from.txt");
     },
   );

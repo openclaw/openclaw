@@ -20,6 +20,9 @@ export function createSandboxContext(overrides: {
   buildExecSpec?: Backend["buildExecSpec"];
   finalizeExec?: Backend["finalizeExec"];
   runShellCommand?: Backend["runShellCommand"];
+  workspaceDir?: string;
+  agentWorkspaceDir?: string;
+  workspaceAccess?: SandboxContext["workspaceAccess"];
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
   readFile?: FsBridge["readFile"];
@@ -33,9 +36,9 @@ export function createSandboxContext(overrides: {
     enabled: true,
     backendId: "docker",
     sessionKey: "agent:codex:test",
-    workspaceDir: "/host/workspace",
-    agentWorkspaceDir: "/host/workspace",
-    workspaceAccess: "rw",
+    workspaceDir: overrides.workspaceDir ?? "/host/workspace",
+    agentWorkspaceDir: overrides.agentWorkspaceDir ?? "/host/workspace",
+    workspaceAccess: overrides.workspaceAccess ?? "rw",
     runtimeId: "openclaw-test-runtime",
     runtimeLabel: "openclaw-test-runtime",
     containerName: "openclaw-test-runtime",

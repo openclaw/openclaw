@@ -223,16 +223,18 @@ it.runIf(process.platform !== "win32")(
     };
     const runShell = (command: SandboxBackendCommandParams) =>
       runLocalShellScript(command, mountDir);
+    const sandboxContext = createSandboxContext({
+      workspaceDir: mountDir,
+      agentWorkspaceDir: mountDir,
+      workspaceAccess: "rw",
+      runShellCommand: runShell,
+    });
     const fsBridge = createRemoteShellSandboxFsBridge({
-      sandbox: {
-        workspaceDir: mountDir,
-        agentWorkspaceDir: mountDir,
-        workspaceAccess: "rw",
-      } as never,
-      runtime: runtime as never,
+      sandbox: sandboxContext,
+      runtime,
     });
     const socket = await openSandboxSocket({
-      ...createSandboxContext({ runShellCommand: runShell }),
+      ...sandboxContext,
       fsBridge,
     });
     const policy = codexFsSandboxContext({

@@ -99,8 +99,19 @@ async function authorizePhysicalCopySourceReadPath(
   sourcePath: string,
   signal?: AbortSignal,
 ): Promise<{ expectedPolicyPath?: string }> {
+  if (!policy || policy.unrestricted) {
+    return {};
+  }
+  const resolveCopySourcePolicyPath =
+    fsBridge.resolveCopySourcePolicyPath?.bind(fsBridge) ??
+    fsBridge.resolveReadPolicyPath?.bind(fsBridge);
+  if (!resolveCopySourcePolicyPath) {
+    return {};
+  }
   try {
-    return await authorizePhysicalReadPath(fsBridge, policy, sourcePath, signal);
+    const expectedPolicyPath = await resolveCopySourcePolicyPath({ filePath: sourcePath, signal });
+    assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
+    return { expectedPolicyPath };
   } catch (error) {
     if (
       error instanceof Error &&

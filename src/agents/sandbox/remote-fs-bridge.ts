@@ -106,8 +106,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return canonicalPath;
   }
 
-  async resolveReadPolicyPath(
-    params: Parameters<NonNullable<SandboxFsBridge["resolveReadPolicyPath"]>>[0],
+  async resolveCopySourcePolicyPath(
+    params: Parameters<NonNullable<SandboxFsBridge["resolveCopySourcePolicyPath"]>>[0],
   ): Promise<string> {
     const target = this.resolveTarget(params);
     const { logicalPath } = await this.resolveCanonicalPath({
@@ -753,24 +753,30 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
       );
     }
-    const basename = path.posix.basename(canonical.canonicalPath);
-    const relativeParentPath = path.posix.relative(
-      canonical.canonicalMountRoot,
-      path.posix.dirname(canonical.canonicalPath),
-    );
-    if (
-      !basename ||
-      basename === "." ||
-      basename === "/" ||
-      relativePathEscapesContainerRoot(relativeParentPath)
-    ) {
+    const basename = path.posix.basename(target.containerPath);
+    if (!basename || basename === "." || basename === "/") {
       throw new Error(
         `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
       );
     }
-    assertNotOpenClawIdKey(canonical.canonicalPath);
+    const parentCanonical = await this.resolveCanonicalPath({
+      containerPath: normalizeContainerPath(path.posix.dirname(target.containerPath)),
+      mountRootPath: target.mountRootPath,
+      action: "copy files",
+      signal,
+    });
+    const relativeParentPath = path.posix.relative(
+      parentCanonical.canonicalMountRoot,
+      parentCanonical.canonicalPath,
+    );
+    if (relativePathEscapesContainerRoot(relativeParentPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
+      );
+    }
+    assertNotOpenClawIdKey(path.posix.join(parentCanonical.canonicalPath, basename));
     return {
-      mountRootPath: canonical.canonicalMountRoot,
+      mountRootPath: parentCanonical.canonicalMountRoot,
       relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
       basename,
     };
