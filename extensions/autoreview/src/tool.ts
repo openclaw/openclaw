@@ -426,6 +426,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
               budgetTimer.unref?.();
             });
       const work = async () => {
+        let reviewerPassesCompleted = false;
         const hostDirectory = await fs.mkdtemp(
           path.join(resolvePreferredOpenClawTmpDir(), "autoreview-"),
         );
@@ -470,6 +471,18 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           ) {
             throw new Error(
               "Auto Review could not start Git in the sandbox. Verify that Git runs there or set AUTOREVIEW_GIT to a working trusted Git executable and retry.",
+            );
+          }
+          // Startup and incomplete outcomes can precede model work. A completed verdict
+          // belongs to this caller only after all planned reviewer responses were delivered.
+          if (
+            completed.code !== 2 &&
+            isRecord(result) &&
+            result.report &&
+            !reviewerPassesCompleted
+          ) {
+            throw new Error(
+              "Auto Review ended before all reviewer passes completed. Verify or reinstall the matching skill and retry.",
             );
           }
           if (
@@ -652,6 +665,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   stalledPhase = `delivering the response for reviewer pass ${pass}`;
                   try {
                     await submit(request, response, scope.signal);
+                    reviewerPassesCompleted = succeeded && pass === first.passes && !engineFailure;
                   } catch (error) {
                     if (!scope.signal.aborted && exited.aborted) {
                       return completeResult(await finish(), engineFailure, scope.model);
