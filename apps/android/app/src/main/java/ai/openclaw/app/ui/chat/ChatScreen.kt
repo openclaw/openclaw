@@ -2842,7 +2842,7 @@ private fun ToolActivityDisclosure(
           "failed", "blocked", "skipped" -> rows.first()
           else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
         }.activity
-      if (tool.activity?.status == "running" && live?.isRunning() == false) {
+      if (tool.activity?.status == "running" && (identity in item.settledToolKeys || live?.isRunning() == false)) {
         tool.copy(activity = tool.activity.copy(phase = "end", status = null))
       } else {
         tool

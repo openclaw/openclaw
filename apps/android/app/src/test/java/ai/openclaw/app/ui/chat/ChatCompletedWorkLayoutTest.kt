@@ -740,6 +740,58 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   fun successfulToolGroupDoesNotClaimFailure() {
+    val historyCall =
+      Json
+        .parseToJsonElement(
+          """{"role":"assistant","content":[{"type":"toolCall","id":"history-exec","name":"exec","arguments":{"command":"printf history-ready"}}],"timestamp":1783555002000,"__openclaw":{"id":"history-start","runId":"history-run"}}""",
+        ).jsonObject
+    val historyActivity =
+      Json
+        .parseToJsonElement(
+          """[{"messageId":"history-start","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"start","title":"Run command","status":"running"}]}]""",
+        ).jsonArray
+    showToolResults(listOf(historyCall), activity = historyActivity)
+    composeRule.runOnIdle {
+      assertTrue("History-only work must have no live counterpart", model.chatToolActivities.value.isEmpty())
+      assertTrue(model.chatPendingToolCalls.value.isEmpty())
+    }
+    val historyGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    historyGroup.assert(hasText("Running commands"))
+    historyGroup.performClick()
+    val historyCommand = composeRule.onNode(hasText("printf history-ready") and hasClickAction())
+    historyCommand.performClick()
+    capture("history-only-pending")
+    val historyResult = toolResult("history-result", "exec", "history-ready", false, toolCallId = "history-exec", runId = "history-run")
+    showToolResults(listOf(historyCall, historyResult), activity = historyActivity)
+    composeRule.runOnIdle {
+      assertTrue("A durable result must not create live telemetry", model.chatToolActivities.value.isEmpty())
+      assertTrue(model.chatPendingToolCalls.value.isEmpty())
+    }
+    historyGroup.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
+    historyCommand.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
+    composeRule.onNodeWithText("history-ready").assertIsDisplayed()
+    capture("history-only-settled")
+    historyGroup.assert(hasText("Commands"))
+    composeRule.onNodeWithText("Running commands").assertDoesNotExist()
+    composeRule.onNodeWithText("Ran commands").assertDoesNotExist()
+    val unrelatedCall =
+      Json
+        .parseToJsonElement(
+          """{"role":"assistant","content":[{"type":"toolCall","id":"history-other","name":"exec","arguments":{"command":"printf other-ready"}}],"timestamp":1783555002600,"__openclaw":{"id":"history-other-start","runId":"history-run"}}""",
+        ).jsonObject
+    showToolResults(
+      listOf(historyCall, historyResult, unrelatedCall),
+      activity =
+        Json
+          .parseToJsonElement(
+            """[{"messageId":"history-start","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"start","title":"Run command","status":"running"}]},{"messageId":"history-other-start","items":[{"itemId":"tool:history-other","toolCallId":"history-other","name":"exec","kind":"tool","phase":"start","title":"Run other command","status":"running"}]}]""",
+          ).jsonArray,
+    )
+    composeRule.runOnIdle { assertTrue(model.chatToolActivities.value.isEmpty()) }
+    historyGroup.assert(hasText("Running commands"))
+    composeRule.onNodeWithText("history-ready").assertIsDisplayed()
+    historyCommand.performClick()
+    historyGroup.performClick()
     showToolResults(
       listOf(
         toolResult("read-ok", "read", "Read succeeded.", isError = false),
