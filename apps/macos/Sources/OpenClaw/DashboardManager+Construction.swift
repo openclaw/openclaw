@@ -37,6 +37,7 @@ extension DashboardManager {
         let id = UUID()
         let windowID: ObjectIdentifier?
         let opensBackgroundSession: Bool
+        var pendingReopen = false
     }
 
     @MainActor

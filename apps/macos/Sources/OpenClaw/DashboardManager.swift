@@ -448,10 +448,17 @@ final class DashboardManager {
         case launch, userAction, reopen
     }
 
+    private var reopenTarget: DashboardGatewayTarget {
+        self.lastFocusedDashboardToReopen.flatMap { self.target(for: $0) } ?? self.mainTarget
+    }
+
     func presentDashboard(_ reason: PresentationReason = .userAction) {
         if reason == .reopen {
-            let target = self.lastFocusedDashboardToReopen.flatMap { self.target(for: $0) } ?? self.mainTarget
-            guard self.navigationIntents[target]?.opensBackgroundSession != true else { return }
+            let target = self.reopenTarget
+            if self.navigationIntents[target]?.opensBackgroundSession == true {
+                if target == .primary { self.navigationIntents[target]?.pendingReopen = true }
+                return
+            }
         }
         if reason != .reopen || self.navigationIntents[self.mainTarget]?.opensBackgroundSession != true {
             self.retireNavigation(for: self.mainTarget)
@@ -1409,9 +1416,9 @@ extension DashboardManager {
         let intent = self.beginNavigation(for: target, source: source, opensBackgroundSession: true)
         defer { self.finishNavigation(intent, for: target) }
         let sourceGeneration = source?.windowIntentGeneration
+        let endpointChanged = { target == .primary && self.endpointGeneration != endpointGeneration }
         let isCurrent = {
-            guard !Task.isCancelled, self.navigationIntents[target]?.id == intent,
-                  target != .primary || self.endpointGeneration == endpointGeneration else { return false }
+            guard !Task.isCancelled, self.navigationIntents[target]?.id == intent else { return false }
             guard let window else { return source == nil }
             guard let current = currentController(), let sourceGeneration else { return false }
             return current.window === window && current.windowIntentGeneration == sourceGeneration
@@ -1419,6 +1426,13 @@ extension DashboardManager {
         do {
             let (configuration, endpoint) = try await windowConfiguration(for: target, userGesture: true)
             guard isCurrent() else { return }
+            if endpointChanged() {
+                guard self.navigationIntents[target]?.pendingReopen == true, self.reopenTarget == target else { return }
+                self.presentDashboard(
+                    configuration: configuration, endpoint: endpoint, target: target, source: currentController())
+                await self.refreshGatewaySnapshots()
+                return
+            }
             guard sourceURL == Self.notificationRoute(configuration.url) else {
                 throw NSError(domain: "Dashboard", code: 1, userInfo: [
                     NSLocalizedDescriptionKey:
@@ -1444,7 +1458,7 @@ extension DashboardManager {
                 path: completion.path, search: completion.search, fallbackURL: fallbackURL))
             Task { await self.refreshGatewaySnapshots() }
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), !endpointChanged() else { return }
             self.presentGatewayError(
                 error,
                 title: String(localized: "Could Not Open Background Session"),

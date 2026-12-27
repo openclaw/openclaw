@@ -364,6 +364,77 @@ struct DashboardWindowOwnershipTests {
         #expect(ObjectIdentifier(responder) == ObjectIdentifier(replacement.webView))
     }
 
+    @Test(arguments: [false, true])
+    func `reconnect retires a notification but honors a pending reopen once`(reopen: Bool) async throws {
+        try await TestIsolation.withIsolatedState {
+            let state = AppStateStore.shared
+            let previousMode = state.connectionMode
+            state.connectionMode = .remote
+            defer { state.connectionMode = previousMode }
+            let server = try await DashboardHTTPFixture.start()
+            defer { server.stop() }
+            let replacement = try await DashboardHTTPFixture.start()
+            defer { replacement.stop() }
+            let window = DashboardWindowOwnershipTrackingWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false)
+            let controller = DashboardWindowController(
+                url: server.url(),
+                auth: .unauthenticated,
+                websiteDataStore: .nonPersistent(),
+                windowAutosaveName: "",
+                reusingWindow: window,
+                requestBrowserProfileImportOffer: { _ in false })
+            let gate = DashboardWindowOwnershipPresentationGate()
+            let manager = DashboardManager._testMake(
+                endpointStateProvider: {
+                    .ready(mode: .remote, url: replacement.websocketURL(), token: nil, password: nil)
+                },
+                primaryEndpointProvider: { _ in
+                    let endpoint = await gate.waitForRelease() == 1 ? server : replacement
+                    return GatewayConnection.EndpointSnapshot(
+                        config: (url: endpoint.websocketURL(), token: nil, password: nil), routeAuthority: nil)
+                })
+            manager._testSetController(controller)
+            defer { manager.close() }
+            controller.show()
+            let oneShow = window.foregroundRequestCount
+            try #require(oneShow > 0)
+            window.performClose(nil)
+            try #require(!controller.isWindowOpen)
+            let intent = try #require(controller.windowIntentGeneration)
+            let completion = try #require(DashboardBackgroundSessionCompletion(body: [
+                "runId": "synthetic-run", "path": "/chat/main/dashboard/completed",
+            ]))
+            let click = Task { @MainActor in
+                await manager.openBackgroundSession(completion, target: .primary, sourceURL: server.url())
+            }
+            await gate.waitUntilRequested()
+            if reopen {
+                manager.presentDashboard(.reopen)
+                manager.presentDashboard(.reopen)
+            }
+            await manager._testHandleControlChannelStateChange(.connected)
+            await gate.release()
+            await click.value
+
+            let current = try #require(manager._testController())
+            try #require(current.isWindowOpen == reopen)
+            if reopen {
+                try await DashboardTestWait.document(current)
+                #expect(current.webView.url == replacement.url())
+            }
+            #expect(current.window === window)
+            #expect(current.currentURL == (reopen ? replacement.url() : server.url()))
+            #expect(current.windowIntentGeneration == intent)
+            #expect(current._testPendingNativeNavigation == nil)
+            #expect(window.foregroundRequestCount == (reopen ? 2 : 1) * oneShow)
+            #expect(await gate.numberOfRequests() == 2)
+        }
+    }
+
     @Test func `stale async presentation cannot overwrite a newer endpoint`() async throws {
         let server = try await DashboardHTTPFixture.start()
         defer { server.stop() }
