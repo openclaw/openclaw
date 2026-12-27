@@ -12,6 +12,7 @@ export type CloudWorkerStopAction = {
   requiredScope: "operator.write";
   blocksActiveRun: boolean;
   copyKey: ReturnType<typeof sessionStopCopyKey>;
+  discardsUnsaved?: boolean;
 };
 
 export function resolveCloudWorkerStopAction(
@@ -29,5 +30,6 @@ export function resolveCloudWorkerStopAction(
     requiredScope: "operator.write",
     blocksActiveRun: placement.state === "active",
     copyKey: sessionStopCopyKey(placement),
+    discardsUnsaved: placement.state === "active" && placement.runner?.kind === "device",
   };
 }

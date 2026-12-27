@@ -216,7 +216,7 @@ describe("chat pane worker stop", () => {
     await reclaim;
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.reclaim",
-      { key: session.key, agentId: "main", discardUnsaved: true },
+      { key: session.key, agentId: "main" },
       { timeoutMs: null },
     );
     expect(pane.context.placementStartup.pause).toHaveBeenCalledBefore(request);

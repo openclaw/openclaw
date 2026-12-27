@@ -549,7 +549,7 @@ export async function stopCloudWorker(
         agentId,
       },
       scope.context.placementStartup,
-      stopAction.copyKey === "sessionsView.stopWorker",
+      stopAction.discardsUnsaved === true,
     );
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       return;
