@@ -107,7 +107,8 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
       }
     };
     const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
-    request.addEventListener(
+    listen(
+      request,
       "upgradeneeded",
       (event) => {
         const database = request.result;
@@ -115,7 +116,7 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
         const payloads = hadPayloads
           ? request.transaction!.objectStore(OUTBOX_PAYLOAD_STORE)
           : database.createObjectStore(OUTBOX_PAYLOAD_STORE, { keyPath: "key" });
-        if (event.oldVersion < 3) {
+        if ("oldVersion" in event && typeof event.oldVersion === "number" && event.oldVersion < 3) {
           initializeOutboxUsage(database, hadPayloads ? payloads : undefined);
         }
         const store = database.objectStoreNames.contains(STORE_NAME)
