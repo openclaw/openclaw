@@ -90,9 +90,12 @@ and automatic recall use them only in sessions the Gateway gives an
 owner-private memory audience for that agent: the owner's direct chats, the
 sessions spawned from them, and scheduled runs linked to one of them. The owner
 is whoever `commands.ownerAllowFrom` lists, plus Control UI and local WebChat
-clients with `operator.admin`. A channel's `allowFrom` lets someone talk to the
-agent but does not make them the owner; pairing records the first approved
-sender as the owner, and `openclaw doctor` warns when no owner is configured.
+clients with `operator.admin`. A channel's `allowFrom` or a pairing approval
+lets someone talk to the agent but does not make them the owner. If no owner is
+configured yet, you can
+[make a sender the first owner](/channels/pairing#approve-from-the-cli) when you
+approve their pairing request. `openclaw doctor` warns when no owner is
+configured.
 
 Every other session is refused: group chats and channels (including the owner's
 own messages there), direct chats with anyone else, and sessions with no chat,
