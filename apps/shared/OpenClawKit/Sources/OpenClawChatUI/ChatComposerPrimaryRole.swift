@@ -66,13 +66,17 @@ struct ChatComposerPrimaryAccessibility: Equatable {
     }
 
     /// `sendKeepsReply` is false only in the Gateway's interrupt mode, where sending stops the reply.
-    static func send(isReplyRunning: Bool, sendKeepsReply: Bool) -> Self {
-        Self(
-            label: String(localized: "Send message"),
-            value: "",
-            hint: isReplyRunning && sendKeepsReply
-                ? String(localized: "Sends without stopping the reply. Clear your message to show Stop response.")
-                : "")
+    static func send(isEnabled: Bool, isReplyRunning: Bool, sendKeepsReply: Bool) -> Self {
+        let hint = if !isReplyRunning {
+            ""
+        } else if !isEnabled {
+            String(localized: "Clear your message and remove attachments to show Stop response.")
+        } else if sendKeepsReply {
+            String(localized: "Sends without stopping the reply. Clear your message to show Stop response.")
+        } else {
+            ""
+        }
+        return Self(label: String(localized: "Send message"), value: "", hint: hint)
     }
 
     static func stop(canStop: Bool, isStopping: Bool) -> Self {

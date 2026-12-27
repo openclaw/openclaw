@@ -160,9 +160,9 @@ final class ChatTypingFocusTests: XCTestCase {
             (false, .empty, nil, .talk),
             (true, .empty, .stop, .stop),
             (false, .text, nil, .send),
-            (true, .text, .stop, .stop),
+            (true, .text, .stop, .send),
             (false, .attachment, nil, .send),
-            (true, .attachment, .stop, .stop),
+            (true, .attachment, .stop, .send),
         ]
         for scenario in cases {
             model.pendingRuns = scenario.run ? ["accepted-run"] : []

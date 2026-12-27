@@ -87,13 +87,18 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
 
     func testSendHintOnlyWhileAReplyKeepsRunning() {
         XCTAssertEqual(
-            ChatComposerPrimaryAccessibility.send(isReplyRunning: false, sendKeepsReply: true),
+            ChatComposerPrimaryAccessibility.send(isEnabled: true, isReplyRunning: false, sendKeepsReply: true),
             .init(label: "Send message", value: "", hint: ""))
         XCTAssertEqual(
-            ChatComposerPrimaryAccessibility.send(isReplyRunning: true, sendKeepsReply: true).hint,
+            ChatComposerPrimaryAccessibility.send(isEnabled: true, isReplyRunning: true, sendKeepsReply: true).hint,
             "Sends without stopping the reply. Clear your message to show Stop response.")
         // Interrupt mode stops the reply on send, so the hint would be false there.
-        XCTAssertEqual(ChatComposerPrimaryAccessibility.send(isReplyRunning: true, sendKeepsReply: false).hint, "")
+        XCTAssertEqual(
+            ChatComposerPrimaryAccessibility.send(isEnabled: true, isReplyRunning: true, sendKeepsReply: false).hint,
+            "")
+        XCTAssertEqual(
+            ChatComposerPrimaryAccessibility.send(isEnabled: false, isReplyRunning: true, sendKeepsReply: true).hint,
+            "Clear your message and remove attachments to show Stop response.")
     }
 
     func testStopAlwaysSaysStopResponse() {

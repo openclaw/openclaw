@@ -420,7 +420,10 @@ struct ChatComposerPrimaryButton: View {
         case .send where self.send.isSuggestion:
             ChatComposerPrimaryAccessibility(label: String(localized: "Send suggestion"), value: "", hint: "")
         case .send:
-            .send(isReplyRunning: self.send.isReplyRunning, sendKeepsReply: self.send.keepsReply)
+            .send(
+                isEnabled: self.send.isEnabled,
+                isReplyRunning: self.send.isReplyRunning,
+                sendKeepsReply: self.send.keepsReply)
         case .stop:
             .stop(canStop: self.stop.canStop, isStopping: self.stop.isAborting)
         }

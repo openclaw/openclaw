@@ -344,13 +344,14 @@ struct ChatViewModelOptimisticSendTests {
         await second.value
         #expect(vm.input.isEmpty && vm.composerAttachments.isEmpty)
 
-        vm.input = "third"
-        await gate.release()
-        await first.value
         for _ in 0..<500 where await transport.state.sentMessages.count < 2 {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(await transport.state.sentMessages == ["first", "second"])
+
+        vm.input = "third"
+        await gate.release()
+        await first.value
         #expect(Self.userRows(vm).compactMap { $0.content.first?.text } == ["first", "second"])
         #expect(vm.input == "third" && vm.canSend)
     }
