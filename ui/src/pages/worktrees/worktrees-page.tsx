@@ -239,12 +239,12 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
               <span>{record().name.slice(-10)}</span>
             </span>
             <span class="session-row__facts" id={factsId()}>
+              <span class="session-row__fact" title={record().repoRoot}>
+                {repoLabels().get(record().repoRoot)}
+              </span>
               <span class="session-row__fact session-row__fact--mono" title={record().branch}>
                 <Icon name="gitBranch" />
                 {record().branch}
-              </span>
-              <span class="session-row__fact" title={record().repoRoot}>
-                {repoLabels().get(record().repoRoot)}
               </span>
               <Show when={record().ownerKind === "session" && record().ownerId}>
                 {(key) => (

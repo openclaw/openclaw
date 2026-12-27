@@ -1828,6 +1828,75 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun helperActivityStaysVisibleAfterTheParentFinishesAndClearsWhenItSettles() {
+    val viewModel = showChat(viewportHeight = { 640.dp })
+    val waiting = composeRule.onNodeWithText(nativeString("Waiting for subagents"))
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveRun":false,"activeRunIds":[],"hasActiveSubagentRun":false}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
+    composeRule.runOnIdle {
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+      assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(runtime, "completeOperatorConnection")
+      assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(viewModel.chatHealthOk.value)
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+      controllerFlow<Boolean>("_healthOk").value = true
+    }
+    waiting.assertIsDisplayed()
+  }
+
+  @Test
   fun dictationShowsPlatformProgressAndCommitsOnlyTheFinalTranscript() {
     val permission = Manifest.permission.RECORD_AUDIO
     val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED

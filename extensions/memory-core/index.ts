@@ -369,10 +369,6 @@ export default definePluginEntry({
         const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
         for (const id of listAgentIds(config)) {
           const search = resolveMemorySearchSourceConfig(config, id);
-          if (search.enabled && search.searchSources.includes("sessions")) {
-            respond(true, { blocked: "sessions" });
-            return;
-          }
           const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
           const files = await listWorkspaceMemoryFiles(
             workspace,
