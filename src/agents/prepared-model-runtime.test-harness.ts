@@ -347,6 +347,15 @@ vi.mock("./auth-profiles/runtime-snapshots.js", async (importOriginal) => {
       preparedModelRuntimeMocks.usePersistedAuthProfiles
         ? actual.getPreparedRuntimeAuthProfileStoreSnapshotCore(...args)
         : preparedModelRuntimeMocks.preparedAuthStore,
+    prepareRuntimeAuthProfileStoreSnapshotReader: (
+      ...args: Parameters<typeof actual.prepareRuntimeAuthProfileStoreSnapshotReader>
+    ) => {
+      const read = actual.prepareRuntimeAuthProfileStoreSnapshotReader(...args);
+      return () =>
+        preparedModelRuntimeMocks.usePersistedAuthProfiles
+          ? read()
+          : preparedModelRuntimeMocks.preparedAuthStore;
+    },
     getRuntimeAuthProfileStoreSnapshotRevision: () =>
       preparedModelRuntimeMocks.usePersistedAuthProfiles
         ? actual.getRuntimeAuthProfileStoreSnapshotRevision()

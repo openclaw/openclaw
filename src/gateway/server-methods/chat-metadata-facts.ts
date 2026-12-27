@@ -1,10 +1,15 @@
-import { withAgentRosterFactsBatch } from "../../agents/agent-scope-config.js";
+import {
+  readAgentConfigEntry,
+  tryResolveLegacyDataOwnerAgentId,
+  withAgentRosterFactsBatch,
+} from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { getPreparedRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles.js";
 import {
   getRuntimeAuthProfileStoreCatalogRevision,
   getRuntimeAuthProfileStoreMetadataRevision,
+  prepareRuntimeAuthProfileStoreSnapshotReader,
 } from "../../agents/auth-profiles/runtime-snapshots.js";
+import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited-auth-dir.js";
 import {
   withPreparedModelRuntimeReadBatch,
   getPublishedPreparedModelCatalogOwnerSnapshot,
@@ -12,6 +17,7 @@ import {
 import { getPreparedModelFullCatalogAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveRuntimeModelConfigCacheKey } from "../../config/runtime-snapshot.js";
+import { stateDirectoryEnvironmentKeys } from "../../config/state-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getActivePluginRegistryVersion } from "../../plugins/runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -20,6 +26,8 @@ import { readAgentDatabaseReadAdmissionRefusal } from "../../state/agent-databas
 import type { ChatMetadataProjectionFacts } from "./chat-metadata-session-projection.js";
 
 type PreparedAgentFacts = ChatMetadataProjectionFacts & {
+  authScope: string;
+  readAuthStore: ReturnType<typeof prepareRuntimeAuthProfileStoreSnapshotReader>;
   authStoreRevision: string;
   authCatalogRevision: string;
   catalogRefreshFailed: boolean;
@@ -43,6 +51,22 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
 }
 
 export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
+
+export function modelListAuthScope(config: OpenClawConfig, agentId: string, inherited: boolean) {
+  const inheritedId = inherited ? resolveLegacyInheritedAuthAgentId(config) : undefined;
+  return JSON.stringify([
+    readAgentConfigEntry(config, agentId)?.agentDir?.trim(),
+    readAgentConfigEntry(config, agentId)?.workspace?.trim(),
+    config.agents?.defaults?.workspace?.trim(),
+    tryResolveLegacyDataOwnerAgentId(config),
+    inheritedId,
+    inheritedId && readAgentConfigEntry(config, inheritedId)?.agentDir?.trim(),
+    ...stateDirectoryEnvironmentKeys.map((key) => process.env[key]),
+    process.env.OPENCLAW_AGENT_DIR,
+    process.env.OPENCLAW_OAUTH_DIR,
+    process.env.OPENCLAW_SUPERVISOR_MODE,
+  ]);
+}
 
 export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
   if (!agent.owner.isCurrent()) {
@@ -77,6 +101,12 @@ export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerati
             return [];
           }
           const workspaceDir = owner.workspaceDir ?? resolveAgentWorkspaceDir(config, agentId);
+          const readAuthStore = prepareRuntimeAuthProfileStoreSnapshotReader(
+            owner.agentDir,
+            () => owner.inheritedAuthDir,
+            process.env,
+          );
+          const authStore = readAuthStore();
           const fullModelCatalog = owner.readFullModelCatalog?.();
           const fullCatalogAuth = fullModelCatalog
             ? getPreparedModelFullCatalogAuth(fullModelCatalog)
@@ -89,14 +119,9 @@ export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerati
             {
               agentId,
               owner,
-              authStore: fullCatalogAuth?.authStore ??
-                getPreparedRuntimeAuthProfileStoreSnapshot(
-                  owner.agentDir,
-                  owner.inheritedAuthDir,
-                ) ?? {
-                  version: 1,
-                  profiles: {},
-                },
+              readAuthStore,
+              authScope: modelListAuthScope(config, agentId, Boolean(owner.inheritedAuthDir)),
+              authStore: fullCatalogAuth?.authStore ?? authStore ?? { version: 1, profiles: {} },
               authModes: fullCatalogAuth?.authModes ?? owner.authModes,
               authStoreRevision: `${getRuntimeAuthProfileStoreMetadataRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreMetadataRevision(owner.inheritedAuthDir)}`,
               authCatalogRevision: `${getRuntimeAuthProfileStoreCatalogRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreCatalogRevision(owner.inheritedAuthDir)}`,
@@ -130,7 +155,8 @@ export function agentFactsMatch(
     (scope === "commands"
       ? left.skillsVersion === right.skillsVersion &&
         left.owner.workspaceDir === right.owner.workspaceDir
-      : left.owner.isCurrent === right.owner.isCurrent &&
+      : left.authScope === right.authScope &&
+        left.owner.isCurrent === right.owner.isCurrent &&
         (scope === "catalog-notification"
           ? left.authCatalogRevision === right.authCatalogRevision
           : left.authStoreRevision === right.authStoreRevision) &&

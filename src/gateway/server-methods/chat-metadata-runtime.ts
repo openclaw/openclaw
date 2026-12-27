@@ -1,10 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
-import {
-  getPreparedRuntimeAuthProfileStoreSnapshot,
-  type AuthProfileStore,
-} from "../../agents/auth-profiles.js";
+import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
@@ -36,6 +33,7 @@ import {
   ChatMetadataSnapshotUnavailableError,
   ChatMetadataStartingError,
   generationFactsMatch,
+  modelListAuthScope,
   type PreparedGenerationFacts,
 } from "./chat-metadata-facts.js";
 import {
@@ -85,7 +83,6 @@ type PreparedMetadataGeneration = {
 type ChatMetadataRefreshOptions = { notifyIfUnchanged?: boolean };
 
 const CHAT_METADATA_CACHE_MAX_ENTRIES = 64;
-const EMPTY_AUTH_STORE: AuthProfileStore = { version: 1, profiles: {} };
 
 export function createGatewayChatMetadataRuntime(params: {
   getConfig: () => OpenClawConfig;
@@ -415,7 +412,9 @@ export function createGatewayChatMetadataRuntime(params: {
     {
       result: ModelsListResult;
       source: Parameters<typeof retainPublishedModelsList>[1];
-      readAuthStore: () => AuthProfileStore;
+      authScope: string;
+      inheritedAuth: boolean;
+      readAuthStore: () => AuthProfileStore | undefined;
     }
   >();
   const retainedModelsList = async (key: string, request: PreparedModelsListRequest) => {
@@ -431,10 +430,19 @@ export function createGatewayChatMetadataRuntime(params: {
       return undefined;
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
+    const config = params.getConfig();
+    const scope = modelListAuthScope(config, published.source.agentId, published.inheritedAuth);
+    if (published.authScope !== scope) {
+      return undefined;
+    }
+    const authStore = published.readAuthStore();
+    if (!authStore) {
+      return undefined;
+    }
     return retainPublishedModelsList(published.result, published.source, {
-      config: params.getConfig(),
+      config,
       agentId: published.source.agentId,
-      authStore: published.readAuthStore(),
+      authStore,
     });
   };
   const readModelsList = async (
@@ -489,18 +497,18 @@ export function createGatewayChatMetadataRuntime(params: {
     }
     const agent = generation?.facts.agents.find((candidate) => candidate.agentId === agentId);
     if (result && generation && agent) {
-      const { agentDir, inheritedAuthDir, metadataSnapshot } = agent.owner;
+      const { inheritedAuthDir, metadataSnapshot } = agent.owner;
       publishedModelLists.set(key, {
         result,
+        authScope: agent.authScope,
+        inheritedAuth: Boolean(inheritedAuthDir),
         source: {
           config: generation.facts.config,
           agentId,
           authStore: agent.authStore,
           providerPlugins: metadataSnapshot.owners.providers,
         },
-        readAuthStore: () =>
-          getPreparedRuntimeAuthProfileStoreSnapshot(agentDir, inheritedAuthDir) ??
-          EMPTY_AUTH_STORE,
+        readAuthStore: agent.readAuthStore,
       });
       pruneMapToMaxSize(publishedModelLists, CHAT_METADATA_CACHE_MAX_ENTRIES);
     }
