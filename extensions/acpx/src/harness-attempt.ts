@@ -136,8 +136,8 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const AGY_NOTICE =
-  /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n(O[^\n]*?))\s*$/;
-const AGY_RETRY_PREFIX = "Output retries exhausted after ";
+  /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error(?:\r?\n){1,3}(O[^\n]*?))\s*$/;
+const AGY_RETRY_SUFFIX = /^Output retries exhausted after \d+(.*)$/;
 const AGY_BACKEND_ERROR =
   /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP \d{3}\): .+?: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
@@ -622,13 +622,14 @@ export async function runAcpHarnessAttempt(params: {
     const joined = joinedText().trimEnd();
     const notice = AGY_NOTICE.exec(joined);
     const continuation = notice?.[2];
-    if (
-      !notice ||
-      (continuation &&
-        !AGY_RETRY_PREFIX.startsWith(continuation) &&
-        !continuation.startsWith(AGY_RETRY_PREFIX))
-    ) {
+    if (!notice) {
       return joined;
+    }
+    if (continuation && !"Output retries exhausted after ".startsWith(continuation)) {
+      const suffix = AGY_RETRY_SUFFIX.exec(continuation)?.[1];
+      if (suffix === undefined || !" attempts".startsWith(suffix)) {
+        return joined;
+      }
     }
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
@@ -1926,7 +1927,7 @@ export async function runAcpHarnessAttempt(params: {
     const takeBackendError = (mayRetry: boolean) => {
       const notice = antigravity ? AGY_NOTICE.exec(text) : null;
       const body = notice?.[1] ?? "";
-      const exhausted = notice?.[2]?.match(/^Output retries exhausted after \d+ attempts$/);
+      const exhausted = notice?.[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
       const backend = AGY_BACKEND_ERROR.exec(body);
       if (
         !notice ||
@@ -1947,11 +1948,12 @@ export async function runAcpHarnessAttempt(params: {
         text = "";
       }
       if (exhausted) {
+        const message = `${params.label} generation failed. ${notice[2]}. Check earlier actions before resending with another model.`;
         return {
           retry: false,
-          error: new Error(
-            `${params.label} generation failed. ${exhausted[0]}. Check earlier actions before resending with another model.`,
-          ),
+          error: backendReplayBlocked
+            ? new AgentHarnessPreflightError(message, { userMessage: message })
+            : new Error(message),
         };
       }
       if (!backend) {

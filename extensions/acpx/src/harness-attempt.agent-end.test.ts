@@ -3618,12 +3618,15 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     executor +
     "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
 
-  async function streamNotice(text: string) {
+  async function streamNotice(text: string, split = false) {
     const onPartialReply = vi.fn();
     streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
         for (const chunk of text.split(/(?=\s)/)) {
+          if (split && chunk.startsWith("\n")) {
+            await params.onEvent?.(usageUpdate(100));
+          }
           await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: chunk });
         }
         return { sawOutput: true, terminalStatus: "completed" };
@@ -3631,7 +3634,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     );
     const runtime = toolsRuntime();
     vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-    const result = await runToolsTurn(makeInput({ onPartialReply }), runtime);
+    const result = await runAttempt(
+      withTools(makeInput({ onPartialReply })),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
     return { result, onPartialReply };
   }
 
@@ -3648,6 +3656,14 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
+  it("holds an exhaustion notice across a usage update", async () => {
+    const { result, onPartialReply } = await streamNotice(exhausted, true);
+    expect(result.terminal.kind).toBe("failed");
+    expect(result.replayMetadata?.replaySafe).toBe(true);
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
   it("keeps a final coded notice independent of a preceding executor line", async () => {
     const { result } = await streamNotice(generation + "\n⚠ PERMISSION_DENIED (code 403): Denied.");
     expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
@@ -3655,10 +3671,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   it("streams ordinary text following a quoted executor line", async () => {
     const { result, onPartialReply } = await streamNotice(
-      generation + "\nOrdinary prose continues.",
+      generation + "\nOutput retries exhausted after lunch continues.",
     );
     expect(result.terminal.kind).toBe("ok");
-    expect(onPartialReply).toHaveBeenCalledWith({ text: generation + "\nOrdinary prose" });
+    expect(onPartialReply).toHaveBeenCalledWith({
+      text: generation + "\nOutput retries exhausted after lunch",
+    });
   });
 
   it("blocks replay after a host tool call without an ACP tool update", async () => {
@@ -3672,8 +3690,11 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   });
 
   it("keeps published progress and blocks replay after an executor error", async () => {
-    const { result, onPartialReply } = await streamNotice("Checking.\n" + invalid);
-    expect(result.terminal.kind).toBe("failed");
+    const { result, onPartialReply } = await streamNotice("Checking.\n" + exhausted);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { userMessage: expect.stringContaining("Check earlier actions") },
+    });
     expect(onPartialReply).toHaveBeenLastCalledWith({ text: "Checking." });
     expect(result.replayMetadata?.replaySafe).toBe(false);
   });
