@@ -439,15 +439,17 @@ function latestForcePush(snapshot, through = Infinity) {
   );
 }
 
+function confirmsAssignment(review, status) {
+  return status === READY_FOR_MAINTAINER ? review.ready : review.decision === status;
+}
+
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   let start = reviewWaitStart(snapshot, marker, since, status, end);
   if (!snapshot.changeRequests?.length) {
     return start;
   }
   const confirmations = marker.reviews
-    .filter((review) =>
-      status === READY_FOR_MAINTAINER ? review.ready : review.decision === status,
-    )
+    .filter((review) => confirmsAssignment(review, status))
     .map((review) => review.at);
   if (matchesHandoff(marker, status)) {
     confirmations.push(marker.at);
@@ -1051,9 +1053,16 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     if (!handoff.task && !handoff.released && !outgoing) {
       return approvalStart;
     }
+    const pushed = time(latestForcePush(historical)?.created_at);
     const reviewed = outgoing
       ? marker.prior
-      : marker.reviews.find((review) => review.ready && review.at <= approvalStart)?.at;
+      : marker.reviews.find(
+          (review) =>
+            review.at > pushed &&
+            review.at <= approvalStart &&
+            confirmsAssignment(review, active[0]) &&
+            reviewInInterval(historical, active[0], review.at, since),
+        )?.at;
     const start = currentHeadWait(historical, marker, since, active[0], approvalStart);
     const assigned = Math.max(start, reviewed ?? 0);
     const confirmed =

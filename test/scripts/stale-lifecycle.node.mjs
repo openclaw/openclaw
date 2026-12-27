@@ -1440,6 +1440,15 @@ describe("Barnacle maintainer handoffs", () => {
         task: "authorize CI",
         since: new Date(fresh).toISOString(),
       });
+      h.state.reviews.at(-1).state = "CHANGES_REQUESTED";
+      assert.partialDeepStrictEqual((await queue(fresh + 10 * DAY))[0], {
+        task: "authorize CI",
+        since: new Date(fresh).toISOString(),
+      });
+      marker.body =
+        reviewHistory(new Date(fresh).toISOString(), "blocked before merge.") +
+        original.replaceAll("2026-10-12T00:00:00Z", marker.updated_at);
+      assert.equal((await queue(fresh + 10 * DAY))[0]?.since, "2026-10-14T00:00:00.000Z");
       h.state.workflowRuns = [];
       marker.body = original;
       marker.updated_at = "2026-10-12T00:00:00Z";
