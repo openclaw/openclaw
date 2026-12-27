@@ -511,7 +511,9 @@ function ChatContent(input: {
     >
       {inline ? (
         <>
-          <span>{historyMessage()}</span>
+          <span>
+            {t("chat.historyCatchUpFailed")} {historyMessage()}
+          </span>
           <button
             class="btn btn--sm"
             type="button"

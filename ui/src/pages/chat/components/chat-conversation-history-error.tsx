@@ -41,6 +41,9 @@ export function ChatConversationHistoryError(props: {
       </svg>
       <h2>{t("chat.historyUnavailableTitle")}</h2>
       <p>{props.message || t("chat.historyUnavailableBody")}</p>
+      {props.message && props.message !== t("chat.historyUnavailableBody") && (
+        <p>{t("chat.historyUnavailableBody")}</p>
+      )}
       <button
         class="btn chat-history-error__retry"
         type="button"

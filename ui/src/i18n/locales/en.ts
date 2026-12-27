@@ -1450,6 +1450,7 @@ const startupEnglish = {
     errorReplyTitle: "Couldn’t finish this reply",
     historyUnavailableTitle: "Couldn’t load the full chat",
     historyUnavailableBody: "Try again to load its messages.",
+    historyCatchUpFailed: "Couldn’t load newer messages.",
     recovery: {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
