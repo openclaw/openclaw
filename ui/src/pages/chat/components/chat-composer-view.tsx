@@ -6,6 +6,7 @@ import { createBackgroundLayoutRef } from "../../../components/session-backgroun
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
+import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
 import {
   composerInputHasFocus,
   preserveComposerActionTarget,
@@ -151,6 +152,24 @@ export function renderChatComposerView(
       : (context().slashArgsHint ??
         t("chat.composer.placeholder", { name: props.assistantName || "agent" })),
   );
+  // The rich editor renders the leading command as a pill wider than its plain
+  // text, so the args-hint spacer mirrors that pill's box; otherwise the hint
+  // draws over the pill. Without a resolved reference the draft is plain text.
+  const slashArgsHintSpacer = createMemo(() => {
+    const draft = context().visibleDraft;
+    const reference = context().slashArgsHint ? readComposerSkillReferences(draft)[0] : undefined;
+    if (!reference) {
+      return draft;
+    }
+    return (
+      <>
+        <span class="chat-composer-skill">
+          <Icon name="sparkles" />
+          {reference.label}
+        </span>{" "}
+      </>
+    );
+  });
   const mirrorCameraPreview = createMemo(
     () =>
       props.realtimeTalkVideoStream?.getVideoTracks?.()[0]?.getSettings?.().facingMode !==
@@ -663,7 +682,7 @@ export function renderChatComposerView(
                     <>
                       {context().slashArgsHint ? (
                         <span style={{ visibility: "hidden", "white-space": "pre" }}>
-                          {context().visibleDraft}
+                          {slashArgsHintSpacer()}
                         </span>
                       ) : undefined}
                       {placeholder()}

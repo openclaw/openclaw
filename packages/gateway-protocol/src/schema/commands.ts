@@ -67,6 +67,8 @@ export const CommandEntrySchema = closedObject({
   category: Type.Optional(CommandCategorySchema),
   source: CommandSourceSchema,
   skillDisplayName: Type.Optional(BoundedNonEmptyString(COMMAND_NAME_MAX_LENGTH)),
+  skillName: Type.Optional(BoundedNonEmptyString(COMMAND_NAME_MAX_LENGTH)),
+  /** Whether a skill command is also present in the model-visible skill catalog. */
   skillModelVisible: Type.Optional(Type.Boolean()),
   skillReferenceable: Type.Optional(Type.Boolean()),
   scope: CommandScopeSchema,

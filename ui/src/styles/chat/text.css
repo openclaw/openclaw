@@ -714,6 +714,9 @@
 }
 
 .chat-skill-reference {
+  border: 0;
+  font: inherit;
+  cursor: pointer;
   display: inline-block;
   box-sizing: border-box;
   max-width: 100%;
