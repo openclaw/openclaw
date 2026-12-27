@@ -30,7 +30,7 @@ type SessionCreateEntry = {
         work: Promise<GatewayInflightResult>;
         canRetry: () => boolean;
       }
-    | { kind: "completed"; result: GatewayInflightResult };
+    | { kind: "completed"; work: Promise<GatewayInflightResult> };
 };
 
 const sessionCreatesByContext = new WeakMap<
@@ -46,8 +46,8 @@ export function idempotentSessionCreate(
   handler: GatewayRequestHandler,
   replay?: (
     request: GatewayRequestHandlerOptions,
-    result: GatewayInflightResult,
-  ) => Promise<GatewayInflightResult>,
+    result: GatewayInflightResult | undefined,
+  ) => Promise<GatewayInflightResult | undefined>,
 ): GatewayRequestHandler {
   const create: GatewayRequestHandler = async (request) => {
     const respond: RespondFn = (...args) => {
@@ -132,26 +132,19 @@ export function idempotentSessionCreate(
         return;
       }
       const { state } = existing;
-      let result: GatewayInflightResult;
-      if (state.kind === "completed") {
-        result = state.result;
-      } else {
-        const canTakeOver = () => state.canRetry() && !requestSourceEnded(request);
-        try {
-          result = await state.work;
-        } catch (error) {
-          if (canTakeOver()) {
-            return await create(request);
-          }
-          throw error;
-        }
-        if (!result.ok && canTakeOver()) {
-          return await create(request);
-        }
+      let result = await state.work.catch(() => undefined);
+      if (
+        !result?.ok &&
+        state.kind === "inflight" &&
+        state.canRetry() &&
+        !requestSourceEnded(request)
+      ) {
+        return await create(request);
       }
-      if (replay && result.ok) {
-        result = await replay(request, result);
+      if (replay && existing.state.kind === "completed") {
+        result = (await replay(request, result)) ?? result;
       }
+      result ??= await state.work;
       respond(result.ok, result.payload, result.error, {
         ...result.meta,
         cached: true,
@@ -170,13 +163,18 @@ export function idempotentSessionCreate(
       entries = new Map();
       entriesByOwner.set(owner, entries);
     }
-    const releaseEntry = () => {
+    let effectsStarted = false;
+    const settle = (succeeded: boolean) => {
+      if (succeeded || (effectsStarted && requestSourceEnded(request))) {
+        entry.expiresAt = Date.now() + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS;
+        entry.state = { kind: "completed", work };
+        return;
+      }
       entries.delete(idempotencyKey);
       if (entries.size === 0) {
         entriesByOwner.delete(owner);
       }
     };
-    let effectsStarted = false;
     const work = Promise.resolve().then(async (): Promise<GatewayInflightResult> => {
       try {
         let result: GatewayInflightResult | undefined;
@@ -199,15 +197,10 @@ export function idempotentSessionCreate(
           ok: false,
           error: errorShape(ErrorCodes.UNAVAILABLE, "session creation was interrupted"),
         };
-        if (result.ok) {
-          entry.expiresAt = Date.now() + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS;
-          entry.state = { kind: "completed", result };
-        } else {
-          releaseEntry();
-        }
+        settle(result.ok);
         return result;
       } catch (error) {
-        releaseEntry();
+        settle(false);
         throw error;
       }
     });

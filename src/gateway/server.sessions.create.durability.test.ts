@@ -602,47 +602,122 @@ test("recovers a create after the original connection closes during profile prep
   }
 });
 
-test("recovers a create after the original connection closes during worktree validation", async ({
+test.for([
+  { stage: "worktree validation", worktreeBaseRef: undefined },
+  { stage: "local base lookup", worktreeBaseRef: "feature" },
+])(
+  "recovers a create after the original connection closes during $stage",
+  async ({ worktreeBaseRef }, { signal }) => {
+    const { dir } = await createSessionStoreDir();
+    const repo = await initializeRepository(dir, "validate-once");
+    const params = {
+      agentId: "main",
+      cwd: repo,
+      idempotencyKey: `validate-${worktreeBaseRef ?? "checkout"}`,
+      worktree: true,
+      worktreeBaseRef,
+      worktreeName: "validate-once",
+    };
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const git = await import("../agents/worktrees/git.js");
+    const { insideGitCheckout, runGit } = git;
+    if (worktreeBaseRef) {
+      await git.requireGit(repo, ["branch", worktreeBaseRef]);
+      vi.spyOn(git, "runGit").mockImplementation(async (...args) => {
+        const result = await runGit(...args);
+        if (args[1].includes(`${worktreeBaseRef}^{commit}`)) {
+          entered.resolve();
+          await resume.promise;
+        }
+        return result;
+      });
+    } else {
+      vi.spyOn(git, "insideGitCheckout").mockImplementationOnce(async (start) => {
+        const inside = await insideGitCheckout(start);
+        entered.resolve();
+        await resume.promise;
+        return inside;
+      });
+    }
+    const { ws } = await openClient();
+    const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+    let next: typeof ws | undefined;
+    try {
+      await Promise.race([
+        entered.promise,
+        first.then((reply) => {
+          throw new Error(`missed worktree validation: ${JSON.stringify(reply?.error)}`);
+        }),
+      ]);
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
+      next = (await openClient()).ws;
+      const retry = accepted(rpcReq<{ key: string }>(next, "sessions.create", params, signal));
+      const conflict = await rpcReq(
+        next,
+        "sessions.create",
+        { ...params, worktreeName: "different" },
+        signal,
+      );
+      expect(conflict.error?.code).toBe("INVALID_REQUEST");
+      resume.resolve();
+
+      const { key } = await retry;
+      const { sessions } = await accepted(
+        rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+      );
+      const created = sessions.filter((session) => session.key.includes(":dashboard:"));
+      expect(created.map((session) => session.key)).toEqual([key]);
+    } finally {
+      resume.resolve();
+      await first;
+      ws.close();
+      next?.close();
+    }
+  },
+);
+
+test("recovers a create after the original connection closes when no parent hook runs", async ({
   signal,
 }) => {
-  const { dir } = await createSessionStoreDir();
-  const repo = await initializeRepository(dir, "validate-once");
+  const fixture = await inputFixture("agent:main:hook-parent");
+  await fixture.create();
   const params = {
     agentId: "main",
-    cwd: repo,
-    idempotencyKey: "validate-once",
-    worktree: true,
-    worktreeName: "validate-once",
+    parentSessionKey: fixture.key,
+    emitCommandHooks: true,
+    idempotencyKey: "hook-once",
   };
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const git = await import("../agents/worktrees/git.js");
-  const check = git.insideGitCheckout;
-  vi.spyOn(git, "insideGitCheckout").mockImplementationOnce(async (start) => {
-    const inside = await check(start);
+  const targets = await import("./session-create-target.js");
+  const read = targets.readSessionCreateTarget;
+  vi.spyOn(targets, "readSessionCreateTarget").mockImplementationOnce(async (...args) => {
+    const target = await read(...args);
     entered.resolve();
     await resume.promise;
-    return inside;
+    return target;
   });
-  const { ws } = await openClient();
-  const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
-  let next: typeof ws | undefined;
+  const first = rpcReq(fixture.ws, "sessions.create", params, signal).catch(() => undefined);
+  let next: typeof fixture.ws | undefined;
   try {
     await Promise.race([
       entered.promise,
       first.then((reply) => {
-        throw new Error(`missed worktree validation: ${JSON.stringify(reply?.error)}`);
+        throw new Error(`missed target read: ${JSON.stringify(reply?.error)}`);
       }),
     ]);
-    const closed = once(ws, "close");
-    ws.close();
+    const closed = once(fixture.ws, "close");
+    fixture.ws.close();
     await closed;
     next = (await openClient()).ws;
     const retry = accepted(rpcReq<{ key: string }>(next, "sessions.create", params, signal));
     const conflict = await rpcReq(
       next,
       "sessions.create",
-      { ...params, worktreeName: "different" },
+      { ...params, emitCommandHooks: false },
       signal,
     );
     expect(conflict.error?.code).toBe("INVALID_REQUEST");
@@ -657,17 +732,18 @@ test("recovers a create after the original connection closes during worktree val
   } finally {
     resume.resolve();
     await first;
-    ws.close();
+    fixture.ws.close();
     next?.close();
   }
 });
 
 test.for([
-  { outcome: "succeeds", exitCode: 0 },
-  { outcome: "fails", exitCode: 1 },
+  { outcome: "succeeds", exitCode: 0, retryAfterFailure: false },
+  { outcome: "fails", exitCode: 1, retryAfterFailure: false },
+  { outcome: "has already failed", exitCode: 1, retryAfterFailure: true },
 ])(
   "does not repeat worktree setup that $outcome after the original connection closes",
-  async ({ outcome, exitCode }, { signal }) => {
+  async ({ outcome, exitCode, retryAfterFailure }, { signal }) => {
     const { dir } = await createSessionStoreDir();
     const repo = await initializeRepository(dir, "setup-once");
     const runs = path.join(dir, "setup-runs");
@@ -690,6 +766,16 @@ test.for([
       worktree: true,
       worktreeName: "setup-once",
     };
+    const service = await import("./session-create-service.js");
+    const create = service.createGatewaySession;
+    const settled = Promise.withResolvers<void>();
+    vi.spyOn(service, "createGatewaySession").mockImplementationOnce(async (request) => {
+      try {
+        return await create(request);
+      } finally {
+        settled.resolve();
+      }
+    });
     const { ws } = await openClient(connection);
     const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
     let next: typeof ws | undefined;
@@ -703,6 +789,10 @@ test.for([
       const closed = once(ws, "close");
       ws.close();
       await closed;
+      if (retryAfterFailure) {
+        await fs.writeFile(release, "");
+        await settled.promise;
+      }
       next = (await openClient(connection)).ws;
       const retry = rpcReq<{ key: string }>(next, "sessions.create", params, signal);
       const conflict = await rpcReq(

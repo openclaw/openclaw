@@ -28,6 +28,7 @@ import {
 import {
   InvalidWorktreeBaseRefError,
   namesRemoteDefault,
+  prepareLocalDefault,
   resolveWorktreeBase,
 } from "../agents/worktrees/base-ref.js";
 import {
@@ -127,9 +128,22 @@ export async function resolveSessionWorktreeBase(
   baseRef: string,
   signal?: AbortSignal,
   commitGuard?: () => void,
+  markEffects?: () => void,
 ): Promise<Result<string, ErrorShape>> {
   try {
-    return ok((await resolveWorktreeBase(workspace, baseRef, signal, commitGuard)).commit);
+    const base = await resolveWorktreeBase(
+      workspace,
+      baseRef,
+      signal,
+      commitGuard,
+      "preserve",
+      undefined,
+      () => {
+        markEffects?.();
+        return prepareLocalDefault(workspace, signal, commitGuard, "preserve");
+      },
+    );
+    return ok(base.commit);
   } catch (error) {
     commitGuard?.();
     return err(
@@ -984,9 +998,6 @@ export async function prepareSessionWorktreeCreation(params: {
     params.onSetupWarning?.(repository ? SESSION_SETUP_PENDING : SESSION_SETUP_SKIPPED);
   }
   commitGuard();
-  if (baseRef && !params.deferWorktree) {
-    params.markEffects?.();
-  }
   const resolvedBase =
     typeof workspace === "string" &&
     baseRef &&
@@ -995,12 +1006,24 @@ export async function prepareSessionWorktreeCreation(params: {
     !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
       ? withSource
         ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
-            resolveSessionWorktreeBase(workspace, baseRef, signal, () => {
-              commitGuard();
-              current.assertCurrent();
-            }),
+            resolveSessionWorktreeBase(
+              workspace,
+              baseRef,
+              signal,
+              () => {
+                commitGuard();
+                current.assertCurrent();
+              },
+              params.markEffects,
+            ),
           )
-        : await resolveSessionWorktreeBase(workspace, baseRef, signal, commitGuard)
+        : await resolveSessionWorktreeBase(
+            workspace,
+            baseRef,
+            signal,
+            commitGuard,
+            params.markEffects,
+          )
       : undefined;
   if (resolvedBase && !resolvedBase.ok) {
     return resolvedBase;

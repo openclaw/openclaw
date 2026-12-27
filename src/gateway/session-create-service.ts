@@ -490,8 +490,8 @@ async function createGatewaySessionInScope(
         parentSelectedAgentId ?? resolveAgentIdFromSessionKey(canonicalParentSessionKey) ?? agentId,
       );
       const workspaceDir = resolveAgentWorkspaceDir(params.cfg, parentAgentId);
-      params.markEffects?.();
       if (hasInternalHookListeners("command", "new")) {
+        params.markEffects?.();
         await triggerInternalHook(
           createInternalHookEvent("command", "new", canonicalParentSessionKey, {
             agentId: parentAgentId,
@@ -512,6 +512,7 @@ async function createGatewaySessionInScope(
         storePath: parentSessionTarget.storePath,
         entry: parentEntry,
         reason: "new",
+        beforeRun: params.markEffects,
       });
     }
 

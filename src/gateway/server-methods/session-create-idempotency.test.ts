@@ -14,14 +14,17 @@ import type {
 afterEach(() => vi.restoreAllMocks());
 const hello = { agentId: "main", idempotencyKey: "create-once", message: "hello" };
 
-function createFixture(handler?: GatewayRequestHandler) {
+function createFixture(
+  handler?: GatewayRequestHandler,
+  replay?: Parameters<typeof idempotentSessionCreate>[1],
+) {
   const context = { dedupe: new Map() } as GatewayRequestContext;
   const execute = vi.fn<GatewayRequestHandler>(
     handler ??
       ((request) =>
         request.respond(true, { key: `agent:main:${String(request.params.idempotencyKey)}` })),
   );
-  const wrapped = idempotentSessionCreate(execute);
+  const wrapped = idempotentSessionCreate(execute, replay);
   const client = {
     authenticatedUserId: "owner",
     connect: {
@@ -246,8 +249,29 @@ it.each(["source is connected", "create has started effects"] as const)(
         message: "not allowed",
       });
     }
+
+    const late = invoke(hello);
+    await late.done;
+    expectRejected(late.respond, "FORBIDDEN", "not allowed");
+    expect(execute).toHaveBeenCalledTimes(reason === "create has started effects" ? 1 : 2);
   },
 );
+
+it("replays a saved create after its ended source throws", async () => {
+  const saved = { ok: true, payload: { key: "agent:main:saved" } };
+  const replay = vi.fn(async () => saved);
+  const { client, execute, invoke } = createFixture((request) => {
+    request.markSessionCreateEffects?.();
+    throw new Error("source ended after commit");
+  }, replay);
+  const original = invoke(hello, { ...client, connectionSignal: AbortSignal.abort() });
+  await expect(original.done).rejects.toThrow("source ended after commit");
+
+  const retry = invoke(hello);
+  await retry.done;
+  expectCached(retry.respond, "agent:main:saved");
+  expect(execute).toHaveBeenCalledOnce();
+});
 
 it("enforces capacity per owner without evicting retained successful creations", async () => {
   const { client, execute, invoke, call } = createFixture();
