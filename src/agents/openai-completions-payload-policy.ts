@@ -75,8 +75,10 @@ function restoreCopiedClear(
   );
   return (original: Record<string, unknown>, checked: Record<string, unknown>) => {
     checked.reasoning_effort = null;
+    // The body has been reapplied to the replacement. Keep only the local
+    // controls so a hook retaining its result cannot edit the next request.
     for (const key of retained) {
-      checked[key] = body[key];
+      checked[key] = payload[key];
     }
     const validated = asOptionalRecord(checked.chat_template_kwargs);
     if (input && configured && validated) {
@@ -109,57 +111,62 @@ function restoreCopiedClear(
   };
 }
 
-function withCopiedClearPolicy(
+function createCopiedClearPolicy(
   options: Parameters<StreamFn>[2],
   body: Record<string, unknown> | undefined,
   template: Record<string, unknown> | undefined,
 ) {
   if (body?.reasoning_effort !== null || !options?.onPayload) {
-    return options;
+    return undefined;
   }
   const copies = new WeakMap<object, ReturnType<typeof restoreCopiedClear>>();
-  const thinking = asOptionalRecord(body.thinking)
-    ? new WeakMap<object, { source: object; local: object }>()
-    : undefined;
+  const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const switches =
     template || body.chat_template_kwargs ? new WeakMap<object, unknown>() : undefined;
   return {
-    ...options,
-    [copiedPayloadOverrides]: { copies, thinking },
-    onPayload: wrapProviderPayloadHook(
-      options.onPayload,
-      (input, result) => {
-        const copy = asOptionalRecord(result);
-        if (copy && copy !== input) {
-          // Record the retained clear before the extra body is reapplied to a copy.
-          if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
-            copies.set(copy, restoreCopiedClear(copy, body, template, switches));
-          } else {
-            copies.delete(copy);
+    // The payload patch runs on both the input and any replacement. Neither
+    // may expose configured controls, even briefly through a property setter.
+    extraBody() {
+      const local = { ...body };
+      for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
+        const source = asOptionalRecord(body[key]);
+        if (source) {
+          const control = structuredClone(source);
+          local[key] = control;
+          if (key === "thinking") {
+            thinking?.set(control, source);
           }
         }
-        return result;
-      },
-      (input) => {
-        const current = asOptionalRecord(input);
-        if (!current) {
-          return;
-        }
-        // A shallow edit must not mutate the configuration we compare against.
-        switches?.set(current, asOptionalRecord(current.chat_template_kwargs)?.enable_thinking);
-        for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
-          const control = asOptionalRecord(current[key]);
-          if (control && (control === body[key] || control === template)) {
-            const local = { ...control };
-            current[key] = local;
-            if (key === "thinking") {
-              thinking?.set(current, { source: control, local });
+      }
+      return local;
+    },
+    options: {
+      ...options,
+      [copiedPayloadOverrides]: { copies, thinking },
+      onPayload: wrapProviderPayloadHook(
+        options.onPayload,
+        (input, result) => {
+          const copy = asOptionalRecord(result);
+          if (copy && copy !== input) {
+            // Record the retained clear before the extra body is reapplied to a copy.
+            if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
+              copies.set(copy, restoreCopiedClear(copy, body, template, switches));
+            } else {
+              copies.delete(copy);
             }
           }
-        }
-      },
-      true,
-    ),
+          return result;
+        },
+        (input) => {
+          const current = asOptionalRecord(input);
+          if (!current) {
+            return;
+          }
+          switches?.set(current, asOptionalRecord(current.chat_template_kwargs)?.enable_thinking);
+        },
+        true,
+      ),
+    },
   };
 }
 
@@ -184,36 +191,45 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    const policyOptions = withCopiedClearPolicy(options, extraBody, configuredChatTemplateKwargs);
-    return streamWithPayloadPatch(streamFn, model, context, policyOptions, (payload) => {
-      if (configuredChatTemplateKwargs) {
-        const existing = payload.chat_template_kwargs;
-        payload.chat_template_kwargs =
-          existing && typeof existing === "object" && !Array.isArray(existing)
-            ? { ...existing, ...configuredChatTemplateKwargs }
+    const policy = createCopiedClearPolicy(options, extraBody, configuredChatTemplateKwargs);
+    return streamWithPayloadPatch(
+      streamFn,
+      model,
+      context,
+      policy?.options ?? options,
+      (payload) => {
+        if (configuredChatTemplateKwargs) {
+          const template = policy
+            ? structuredClone(configuredChatTemplateKwargs)
             : configuredChatTemplateKwargs;
-      }
-      if (extraBody) {
-        const clobberedManagedKeys = Object.keys(extraBody).filter(
-          (key) => Object.hasOwn(payload, key) && FRAMEWORK_MANAGED_EXTRA_BODY_KEYS.has(key),
-        );
-        if (clobberedManagedKeys.length > 0) {
-          log.warn(
-            `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
+          const existing = payload.chat_template_kwargs;
+          payload.chat_template_kwargs =
+            existing && typeof existing === "object" && !Array.isArray(existing)
+              ? { ...existing, ...template }
+              : template;
+        }
+        if (extraBody) {
+          const clobberedManagedKeys = Object.keys(extraBody).filter(
+            (key) => Object.hasOwn(payload, key) && FRAMEWORK_MANAGED_EXTRA_BODY_KEYS.has(key),
           );
+          if (clobberedManagedKeys.length > 0) {
+            log.warn(
+              `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
+            );
+          }
+          Object.assign(payload, policy?.extraBody() ?? extraBody);
+          if (
+            Object.hasOwn(extraBody, "tool_choice") &&
+            (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
+          ) {
+            delete payload.tool_choice;
+          }
         }
-        Object.assign(payload, extraBody);
-        if (
-          Object.hasOwn(extraBody, "tool_choice") &&
-          (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
-        ) {
-          delete payload.tool_choice;
+        if (stripStore) {
+          delete payload.store;
         }
-      }
-      if (stripStore) {
-        delete payload.store;
-      }
-    });
+      },
+    );
   };
   const format = asOptionalRecord(
     resolveAliasedParamValue(sources, ["response_format", "responseFormat"]),

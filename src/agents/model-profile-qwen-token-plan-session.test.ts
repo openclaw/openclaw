@@ -246,6 +246,32 @@ it("leaves OpenRouter in control of its nested reasoning format on copies", asyn
   expect(sent).not.toHaveProperty("reasoning_effort");
 });
 
+it.each([
+  ["deepseek", "deepseek-v4-pro", "high"],
+  ["xiaomi", "mimo-v2.5", "off"],
+  ["zai", "glm-5.2", "off"],
+] as const)(
+  "keeps %s/%s settings separate from a retained hook result",
+  async (providerId, id, level) => {
+    const thinking = { type: "enabled", clear_thinking: true };
+    const { send } = captureConfiguredClear(providerId, id, level, thinking);
+    for (const clone of [false, true]) {
+      const retained: { result?: Record<string, unknown> } = {};
+      const first = await send(async (body) => {
+        assert(body && typeof body === "object");
+        retained.result = clone ? structuredClone({ ...body }) : { ...body };
+        return retained.result;
+      });
+      expect(first).toMatchObject({ reasoning_effort: null, thinking });
+      const control = retained.result?.thinking;
+      assert(control && typeof control === "object" && "type" in control);
+      control.type = "disabled";
+      expect(thinking.type).toBe("enabled");
+      expect(await send()).toEqual(first);
+    }
+  },
+);
+
 it("validates edits to a shared thinking object like edits to a deep copy", async () => {
   const { send, configured } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const separate = await send((body) => {

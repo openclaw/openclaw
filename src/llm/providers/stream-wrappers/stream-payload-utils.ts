@@ -25,7 +25,7 @@ export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverride
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
   [copiedPayloadOverrides]?: {
-    thinking?: WeakMap<object, { source: object; local: object }>;
+    thinking?: WeakMap<object, object>;
     copies: WeakMap<
       object,
       (original: Record<string, unknown>, validated: Record<string, unknown>) => void
@@ -34,7 +34,7 @@ type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
 };
 
 // Providers re-check the same configured object after an in-place callback.
-// Only the clone issued for this payload inherits that identity.
+// Only clones issued by this request inherit that identity during validation.
 export function keepsConfiguredThinking(
   payload: Record<string, unknown>,
   configured: unknown,
@@ -47,9 +47,10 @@ export function keepsConfiguredThinking(
     return true;
   }
   const patchOptions: PatchOptions | undefined = options;
-  const thinking = patchOptions?.[copiedPayloadOverrides]?.thinking?.get(payload);
+  const local = asOptionalObjectRecord(payload.thinking);
   return (
-    thinking !== undefined && thinking.source === configured && payload.thinking === thinking.local
+    local !== undefined &&
+    patchOptions?.[copiedPayloadOverrides]?.thinking?.get(local) === configured
   );
 }
 
