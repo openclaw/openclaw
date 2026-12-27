@@ -130,6 +130,11 @@ describe("update conversation notices", () => {
       "gateway-readiness-unverified",
       "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
     ],
+    [
+      "skipped",
+      "downgrade-confirmation-required",
+      "OpenClaw wasn’t updated because the available version is older than the running one. To downgrade, run `openclaw update` in a terminal on the Gateway host.",
+    ],
   ] as const)("keeps %s (%s) distinct in a short notice", (status, reason, text) => {
     const notice = renderUpdateRunNotice({ status, reason, phase: "finished" }, "finished");
     expect(notice).toBe(

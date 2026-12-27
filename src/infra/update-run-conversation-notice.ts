@@ -77,6 +77,10 @@ const CONVERSATION_SKIPPED = new Map<string, string>([
   ["already-current", "OpenClaw is already up to date."],
   ["still-starting", "OpenClaw is installed and still starting."],
   [
+    "downgrade-confirmation-required",
+    "OpenClaw wasn’t updated because the available version is older than the running one. To downgrade, run `openclaw update` in a terminal on the Gateway host.",
+  ],
+  [
     "gateway-readiness-unverified",
     "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
   ],

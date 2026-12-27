@@ -109,6 +109,8 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
+  /** The caller confirmed installing a package older than the serving release. */
+  allowDowngrade?: boolean;
   gitPin?: { ref: string; yes?: boolean; json: boolean };
   requestedChannel?: UpdateChannel;
   sha?: string;
@@ -413,6 +415,16 @@ export async function prepareUpdate(params: {
         : await gitIsCurrent();
       if (alreadyCurrent) {
         return await current(target.version);
+      }
+      if (
+        packageTarget &&
+        !params.allowDowngrade &&
+        (compareSemverStrings(serving.version, packageTarget.version) ?? 0) > 0
+      ) {
+        return await fail(
+          "downgrade-confirmation-required",
+          `OpenClaw ${packageTarget.version} is older than the running ${serving.version}, so it was not installed. To downgrade anyway, run \`openclaw update\` in a terminal on the Gateway host.`,
+        );
       }
       const sameVersion = packageTarget?.version === serving.version;
       if (!sameVersion) {

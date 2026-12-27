@@ -309,7 +309,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
   const pin = opts.gitTag ?? localGitCommit(opts);
-  const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
+  let prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -324,7 +324,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
   const installStatus = () =>
     (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
-  if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
+  let allowDowngrade = opts.yes;
+  // The Gateway cannot tell that a downgrade was confirmed, so --yes also looks before asking it.
+  if ((!opts.yes || (opts.restart && !prepareLocally)) && !opts.firstDevSwitch && !opts.gitTag) {
     const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
@@ -338,12 +340,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
       if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
-        const decision = await requestUpdateDowngradeConfirmation({
-          json: opts.json,
-          currentVersion: VERSION,
-          targetVersion: selected.version,
-          tag: opts.tag ?? selected.version,
-        });
+        const decision = opts.yes
+          ? "confirmed"
+          : await requestUpdateDowngradeConfirmation({
+              json: opts.json,
+              currentVersion: VERSION,
+              targetVersion: selected.version,
+              tag: opts.tag ?? selected.version,
+            });
         if (decision !== "confirmed") {
           const reason = decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required";
           if (opts.json) {
@@ -358,6 +362,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           process.exitCode = decision === "cancelled" ? 0 : 1;
           return;
         }
+        allowDowngrade = true;
+        prepareLocally = true;
       }
     }
   }
@@ -418,7 +424,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   try {
     record = request
       ? await followRun(request.runId, request.connection, logProgress, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, hooks);
+      : await updateWithoutGateway(opts, deadline, installStatus, { ...hooks, allowDowngrade });
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
@@ -744,7 +750,10 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
-  hooks: Pick<Parameters<typeof prepareUpdate>[0], "onProgress" | "admitTarget" | "restoreChannel">,
+  hooks: Pick<
+    Parameters<typeof prepareUpdate>[0],
+    "onProgress" | "admitTarget" | "restoreChannel" | "allowDowngrade"
+  >,
 ) {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {

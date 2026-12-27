@@ -1240,6 +1240,59 @@ describe("package release conversion", () => {
     }
   });
 
+  it.each([
+    { version: "2026.11.6", allowDowngrade: undefined, reason: "downgrade-confirmation-required" },
+    { version: "2026.11.6", allowDowngrade: true, reason: "package-not-writable" },
+    { version: "2026.11.22", allowDowngrade: undefined, reason: "package-not-writable" },
+  ])(
+    "stops at $reason for npm target $version (allowDowngrade=$allowDowngrade)",
+    async ({ version, allowDowngrade, reason }) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const runningRoot = path.join(root, "global-package");
+      await fs.mkdir(runningRoot);
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version,
+        spec: `openclaw@${version}`,
+      });
+      const access = vi.mocked(fs.access).getMockImplementation()!;
+      vi.mocked(fs.access).mockImplementation(async (file, mode) => {
+        if (file === runningRoot) {
+          throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+        }
+        return access(file, mode);
+      });
+      const admitTarget = vi.fn(async () => {});
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        const run = await createUpdateRunAsync({
+          trigger: "chat",
+          before: { version: "2026.11.21" },
+        });
+        const outcome = await prepareUpdate({
+          runId: run.runId,
+          runningRoot,
+          runningVersion: "2026.11.21",
+          channel: "stable",
+          node: requireNodeTool("node"),
+          allowDowngrade,
+          admitTarget,
+        });
+        const refused = reason === "downgrade-confirmation-required";
+        expect(outcome).toMatchObject({
+          status: "failed",
+          reason,
+          record: { status: refused ? "skipped" : "failed" },
+        });
+        expect(admitTarget).toHaveBeenCalledTimes(refused ? 0 : 1);
+        expect(await readTrial()).toBeNull();
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
+
   it.each(["git", "package"] as const)(
     "reports database checks before refusing an older %s schema",
     async (kind) => {
@@ -1272,6 +1325,7 @@ describe("package release conversion", () => {
           runningRoot,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
+          allowDowngrade: true,
           node: kind === "git" ? node : requireNodeTool("node"),
           onProgress: (record) => {
             const last = record.steps.at(-1);
