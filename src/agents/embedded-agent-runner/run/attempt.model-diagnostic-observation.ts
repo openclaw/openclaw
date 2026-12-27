@@ -214,7 +214,8 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
             (entry.type === "provider_response_buffered" ||
               (entry.type === "provider_output_snapshot" &&
                 (state.timeToFirstTokenMs === undefined ||
-                  state.pendingSnapshotAtMs !== undefined))),
+                  (state.pendingSnapshotAtMs !== undefined &&
+                    entry.timestamp === state.pendingSnapshotAtMs)))),
         )
       : undefined;
     if (isRecord(buffered)) {
@@ -325,9 +326,13 @@ function observeModelResponse(
     if (
       timing?.snapshotAt !== undefined &&
       timing.snapshotAt <= timing.first &&
-      state.timeToFirstTokenMs === undefined
+      (state.timeToFirstTokenMs === undefined || state.pendingSnapshotAtMs === timing.snapshotAt)
     ) {
-      state.pendingSnapshotAtMs ??= timing.snapshotAt;
+      if (timing.provisional) {
+        state.pendingSnapshotAtMs ??= timing.snapshotAt;
+      } else {
+        state.bufferedResponse ??= { observedAtMs: timing.snapshotAt, outputObserved: true };
+      }
     }
   }
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
@@ -506,11 +511,7 @@ export function createModelObserver(params: {
         : undefined;
     },
     terminalFields(startedAt: number, completed: boolean) {
-      const buffered =
-        state.bufferedResponse ??
-        (state.terminalReason === undefined && state.pendingSnapshotAtMs !== undefined
-          ? { observedAtMs: state.pendingSnapshotAtMs, outputObserved: true }
-          : undefined);
+      const buffered = state.bufferedResponse;
       const first = buffered ? undefined : state.timeToFirstTokenMs;
       const deliveryBound =
         state.timeToFirstTokenUpperBoundMs ?? (buffered ? state.timeToFirstTokenMs : undefined);

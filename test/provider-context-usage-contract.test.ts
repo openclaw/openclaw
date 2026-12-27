@@ -156,9 +156,11 @@ it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
         argumentsDelivered.push(event.delta);
         expect(event.buffered).toBe(true);
         expect(timing?.snapshotAt).toBe(produced + (order === "text-first" ? 40 : 0));
+        expect(timing?.provisional).toBeUndefined();
       }
       if (event.type === "text_delta") {
         expect(timing?.snapshotAt).toBe(order === "tool-first" ? produced : undefined);
+        expect(timing?.provisional).toBe(order === "tool-first" ? true : undefined);
       }
     }
     expect(argumentsDelivered).toEqual([JSON.stringify(args)]);

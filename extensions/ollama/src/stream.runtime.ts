@@ -625,7 +625,7 @@ function createRawOllamaStreamFn(
           const streamedToolCalls: ToolCall[] = [];
           let finalResponse: OllamaChatResponse | undefined;
           let finalRecordAt: number | undefined;
-          let toolTiming: { snapshotAt: number } | undefined;
+          let toolTiming: { snapshotAt: number; provisional: true } | undefined;
           let pendingFinalVisibleContent: string | undefined;
           const modelInfo = {
             api: model.api,
@@ -802,7 +802,7 @@ function createRawOllamaStreamFn(
               for (const rawToolCall of chunk.message.tool_calls) {
                 const args = rawToolCall.function?.arguments;
                 if (!toolTiming && (isRecord(args) || (typeof args === "string" && args.trim()))) {
-                  toolTiming = { snapshotAt: Date.now() };
+                  toolTiming = { snapshotAt: Date.now(), provisional: true };
                 }
                 const id = normalizeOptionalString(rawToolCall.id) ?? `ollama_call_${randomUUID()}`;
                 accumulatedToolCalls.push({ ...rawToolCall, id });
@@ -875,6 +875,7 @@ function createRawOllamaStreamFn(
 
           const reason = resolveOllamaStopReason(finalResponse);
           if (reason === "toolUse") {
+            const accepted = toolTiming && { snapshotAt: toolTiming.snapshotAt };
             if (toolTiming) {
               assistantMessage.diagnostics = [
                 ...(assistantMessage.diagnostics ?? []),
@@ -893,7 +894,10 @@ function createRawOllamaStreamFn(
               const placeholder: ToolCall = { ...completedToolCall, arguments: {} };
               streamedToolCalls.push(placeholder);
               const contentIndex = buildCurrentContent().length - 1;
-              stream.push({ type: "toolcall_start", contentIndex, partial: buildPartial() });
+              stream.push(
+                { type: "toolcall_start", contentIndex, partial: buildPartial() },
+                accepted,
+              );
               const partialJson = JSON.stringify(completedToolCall.arguments);
               const streamingCall = { ...completedToolCall, partialJson };
               streamedToolCalls[streamedToolCalls.length - 1] = streamingCall;
@@ -905,7 +909,7 @@ function createRawOllamaStreamFn(
                   buffered: true,
                   partial: buildPartial(),
                 },
-                toolTiming,
+                accepted,
               );
               streamedToolCalls[streamedToolCalls.length - 1] = completedToolCall;
               stream.push({

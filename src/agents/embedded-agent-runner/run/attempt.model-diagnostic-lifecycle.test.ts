@@ -1062,6 +1062,65 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each(["text", "toolcall_delta", "done", "length"] as const)(
+    "only accepts held argument timing after tool validation (read through %s)",
+    async (through) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+        const reader = stream[Symbol.asyncIterator]();
+        now += 20;
+        const snapshotAt = now;
+        now += 40;
+        source.push(
+          { type: "text_delta", contentIndex: 0, delta: "live" },
+          { snapshotAt, provisional: true },
+        );
+        expect(await reader.next()).toMatchObject({ value: { type: "text_delta", delta: "live" } });
+        if (through === "text") {
+          await reader.return?.();
+          return;
+        }
+        now += 40;
+        const reason = through === "length" ? "length" : "toolUse";
+        const message = makeAssistantMessageFixture({ stopReason: reason });
+        if (reason === "toolUse") {
+          source.push(
+            {
+              type: "toolcall_delta",
+              contentIndex: 1,
+              delta: '{"path":"here"}',
+              buffered: true,
+              partial: message,
+            },
+            { snapshotAt },
+          );
+          await reader.next();
+          if (through === "toolcall_delta") {
+            await reader.return?.();
+            return;
+          }
+        }
+        source.push({ type: "done", reason, message });
+        source.end(message);
+        await drain(stream);
+        await stream.result();
+      });
+      if (through === "text" || through === "length") {
+        expect(events[1]).toHaveProperty("timeToFirstTokenMs", 60);
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+      } else {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 20);
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      }
+      if (through !== "length") {
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
+    },
+  );
+
   it("keeps first output but not generation when the reader closes before completion", async () => {
     let now = 1_800_000_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

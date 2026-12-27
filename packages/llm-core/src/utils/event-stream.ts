@@ -25,16 +25,24 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
-const assistantEventTimes = new WeakMap<
-  object,
-  {
-    first: number;
-    last: number;
-    firstTextLength?: number;
-    snapshotAt?: number;
-    trailingSnapshotAt?: number;
-  }
->();
+type AssistantEventTiming = {
+  first: number;
+  last: number;
+  firstTextLength?: number;
+  snapshotAt?: number;
+  trailingSnapshotAt?: number;
+  provisional?: true;
+};
+const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
+
+function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
+  return {
+    first: times.last,
+    last: times.last,
+    snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
+    provisional: times.provisional,
+  };
+}
 
 export function getAssistantEventTimes(event: object) {
   return assistantEventTimes.get(event);
@@ -52,11 +60,7 @@ export function updateAssistantTextPrefix(event: Record<string, unknown>, length
   }
   if (length === 0) {
     event.buffered = true;
-    assistantEventTimes.set(event, {
-      first: times.last,
-      last: times.last,
-      snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
-    });
+    assistantEventTimes.set(event, replayTiming(times));
   } else {
     assistantEventTimes.set(event, { ...times, firstTextLength: length });
   }
@@ -73,16 +77,7 @@ export function copyAssistantEventTimes(
   }
   const times = assistantEventTimes.get(source);
   if (times) {
-    assistantEventTimes.set(
-      target,
-      buffered
-        ? {
-            first: times.last,
-            last: times.last,
-            snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
-          }
-        : times,
-    );
+    assistantEventTimes.set(target, buffered ? replayTiming(times) : times);
   }
 }
 
@@ -219,11 +214,19 @@ export class AssistantMessageEventStream
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
 
-  override push(event: AssistantMessageEvent, timing?: number | { snapshotAt: number }): void {
+  override push(
+    event: AssistantMessageEvent,
+    timing?: number | { snapshotAt: number; provisional?: true },
+  ): void {
     if (!this.done && !assistantEventTimes.has(event)) {
       const now = typeof timing === "number" ? timing : Date.now();
-      const snapshotAt = typeof timing === "object" ? timing.snapshotAt : undefined;
-      assistantEventTimes.set(event, { first: now, last: now, snapshotAt });
+      const snapshot = typeof timing === "object" ? timing : undefined;
+      assistantEventTimes.set(event, {
+        first: now,
+        last: now,
+        snapshotAt: snapshot?.snapshotAt,
+        provisional: snapshot?.provisional,
+      });
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];
@@ -244,6 +247,10 @@ export class AssistantMessageEventStream
             snapshotAt: start.snapshotAt,
             trailingSnapshotAt:
               start.trailingSnapshotAt ?? end.snapshotAt ?? end.trailingSnapshotAt,
+            provisional:
+              start.snapshotAt !== undefined || start.trailingSnapshotAt !== undefined
+                ? start.provisional
+                : end.provisional,
           });
         }
         this.queue[this.queue.length - 1] = combined;
