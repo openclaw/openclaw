@@ -7,9 +7,9 @@ import { createOnnxProvider, createPreparedOnnxProvider } from "./decisions.js";
 import { OnnxWorkerError } from "./protocol.js";
 import type { InferenceWorkerClient } from "./worker-client.js";
 
-it("starts the classifier plugin without loading disabled embeddings", async () => {
-  const load = vi.fn(() => ({ createLocalEmbeddings: vi.fn(() => ({ stop: vi.fn() })) }));
-  vi.doMock("./embeddings.js", load);
+it("starts the classifier plugin without loading model downloads in the Gateway", async () => {
+  const load = vi.fn(() => ({ downloadModel: vi.fn() }));
+  vi.doMock("./artifacts.js", load);
   try {
     const { default: plugin } = await import("../index.js");
     const services: OpenClawPluginService[] = [];
@@ -27,7 +27,7 @@ it("starts the classifier plugin without loading disabled embeddings", async () 
     }
     expect(load).not.toHaveBeenCalled();
   } finally {
-    vi.doUnmock("./embeddings.js");
+    vi.doUnmock("./artifacts.js");
   }
 });
 

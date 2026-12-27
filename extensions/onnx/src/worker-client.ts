@@ -6,6 +6,7 @@ import {
   spawnOomScoreAdjusted as spawn,
 } from "openclaw/plugin-sdk/process-runtime";
 import { Guard } from "typebox/guard";
+import { getEmbeddingModel } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";
 import type { ClassificationInput, ClassificationResult } from "./models/types.js";
 import { OnnxWorkerError, type WorkerReply, type WorkerRequest } from "./protocol.js";
@@ -295,4 +296,65 @@ export class InferenceWorkerClient {
     worker.failure = failure;
     worker.child.kill("SIGKILL");
   }
+}
+
+export function startLocalEmbeddings(
+  client: InferenceWorkerClient,
+  modelDir: string,
+  onFailure: (message: string) => void,
+) {
+  const current = new AbortController();
+  const { signal } = current;
+  let state: "off" | "preparing" | "ready" | "damaged" | "runtime" | "permission" | "failed" =
+    "preparing";
+
+  async function prepare() {
+    const { downloadModel } = await import("./artifacts.js");
+    signal.throwIfAborted();
+    await downloadModel(modelDir, getEmbeddingModel(), signal);
+    signal.throwIfAborted();
+    try {
+      const vector = await client.embed("OpenClaw", signal);
+      if (vector.length !== 384 || !vector.every(Number.isFinite)) {
+        throw new OnnxWorkerError("runtime");
+      }
+    } finally {
+      await client.stop();
+    }
+    signal.throwIfAborted();
+    state = "ready";
+  }
+
+  const preparation = prepare().catch(async (error: unknown) => {
+    const { constants } = await import("node:os");
+    if (!signal.aborted) {
+      const reason =
+        error instanceof OnnxWorkerError
+          ? (error.accessCode ?? error.code)
+          : error instanceof Error &&
+              "code" in error &&
+              typeof error.code === "string" &&
+              Object.hasOwn(constants.errno, error.code)
+            ? error.code
+            : undefined;
+      if (reason === "EACCES" || reason === "EPERM" || reason === "EROFS") {
+        state = "permission";
+      } else if (reason === "model-integrity") {
+        state = "damaged";
+      } else if (reason === "dependency-unavailable") {
+        state = "runtime";
+      } else {
+        state = "failed";
+      }
+      onFailure(`Local embedding preparation failed${reason ? ` (${reason})` : ""}.`);
+    }
+  });
+  return {
+    status: () => state,
+    async stop() {
+      current.abort();
+      await preparation;
+      state = "off";
+    },
+  };
 }

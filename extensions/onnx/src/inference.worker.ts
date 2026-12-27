@@ -67,19 +67,16 @@ process.on("message", onMessage);
 
 async function handle(request: Exclude<WorkerRequest, { kind: "init" }>): Promise<void> {
   try {
-    if (request.kind === "embed") {
-      const { embed } = await import("./encoder.js").catch(() => {
-        throw new OnnxWorkerError("dependency-unavailable");
-      });
-      send({ kind: "vector", vector: await embed(config, request.text) });
-      return;
-    }
-    if (!cache) {
+    if (!cache || request.kind === "embed") {
       let implementation;
       try {
         implementation = await import("./model-loader.js");
       } catch {
         throw new OnnxWorkerError("dependency-unavailable");
+      }
+      if (request.kind === "embed") {
+        send({ kind: "vector", vector: await implementation.embed(config, request.text) });
+        return;
       }
       cache = new implementation.ModelCache(config);
     }

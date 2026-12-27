@@ -11,8 +11,7 @@ import {
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as artifacts from "./artifacts.js";
 import { createOnnxProvider } from "./decisions.js";
-import { startLocalEmbeddings } from "./embeddings.js";
-import { InferenceWorkerClient } from "./worker-client.js";
+import { InferenceWorkerClient, startLocalEmbeddings } from "./worker-client.js";
 
 const clients: InferenceWorkerClient[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
