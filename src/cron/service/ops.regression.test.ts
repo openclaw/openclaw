@@ -26,6 +26,7 @@ import {
   tryBeginGatewayRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { createCronMutationCompletion } from "../mutation-completion.js";
 import {
@@ -34,6 +35,7 @@ import {
 } from "../run-history.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
+import { maintainCronRunHistory } from "../store/run-history.js";
 import type { CronEvent, CronJob } from "../types.js";
 import { remove, update } from "./ops-mutations.js";
 import { enqueueRun, run, runOnExit, waitForManualRun } from "./ops-run.js";
@@ -116,6 +118,25 @@ function latestRunReceipt(storePath: string, jobId: string) {
       "SELECT status, error_text AS error FROM cron_run_receipts WHERE store_key = ? AND job_id = ? ORDER BY started_at_ms DESC, receipt_id DESC LIMIT 1",
     )
     .get(cronStoreKey(storePath), jobId) as { status: string; error: string | null };
+}
+
+async function pruneHistoryRetainingAutomaticError(
+  storePath: string,
+  jobId: string,
+  nowMs: number,
+  startedAtMs: number,
+) {
+  vi.setSystemTime(nowMs);
+  const context = captureOpenClawStateWorkerContext();
+  await maintainCronRunHistory(context, context.admission.assertCurrent);
+  expect(readCronRunRecordsForTests(jobId)).toEqual([]);
+  expect(
+    openOpenClawStateDatabase()
+      .db.prepare(
+        "SELECT status, started_at_ms AS startedAtMs FROM cron_run_receipts WHERE store_key = ? AND job_id = ? AND request_run_id IS NULL",
+      )
+      .all(cronStoreKey(storePath), jobId),
+  ).toEqual([{ status: "error", startedAtMs }]);
 }
 
 function expectSingleEvent(events: readonly unknown[], expected: object) {
@@ -307,47 +328,82 @@ it.each(["interval", "condition", "quiet-interval", "quiet-condition"])(
   },
 );
 
-it("restores a parked interval after required manual delivery recovers", async () => {
-  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
-  const everyMs = 24 * 60 * 60_000;
-  const retry = anchorMs + 3 * everyMs;
-  let now = anchorMs;
-  const job = recurringJob("delivery-recovery", anchorMs, {
-    schedule: { kind: "every", everyMs, anchorMs },
-    trigger: { script: "return { fire: true }" },
-    delivery: { mode: "announce", channel: "telegram", to: "synthetic-recipient" },
-  });
-  const state = await prepareJob(job, {
-    nowMs: () => now,
-    evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
-    runIsolatedAgentJob: vi
-      .fn()
-      .mockResolvedValueOnce({
-        status: "error",
-        error: "429 rate limited",
-        provider: "openai",
-        rateLimitResetAt: retry,
-      })
-      .mockResolvedValueOnce({
-        status: "ok",
-        delivered: false,
-        deliveryAttempted: true,
-        deliveryError: "HTTP 500",
-      })
-      .mockResolvedValue({ status: "ok", delivered: true }),
-  });
-  const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
-  await onTimer(state);
-  now += 30 * 60_000;
-  await run(state, job.id, "force");
-  expect(await saved()).toMatchObject({ lastDeliveryStatus: "not-delivered", nextRunAtMs: retry });
-  now += 30 * 60_000;
-  await run(state, job.id, "force");
-  expect(await saved()).toMatchObject({
-    lastDeliveryStatus: "delivered",
-    nextRunAtMs: anchorMs + everyMs,
-  });
-});
+it.each([
+  { label: "", triggered: true, expiredHistory: false },
+  { label: " (trigger: false, expired early history)", triggered: false, expiredHistory: true },
+  { label: " (trigger: true, expired early history)", triggered: true, expiredHistory: true },
+])(
+  "restores a parked interval after required manual delivery recovers$label",
+  async ({ triggered, expiredHistory }) => {
+    const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+    const everyMs = expiredHistory ? 14 * 24 * 60 * 60_000 : 24 * 60 * 60_000;
+    const retry = anchorMs + (expiredHistory ? 10 * 24 * 60 * 60_000 : 3 * everyMs);
+    let now = anchorMs;
+    const job = recurringJob(
+      expiredHistory ? `delivery-recovery-expired-${triggered}` : "delivery-recovery",
+      anchorMs,
+      {
+        schedule: { kind: "every", everyMs, anchorMs },
+        trigger: triggered ? { script: "return { fire: true }" } : undefined,
+        delivery: { mode: "announce", channel: "telegram", to: "synthetic-recipient" },
+      },
+    );
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob: vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "error",
+          error: "429 rate limited",
+          provider: "openai",
+          rateLimitResetAt: retry,
+        })
+        .mockResolvedValueOnce({
+          status: "ok",
+          delivered: false,
+          deliveryAttempted: true,
+          deliveryError: "HTTP 500",
+        })
+        .mockResolvedValue({ status: "ok", delivered: true }),
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    await onTimer(state);
+    if (expiredHistory) {
+      state.deps.cronEnabled = false;
+    }
+    now += 30 * 60_000;
+    await run(state, job.id, "force");
+    expect(await saved()).toMatchObject({
+      lastDeliveryStatus: "not-delivered",
+      nextRunAtMs: retry,
+    });
+    if (expiredHistory) {
+      expect(
+        readCronRunRecordsForTests(job.id).map(({ status, startedAt }) => ({ status, startedAt })),
+      ).toEqual([
+        { status: "failed", startedAt: anchorMs },
+        { status: "failed", startedAt: anchorMs + 30 * 60_000 },
+      ]);
+      now = anchorMs + 8 * 24 * 60 * 60_000;
+      await pruneHistoryRetainingAutomaticError(state.deps.storePath, job.id, now, anchorMs);
+      now += 5 * 60_000;
+    } else {
+      now += 30 * 60_000;
+    }
+    await run(state, job.id, "force");
+    if (expiredHistory) {
+      const recovered = await saved();
+      expect(recovered?.lastDeliveryStatus).toBe("delivered");
+      expect(recovered?.nextRunAtMs).toBe(anchorMs + everyMs);
+    } else {
+      expect(await saved()).toMatchObject({
+        lastDeliveryStatus: "delivered",
+        nextRunAtMs: anchorMs + everyMs,
+      });
+    }
+  },
+);
 
 it("restores backoff after a due run and a failed forced attempt", async () => {
   const anchorMs = Date.parse("2026-03-02T00:00:00Z");
@@ -424,17 +480,29 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  "does not revive an old error after successful due runs (trigger: %s)",
-  async (triggered) => {
+it.each([
+  { label: "trigger: false", triggered: false, everyMs: 60 * 60_000, expiredHistory: false },
+  { label: "trigger: true", triggered: true, everyMs: 60 * 60_000, expiredHistory: false },
+  {
+    label: "trigger: true, expired history",
+    triggered: true,
+    everyMs: 14 * 24 * 60 * 60_000,
+    expiredHistory: true,
+  },
+])(
+  "does not revive an old error after successful due runs ($label)",
+  async ({ triggered, everyMs, expiredHistory }) => {
     const anchorMs = Date.parse("2026-03-02T00:00:00Z");
-    const everyMs = 60 * 60_000;
     let now = anchorMs;
-    const job = recurringJob("completed-retry", anchorMs, {
-      schedule: { kind: "every", everyMs, anchorMs },
-      trigger: triggered ? { script: "return { fire: true }" } : undefined,
-      delivery: { mode: "none" },
-    });
+    const job = recurringJob(
+      expiredHistory ? "completed-retry-expired" : "completed-retry",
+      anchorMs,
+      {
+        schedule: { kind: "every", everyMs, anchorMs },
+        trigger: triggered ? { script: "return { fire: true }" } : undefined,
+        delivery: { mode: "none" },
+      },
+    );
     const runIsolatedAgentJob = vi
       .fn()
       .mockResolvedValueOnce({
@@ -456,7 +524,30 @@ it.each([false, true])(
     await run(state, job.id, "due");
     expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
     now = anchorMs + 65 * 60_000;
+    if (expiredHistory) {
+      now = anchorMs + everyMs + 5 * 60_000;
+    }
     await run(state, job.id, "due");
+    if (expiredHistory) {
+      const healthyDeadline = anchorMs + 2 * everyMs + 5 * 60_000;
+      expect((await saved())?.nextRunAtMs).toBe(healthyDeadline);
+      expect(
+        readCronRunRecordsForTests(job.id).map(({ status, startedAt }) => ({ status, startedAt })),
+      ).toEqual([
+        { status: "failed", startedAt: anchorMs },
+        { status: "succeeded", startedAt: anchorMs + 30 * 60_000 },
+        { status: "succeeded", startedAt: anchorMs + everyMs + 5 * 60_000 },
+      ]);
+      now = anchorMs + 22 * 24 * 60 * 60_000;
+      await pruneHistoryRetainingAutomaticError(state.deps.storePath, job.id, now, anchorMs);
+      runIsolatedAgentJob.mockResolvedValueOnce({ status: "error", error: "temporary timeout" });
+      await run(state, job.id, "force");
+      expect((await saved())?.nextRunAtMs).toBe(healthyDeadline);
+      now += 5 * 60_000;
+      await run(state, job.id, "force");
+      expect((await saved())?.nextRunAtMs).toBe(healthyDeadline);
+      return;
+    }
     expect((await saved())?.nextRunAtMs).toBe(anchorMs + 125 * 60_000);
     now = anchorMs + 70 * 60_000;
     await run(state, job.id, "force");

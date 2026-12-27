@@ -315,7 +315,44 @@ export function finalizeCronRunsInWorker(
                     db,
                     getNodeSqliteKysely<Pick<DB, "task_runs" | "cron_run_receipts">>(db)
                       .selectFrom("cron_run_receipts")
-                      .select("status")
+                      .select((eb) => [
+                        "status",
+                        "started_at_ms",
+                        eb
+                          .exists(
+                            eb
+                              .selectFrom("task_runs")
+                              .select("task_id")
+                              .where("runtime", "=", "cron")
+                              .where("source_id", "=", job.id)
+                              .where("task_runs.status", "in", ["failed", "timed_out"])
+                              .where((row) =>
+                                row(
+                                  jsonExtractText(db, row.ref("detail_json"), "kind"),
+                                  "=",
+                                  "cron-run",
+                                ),
+                              )
+                              .where((row) =>
+                                row(
+                                  jsonExtractText(db, row.ref("detail_json"), "storeKey"),
+                                  "=",
+                                  input.storeKey,
+                                ),
+                              )
+                              .where((row) =>
+                                row(
+                                  row.cast<string>(
+                                    jsonExtractText(db, row.ref("detail_json"), "runAtMs"),
+                                    "text",
+                                  ),
+                                  "=",
+                                  row.cast<string>("cron_run_receipts.started_at_ms", "text"),
+                                ),
+                              ),
+                          )
+                          .as("has_error_history"),
+                      ])
                       .where("store_key", "=", input.storeKey)
                       .where("job_id", "=", job.id)
                       .where("request_run_id", "is", null)
@@ -351,6 +388,16 @@ export function finalizeCronRunsInWorker(
                       .limit(1),
                   )
                 : undefined;
+            if (
+              scheduled?.status === "error" &&
+              job.schedule.kind === "every" &&
+              job.state.nextRunAtMs !== undefined &&
+              job.state.nextRunAtMs === job.state.forcePreservedNextRunAtMs &&
+              job.state.nextRunAtMs > completed.startedAt &&
+              job.state.nextRunAtMs < scheduled.started_at_ms + job.schedule.everyMs
+            ) {
+              delete job.state.forcePreservedNextRunAtMs;
+            }
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -366,7 +413,8 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
-                scheduledRetry: scheduled?.status === "error",
+                scheduledRetry:
+                  scheduled?.status === "error" && Boolean(scheduled.has_error_history),
               },
             );
             const resume = job.state.restartResume;
