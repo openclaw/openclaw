@@ -452,6 +452,7 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
         source: "authenticated-requester",
         callerOrigin: { kind: "control-ui" },
       } as const;
+      const local = { ...dashboard, callerOrigin: { kind: "local" } } as const;
       const fork = "agent:main:fork:room";
       await replaceSessionEntry(
         { storePath: sessionStorePath, sessionKey: fork },
@@ -476,6 +477,9 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
         ["payload", [], "return { notify: typeof MCP };", true],
         ["trigger", [], 'return { fire: typeof MCP === "object" };', true],
         ["payload", ["read"], 'return { notify: "done" };', true],
+        ["payload", ["read"], 'return { notify: "done" };', true, local],
+        ["trigger", ["read"], "return { fire: false };", true, local, "agent:main:fork:empty"],
+        ["payload", ["read"], 'return { notify: "done" };', false, local, fork],
         ["payload", ["read"], 'return { notify: "done" };', false, undefined, fork],
         ["trigger", ["read"], "return { fire: false };", false, dashboard, fork],
         ["trigger", ["read"], "return { fire: false };", true, undefined, "agent:main:fork:empty"],
@@ -511,9 +515,7 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
         if (toolsAllowProvenance) {
           job.toolsAllowProvenance = toolsAllowProvenance;
         }
-        if (ownerSessionKey === direct) {
-          expect(cronJobNeedsCreatorReauthorization({ job }), `${entry} ${script}`).toBe(blocked);
-        } else {
+        if (ownerSessionKey !== direct) {
           await state.save({ version: 1, jobs: [{ ...job, enabled: false }] });
           const cron = new CronService(
             cronTestDeps({ storePath: state.storePath, sessionStorePath, cronEnabled: false }),
@@ -572,6 +574,9 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
               ? { kind: "error", error: expect.stringContaining("no recorded creator channel") }
               : { kind: entry === "trigger" ? "evaluated" : "completed" },
           );
+          if (ownerSessionKey === direct) {
+            expect(cronJobNeedsCreatorReauthorization({ job }), `${entry} ${script}`).toBe(blocked);
+          }
         } finally {
           clearCronJobActive(jobId, marker);
         }

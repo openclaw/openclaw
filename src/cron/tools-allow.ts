@@ -2,6 +2,7 @@ import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-a
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
+import { shouldResolveCronChatTarget } from "./delivery-target-validation.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
   resolveCronScheduledToolPolicy,
@@ -10,15 +11,20 @@ import type { CronJob, CronStoredJob } from "./types.js";
 
 type CronToolRuntimeSpec = Pick<CronJob, "payload" | "trigger">;
 
-export function cronJobUsesToolRuntime(job: {
+type CronToolJob = {
   payload?: { kind?: unknown };
   trigger?: { script?: unknown };
-}): boolean {
+};
+
+function hasCronScript(job: CronToolJob): boolean {
   return (
-    job.payload?.kind === "agentTurn" ||
     job.payload?.kind === "script" ||
     (typeof job.trigger?.script === "string" && job.trigger.script.trim().length > 0)
   );
+}
+
+export function cronJobUsesToolRuntime(job: CronToolJob): boolean {
+  return job.payload?.kind === "agentTurn" || hasCronScript(job);
 }
 
 export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {
@@ -58,6 +64,7 @@ export function cronScriptReferencesMcp(script: string): boolean {
 
 type CronCreatorReauthorizationJob = {
   openClawIdSuspension?: CronStoredJob["openClawIdSuspension"];
+  delivery?: CronJob["delivery"];
   payload?: { kind?: unknown; toolsAllow?: string[] | undefined; script?: unknown };
   trigger?: { script?: unknown };
   scheduledToolPolicy?: unknown;
@@ -65,12 +72,9 @@ type CronCreatorReauthorizationJob = {
   toolsAllowProvenance?: { callerOrigin?: unknown };
 };
 
-function cronJobRunAdmitsScheduledAccount(job: CronCreatorReauthorizationJob): boolean {
-  if (!cronJobUsesToolRuntime(job)) {
+function cronScriptUsesAccount(job: CronCreatorReauthorizationJob): boolean {
+  if (!hasCronScript(job)) {
     return false;
-  }
-  if (job.payload?.kind === "agentTurn") {
-    return true;
   }
   const { constructTools } = resolveEmbeddedAttemptToolConstructionPlan({
     toolsEnabled: true,
@@ -90,7 +94,7 @@ export function resolveCronCreatorReauthorization(
   if (job.openClawIdSuspension) {
     return true;
   }
-  if (job.payload?.toolsAllow === undefined || !cronJobRunAdmitsScheduledAccount(job)) {
+  if (job.payload?.toolsAllow === undefined) {
     return false;
   }
   const policy = resolveCronScheduledToolPolicy({
@@ -107,18 +111,18 @@ export function resolveCronCreatorReauthorization(
   const caller = resolveScheduledToolCallerContext({
     scheduledToolPolicy: { ...policy, ownerOrigin },
   });
-  if (
-    caller.local ||
-    caller.channel ||
-    resolveSessionKeyConversationScope(policy.ownerSessionKey)
-  ) {
+  if (caller.channel || resolveSessionKeyConversationScope(policy.ownerSessionKey)) {
     return false;
   }
-  // Script preparation also reads the room recorded on a fork. An agent turn
-  // must pass its account check before the requester policy reads that row.
-  return job.payload?.kind === "agentTurn"
-    ? true
-    : { scriptRoomSessionKey: policy.ownerSessionKey };
+  // Only a local agent turn can borrow the delivery channel. Scripts run
+  // before that route is resolved, but can inherit a fork's recorded room.
+  if (
+    job.payload.kind === "agentTurn" &&
+    (!caller.local || (job.delivery && !shouldResolveCronChatTarget(job.delivery)))
+  ) {
+    return true;
+  }
+  return cronScriptUsesAccount(job) ? { scriptRoomSessionKey: policy.ownerSessionKey } : false;
 }
 
 export function cronJobNeedsCreatorReauthorization(params: {

@@ -32,7 +32,9 @@ import {
   makeCronSession,
   mockRunCronFallbackPassthrough,
   resetRunCronIsolatedAgentTurnHarness,
+  resolveCronDeliveryPlanMock,
   resolveCronSessionMock,
+  resolveDeliveryTargetMock,
   runEmbeddedAgentMock,
 } from "./run.test-harness.js";
 
@@ -63,6 +65,7 @@ type AccountCase = [
   options?: {
     manual?: boolean;
     channel?: string;
+    local?: "routed" | "unrouted";
     controlUi?: "direct" | "group";
     privateTopic?: "at" | "every";
   },
@@ -80,6 +83,8 @@ it.each<AccountCase>([
   ["legacy capless job", undefined, undefined, false],
   ["intentional no-tool job", "work", [], false],
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
+  ["local DM account without a chat route", "work", ["read"], true, { local: "unrouted" }],
+  ["local DM account with a chat route", "work", ["read"], false, { local: "routed" }],
   ["Control UI named DM account", "work", ["read"], true, { controlUi: "direct" }],
   ["Control UI default DM account", "default", ["read"], false, { controlUi: "direct" }],
   ["Control UI named group account", "work", ["read"], false, { controlUi: "group" }],
@@ -104,7 +109,7 @@ it.each<AccountCase>([
   async (name, accountId, toolsAllow, fails, options = {}) => {
     const ownerSessionKey = options.privateTopic
       ? "agent:main:main:thread:report"
-      : `agent:main:whatsapp:${options.channel !== undefined || options.controlUi === "direct" ? "direct:sender" : "group:team"}`;
+      : `agent:main:whatsapp:${options.channel !== undefined || options.local || options.controlUi === "direct" ? "direct:sender" : "group:team"}`;
     const { storePath } = fixtures.makeStorePath();
     const sessionRoot = join(dirname(storePath), basename(storePath, ".jobs.json"));
     const sessionStorePath = join(sessionRoot, "sessions.json");
@@ -143,17 +148,27 @@ it.each<AccountCase>([
         ownerAccountId: accountId ?? "removed",
       },
       toolsAllowProvenance:
-        options.channel !== undefined || options.controlUi
+        options.channel !== undefined || options.controlUi || options.local
           ? {
               version: 1,
               source: "final-executable-surface",
               callerOrigin:
                 options.channel !== undefined
                   ? { kind: "external", channel: options.channel }
-                  : { kind: "control-ui" },
+                  : { kind: options.local ? "local" : "control-ui" },
             }
           : undefined,
     };
+    if (options.local === "routed") {
+      const route = { channel: "whatsapp", to: "sender", accountId };
+      job.delivery = { mode: "none", ...route };
+      resolveCronDeliveryPlanMock.mockReturnValue({
+        ...job.delivery,
+        requested: false,
+        source: "delivery",
+      });
+      resolveDeliveryTargetMock.mockResolvedValue({ ok: true, ...route, mode: "explicit" });
+    }
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const events: CronEvent[] = [];
     const alerts: string[] = [];

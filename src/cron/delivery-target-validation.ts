@@ -1,3 +1,5 @@
+import type { CronDelivery } from "./types.js";
+
 export function hasExplicitCronDeliveryTarget(plan: {
   target?: "owner";
   channel?: string;
@@ -11,6 +13,13 @@ export function hasExplicitCronDeliveryTarget(plan: {
     plan.to ||
     plan.threadId != null ||
     plan.accountId,
+  );
+}
+
+export function shouldResolveCronChatTarget(delivery: CronDelivery): boolean {
+  return (
+    delivery.mode !== "webhook" &&
+    (delivery.mode !== "none" || hasExplicitCronDeliveryTarget(delivery))
   );
 }
 
