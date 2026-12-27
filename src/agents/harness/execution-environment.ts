@@ -15,6 +15,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecTarget } from "../../infra/exec-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
+} from "../../security/dangerous-tools.js";
+import {
   type ToolGrant,
   isExactToolGrant,
   readToolGrant,
@@ -728,6 +732,11 @@ export function resolvePluginHarnessToolPolicies(
     policy.runtimeToolPolicyForInheritance,
     requestedToolPolicy,
   ];
+  const addedInheritedPolicy = withoutCompletionRoleDenies(
+    policy,
+    params.senderIsOwner,
+    safeDenyToolNames,
+  );
   const safeDenyToolNameSet = resolveHarnessSafeDenies(explicitPolicies, safeDenyToolNames, params);
   const profilePolicies = [
     mergeAlsoAllowPolicy(policy.profilePolicy, policy.profileAlsoAllow),
@@ -751,7 +760,7 @@ export function resolvePluginHarnessToolPolicies(
           profilePolicies.some(toolPolicyRestrictsTools)),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
-      policy,
+      policy: { ...policy, inheritedToolPolicy: addedInheritedPolicy },
       senderScopedGroupPolicy,
     }),
     sessionEventSteerEligible:
@@ -788,9 +797,37 @@ export function resolvePluginHarnessToolPolicies(
       nativeToolNames?.some((toolName) => !isToolAllowedByPolicies(toolName, profilePolicies)) ===
         true ||
       explicitPolicies.some((explicitPolicy) =>
-        toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
+        toolPolicyRestrictsHarnessNativeTools(
+          explicitPolicy === policy.inheritedToolPolicy ? addedInheritedPolicy : explicitPolicy,
+          safeDenyToolNameSet,
+        ),
       ),
     requesterIsSubagent: policy.subagentPolicy !== undefined,
+  };
+}
+
+function withoutCompletionRoleDenies(
+  policy: ReturnType<typeof resolveConversationCapabilityProfile>["policy"],
+  senderIsOwner: boolean | undefined,
+  safeDenyToolNames: readonly string[] | undefined,
+) {
+  const inherited = policy.inheritedToolPolicy;
+  const ownerOnly = resolveGatewayOwnerOnlyToolDenylist(senderIsOwner);
+  if (
+    !inherited?.deny ||
+    policy.requesterPolicySource !== "completion-handoff" ||
+    policy.inheritedToolPolicySource === "sender" ||
+    !ownerOnly.every((name) => safeDenyToolNames?.includes(name))
+  ) {
+    return inherited;
+  }
+  const roleDenies = new Set([
+    ...ownerOnly,
+    ...resolveOperatorScopedToolDenylist(senderIsOwner, undefined),
+  ]);
+  return {
+    ...inherited,
+    deny: inherited.deny.filter((name) => !roleDenies.has(normalizeToolPolicyName(name))),
   };
 }
 
