@@ -227,7 +227,7 @@ async function resolveShouldRunPluginIds(params: {
     const { resolveGatewayStartupPluginActivationConfig } =
       await import("../gateway/plugin-activation-runtime-config.js");
     const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
-    const effectiveConfig = resolveGatewayStartupPluginActivationConfig({
+    const effectiveConfig = await resolveGatewayStartupPluginActivationConfig({
       runtimeConfig: params.config,
       activationSourceConfig: sourceConfig,
       env: process.env,

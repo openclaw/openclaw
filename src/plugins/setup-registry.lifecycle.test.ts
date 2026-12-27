@@ -147,7 +147,7 @@ describe("plugin setup registry artifact lifecycle", () => {
     cleanupTrackedTempDirs(tempDirs);
   });
 
-  it.each(["missing", "invalid", "dependency", "metadata", "syntax"] as const)(
+  it.each(["missing", "bundled-missing", "invalid", "dependency", "metadata", "syntax"] as const)(
     "keeps a healthy setup sibling after a %s source fails preparation without retrying",
     async (failure) => {
       const broken = writeSetupLifecycleFixture("broken", "module.exports = {};");
@@ -155,7 +155,10 @@ describe("plugin setup registry artifact lifecycle", () => {
         "healthy",
         'module.exports={register(api){api.registerProvider({id:"healthy",label:"Healthy",auth:[]});}};',
       );
-      if (failure === "missing") {
+      if (failure === "bundled-missing") {
+        broken.origin = "bundled";
+      }
+      if (failure === "missing" || failure === "bundled-missing") {
         fs.rmSync(broken.rootDir, { recursive: true });
       } else if (failure === "invalid") {
         fs.symlinkSync("loop", path.join(broken.rootDir, "loop"));
@@ -189,6 +192,23 @@ describe("plugin setup registry artifact lifecycle", () => {
       }
     },
   );
+
+  it("scans an empty bundled operation directory once for a cold setup loader", async () => {
+    await using cache = createPluginCache();
+    const record = writeSetupLifecycleFixture(
+      "healthy",
+      'module.exports={register(api){api.registerProvider({id:"healthy",label:"Healthy",auth:[]});}};',
+    );
+    record.origin = "bundled";
+    using scans = vi.spyOn(fs, "readdirSync");
+    await withPluginCache(cache, async () => {
+      const params = { manifestRegistry: registry(record) };
+      const result = await resolvePluginSetupRegistryAsync(params);
+      expect(result.providers.map(({ provider }) => provider.id)).toEqual(["healthy"]);
+      expect(await resolvePluginSetupRegistryAsync(params)).toEqual(result);
+    });
+    expect(scans.mock.calls.filter(([dir]) => dir === record.rootDir)).toHaveLength(1);
+  });
 
   it("retires a failed setup registration without retiring successful owners in its cache", async () => {
     const ids = ["live-setup", "failed-setup"] as const;

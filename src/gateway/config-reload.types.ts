@@ -56,6 +56,7 @@ export type GatewayConfigReloaderOptions = {
     runtimeConfig: OpenClawConfig;
     sourceConfig: OpenClawConfig;
     previousSourceConfig: OpenClawConfig;
+    assertCurrent: () => void;
   }) => Promise<{
     runtimeConfig: OpenClawConfig;
     compareConfig: OpenClawConfig;

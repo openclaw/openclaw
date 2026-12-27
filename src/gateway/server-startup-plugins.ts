@@ -186,14 +186,11 @@ export async function prepareGatewayPluginBootstrap(params: {
 
   const gatewayPluginConfig = params.minimalTestGateway
     ? params.cfgAtStart
-    : resolveGatewayStartupPluginActivationConfig({
+    : await resolveGatewayStartupPluginActivationConfig({
         runtimeConfig: params.cfgAtStart,
         activationSourceConfig,
         env: process.env,
-        ...(params.pluginMetadataSnapshot?.manifestRegistry
-          ? { manifestRegistry: params.pluginMetadataSnapshot.manifestRegistry }
-          : {}),
-        discovery: params.pluginMetadataSnapshot?.discovery,
+        metadataSnapshot: params.pluginMetadataSnapshot,
         ambientEnvTriggers: params.ambientEnvTriggers,
       });
   const pluginsGloballyDisabled = gatewayPluginConfig.plugins?.enabled === false;
