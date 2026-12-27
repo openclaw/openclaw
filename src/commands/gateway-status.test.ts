@@ -1,13 +1,15 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { registerGatewayCli } from "../cli/gateway-cli.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayProbeResult } from "../gateway/probe.js";
 import type { GatewayBonjourBeacon } from "../infra/bonjour-discovery.js";
 import type { SshResolvedConfig } from "../infra/ssh-config.js";
 import type { inspectGatewayTlsCertificate as InspectGatewayTlsCertificate } from "../infra/tls/gateway.js";
 import { redactSensitiveText } from "../logging/redact.js";
-import type { RuntimeEnv } from "../runtime.js";
+import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { gatewayStatusCommand } from "./gateway-status.js";
 import {
@@ -230,6 +232,42 @@ describe("gateway-status command", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([
+    { configured: undefined, flag: undefined, expected: 3_000 },
+    { configured: 450, flag: undefined, expected: 450 },
+    { configured: 8_000, flag: undefined, expected: 8_000 },
+    { configured: 8_000, flag: "3000", expected: 3_000 },
+  ])(
+    "probes with the CLI budget (setting=$configured, flag=$flag)",
+    async ({ configured, flag, expected }) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      using writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const program = new Command();
+      registerGatewayCli(program);
+      expect(readBestEffortConfig).not.toHaveBeenCalled();
+      readBestEffortConfig.mockResolvedValueOnce(
+        configured === undefined ? {} : { timeouts: { "cli.gateway.probe": configured } },
+      );
+      await program.parseAsync(
+        [
+          "gateway",
+          "probe",
+          "--json",
+          "--token",
+          "test-token",
+          ...(flag ? ["--timeout", flag] : []),
+        ],
+        { from: "user" },
+      );
+
+      expect(probeGateway).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+      expect(readBestEffortConfig).toHaveBeenCalledOnce();
+      expect(writeJson).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([1000, 2 ** 31 + 5000])("keeps probes active for the %s ms budget", async (timeoutMs) => {
     vi.useFakeTimers();

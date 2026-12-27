@@ -70,11 +70,22 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
     ].join("\n"),
   );
+  write(
+    "src/report.ts",
+    [
+      "const summary = JSON.stringify({ timeoutMs: 4000 });",
+      'writeFileSync("diagnostics.json", JSON.stringify({ timeoutMs: 4500 }, null, 2));',
+    ].join("\n"),
+  );
   const advice: string[] = [];
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => advice.push(message))).toEqual(
     [],
   );
-  expect(advice).toEqual(["src/configurable.ts:1 fixed timeoutMs: 1000"]);
+  expect(advice).toEqual([
+    "src/configurable.ts:1 fixed timeoutMs: 1000",
+    "src/report.ts:1 fixed timeoutMs: 4000",
+    "src/report.ts:2 fixed timeoutMs: 4500",
+  ]);
   write(
     "src/browser.ts",
     [
@@ -131,7 +142,13 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     ].join("\n"),
   );
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
-  write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
+  write(
+    "src/serialized.ts",
+    [
+      "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));",
+      "const saved = JSON.stringify({ timeout: 5100 }); axios.get(url, JSON.parse(saved));",
+    ].join("\n"),
+  );
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
   write("src/constructor.ts", "new GatewayClient({ timeoutMs: 1900 });");
   write(
@@ -206,6 +223,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/sdk.ts:1 fixed timeout: 5000",
     "src/sdk.ts:1 fixed timeout: 30000",
     "src/serialized.ts:1 fixed timeout: 5000",
+    "src/serialized.ts:2 fixed timeout: 5100",
     "src/spread.ts:1 fixed timeoutMs: 5000",
     "src/tuples.ts:1 fixed timeoutMs: 3700",
     "src/tuples.ts:3 fixed timeoutMs: 3900",

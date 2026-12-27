@@ -178,11 +178,19 @@ async function writeSupportExportFromCli(opts: {
 }): Promise<void> {
   const { writeDiagnosticSupportExport } =
     await import("../../logging/diagnostic-support-export.js");
+  let timeout = opts.rpc?.timeout;
+  if (timeout == null) {
+    const { readSourceConfigBestEffort } =
+      await import("../../config/read-best-effort-config.runtime.js");
+    timeout = String(
+      resolveTimeoutMs("cli.gateway.diagnostics", 3_000, await readSourceConfigBestEffort()),
+    );
+  }
   const rpc = {
     url: opts.rpc?.url,
     token: opts.rpc?.token,
     password: opts.rpc?.password,
-    timeout: opts.rpc?.timeout ?? String(resolveTimeoutMs("cli.gateway.diagnostics", 3_000)),
+    timeout,
     json: true,
   };
   const result = await writeDiagnosticSupportExport({
@@ -614,11 +622,7 @@ export function registerGatewayCli(program: Command) {
     .option("--url <url>", "Gateway WebSocket URL for health snapshot")
     .option("--token <token>", "Gateway token for health snapshot")
     .option("--password <password>", "Gateway password for health snapshot")
-    .option(
-      "--timeout <ms>",
-      "Status/health snapshot timeout in ms",
-      String(resolveTimeoutMs("cli.gateway.diagnostics", 3000)),
-    )
+    .option("--timeout <ms>", "Override the configured status/health snapshot timeout in ms")
     .option("--no-stability-bundle", "Skip persisted stability bundle lookup")
     .option("--json", "Output JSON", false)
     .action(
@@ -647,11 +651,7 @@ export function registerGatewayCli(program: Command) {
     .option("--ssh-auto", "Try to derive an SSH target from Bonjour discovery", false)
     .option("--token <token>", "Gateway token (applies to all checks)")
     .option("--password <password>", "Gateway password (applies to all checks)")
-    .option(
-      "--timeout <ms>",
-      "Overall check budget in ms",
-      String(resolveTimeoutMs("cli.gateway.probe", 3000)),
-    )
+    .option("--timeout <ms>", "Override the configured overall check budget in ms")
     .option("--json", "Output JSON", false)
     .action(
       gatewayAction(async (opts, command) => {

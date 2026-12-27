@@ -130,6 +130,8 @@ openclaw gateway diagnostics export --output openclaw-diagnostics.zip
 | `--no-stability-bundle`                                   | off             | Leave out the saved stability report.                                 |
 | `--json`                                                  | off             | Print the path, size, and file list as JSON.                          |
 
+Set `timeouts["cli.gateway.diagnostics"]` in `openclaw.json` to change the export timeout. An explicit `--timeout` takes precedence.
+
 ### `gateway status`
 
 Show the installed service (launchd, systemd, or Task Scheduler) and check the
@@ -213,6 +215,8 @@ openclaw gateway probe --port 18789
 | `--ssh-identity <path>`                    | none    | SSH identity file.                                                                        |
 | `--ssh-auto`                               | off     | Use the first discovered Gateway host as the SSH target.                                  |
 | `--json`                                   | off     | Print JSON.                                                                               |
+
+Set `timeouts["cli.gateway.probe"]` in `openclaw.json` to change the overall probe timeout. An explicit `--timeout` takes precedence.
 
 <a id="interpretation" />
 

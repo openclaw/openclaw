@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { type LogsFollowConnection, requestLogsTail } from "../cli/logs-cli.gateway.js";
 import { sessionsCleanupCommand } from "../commands/sessions-cleanup.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -1303,30 +1304,36 @@ describe("callGateway error details", () => {
     expect(lastRequestOptions?.opts?.timeoutMs).toBe(20_000);
   });
 
-  it("ends a configured request after its own deadline, not the handshake grace", async () => {
-    const env = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
-    try {
-      process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";
-      setGatewayConfig({ mode: "local", callTimeoutMs: 250 });
-      vi.useFakeTimers();
-      gatewayClientRequest = async (method, params, opts) => {
-        lastRequestOptions = { method, params, opts };
-        return new Promise(() => {});
-      };
-      let error: unknown;
-      const pending = callGateway({ method: "health" }).catch((caught: unknown) => {
-        error = caught;
-      });
-      await vi.advanceTimersByTimeAsync(249);
-      expect(lastRequestOptions?.opts?.timeoutMs).toBe(250);
-      expect(error).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(error).toMatchObject({ kind: "timeout", timeoutMs: 250 });
-      await pending;
-    } finally {
-      env.restore();
-    }
-  });
+  it.each(["hello", "clean-prehello-close-then-hello"] as const)(
+    "ends a configured request after its own deadline, not the handshake grace (%s)",
+    async (mode) => {
+      startMode = mode;
+      const env = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
+      try {
+        process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";
+        setGatewayConfig({ mode: "local", callTimeoutMs: 250 });
+        vi.useFakeTimers();
+        gatewayClientRequest = async (method, params, opts) => {
+          lastRequestOptions = { method, params, opts };
+          return new Promise(() => {});
+        };
+        let error: unknown;
+        const pending = callGateway({ method: "health" }).catch((caught: unknown) => {
+          error = caught;
+        });
+        await vi.advanceTimersByTimeAsync(249);
+        expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(30_000);
+        expect(lastRequestOptions?.opts?.timeoutMs).toBe(250);
+        expect(error).toBeUndefined();
+        lastClientOptions?.onHelloOk?.(makeStubGatewayHello());
+        await vi.advanceTimersByTimeAsync(1);
+        expect(error).toMatchObject({ kind: "timeout", timeoutMs: 250 });
+        await pending;
+      } finally {
+        env.restore();
+      }
+    },
+  );
 
   it("retains a safe startup deadline with handshake environment", async () => {
     const handshakeEnv = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
@@ -1403,6 +1410,36 @@ describe("callGateway error details", () => {
     }
     releaseRequest();
     await expect(promise).resolves.toEqual({ ok: true });
+  });
+
+  it("reuses the recovered logs.tail connection past startup expiry after the first page", async () => {
+    startMode = "clean-prehello-close-then-hello";
+    vi.useFakeTimers();
+    const first = { cursor: 1, lines: ["first"] };
+    const next = { cursor: 2, lines: ["next"] };
+    const request = vi
+      .fn<GatewayClientRequestImpl>()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(next);
+    gatewayClientRequest = request;
+    const follow: LogsFollowConnection = {};
+    const opts = { config: { gateway: { callTimeoutMs: 250 } }, token: "fixture", json: true };
+    const extra = { deviceIdentity: null };
+    try {
+      await expect(requestLogsTail(opts, {}, extra, follow)).resolves.toEqual(first);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(requestLogsTail(opts, { cursor: 1 }, extra, follow)).resolves.toEqual(next);
+      expect(startCalls).toBe(1);
+      expect(
+        request.mock.calls.map(([method, params, options]) => [method, params, options?.timeoutMs]),
+      ).toEqual([
+        ["logs.tail", {}, null],
+        ["logs.tail", { cursor: 1 }, null],
+      ]);
+    } finally {
+      follow.close?.();
+      await follow.closed;
+    }
   });
 
   it("lets delegated session cleanup finish beyond both passive-read deadlines", async () => {

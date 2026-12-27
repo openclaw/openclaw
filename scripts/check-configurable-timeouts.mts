@@ -63,11 +63,11 @@ function cancelsWork(callback: ts.Expression | undefined): boolean {
   return cancels(callback) || Boolean(visit(callback));
 }
 
-function objectMethod(callee: ts.Expression) {
+function staticMethod(callee: ts.Expression, owner: "Object" | "JSON") {
   const node = unwrapExpression(callee);
   return ts.isPropertyAccessExpression(node) &&
     ts.isIdentifier(node.expression) &&
-    node.expression.text === "Object"
+    node.expression.text === owner
     ? node.name.text
     : undefined;
 }
@@ -85,6 +85,8 @@ function inspectsData(callee: ts.Expression): boolean {
         return /^(?:keys|entries|values|fromEntries|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|is|isFrozen|isSealed|isExtensible)$/u.test(
           method,
         );
+      case "JSON":
+        return method === "stringify" || method === "parse";
       case "Reflect":
         return method === "ownKeys" || method === "has" || method === "isExtensible";
       case "console":
@@ -183,7 +185,7 @@ function fixedTimeouts(source: ts.SourceFile) {
     seen: Set<ts.Node>,
     properties: Set<ts.Node>,
     include?: (key: string) => boolean,
-    entries = false,
+    form: "options" | "entries" | "json" = "options",
   ) {
     const node = unwrapExpression(value);
     if (seen.has(node)) {
@@ -193,23 +195,52 @@ function fixedTimeouts(source: ts.SourceFile) {
     if (ts.isIdentifier(node)) {
       const initializer = constants.get(node.text);
       if (initializer) {
-        collectOptions(initializer, keys, seen, properties, include, entries);
+        collectOptions(initializer, keys, seen, properties, include, form);
       }
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const method = objectMethod(node.expression);
+      const method = staticMethod(node.expression, "Object");
       const first = node.arguments?.[0];
+      const jsonMethod = ts.isCallExpression(node) && staticMethod(node.expression, "JSON");
+      const transform = node.arguments?.[1];
+      if (
+        first &&
+        (!transform || transform.kind === ts.SyntaxKind.NullKeyword) &&
+        ((form === "options" && jsonMethod === "parse") ||
+          (form === "json" && jsonMethod === "stringify"))
+      ) {
+        collectOptions(
+          first,
+          keys,
+          seen,
+          properties,
+          include,
+          form === "json" ? "options" : "json",
+        );
+        return;
+      }
       if (
         first &&
         (method === "freeze" ||
-          (entries &&
+          (form === "entries" &&
             ts.isNewExpression(node) &&
             ts.isIdentifier(node.expression) &&
             node.expression.text === "Map"))
       ) {
-        collectOptions(first, keys, seen, properties, include, entries);
-      } else if (first && method === (entries ? "entries" : "fromEntries")) {
-        collectOptions(first, keys, seen, properties, include, !entries);
-      } else if (entries && ts.isPropertyAccessExpression(node.expression)) {
+        collectOptions(first, keys, seen, properties, include, form);
+      } else if (
+        first &&
+        ((form === "entries" && method === "entries") ||
+          (form === "options" && method === "fromEntries"))
+      ) {
+        collectOptions(
+          first,
+          keys,
+          seen,
+          properties,
+          include,
+          form === "entries" ? "options" : "entries",
+        );
+      } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
         const keep = node.expression.name.text === "filter" ? entryFilter(first) : undefined;
         collectOptions(
           node.expression.expression,
@@ -217,25 +248,25 @@ function fixedTimeouts(source: ts.SourceFile) {
           new Set(seen),
           properties,
           keep && include ? (key) => keep(key) && include(key) : (keep ?? include),
-          true,
+          "entries",
         );
       }
     } else if (ts.isSatisfiesExpression(node)) {
-      collectOptions(node.expression, keys, seen, properties, include, entries);
+      collectOptions(node.expression, keys, seen, properties, include, form);
     } else if (ts.isConditionalExpression(node)) {
       const left = new Set(keys);
       const right = new Set(keys);
-      collectOptions(node.whenTrue, left, new Set(seen), properties, include, entries);
-      collectOptions(node.whenFalse, right, new Set(seen), properties, include, entries);
+      collectOptions(node.whenTrue, left, new Set(seen), properties, include, form);
+      collectOptions(node.whenFalse, right, new Set(seen), properties, include, form);
       for (const key of left) {
         if (right.has(key)) {
           keys.add(key);
         }
       }
-    } else if (entries && ts.isArrayLiteralExpression(node)) {
+    } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
         if (ts.isSpreadElement(element)) {
-          collectOptions(element.expression, keys, seen, properties, include, true);
+          collectOptions(element.expression, keys, seen, properties, include, "entries");
           continue;
         }
         const pair = unwrapExpression(element);
@@ -250,10 +281,10 @@ function fixedTimeouts(source: ts.SourceFile) {
           properties.add(pair);
         }
       }
-    } else if (!entries && ts.isObjectLiteralExpression(node)) {
+    } else if (form === "options" && ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
-          collectOptions(property.expression, keys, seen, properties, include, entries);
+          collectOptions(property.expression, keys, seen, properties, include, form);
         } else {
           const name = getPropertyNameText(property.name);
           if (name && !keys.has(name) && (!include || include(name))) {
@@ -267,7 +298,7 @@ function fixedTimeouts(source: ts.SourceFile) {
   function collectRequestObjects(node: ts.Node): void {
     const inspection = ts.isCallExpression(node) && inspectsData(node.expression);
     if (
-      (ts.isCallExpression(node) && objectMethod(node.expression) !== "freeze") ||
+      (ts.isCallExpression(node) && staticMethod(node.expression, "Object") !== "freeze") ||
       ts.isNewExpression(node)
     ) {
       const properties = inspection ? otherProperties : requestProperties;

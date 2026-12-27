@@ -5,6 +5,7 @@ import { Command } from "commander";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as sourceConfig from "../config/read-best-effort-config.runtime.js";
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
 import type { CostUsageSummary } from "../infra/session-cost-usage.js";
 import { resetLogger } from "../logging/logger.js";
@@ -458,12 +459,15 @@ describe("gateway-cli coverage", () => {
   });
 
   it.each([
-    ["diagnostics export", 3000, true],
-    ["--port 19097 stability --bundle latest --export", 10_000, true],
-    ["diagnostics export", 3000, false],
+    ["diagnostics export", 450, 450, true],
+    ["diagnostics export", 8_000, 8_000, true],
+    ["diagnostics export --timeout 3000", 8_000, 3_000, true],
+    ["--port 19097 stability --bundle latest --export", undefined, 10_000, true],
+    ["diagnostics export", undefined, 3_000, false],
   ] as const)(
-    "writes %s export with service-owned snapshots (timeout=%i, JSON=%s)",
-    async (command, timeoutMs, json) => {
+    "writes %s export with service-owned snapshots (setting=%s, timeout=%i, JSON=%s)",
+    async (command, configured, timeoutMs, json) => {
+      using readConfig = vi.spyOn(sourceConfig, "readSourceConfigBestEffort");
       callGateway.mockResolvedValue({ ok: true, source: "serving-gateway" });
       const gatherSpy = vi
         .spyOn(statusGather, "gatherDaemonStatus")
@@ -471,8 +475,15 @@ describe("gateway-cli coverage", () => {
       onTestFinished(() => gatherSpy.mockRestore());
       const tempDir = tempDirs.make("openclaw-gateway-cli-support-");
       const outputPath = path.join(tempDir, "diagnostics.zip");
+      const configPath = path.join(tempDir, "openclaw.json");
+      writeFixtureJsonSync(configPath, { timeouts: { "cli.gateway.diagnostics": configured } });
       await withEnvAsync(
-        { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
+        {
+          OPENCLAW_STATE_DIR: tempDir,
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_TEST_FILE_LOG: undefined,
+          OPENCLAW_TIMEOUTS: undefined,
+        },
         async () => {
           await runGatewayCommand([
             ...command.split(" "),
@@ -492,6 +503,12 @@ describe("gateway-cli coverage", () => {
             sharedStateMode: "read-only",
           }),
         );
+      }
+      expect(gatherSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ rpc: expect.objectContaining({ timeout: String(timeoutMs) }) }),
+      );
+      if (command.includes("--timeout")) {
+        expect(readConfig).not.toHaveBeenCalled();
       }
       const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
       const entries = await Promise.all(

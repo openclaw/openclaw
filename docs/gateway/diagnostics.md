@@ -56,7 +56,7 @@ The export also works when the Gateway is down. It then leaves out live status a
 | `--url <url>`           | -                                                                             | Gateway WebSocket URL for status/health snapshots. |
 | `--token <token>`       | -                                                                             | Gateway token for status/health snapshots.         |
 | `--password <password>` | -                                                                             | Gateway password for status/health snapshots.      |
-| `--timeout <ms>`        | `3000`                                                                        | Status/health snapshot timeout.                    |
+| `--timeout <ms>`        | `timeouts["cli.gateway.diagnostics"]` or `3000`                               | Status/health snapshot timeout.                    |
 | `--no-stability-bundle` | off                                                                           | Skip persisted stability bundle lookup.            |
 | `--json`                | off                                                                           | Print machine-readable export metadata.            |
 

@@ -657,6 +657,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     const startAbort = new AbortController();
     let primaryRequestStarted = false;
     let suppressedPreHelloCleanCloses = 0;
+    let pendingDeadlineHandoff = timeoutMs !== startupTimeoutMs;
     let connectionGeneration = 0;
     const cleanup = () => {
       startAbort.abort();
@@ -742,7 +743,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       maxProtocol: opts.maxProtocol ?? PROTOCOL_VERSION,
       onHelloOk: (hello) => {
         const dispatchGeneration = ++connectionGeneration;
-        if (timer && timeoutMs !== startupTimeoutMs && dispatchGeneration === 1) {
+        if (pendingDeadlineHandoff && !settled) {
+          pendingDeadlineHandoff = false;
           clearTimeout(timer);
           timer = timeoutMs === null ? undefined : armDeadline(timeoutMs);
         }
