@@ -2014,6 +2014,21 @@ describe("talk realtime gateway relay", () => {
     expect(finalStates).toEqual([false, true]);
   });
 
+  it("speaks forced interim and final results through one native call", async () => {
+    const fixture = await createForcedConsultFixture(["native-1", "native-2"], {
+      supportsToolResultContinuation: true,
+    });
+    fixture.submitToolResult.mockClear();
+    await fixture.submit({ result: "Still checking" }, { willContinue: true });
+    await fixture.submit({ result: "checked" });
+    expect(fixture.submitToolResult.mock.calls).toEqual([
+      ["native-1", { result: "Still checking" }, { willContinue: true }],
+      ["native-1", { result: "checked" }, undefined],
+      ["native-2", DELIVERED_RESULT, undefined],
+    ]);
+    expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+  });
+
   it("waits for every initial and late native result before publishing a forced result", async () => {
     const fixture = await createForcedConsultFixture(["native-1", "native-2"]);
     const first = createDeferred();
@@ -2037,7 +2052,7 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.submit({ answer: "duplicate" })).toBe(submission);
     expect(fixture.submitToolResult.mock.calls).toEqual([
       ["native-1", { result: "checked" }, undefined],
-      ["native-2", { result: "checked" }, undefined],
+      ["native-2", DELIVERED_RESULT, undefined],
     ]);
     first.resolve();
     await Promise.resolve();
@@ -2056,11 +2071,9 @@ describe("talk realtime gateway relay", () => {
     fourth.resolve();
     await submission;
     expect(eventPayloads(fixture.events, "toolResult", fixture.callId)).toHaveLength(1);
-    expect(fixture.submitToolResult.mock.calls.map((call) => call[0])).toEqual([
-      "native-1",
-      "native-2",
-      "native-3",
-      "native-4",
+    expect(fixture.submitToolResult.mock.calls.slice(2)).toEqual([
+      ["native-3", DELIVERED_RESULT, undefined],
+      ["native-4", DELIVERED_RESULT, undefined],
     ]);
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
     expect(
