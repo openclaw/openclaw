@@ -626,16 +626,35 @@ async function uniqueCiSource(io, pr) {
 
 async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource) {
   const unexecuted = new Set();
+  const jobless = new Set();
   let uniqueSource = verifiedSource;
   const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
   for (;;) {
-    const ci = ciHandoff({ pr, workflowRuns, timeline, uniqueSource, unexecuted });
+    const ci = ciHandoff({
+      pr,
+      workflowRuns: jobless.size ? workflowRuns.filter((run) => !jobless.has(run)) : workflowRuns,
+      timeline,
+      uniqueSource,
+      unexecuted,
+    });
     if (ci.needsSourceCheck && uniqueSource === undefined) {
       uniqueSource = await uniqueCiSource(io, pr);
       continue;
     }
     const execution =
       ci.forkRun && (await forkRunOutcome(io, ci.forkRun, checkApproval, ci.approvalSince ?? 0));
+    if (
+      execution?.jobless &&
+      ci.approvalSince &&
+      pr.base?.repo?.id === pr.head.repo.id &&
+      ci.forkRun.actor?.id !== GITHUB_ACTIONS_BOT
+    ) {
+      jobless.add(ci.forkRun);
+      continue;
+    }
+    if (jobless.size && ci.task) {
+      return { protection: "unknown-ci-authorization" };
+    }
     if (execution?.unexecuted) {
       unexecuted.add(ci.forkRun);
       continue;
@@ -731,6 +750,14 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
       )
     ) {
       return {};
+    }
+    if (
+      !jobs.length &&
+      attempts === 1 &&
+      run.status === "completed" &&
+      run.conclusion === "failure"
+    ) {
+      return { jobless: true };
     }
     const starts = jobs
       .filter(

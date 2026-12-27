@@ -2201,6 +2201,17 @@ describe("Barnacle maintainer handoffs", () => {
     actions.listJobsForWorkflowRunAttempt = async () => ({ data: { jobs: [], total_count: 0 } });
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     Object.assign(h.run, { status: "completed", conclusion: "failure" });
+    const later = { ...h.run, id: 901, created_at: "2026-10-10T00:00:00Z" };
+    h.state.workflowRuns.push(later);
+    const empty = actions.listJobsForWorkflowRunAttempt;
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.run_id === later.id
+        ? { data: { jobs: [{ ...h.job, run_id: later.id }], total_count: 1 } }
+        : empty();
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    later.pull_requests = [{ number: 12 }];
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    later.pull_requests = [{ number: 10 }];
     actions.listJobsForWorkflowRunAttempt = list;
     assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
     h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
