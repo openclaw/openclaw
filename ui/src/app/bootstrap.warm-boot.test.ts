@@ -336,10 +336,20 @@ describe("warm boot profile validation", () => {
     const runtime = bootstrapApplication();
     publish("connected");
     expect(runtime.warmBoot).toBe(true);
+    const peerKey = BOOT_RECORD_PREFIX + scope;
+    const peer = JSON.stringify(
+      makeBootRecord(scope, {
+        authMethod: "trusted-proxy",
+        credential: "",
+        recoveryScope: account,
+      }),
+    );
+    localStorage.setItem(peerKey, peer);
     publish("reconnecting");
     account = "account-b";
     publish("connected");
     expect(runtime.warmBoot).toBe(false);
+    expect(localStorage.getItem(peerKey)).toBe(peer);
     expect(clearSnapshots).toHaveBeenCalledTimes(1);
     expect(clearSnapshots).toHaveBeenCalledWith(
       `scope:${JSON.stringify([scope, "account-a"])}\u0000`,

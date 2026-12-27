@@ -116,6 +116,7 @@ export function subscribeWarmBootConnection(
       profileId !== undefined &&
       confirmedProfileId !== profileId;
     const previousScope = scopeMismatch ? retainedScope : profileScope;
+    const rejectedBoot = pendingBoot && scopeMismatch;
     pendingBoot = false;
     retainedScope = liveScope;
     if (scopeMismatch || profileId !== undefined) {
@@ -125,21 +126,17 @@ export function subscribeWarmBootConnection(
     if (profileMismatch || scopeMismatch) {
       onRejected();
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
-      if (previousScope) {
-        const previous = { recoveryScope: previousScope };
+      if (previousScope && !rejectedBoot) {
+        retirePendingBootRecord(scope, { recoveryScope: previousScope });
+        void clearWarmBootSnapshots(scope, previousScope);
         if (!scopeMismatch) {
-          retirePendingBootRecord(scope, previous);
-          void clearWarmBootSnapshots(scope, previousScope);
           return;
         }
-        retiringOwner = previous;
-        void clearWarmBootState(scope, previous);
-      }
-      if (admittedOwner && !admittedOwner.recoveryScope) {
+      } else if (admittedOwner) {
         retiringOwner = admittedOwner;
-        clearBootRecords(scope, admittedOwner);
+        void clearWarmBootState(scope, admittedOwner);
+        retiringOwner = undefined;
       }
-      retiringOwner = undefined;
       admittedOwner = undefined;
     }
   });
