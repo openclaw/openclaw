@@ -357,12 +357,22 @@ export function mountMentionComposerEditor(
         if (!pasted) {
           return null;
         }
+        const levels = new Map(
+          mentions().flatMap((mention) =>
+            mention.access ? [[mention.profileId, mention.access] as const] : [],
+          ),
+        );
         const kept = readEditorMentions(transaction.startState, transaction.changes);
         const admitted = pasted.slice(0, Math.max(0, MAX_HUMAN_MENTIONS - kept.length));
+        const restored = [...kept, ...admitted];
+        for (const mention of restored) {
+          const access = levels.get(mention.profileId);
+          if (access) {
+            mention.access = access;
+          }
+        }
         return {
-          effects: restoreMentions.of(
-            [...kept, ...admitted].toSorted((left, right) => left.start - right.start),
-          ),
+          effects: restoreMentions.of(restored.toSorted((left, right) => left.start - right.start)),
         };
       }),
       Prec.high(
