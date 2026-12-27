@@ -19,6 +19,7 @@ import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { createExecRequestOwner, holdExecRequestOwners } from "../../infra/exec-request-context.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEventEntry, SystemEventQueueFullError } from "../../infra/system-events.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -474,6 +475,16 @@ export async function trySessionsSendActiveRunDelivery(
         }
         return {};
       }
+      const access =
+        operatorAuthority &&
+        createExecRequestOwner({
+          agentId: params.sessionStoreTarget.agentId,
+          sessionKey: params.sessionStoreTarget.canonicalKey,
+          sessionId: activeRunSessionId,
+          storePath: params.sessionStoreTarget.storePath,
+          initiatingPersonalOperator: operatorAuthority,
+        });
+      const releaseAccess = access && holdExecRequestOwners([access], async () => {});
       const steerTarget = () =>
         steerSessionControllerOperation({
           operation: activeOperation,
@@ -484,6 +495,7 @@ export async function trySessionsSendActiveRunDelivery(
             debounceMs: 0,
             ...(childReport ? { childReport } : {}),
             ...ownerSteer?.options,
+            withdrawalSignal: access?.signal,
             onInputSubmitted: () => params.onSteerPending?.(true),
             onQueueAccepted: (value) => {
               params.onSteerPending?.(false);
@@ -493,6 +505,7 @@ export async function trySessionsSendActiveRunDelivery(
               }
             },
             onQueueSettled: (error, closeReason) => {
+              releaseAccess?.();
               if (
                 !context ||
                 childReport ||
@@ -575,7 +588,12 @@ export async function trySessionsSendActiveRunDelivery(
               },
             )
           : queue()
-      ).finally(() => ownerSteer?.release());
+      ).finally(() => {
+        ownerSteer?.release();
+        if (!accepted) {
+          releaseAccess?.();
+        }
+      });
       if (steer.status === "accepted") {
         return {
           ok: true,

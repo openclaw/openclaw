@@ -192,6 +192,20 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
   expect(session.getSteeringMessages()).toEqual([]);
 });
 
+it("withdraws an accepted, unread steer when its sender loses access", async () => {
+  const f = fixture([message("pending correction")]);
+  await steerActiveSessionWithOptionalDeliveryWait(f.session, "pending correction", {
+    queueIdentity: "pending correction",
+    waitForTranscriptCommit: false,
+    withdrawalSignal: f.abort.signal,
+    onQueueSettled: f.settled,
+  });
+  expect(f.settled).not.toHaveBeenCalled();
+  f.abort.abort();
+  await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+  expect(f.settled.mock.calls[0]?.[0]).toMatchObject({ name: "MessageInjectionWithdrawnError" });
+});
+
 it.each([
   "transcript_commit_timeout",
   "tool_boundary_timeout",
