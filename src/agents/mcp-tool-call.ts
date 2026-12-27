@@ -43,6 +43,9 @@ function hasExplicitSchema(args: RequestArgs): args is SchemaArgs<StandardSchema
 }
 
 function failureForError(error: unknown, signal: AbortSignal | undefined) {
+  if (isMcpConnectTimeout(error) || isMcpConnectTimeout(signal?.reason)) {
+    return { type: "timeout" };
+  }
   if (signal?.aborted) {
     const reason = signal.reason;
     return {
@@ -149,9 +152,7 @@ export async function traceMcpHandshake(
     await connect();
     pending?.(receivedResult ? undefined : { type: "_OTHER" });
   } catch (error) {
-    pending?.(
-      isMcpConnectTimeout(error) ? { type: "timeout" } : failureForError(error, pendingSignal),
-    );
+    pending?.(failureForError(error, pendingSignal));
     throw error;
   } finally {
     if (methods.send === tracedSend) {

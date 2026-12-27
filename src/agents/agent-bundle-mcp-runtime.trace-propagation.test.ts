@@ -14,6 +14,7 @@ import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { connectMcpClient, isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
 import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { Client as TracingClient, traceMcpHandshake } from "./mcp-tool-call.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
@@ -355,56 +356,67 @@ it.each([true, false])(
   },
 );
 
-it("finishes modern discovery before waiting for a subscription acknowledgement", async () => {
-  const end = vi.fn();
-  onTestFinished(
-    registerDiagnosticTracePropagationBridge({
-      startMcpRequest: () => end,
-      resolveTraceContext: () => undefined,
-    }),
-  );
-  const [transport, peer] = InMemoryTransport.createLinkedPair();
-  const controller = new AbortController();
-  const client = new TracingClient(
-    { name: "probe", version: "1" },
-    {
-      versionNegotiation: { mode: "auto" },
-      listChanged: { tools: { autoRefresh: false, onChanged: () => {} } },
-    },
-  );
-  client.traceTarget = { serverName: "probe", transport: "streamable-http" };
-  onTestFinished(() => client.close());
-  let completionsBeforeAck = 0;
-  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
-  peer.onmessage = (message) => {
-    if (!("method" in message && "id" in message)) {
-      return;
-    }
-    if (message.method === "server/discover") {
-      void peer.send({
-        jsonrpc: "2.0",
-        id: message.id,
-        result: {
-          supportedVersions: ["2026-07-28"],
-          capabilities: { tools: { listChanged: true } },
-        },
-      });
-    } else if (message.method === "subscriptions/listen") {
-      completionsBeforeAck = end.mock.calls.length;
-      controller.abort(new DOMException("subscription deadline", "TimeoutError"));
-    }
-  };
-  await peer.start();
-  await expect(
-    runWithDiagnosticTraceContext(first, () =>
+it.each(["connection deadline", "caller timeout"] as const)(
+  "finishes modern discovery before waiting for a subscription acknowledgement (%s)",
+  async (source) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    const controller = new AbortController();
+    const callerTimeout = new DOMException("subscription deadline", "TimeoutError");
+    const client = new TracingClient(
+      { name: "probe", version: "1" },
+      {
+        versionNegotiation: { mode: "auto" },
+        listChanged: { tools: { autoRefresh: false, onChanged: () => {} } },
+      },
+    );
+    client.traceTarget = { serverName: "probe", transport: "streamable-http" };
+    onTestFinished(() => client.close());
+    let completionsBeforeAck = 0;
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+    peer.onmessage = (message) => {
+      if (!("method" in message && "id" in message)) {
+        return;
+      }
+      if (message.method === "server/discover") {
+        void peer.send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            supportedVersions: ["2026-07-28"],
+            capabilities: { tools: { listChanged: true } },
+          },
+        });
+      } else if (message.method === "subscriptions/listen") {
+        completionsBeforeAck = end.mock.calls.length;
+        if (source === "caller timeout") {
+          controller.abort(callerTimeout);
+        }
+      }
+    };
+    await peer.start();
+    const connecting = runWithDiagnosticTraceContext(first, () =>
       traceMcpHandshake({ transport, transportType: "streamable-http", serverName: "probe" }, () =>
-        client.connect(transport, { signal: controller.signal }),
+        source === "connection deadline"
+          ? connectMcpClient({ client, transport, timeoutMs: 300 })
+          : client.connect(transport, { signal: controller.signal }),
       ),
-    ),
-  ).rejects.toBeDefined();
-  expect(completionsBeforeAck).toBe(1);
-  expect(end.mock.calls).toEqual([[undefined], [{ type: "timeout" }]]);
-});
+    );
+    if (source === "connection deadline") {
+      await expect(connecting).rejects.toSatisfy(isMcpConnectTimeout);
+    } else {
+      await expect(connecting).rejects.toBe(callerTimeout);
+    }
+    expect(completionsBeforeAck).toBe(1);
+    expect(end.mock.calls).toEqual([[undefined], [{ type: "timeout" }]]);
+  },
+);
 
 it("keeps an accepted initialize successful when the subsequent notification fails", async () => {
   const end = vi.fn();
