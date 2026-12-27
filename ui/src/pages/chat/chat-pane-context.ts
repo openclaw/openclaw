@@ -601,6 +601,13 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         }
         if (agentsList) {
           applyChatAgentsList(state, agentsList, startupClient);
+          const selectedAcpSession = parseAgentSessionKey(state.sessionKey);
+          if (
+            selectedAcpSession?.rest.startsWith("acp:") &&
+            !agentsList.agents.some((agent) => agent.id === selectedAcpSession.agentId)
+          ) {
+            void syncSelectedSessionMessageSubscription(state);
+          }
           this.refreshBoardSubscriptions();
           this.renewPresentedChatBranches();
         }

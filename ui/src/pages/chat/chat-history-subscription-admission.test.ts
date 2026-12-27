@@ -12,6 +12,142 @@ import {
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 
+it("loads key-only ACP history when bundled startup history fails before roster load", async () => {
+  const key = "agent:acp-unlisted:acp:00000000-0000-4000-8000-000000000001";
+  const messages = [{ role: "assistant", content: "Retained ACP transcript" }];
+  const state = makeChatHost({
+    sessionKey: key,
+    agentsList: null,
+    requestHandlers: {
+      "sessions.messages.subscribe": () => ({
+        key,
+        agentId: "acp-unlisted",
+        initialHistory: {
+          ok: false,
+          error: { code: "INVALID_REQUEST", message: 'Unknown agent id "acp-unlisted"' },
+        },
+      }),
+      "chat.history": (params: { sessionKey: string; agentId?: string }) => {
+        expect(params).toMatchObject({ sessionKey: key });
+        expect(params.agentId).toBeUndefined();
+        return { messages };
+      },
+    },
+  });
+
+  await expect(
+    syncSelectedSessionMessageSubscription(state, { initialHistory: true }),
+  ).resolves.toBe(true);
+
+  expect(requestCalls(state.request, "sessions.messages.subscribe")[0]?.[1]).toMatchObject({
+    key,
+    initialHistory: expect.any(Object),
+  });
+  await vi.waitFor(() => {
+    expect(requestCalls(state.request, "chat.history")).toHaveLength(1);
+  });
+  await vi.waitFor(() => {
+    expect(state.chatMessages).toEqual(messages);
+  });
+  expect(requestCalls(state.request, "chat.history")).toHaveLength(1);
+  disposeSelectedSessionMessageSubscription(state);
+});
+
+it("loads ACP history separately when a loaded roster excludes its owner", async () => {
+  const key = "agent:acp-unlisted:acp:00000000-0000-4000-8000-000000000001";
+  const messages = [{ role: "assistant", content: "Retained ACP transcript" }];
+  const state = makeChatHost({
+    sessionKey: key,
+    agentsList: { agents: [{ id: "main" }] },
+    requestHandlers: {
+      "sessions.messages.subscribe": (params: { initialHistory?: unknown }) => {
+        expect(params.initialHistory).toBeUndefined();
+        return { key, agentId: "acp-unlisted" };
+      },
+      "chat.history": (params: { sessionKey: string; agentId?: string }) => {
+        expect(params).toMatchObject({ sessionKey: key });
+        expect(params.agentId).toBeUndefined();
+        return { messages };
+      },
+    },
+  });
+  onTestFinished(() => state.sessions.dispose());
+
+  await expect(syncSelectedSessionMessageSubscription(state)).resolves.toBe(true);
+  await vi.waitFor(() => {
+    expect(getChatHistoryLoadState(state).phase).toBe("committed");
+  });
+
+  expect(requestCalls(state.request, "chat.history")).toHaveLength(1);
+  expect(state.chatMessages).toEqual(messages);
+});
+
+it("loads ACP history when the owner disappears from the roster after subscription", async () => {
+  const key = "agent:acp-unlisted:acp:00000000-0000-4000-8000-000000000001";
+  const messages = [{ role: "assistant", content: "Retained ACP transcript" }];
+  const state = makeChatHost({
+    sessionKey: key,
+    agentsList: null,
+    requestHandlers: {
+      "sessions.messages.subscribe": () => ({ key, agentId: "acp-unlisted" }),
+      "chat.history": (params: { sessionKey: string; agentId?: string }) => {
+        expect(params).toMatchObject({ sessionKey: key });
+        expect(params.agentId).toBeUndefined();
+        return { messages };
+      },
+    },
+  });
+  onTestFinished(() => state.sessions.dispose());
+
+  await expect(syncSelectedSessionMessageSubscription(state)).resolves.toBe(true);
+  expect(requestCalls(state.request, "chat.startup")).toHaveLength(0);
+
+  state.agentsList = { agents: [{ id: "main" }] };
+  await expect(syncSelectedSessionMessageSubscription(state)).resolves.toBe(true);
+  await vi.waitFor(() => {
+    expect(getChatHistoryLoadState(state).phase).toBe("committed");
+  });
+
+  expect(requestCalls(state.request, "chat.history")).toHaveLength(1);
+  expect(state.chatMessages).toEqual(messages);
+});
+
+it("loads key-only ACP history after an earlier startup load finishes empty", async () => {
+  const key = "agent:acp-unlisted:acp:00000000-0000-4000-8000-000000000001";
+  const messages = [{ role: "assistant", content: "Retained ACP transcript" }];
+  const initialStartup = createDeferred<{ messages: unknown[] }>();
+  const state = makeChatHost({
+    sessionKey: key,
+    agentsList: null,
+    requestHandlers: {
+      "sessions.messages.subscribe": () => ({ key, agentId: "acp-unlisted" }),
+      "chat.startup": () => initialStartup.promise,
+      "chat.history": (params: { sessionKey: string; agentId?: string }) => {
+        expect(params).toMatchObject({ sessionKey: key });
+        expect(params.agentId).toBeUndefined();
+        return { messages };
+      },
+    },
+  });
+  onTestFinished(() => state.sessions.dispose());
+
+  await expect(syncSelectedSessionMessageSubscription(state)).resolves.toBe(true);
+  const initialLoad = loadChatHistory(state, { startup: true, deferBranches: true });
+  await vi.waitFor(() => {
+    expect(requestCalls(state.request, "chat.startup")).toHaveLength(1);
+  });
+
+  state.agentsList = { agents: [{ id: "main" }] };
+  await expect(syncSelectedSessionMessageSubscription(state)).resolves.toBe(true);
+  initialStartup.resolve({ messages: [] });
+  await initialLoad;
+
+  await vi.waitFor(() => {
+    expect(state.chatMessages).toEqual(messages);
+  });
+  expect(requestCalls(state.request, "chat.history")).toHaveLength(1);
+});
+
 it.each<[string, boolean]>([
   ["timeout", true],
   ["session changed", true],

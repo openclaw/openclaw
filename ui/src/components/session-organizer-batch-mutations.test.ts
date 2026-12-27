@@ -627,6 +627,44 @@ describe("session organizer destructive confirmations", () => {
     alertSpy.mockRestore();
   });
 
+  it("keeps the row owner when batch-deleting a global session", async () => {
+    const h = createHarness(destructiveHarness);
+    const row = sessionRow(0, { key: "global", agentId: "work" });
+    const pending = deleteSessionsBatch(h.host, [row], h.scope);
+    const actions = await waitForConfirmDialogActions();
+    answerConfirmDialog(actions, "confirm");
+    await pending;
+
+    expect(h.deleteMany).toHaveBeenCalledExactlyOnceWith([
+      {
+        key: "global",
+        agentId: "work",
+        expectedSessionId: row.sessionId,
+        deleteTranscript: true,
+      },
+    ]);
+  });
+
+  it("omits a redundant owner when batch-deleting a qualified ACP session", async () => {
+    const h = createHarness(destructiveHarness);
+    const row = sessionRow(0, {
+      key: "agent:acp-unlisted:acp:00000000-0000-4000-8000-000000000001",
+      agentId: "acp-unlisted",
+    });
+    const pending = deleteSessionsBatch(h.host, [row], h.scope);
+    const actions = await waitForConfirmDialogActions();
+    answerConfirmDialog(actions, "confirm");
+    await pending;
+
+    expect(h.deleteMany).toHaveBeenCalledExactlyOnceWith([
+      {
+        key: row.key,
+        expectedSessionId: row.sessionId,
+        deleteTranscript: true,
+      },
+    ]);
+  });
+
   it.each(
     destructiveOperations.flatMap((operation) =>
       [false, true].map((retired) => ({ operation, retired })),
@@ -743,6 +781,35 @@ describe("session organizer destructive confirmations", () => {
     expect(h.deleteOne).toHaveBeenCalledOnce();
     expect(h.deleteOne).toHaveBeenCalledWith(row.key, {
       agentId: "main",
+      deleteTranscript: true,
+      expectedSessionId: row.sessionId,
+    });
+  });
+
+  it("deletes an ACP session by its qualified key without a redundant owner", async () => {
+    patchSettings({ sessionDeleteConfirm: false });
+    const h = createHarness(destructiveHarness);
+    const row = sessionRow(0, {
+      key: "agent:acp-unlisted:acp:00000000-0000-4000-8000-000000000001",
+    });
+
+    await h.remove(row, { offerSkip: true });
+
+    expect(h.deleteOne).toHaveBeenCalledExactlyOnceWith(row.key, {
+      deleteTranscript: true,
+      expectedSessionId: row.sessionId,
+    });
+  });
+
+  it("keeps the row owner when deleting a global session", async () => {
+    patchSettings({ sessionDeleteConfirm: false });
+    const h = createHarness(destructiveHarness);
+    const row = sessionRow(0, { key: "global", agentId: "work" });
+
+    await h.remove(row, { offerSkip: true });
+
+    expect(h.deleteOne).toHaveBeenCalledExactlyOnceWith(row.key, {
+      agentId: "work",
       deleteTranscript: true,
       expectedSessionId: row.sessionId,
     });

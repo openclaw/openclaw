@@ -11,6 +11,7 @@ import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts
 import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import type { SessionPatch } from "./patch.ts";
 import { appendSessionResults } from "./reconcile.ts";
+import { isRedundantAcpSessionOwner } from "./session-key.ts";
 import type {
   SessionGateway,
   SessionListOptions,
@@ -55,7 +56,9 @@ export function buildSessionRequestParams(
   const normalizedAgentId = agentId?.trim();
   return {
     key: normalizedKey,
-    ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}),
+    ...(normalizedAgentId && !isRedundantAcpSessionOwner(normalizedKey, normalizedAgentId)
+      ? { agentId: normalizedAgentId }
+      : {}),
   };
 }
 
