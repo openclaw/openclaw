@@ -487,17 +487,22 @@ async function gatewayResources() {
     peakRssMiB,
   };
 }
-async function turn(sessionKey) {
-  const marker = `update-verified-${randomUUID()}`;
+async function turn(sessionKey, useSandbox = false) {
+  const marker = useSandbox ? "OPENCLAW_E2E_DRAFTPROOF" : `update-verified-${randomUUID()}`;
   const started = await rpc("chat.send", {
     sessionKey,
-    message: `This is an OpenClaw update serving check. Do not use tools. Reply with exactly: ${marker}`,
+    message: useSandbox
+      ? `Run the sandbox command and reply with exactly: ${marker}`
+      : `This is an OpenClaw update serving check. Do not use tools. Reply with exactly: ${marker}`,
     idempotencyKey: randomUUID(),
   });
   assert.equal(started.status, "started");
   assert.equal(typeof started.runId, "string");
   const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 300_000 });
   assert.equal(settled.status, "ok", `${sessionKey}: ${JSON.stringify(settled)}`);
+  if (useSandbox) {
+    assert(settled.terminalReceipt?.successfulToolNames?.includes("exec"), "Sandbox exec failed");
+  }
   return marker;
 }
 async function verifyTurn(sessionKey, marker) {
@@ -1105,6 +1110,7 @@ for line in sys.stdin:
     config.agents.entries.shared = {
       workspace: path.join(data, "workspace-shared"),
       sandbox: { scope: "shared" },
+      tools: { codeMode: false },
     };
     await fs.writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
     const sharedKey = "agent:shared:dashboard:shared-upgrade";
@@ -1236,6 +1242,7 @@ for line in sys.stdin:
     const sharedTurnStarted = Date.now();
     const sharedTurnOffset = commands().filter((command) => command.trace === gatewayTrace).length;
     await verifyTurn(sharedKey, await turn(sharedKey));
+    await verifyTurn(sharedKey, await turn(sharedKey, true));
     const sharedTurnCommands = commands()
       .filter((command) => command.trace === gatewayTrace)
       .slice(sharedTurnOffset);
@@ -1254,7 +1261,17 @@ for line in sys.stdin:
       sharedTurnCommands.some(
         (command) => command.operation === "start" && command.args.includes(current.Id),
       ),
-      "The candidate turn did not start the replacement runtime",
+      "The candidate did not start the replacement runtime",
+    );
+    assert(
+      sharedTurnCommands.some(
+        (command) =>
+          command.operation === "exec" &&
+          command.code === 0 &&
+          command.args.includes(current.Id) &&
+          command.args.includes("--env-file"),
+      ),
+      "The sandbox tool did not run in the replacement runtime",
     );
     assert.match(current.Config.Labels["openclaw.configHash"], /^shared-workspace-v1:/u);
     assert.equal(
@@ -1299,6 +1316,7 @@ for line in sys.stdin:
       publishedStable: values.stable,
       previousReadPrivate: true,
       replacementCannotReadPrivate: true,
+      sandboxToolSucceeded: true,
       ...(backend === "podman" && { alternateStoreRequiredRecovery: true }),
       retained: true,
       writableLayerPreserved: true,
