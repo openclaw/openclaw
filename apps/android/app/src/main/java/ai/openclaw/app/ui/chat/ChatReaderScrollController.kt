@@ -244,7 +244,7 @@ internal fun rememberChatReaderScrollController(
   var restoringLiveEdge by remember(sessionKey) { mutableStateOf(readerState.followTarget == ChatScrollFollowTarget.LatestContent) }
   var lastRestoreMessageCount by remember(sessionKey) { mutableStateOf(-1) }
   var lastRestorePage by remember(sessionKey) { mutableStateOf(olderPagesLoaded) }
-  var restorePages by remember(sessionKey) { mutableStateOf(0) }
+  var unpositionedProbes by remember(sessionKey) { mutableStateOf(0) }
 
   val navigation =
     remember(scope) {
@@ -331,13 +331,13 @@ internal fun rememberChatReaderScrollController(
       val newerMessages = readerState.latestUserMessageVersion?.let(timeline::messagesAfterUserVersion)
       val advanced = lastRestoreMessageCount < timeline.historyMessageCount
       val cursorAdvanced = olderPagesLoaded > lastRestorePage
-      val missingBoundary = savedWindow == 0 || (newerMessages == null && readerState.latestUserMessageVersion != null)
       val withinWindow = advanced && lastRestoreMessageCount - (newerMessages ?: 0) < savedWindow
-      val canProbe = restorePages < MAX_UNPOSITIONED_RESTORE_PAGES && (cursorAdvanced || (advanced && timeline.latestUserMessageVersion != null)) && (missingBoundary || !advanced)
+      val unpositioned = savedWindow == 0 || newerMessages == null || !advanced
+      val canProbe = cursorAdvanced && unpositioned && unpositionedProbes < MAX_UNPOSITIONED_RESTORE_PAGES
       if (onRestoreOlderHistory != null && (withinWindow || canProbe)) {
         lastRestoreMessageCount = timeline.historyMessageCount
         lastRestorePage = olderPagesLoaded
-        restorePages++
+        if (!withinWindow) unpositionedProbes++
         onRestoreOlderHistory()
         return@LaunchedEffect
       }
@@ -441,15 +441,19 @@ internal fun rememberChatReaderScrollController(
 
 internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int {
   val index = items.indexOfFirst { chatTimelineItemKey(it) == state.readingItemKey }
-  if (index >= 0) return index
+  if (index >= 0 && (items[index] !is ChatTimelineItem.ToolActivity || state.readingItemVersion == null)) return index
   state.readingItemCanonicalVersion?.let { canonicalVersion ->
-    val canonicalIndex = items.indexOfFirst { chatTimelineItemCanonicalVersion(it) == canonicalVersion }
+    val canonicalIndex =
+      items.indexOfFirst { item ->
+        if (item is ChatTimelineItem.ToolActivity) item.containsSourceVersion(canonicalVersion, canonical = true) else chatTimelineItemCanonicalVersion(item) == canonicalVersion
+      }
     if (canonicalIndex >= 0) return canonicalIndex
   }
   val version = state.readingItemVersion ?: return -1
   return items.indices.singleOrNull { index ->
     val item = items[index]
     if (state.readingItemCanonicalVersion != null && chatTimelineItemCanonicalVersion(item) != null) return@singleOrNull false
+    if (item is ChatTimelineItem.ToolActivity) return@singleOrNull item.containsSourceVersion(version, canonical = false)
     chatTimelineItemVersion(item) == version ||
       (state.readingItemCanonicalVersion == null && chatTimelineItemWithoutInlineImagesVersion(item) == version)
   } ?: -1
@@ -573,7 +577,14 @@ private fun ChatReaderState.withReadingPosition(
 
 internal fun ChatReaderState.jumpToLatest(timeline: ChatTimeline): ChatReaderTransition =
   ChatReaderTransition(
-    state = withReadingPosition(null, 0).copy(followTarget = ChatScrollFollowTarget.LatestContent, hasNewerContent = false),
+    state =
+      withReadingPosition(null, 0).copy(
+        followTarget = ChatScrollFollowTarget.LatestContent,
+        hasNewerContent = false,
+        latestUserMessageId = timeline.latestUserMessageId,
+        latestUserMessageVersion = timeline.latestUserMessageVersion,
+        latestContentVersion = timeline.latestContentVersion,
+      ),
     scrollIndex = timeline.latestContentIndex ?: timeline.readAnchorIndex,
     animated = true,
   )

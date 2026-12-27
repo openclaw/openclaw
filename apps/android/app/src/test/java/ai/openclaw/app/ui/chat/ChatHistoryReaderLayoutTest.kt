@@ -178,6 +178,43 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun cursorOnlyPageAfterFourMeasuredLoadsCanStillReachTheSavedMessage() {
+    val original = (1..30).map { row(it) }
+    val pages = listOf(3, 5, 7, 9, 10, 10, 30).map(original::takeLast)
+    checkCollapsedHistoryRestore(original, pages)
+  }
+
+  @Test
+  fun historyWithoutUserTurnsGetsABoundedSearchBeyondTheSavedWindow() {
+    val original = (1..30).map { row(it) }
+    val newer = (31..110).map { row(it) }
+    checkCollapsedHistoryRestore(original, listOf(newer.takeLast(40), newer, original + newer))
+  }
+
+  @Test
+  fun retryAfterOlderPageFailureKeepsTheSavedPlace() {
+    var restarted = false
+    var failed by mutableStateOf(false)
+    var retried by mutableStateOf(false)
+    val original = (1..30).map { row(it) }
+    val restoration =
+      pausedReader(loadOlder = { failed = true }, loading = { failed }) {
+        if (restarted && !retried) original.takeLast(7) else original
+      }
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    composeRule.runOnIdle {
+      assertTrue(failed)
+      retried = true
+      failed = false
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Message 20").assertIsDisplayed()
+    composeRule.runOnIdle { assertEquals(10, reader.listState.firstVisibleItemIndex) }
+  }
+
+  @Test
   fun measuredDistanceToTheSavedPromptCanExceedTheSavedWindow() {
     val original = (1..29).map { row(it) } + row(30, "user")
     val loaded = original + (31..110).map { row(it) }
@@ -308,6 +345,7 @@ class ChatHistoryReaderLayoutTest {
   private fun pausedReader(
     loadOlder: (() -> Unit)? = null,
     fromCache: () -> Boolean = { false },
+    loading: () -> Boolean = { false },
     messages: () -> List<ChatMessage>,
   ): StateRestorationTester {
     val restoration = StateRestorationTester(composeRule)
@@ -318,7 +356,7 @@ class ChatHistoryReaderLayoutTest {
           rememberChatReaderScrollController(
             "gateway|agent|session",
             timeline,
-            false,
+            loading(),
             historyFromCache = fromCache(),
             onRestoreOlderHistory = loadOlder,
           )

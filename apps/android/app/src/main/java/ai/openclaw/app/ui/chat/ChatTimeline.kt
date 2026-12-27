@@ -59,7 +59,7 @@ internal sealed class ChatTimelineItem {
     val settledToolKeys: Set<Pair<String, String?>> = emptySet(),
     /** Live calls keep their transcript scope when completed replies split disclosures. */
     val toolScope: String = disclosureKey,
-    val sourceMessage: ChatMessage? = null,
+    val sources: List<ChatMessage> = emptyList(),
   ) : ChatTimelineItem()
 
   data class QuestionPrompt(
@@ -262,7 +262,7 @@ private fun buildTranscriptTimeline(
   val toolsByMessage = projectTranscriptToolActivity(messages)
   return mutableListOf<ChatTimelineItem>().apply {
     val completedTools = mutableListOf<TranscriptTool>()
-    var completedToolsSource: ChatMessage? = null
+    val completedToolsSources = mutableListOf<ChatMessage>()
     var completedToolsTurnBoundary = false
     var completedToolsRunIds: Set<String> = emptySet()
     var lastFailureMessageIndex = -1
@@ -272,11 +272,11 @@ private fun buildTranscriptTimeline(
 
     fun flushToolActivity() {
       if (completedTools.isEmpty()) return
-      val source = checkNotNull(completedToolsSource)
+      val source = completedToolsSources.first()
       val key = source.entryId ?: source.idempotencyKey ?: source.id
-      add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(completedTools, key), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, settledToolKeys = settledToolKeys(completedTools, key), sourceMessage = source))
+      add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(completedTools, key), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, settledToolKeys = settledToolKeys(completedTools, key), sources = completedToolsSources.toList()))
       completedTools.clear()
-      completedToolsSource = null
+      completedToolsSources.clear()
       completedToolsTurnBoundary = false
       completedToolsRunIds = emptySet()
       lastFailureMessageIndex = -1
@@ -304,11 +304,11 @@ private fun buildTranscriptTimeline(
       if (tools.isNotEmpty() && !hasVisibleContent && message.transcriptMarker == null) {
         if (completedTools.isNotEmpty() && completedToolsRunIds != knownRunIds) flushToolActivity()
         if (completedTools.isEmpty()) {
-          completedToolsSource = message
           completedToolsTurnBoundary = pendingTurnBoundary
           completedToolsRunIds = knownRunIds
           pendingTurnBoundary = false
         }
+        completedToolsSources.add(message)
         completedTools.addAll(tools)
         lastFailureMessageIndex = maxOf(lastFailureMessageIndex, lastFailure)
         hasUnresolvedTools = hasUnresolvedTools || unresolvedTools
@@ -329,7 +329,7 @@ private fun buildTranscriptTimeline(
           classified?.let(::add)
         }
         if (tools.isNotEmpty()) {
-          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools, key), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, settledToolKeys = settledToolKeys(tools, key), sourceMessage = message))
+          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools, key), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, settledToolKeys = settledToolKeys(tools, key), sources = listOf(message)))
           pendingTurnBoundary = false
         }
       }
@@ -437,14 +437,27 @@ private inline fun ChatTimelineItem.readingVersion(version: (ChatMessage) -> Str
   when (this) {
     is ChatTimelineItem.Message -> version(message)
     is ChatTimelineItem.WorkedSummary -> version(identity)?.let { "worked:$it" }
-    is ChatTimelineItem.ToolActivity -> sourceMessage?.let { version(it) }?.let { "tools:$it" }
+    is ChatTimelineItem.ToolActivity -> sources.firstOrNull()?.let { version(it) }?.let { "tools:$it" }
     else -> null
   }
 
-internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? =
-  item.readingVersion { message ->
-    if (message.timestampMs != null) message.withoutInlineImagesVersion()?.let { return@readingVersion it }
-    stableMessageVersion(message.copy(entryId = null))
+private fun ChatMessage.readingVersion(): String {
+  if (timestampMs != null) withoutInlineImagesVersion()?.let { return it }
+  return stableMessageVersion(copy(entryId = null))
+}
+
+internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = item.readingVersion { it.readingVersion() }
+
+internal fun ChatTimelineItem.ToolActivity.containsSourceVersion(
+  version: String,
+  canonical: Boolean,
+): Boolean =
+  sources.any { source ->
+    if (canonical) {
+      source.entryId != null && "tools:${stableMessageVersion(source)}" == version
+    } else {
+      "tools:${source.readingVersion()}" == version
+    }
   }
 
 internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? = item.readingVersion { it.withoutInlineImagesVersion() }

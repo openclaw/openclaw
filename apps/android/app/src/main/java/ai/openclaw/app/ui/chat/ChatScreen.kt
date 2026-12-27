@@ -1873,7 +1873,7 @@ private fun ChatMessageList(
     rememberChatReaderScrollController(
       sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
       timeline = timeline,
-      historyLoading = historyLoading || historyPaging.loading,
+      historyLoading = historyLoading || historyPaging.loading || (historyPaging.hasOlder && (historyPaging.failed || gatewayOffline)),
       historyFromCache = historyFromCache,
       olderPagesLoaded = historyPaging.olderPagesLoaded,
       onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder && !historyPaging.failed },
@@ -2098,7 +2098,7 @@ private fun ChatMessageList(
               item(key = "history-older") {
                 // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
                 ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
-                  readerScroll.navigation.pause()
+                  if (!historyPaging.failed) readerScroll.navigation.pause()
                   onLoadHistoryPage(true)
                 }
               }

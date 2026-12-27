@@ -51,6 +51,7 @@ internal fun PreparedChatHistory.projectToolActivity(
       } else {
         previous.copy(
           tools = previous.tools + group.tools,
+          sources = previous.sources + group.sources,
           knownRunIds = previous.knownRunIds + group.knownRunIds,
           settledToolKeys = previous.settledToolKeys + group.settledToolKeys,
         )

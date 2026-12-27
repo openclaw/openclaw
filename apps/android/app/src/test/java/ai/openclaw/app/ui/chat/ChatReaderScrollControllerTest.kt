@@ -329,6 +329,37 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
+  fun toolGroupRetainsItsSavedMemberWhenAnOlderCallIsPrepended() {
+    fun call(key: String) =
+      ChatMessage(
+        key,
+        "assistant",
+        listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity(key, "read", "file", null, false))),
+        12L,
+        entryId = key,
+        runId = "same-run",
+      )
+    val initial = prepareChatHistory(listOf(call("second")), "agent:main:notes", "agent:main:main").buildTimeline(0, emptyList(), null)
+    val state = ChatReaderState(ownerSessionKey = "session", initialized = true, readingItemKey = chatTimelineItemKey(initial.items.single()))
+    val saved = initial.recreateReader(state)
+    val extended = listOf(user("earlier"), call("first"), call("second"))
+    val loaded = prepareChatHistory(extended, "agent:main:notes", "agent:main:main").buildTimeline(0, emptyList(), null)
+    assertEquals(0, loaded.readingIndex(saved))
+    assertTrue(loaded.items.first() is ChatTimelineItem.ToolActivity)
+  }
+
+  @Test
+  fun jumpDuringRestoreFollowsTheDisplayedTurnInsteadOfTheExpiredOne() {
+    val old = timeline(user("earlier"), assistant("earlier-response"))
+    val shown = timeline(user("current"), assistant("current-response"))
+    val paused = old.restoreAt("earlier-response").copy(latestUserMessageVersion = old.latestUserMessageVersion)
+    val jumped = paused.jumpToLatest(shown).state
+    assertEquals(shown.latestContentVersion, jumped.latestContentVersion)
+    assertEquals(shown.latestUserMessageVersion, jumped.latestUserMessageVersion)
+    assertEquals(ChatScrollFollowTarget.LatestContent, jumped.onTimelineChanged(shown).state.followTarget)
+  }
+
+  @Test
   fun savedPlaceUsesCanonicalEntryIdAmongIdenticalReplies() {
     val before =
       timeline(
