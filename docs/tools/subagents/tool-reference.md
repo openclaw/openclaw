@@ -229,6 +229,41 @@ their latest assistant turn back to the requester; external delivery stays with
 the parent/requester agent.
 </Warning>
 
+### Host-managed multimodal attachments
+
+`image_generate` can return an `attachmentRef` for a generated image. Pass
+the complete reference (`id`, `name`, `mimeType`, `sizeBytes`, and lowercase
+`sha256`) in the `attachmentRefs` array of `sessions_spawn` from the same
+session within 15 minutes. References are held in memory and expire on
+restart. A staged-media alias alone is not a complete reference.
+
+The Gateway resolves the image without putting its bytes in the tool call.
+The completion text may still include
+the generated media path, as it does for existing generated-media results; that
+path is not an authorization handle and is not used by `sessions_spawn`.
+
+References are rejected when they are stale, unauthorized, non-image, larger
+than the configured attachment limit, or when the resolved bytes do not match
+the declared size, MIME metadata, or digest. Existing inline `attachments`
+remain supported and use the same limits and staging path. Resolved references
+are staged as private child attachments and are forwarded as native ACP image
+attachments when the ACP runtime is selected.
+
+```json
+{
+  "task": "Inspect the image and summarize the visible damage",
+  "attachmentRefs": [
+    {
+      "id": "tool-image-7f3d",
+      "name": "match-photo.jpg",
+      "mimeType": "image/jpeg",
+      "sizeBytes": 183421,
+      "sha256": "<64-character sha256>"
+    }
+  ]
+}
+```
+
 ### Visible sessions
 
 With `visible: true`, `group`, `model`, `thinking`, `cwd`, `projectId`,

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-
 import {
   cleanupMaterializedSubagentAttachments,
   materializeSubagentAttachments,
+  resolveAcpSessionsSpawnImageAttachments,
 } from "./subagent-attachments.js";
 import {
   createSubagentSpawnTestConfig,
@@ -70,6 +72,14 @@ const ctx = {
 };
 
 const validContent = Buffer.from("hello").toString("base64");
+const referenceBytes = Buffer.from("image-bytes");
+const reference = {
+  id: "tool-image-1",
+  name: "match.jpg",
+  mimeType: "image/jpeg",
+  sizeBytes: referenceBytes.byteLength,
+  sha256: crypto.createHash("sha256").update(referenceBytes).digest("hex"),
+};
 const attachment = (name: string, content = validContent) => ({
   name,
   content,
@@ -117,6 +127,40 @@ function stagedDir(result: Awaited<ReturnType<typeof spawn>>): string {
 function expectAttachmentError(result: Awaited<ReturnType<typeof spawn>>, error: string) {
   expect(result).toMatchObject({ status: "error", error: expect.stringContaining(error) });
 }
+
+it("resolves an authorized host-managed image reference without exposing its bytes to the spawn request", async () => {
+  const result = await materializeSubagentAttachments({
+    config: configOverride,
+    childSessionKey: "agent:main:child-reference",
+    targetAgentId: "main",
+    sandboxed: false,
+    attachmentRefs: [reference],
+    resolveAttachmentReference: async ({ reference: requested }) =>
+      requested.id === reference.id ? { ...requested, data: referenceBytes } : null,
+  });
+
+  expect(result).toMatchObject({
+    status: "ok",
+    receipt: { files: [{ name: "match.jpg", bytes: referenceBytes.byteLength }] },
+  });
+  expect(result).not.toHaveProperty("data");
+});
+
+it("fails closed for stale or unauthorized attachment references", async () => {
+  const result = await materializeSubagentAttachments({
+    config: configOverride,
+    childSessionKey: "agent:main:child-stale-reference",
+    targetAgentId: "main",
+    sandboxed: false,
+    attachmentRefs: [reference],
+    resolveAttachmentReference: async () => null,
+  });
+
+  expect(result).toMatchObject({
+    status: "error",
+    error: expect.stringContaining("attachments_reference_unavailable"),
+  });
+});
 
 it.each([
   ["empty", ""],
@@ -218,4 +262,29 @@ it("stages and removes only host-owned attachments despite a symlinked workspace
   });
   expect(fs.existsSync(stagedDir(result))).toBe(false);
   expect(fs.readFileSync(path.join(escapedDir, "sentinel.txt"), "utf8")).toBe("must-survive");
+});
+
+it("checks attachment permissions and combined file count before resolving native or ACP references", async () => {
+  const resolveAttachmentReference = vi.fn(async () => null);
+  const request = { attachmentRefs: [reference], resolveAttachmentReference };
+  await expect(
+    materializeSubagentAttachments({
+      ...request,
+      config: {},
+      childSessionKey: "agent:main:child",
+      targetAgentId: "main",
+      sandboxed: false,
+    }),
+  ).resolves.toMatchObject({ status: "forbidden" });
+  await expect(
+    resolveAcpSessionsSpawnImageAttachments({
+      ...request,
+      config: { tools: { sessions_spawn: { attachments: { enabled: true, maxFiles: 1 } } } },
+      attachments: [{ name: "inline.txt", content: "a" }],
+    }),
+  ).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("attachments_file_count_exceeded"),
+  });
+  expect(resolveAttachmentReference).not.toHaveBeenCalled();
 });

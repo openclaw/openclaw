@@ -7,6 +7,7 @@ import type {
   countActiveRunsForSession,
   registerSubagentRun,
 } from "../subagents/registry/subagent-registry.js";
+import type { ResolveSubagentAttachmentReference } from "../subagents/spawn/subagent-spawn-contract.js";
 import type { InProcessGatewayCaller } from "./in-process-gateway.js";
 
 export type SessionsSpawnToolOptions = {
@@ -38,6 +39,8 @@ export type SessionsSpawnToolOptions = {
   independent?: boolean;
   signal?: AbortSignal;
   assertActive?: () => void;
+  /** Resolves authorized, host-managed attachment handles. Never expose raw bytes here. */
+  resolveAttachmentReference?: ResolveSubagentAttachmentReference;
 } & SpawnedToolContext;
 
 type VisibleSessionsSpawnOptions = SessionsSpawnToolOptions & {
