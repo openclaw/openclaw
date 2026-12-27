@@ -626,8 +626,10 @@ async function materializeAudioFact(
     }
     return unsupportedAudio;
   }
-  // On opted-in routes an upload that cannot be sent keeps its notice and the reply proceeds.
-  const uploadNotice = options.supportsOgg ? audioUploadText(fact) : undefined;
+  const uploadNotice =
+    options.supportsOgg && normalizeMimeType(fact.contentType) === "audio/ogg"
+      ? audioUploadText(fact)
+      : undefined;
   if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
     if (current) {
       if (uploadNotice) {

@@ -29,15 +29,25 @@ const { createFixture } = await vi.hoisted(
 const MiB = 1024 * 1024;
 
 /** Sends one captioned turn of path-backed Ogg uploads and returns the provider's content. */
-async function send(params: { ogg: boolean; sizes: number[]; transcribe: boolean }) {
+async function send(params: {
+  ogg: boolean;
+  sizes: number[];
+  transcribe: boolean;
+  missingWav?: boolean;
+}) {
   return await withOpenClawTestState({ label: "ogg-upload" }, async (state) => {
     const media = await Promise.all(
       params.sizes.map(async (size, index) => {
-        const file = path.join(state.workspaceDir, `note-${index}.ogg`);
-        await fs.writeFile(file, Buffer.alloc(size, index + 1));
+        const file = path.join(
+          state.workspaceDir,
+          `note-${index}.${params.missingWav ? "wav" : "ogg"}`,
+        );
+        if (!params.missingWav) {
+          await fs.writeFile(file, Buffer.alloc(size, index + 1));
+        }
         return {
           path: file,
-          contentType: "audio/ogg",
+          contentType: params.missingWav ? "audio/wav" : "audio/ogg",
           nativeAudio: true as const,
           audioUpload: true as const,
         };
@@ -134,6 +144,12 @@ async function send(params: { ogg: boolean; sizes: number[]; transcribe: boolean
 }
 
 describe("path-backed Ogg uploads at the provider handoff", () => {
+  it("does not change the missing WAV error on an Ogg-enabled route", async () => {
+    await expect(
+      send({ ogg: true, sizes: [1], transcribe: false, missingWav: true }),
+    ).rejects.toThrow("Attach the original audio file again");
+  });
+
   it.each([
     { transcribe: true, expected: /spoken words/ },
     { transcribe: false, expected: /audio omitted/ },
