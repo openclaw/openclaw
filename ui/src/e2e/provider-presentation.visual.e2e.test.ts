@@ -32,7 +32,6 @@ suite.define(() => {
       await suite.withPage(
         { locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 1100 } },
         async ({ page }) => {
-          // Synthetic PNG artwork is drawn by the browser; no new imaging dependency.
           const imageData = await page.evaluate(() => {
             const canvas = document.createElement("canvas");
             canvas.width = canvas.height = 128;

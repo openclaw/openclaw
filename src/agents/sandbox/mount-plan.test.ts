@@ -8,6 +8,7 @@ import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
   prepareSandboxMountPlan,
   compareSandboxMountPlan,
+  resolveSandboxContainerOnlyMounts,
   sandboxContainerShowsWorkspacePaths,
 } from "./mount-plan.js";
 
@@ -85,7 +86,6 @@ async function expectMounts(
 describe("managed mount plan", () => {
   it("prepares managed mounts without synchronous filesystem work after runtime initialization", async () => {
     const { closeSkillsWatchers } = await import("../../skills/runtime/refresh.js");
-    // Resolve the source loader once, then prove a fresh worker performs all mount work off-thread.
     resolveRuntimeWorkerThreadExecArgv(
       new URL("../../skills/runtime/discovery.worker.ts", import.meta.url),
     );
@@ -106,7 +106,6 @@ describe("managed mount plan", () => {
     const workspace = path.join(root, "agent");
     fs.mkdirSync(path.join(workspace, ".openclaw"), { mode: 0o750 });
     if (process.platform !== "win32") {
-      // mkdir's mode is filtered by the runner's umask.
       fs.chmodSync(path.join(workspace, ".openclaw"), 0o750);
     }
     fs.writeFileSync(path.join(workspace, ".openclaw/project.json"), "preserved");
@@ -182,13 +181,11 @@ describe("managed mount plan", () => {
   it("pins writable ancestors of nested protected skill mounts so they cannot be renamed", async () => {
     const workspace = path.join(root, "agent");
     const plan = await prepare("rw", { workdir: "/srv/work/" });
-    // Ancestors exist on the host before create, owned by the workspace owner.
     for (const ancestor of [".agents", ".openclaw", ".openclaw/sandbox-skills"]) {
       const stat = fs.lstatSync(path.join(workspace, ancestor));
       expect(stat.isDirectory()).toBe(true);
       expect(stat.uid).toBe(fs.statSync(workspace).uid);
     }
-    // Each ancestor is a writable self-bind ordered before the protected mount it pins.
     const index = (spec: string) => plan.binds.indexOf(spec);
     expect(index("/host/agent/.agents:/srv/work/.agents:z")).toBeGreaterThan(-1);
     expect(index("/host/agent/.agents:/srv/work/.agents:z")).toBeLessThan(
@@ -202,7 +199,6 @@ describe("managed mount plan", () => {
     ).toBeLessThan(
       index("/host/materialized skills/skills:/srv/work/.openclaw/sandbox-skills/skills:ro,z"),
     );
-    // Direct children of the workdir are already mountpoints; no extra bind.
     expect(plan.binds.filter((spec) => spec.endsWith(":/srv/work:z"))).toHaveLength(1);
   });
 
@@ -321,6 +317,26 @@ describe("managed mount plan", () => {
     expect(plan.binds).toContain("/custom/data:/workspace/data/:ro");
     expect(plan.binds.some((mount) => mount.startsWith("/host/hidden:"))).toBe(false);
   });
+});
+
+it("distinguishes a mount-table timeout from an unrelated command abort", async () => {
+  const deadline = new AbortController();
+  using timeout = vi.spyOn(AbortSignal, "timeout");
+  timeout.mockReturnValueOnce(deadline.signal);
+  const aborted = new DOMException("Aborted", "AbortError");
+  vi.mocked(execContainer)
+    .mockImplementationOnce(async (_engine, _args, opts) => {
+      expect(opts?.signal).toBe(deadline.signal);
+      deadline.abort();
+      throw aborted;
+    })
+    .mockRejectedValueOnce(aborted);
+  const params = { engine, containerName: "fixture", mounts: [] };
+  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toMatchObject({
+    message: "Sandbox container mount inspection timed out.",
+    cause: aborted,
+  });
+  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toBe(aborted);
 });
 
 describe("retained mount identity", () => {

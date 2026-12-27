@@ -1,4 +1,3 @@
-// Owner-only bridge for the local browser's D-signed Discovery mailbox traffic.
 import { isDeepStrictEqual } from "node:util";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { DeviceMailRequest } from "../../../packages/openclaw-id-protocol/src/index.js";
@@ -10,7 +9,6 @@ import { relayDeviceMail } from "../openclaw-id/device-mail-relay.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Relays only current owners; rechecks access after I/O before disclosing a mailbox response. */
 export async function handleOpenClawIdDeviceMail(
   opts: GatewayRequestHandlerOptions,
   service: OpenClawIdService,
@@ -49,7 +47,6 @@ export async function handleOpenClawIdDeviceMail(
     deny();
     return;
   }
-  // The caller and the exact certificate it signed with are still current.
   const stillAuthorized = async () => {
     if (!owner()) {
       return false;
@@ -71,14 +68,12 @@ export async function handleOpenClawIdDeviceMail(
       stillAuthorized,
       signal: opts.client?.connectionSignal,
     });
-    // Recheck D as well as the transport: loopback stays privileged after its old D is revoked.
     if (!(await stillAuthorized()) || opts.client?.connectionSignal?.aborted) {
       deny();
       return;
     }
     opts.respond(true, result);
   } catch (error) {
-    // Name and cause code only: the request carries the caller's ID token and signature.
     const cause = error instanceof Error ? error.cause : undefined;
     const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
     opts.context.logGateway.warn(

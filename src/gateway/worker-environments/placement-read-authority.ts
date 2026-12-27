@@ -18,7 +18,6 @@ export function affectsPlacementObservation(change: ClaimChange, sessionId?: str
   if (sessionId !== undefined) {
     return change.sessionId === sessionId;
   }
-  // Turn, ACK, result, and journal bookkeeping leave preservation ownership unchanged.
   return change.kind === "claim"
     ? !change.localOnly && (!change.inventoryUnchanged || change.indeterminate === true)
     : change.indeterminate === true;
@@ -63,7 +62,6 @@ export function retainSessionPlacementRead(
       if (settlements.length === 0) {
         return undefined;
       }
-      // Join the existing native owner; callers must release synchronous readers first.
       return Promise.all(settlements).then((outcomes) => {
         assertUsable();
         for (const outcome of outcomes) {
@@ -76,7 +74,6 @@ export function retainSessionPlacementRead(
     current(this: void) {
       assertUsable();
       const published = owner.placements.get(sessionId);
-      // Result, ACK, and journal writes leave this read's execution target unchanged.
       if (
         !published ||
         [...owner.pending].some(
@@ -106,7 +103,6 @@ export function retainProjection(
   const retained = owner.projections.get(sessionId);
   owner.projections.delete(sessionId);
   const placement = projection.projection.placements.get(sessionId);
-  // Environment lifecycle has its own owner. Keep its changing facts on direct reads.
   if (
     (placement && placement.state !== "local") ||
     projection.projection.environments.size ||
@@ -117,19 +113,16 @@ export function retainProjection(
     return;
   }
   if (retained !== projection) {
-    // Internal readers borrow owner facts; public adapters copy only their selected values.
     freezeTrustedJsonSnapshot(placement);
     Object.freeze(projection.projection);
     Object.freeze(projection);
   }
   owner.projections.set(sessionId, projection);
-  // Cold sessions can always rehydrate; residency is independent of durable ownership.
   if (owner.projections.size > 256) {
     owner.projections.delete(owner.projections.keys().next().value!);
   }
 }
 
-/** Local claim writes change only placement; the owner retains the other projection facts. */
 export function projectCachedLocalPlacementTurnClaim(
   owner: PlacementAuthorityOwner | undefined,
   placement: WorkerSessionPlacementRecord,
@@ -151,7 +144,6 @@ export function projectCachedLocalPlacementTurnClaim(
   };
 }
 
-/** The authority owner retains exact reads until one of its writers publishes a change. */
 export async function readCachedPlacementProjection(
   captured: PlacementReadObservation,
   sessionId: string,
@@ -162,7 +154,6 @@ export async function readCachedPlacementProjection(
     const signal = getAsyncWorkSignal();
     signal?.throwIfAborted();
     assertUsable();
-    // Snapshot reads must not wait for a delayed receipt from an earlier write.
     const value = hasPendingPublication(owner, sessionId)
       ? await read()
       : (owner.projections.get(sessionId) ?? (await read()));
@@ -200,7 +191,6 @@ export async function prepareCachedPlacementPreservationRead(
     if (!observation.revoked && !hasPendingPublication(owner)) {
       owner.preservation = baseline;
     }
-    // Consume while holding this read; records are immutable owner facts.
     function* placements() {
       assertUsable();
       for (const [sessionId, original] of baseline) {
@@ -211,7 +201,6 @@ export async function prepareCachedPlacementPreservationRead(
           yield placement;
         }
       }
-      // Only preservation changes can add a non-local placement outside the baseline.
       if (observation.revoked) {
         for (const [sessionId, published] of owner.placements) {
           const placement = published.placement;
@@ -226,7 +215,6 @@ export async function prepareCachedPlacementPreservationRead(
           }
         }
       }
-      // Pending postimages can add protection, but cannot withdraw committed protection.
       for (const change of owner.pending) {
         const placement =
           change.kind === "claim"
@@ -253,7 +241,6 @@ export async function prepareCachedPlacementPreservationRead(
   }
 }
 
-/** Recovery work stays live; empty inventories sleep until a placement writer commits. */
 export async function readCachedPlacementRecoveryCandidates(
   captured: PlacementReadObservation,
   read: () => Promise<WorkerPlacementRecoveryCandidate[]>,
@@ -263,7 +250,6 @@ export async function readCachedPlacementRecoveryCandidates(
     const signal = getAsyncWorkSignal();
     signal?.throwIfAborted();
     assertUsable();
-    // Candidate discovery is a snapshot; each recovery effect acquires its exact owner.
     const candidates =
       owner.recoveryCandidatesEmpty && !hasPendingPublication(owner) ? [] : await read();
     signal?.throwIfAborted();

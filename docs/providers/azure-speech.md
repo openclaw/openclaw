@@ -6,11 +6,9 @@ read_when:
 title: "Azure Speech"
 ---
 
-Azure Speech is a bundled Azure AI Speech text-to-speech provider. OpenClaw
-calls the Azure Speech REST API directly with SSML, synthesizing MP3 for
+Azure Speech is a bundled Azure AI Speech text-to-speech provider. It produces MP3 for
 standard replies, native Ogg/Opus for voice notes, and 8 kHz mulaw for
-telephony channels such as Voice Call. The request sends the provider-owned
-output format through the `X-Microsoft-OutputFormat` header.
+telephony channels such as Voice Call.
 
 | Detail                  | Value                                                                                                          |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -52,11 +50,6 @@ output format through the `X-Microsoft-OutputFormat` header.
     }
     ```
   </Step>
-  <Step title="Send a message">
-    Send a reply through any connected channel. OpenClaw synthesizes the audio
-    with Azure Speech and delivers MP3 for standard audio, or Ogg/Opus when
-    the channel expects a voice note.
-  </Step>
 </Steps>
 
 ## Configuration options
@@ -75,40 +68,15 @@ All options live under `tts.providers["azure-speech"]`.
 | `voiceNoteOutputFormat` | Voice-note output format (default `ogg-24khz-16bit-mono-opus`).                                       |
 | `timeoutMs`             | Request timeout override in milliseconds. Falls back to the global `tts.timeoutMs`.                   |
 
-The provider is considered configured once `apiKey` is set plus one of
-`region`, `endpoint`, or `baseUrl`. Env vars are only checked as a fallback
-for config keys left unset. Workspace `.env` files cannot set
-`AZURE_SPEECH_ENDPOINT`; use the process environment, global runtime dotenv,
-or explicit config for endpoint routing.
+The provider needs `apiKey` plus one of `region`, `endpoint`, or `baseUrl`.
+Workspace `.env` files cannot set `AZURE_SPEECH_ENDPOINT`; use the process
+environment, the global runtime dotenv, or config.
 
 ## Notes
 
-<AccordionGroup>
-  <Accordion title="Authentication">
-    Azure Speech uses a Speech resource key, not an Azure OpenAI key. The key
-    is sent as `Ocp-Apim-Subscription-Key`; OpenClaw derives
-    `https://<region>.tts.speech.microsoft.com` from `region` unless you
-    provide `endpoint` or `baseUrl`.
-  </Accordion>
-  <Accordion title="Voice names">
-    Use the Azure Speech voice `ShortName` value, for example
-    `en-US-JennyNeural`. The bundled provider can list voices through the
-    same Speech resource and filters out voices marked deprecated, retired,
-    or disabled.
-  </Accordion>
-  <Accordion title="Audio outputs">
-    Azure accepts output formats such as `audio-24khz-48kbitrate-mono-mp3`,
-    `ogg-24khz-16bit-mono-opus`, and `riff-24khz-16bit-mono-pcm`. OpenClaw
-    requests Ogg/Opus for `voice-note` targets so channels can send native
-    voice bubbles without an extra MP3 conversion, and forces
-    `raw-8khz-8bit-mono-mulaw` for telephony targets.
-  </Accordion>
-  <Accordion title="Alias">
-    `azure` is accepted as a provider alias for existing config, but new
-    config should use `azure-speech` to avoid confusion with Azure OpenAI
-    model providers.
-  </Accordion>
-</AccordionGroup>
+- Use a Speech resource key, not an Azure OpenAI key.
+- For `voice`, use the Azure `ShortName`, for example `en-US-JennyNeural`.
+- `azure` works as an alias, but `azure-speech` avoids confusion with Azure OpenAI model providers.
 
 ## Related
 

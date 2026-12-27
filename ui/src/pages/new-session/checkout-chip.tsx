@@ -1,8 +1,10 @@
-import { createMemo, lazy } from "solid-js";
+import { createMemo, lazy, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import type { PopoverHandle } from "../../components/solid/popover.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { isWorktreeNameValid } from "./create-params.ts";
 import { SessionPicker } from "./picker.tsx";
 import type { NewSessionPlaceControlsOptions } from "./target-controls.ts";
 
@@ -51,6 +53,21 @@ export function CheckoutChip(props: {
         "data-worktree": String(props.params.place.worktree),
       }}
       params={props.params}
+      fallbackNotice={
+        <Show
+          when={
+            props.params.place.browser.popoverOpen("checkout") &&
+            !props.params.submitting &&
+            !props.params.pendingPlacement &&
+            props.params.place.worktree &&
+            !isWorktreeNameValid(props.params.place.worktreeName)
+          }
+        >
+          <InlineAlert class="new-session-page__alert" tone="danger" compact role="status">
+            {t("newSession.worktreeNameInvalid")}
+          </InlineAlert>
+        </Show>
+      }
       ref={(handle) => {
         popover = handle;
       }}

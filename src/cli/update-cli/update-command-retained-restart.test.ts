@@ -22,6 +22,7 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import * as tempRoot from "../../infra/tmp-openclaw-dir.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { runUtf8CommandWithTimeout } from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 import {
@@ -30,8 +31,6 @@ import {
 } from "./update-command-executor.js";
 import * as commands from "./update-command-service-command.js";
 
-// Exercise the real guarded registry and systemd restart on every host. Only the
-// manager transport/scope is synthetic; native commands run real disposable children.
 vi.mock("../../daemon/launchd.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/launchd.js")>()),
   restartLaunchAgent: async (args: GatewayServiceControlArgs) =>
@@ -42,6 +41,13 @@ vi.mock("../../daemon/schtasks-control.js", async (importOriginal) => ({
   restartScheduledTask: async (args: GatewayServiceControlArgs) =>
     (await import("../../daemon/systemd-lifecycle.js")).restartSystemdService(args),
 }));
+vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd.js")>()),
+  readSystemdServiceExecStart: async () => ({
+    programArguments: [process.execPath, path.join(a, "openclaw.mjs"), "gateway"],
+  }),
+}));
+
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 let a: string;
 let b: string;
@@ -80,10 +86,7 @@ beforeEach(() => {
   vi.spyOn(systemdScope, "assertNoSystemGatewayOwnershipForActivation").mockResolvedValue();
   vi.spyOn(systemdExec, "assertSystemdAvailable").mockResolvedValue();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 function revoke(root: string) {
   using db = new DatabaseSync(path.join(control, "managed-update-handoffs.sqlite"));
   expect(
@@ -137,8 +140,6 @@ describe.skipIf(process.platform === "win32")("retained POSIX native restart", (
     let complete = false;
     let work: Promise<void> | undefined;
     const releaseChild = () => receipts.release("native", "release");
-    // Directory notifications can coalesce. Keep readiness and release outside
-    // native custody so a failed observer can still unblock the owned child.
     const started = receipts.waitFor("native", "pid:").then(async () => {
       const pid = Number(fs.readFileSync(effect, "utf8"));
       await receipts.waitFor("native", `pid:${pid}:`);

@@ -4,7 +4,6 @@ export function invalidatePairedCardRendererCache(): void {
   pairedCardRendererCache = undefined;
 }
 
-/** The pairing publication owner invalidates this projection after committed mutations. */
 export function readPairedCardRendererCache(
   stateDir: string,
   load: () => Promise<boolean>,

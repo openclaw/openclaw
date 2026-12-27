@@ -1,4 +1,3 @@
-// Config RPCs cover control-UI edits, secrets, auth persistence, and rate limiting.
 import { randomUUID } from "node:crypto";
 import fsNode from "node:fs";
 import fs from "node:fs/promises";
@@ -22,7 +21,9 @@ import {
   writeUnresolvedAuthProfileTokenRef,
 } from "../../test/helpers/gateway/config-rpc-gateway.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
+import { mcpStdioTraceTarget } from "../agents/mcp-trace-target.test-support.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { applyLoggingConfig } from "../logging/logger.js";
 import {
@@ -175,7 +176,6 @@ describe("gateway config methods", () => {
       await writeJsonFile(includePath, { level: "info" });
       const root = { ...original.config, logging: { $include: "./logging.json5" } };
       await writeJsonFile(original.path, root);
-      // Finish fixture seeding before warming the draft whose rejection must invalidate reads.
       invalidateConfigGetResponseCache();
       const draft = await getCurrentConfigObject();
       expect(draft.config.logging).toEqual({ level: "info" });
@@ -235,7 +235,6 @@ describe("gateway config methods", () => {
       const inference = await import("../system-agent/setup-inference.js");
       const verification = vi.spyOn(inference, "verifySetupInferenceConfig");
       verification.mockResolvedValue({ ok: true, modelRef: model, latencyMs: 1 });
-      // Only inference is mocked: config reads, approved writes, and both journals are real.
       const result = await executeSystemAgentOperation(
         { kind: "set-default-model", model },
         runtime,
@@ -469,8 +468,6 @@ describe("gateway config methods", () => {
     // oxlint-disable-next-line typescript/unbound-method -- The observer calls the original with its queue receiver.
     const enqueue = KeyedAsyncQueue.prototype.enqueue;
 
-    // Retain real IO and locks; pause only the committed writer return so the
-    // competing authenticated request has a deterministic contention window.
     const ioObservation = vi
       .spyOn(configFactory, "createConfigIO")
       .mockImplementation((options) => {
@@ -531,8 +528,6 @@ describe("gateway config methods", () => {
         "root write did not reach its canonical receipt read",
       );
 
-      // An external editor need not take the config lock. Make the receipt
-      // distinguishable from both the submitted config and the writer result.
       const written = JSON.parse(await fs.readFile(original.path, "utf8"));
       expect(written.logging.level).toBe("debug");
       invalidateConfigGetResponseCache();
@@ -568,7 +563,6 @@ describe("gateway config methods", () => {
         setImmediate(resolve);
       });
       expect(competingWriterStarted).toBe(false);
-      // Exclude the deliberate pause and external-editor fixture IO from completion latency.
       const completionStarted = performance.now();
       releaseCanonicalRead.resolve();
       const [firstResult, secondResult] = await Promise.all([first, second]);
@@ -754,6 +748,50 @@ describe("gateway config methods", () => {
     },
   );
 
+  it.each(["config.patch", "config.set", "config.apply"])(
+    "invalidates a warm config.get response when %s commits a canonical root receipt",
+    async (method) => {
+      const current = await getCurrentConfigObject();
+      const nextConfig = structuredClone(current.config);
+      delete nextConfig.meta;
+      const ui = (nextConfig.ui ??= {}) as Record<string, unknown>;
+      const prefs = (ui.prefs ??= {}) as Record<string, unknown>;
+      const locale = prefs.locale === "de" ? "en" : "de";
+      prefs.locale = locale;
+
+      const res = await rpcReq<{
+        ok?: boolean;
+        config?: Record<string, unknown>;
+        hash?: string;
+      }>(requireClient(), method, {
+        ...configRawPayload(nextConfig, current.hash),
+      });
+      expect(res.error).toBeUndefined();
+      expect(res.ok, res.error?.message).toBe(true);
+
+      const after = await rpcReq<{
+        config?: Record<string, unknown>;
+        sourceConfig?: Record<string, unknown>;
+        hash?: string;
+      }>(requireClient(), "config.get", {});
+      expect(after.ok).toBe(true);
+      expect({ config: res.payload?.config, hash: res.payload?.hash }).toEqual({
+        config: after.payload?.sourceConfig,
+        hash: after.payload?.hash,
+      });
+      expect(after.payload?.hash).not.toBe(current.hash);
+      expect(
+        ((after.payload?.config?.ui as Record<string, unknown>)?.prefs as Record<string, unknown>)
+          ?.locale,
+      ).toBe(locale);
+      requireConfigObject(res.payload?.config, "response config");
+    },
+  );
+});
+
+describe("gateway config methods", () => {
+  installConfigWriteGatewayHooks();
+
   it("accepts config.set when the submitted roster keeps every agent entry", async () => {
     const original = await getCurrentConfigObject();
     const rosterConfig = structuredClone(original.config);
@@ -798,50 +836,6 @@ describe("gateway config methods", () => {
       invalidateConfigGetResponseCache();
     }
   });
-
-  it.each(["config.patch", "config.set", "config.apply"])(
-    "invalidates a warm config.get response when %s commits a canonical root receipt",
-    async (method) => {
-      const current = await getCurrentConfigObject();
-      const nextConfig = structuredClone(current.config);
-      delete nextConfig.meta;
-      const ui = (nextConfig.ui ??= {}) as Record<string, unknown>;
-      const prefs = (ui.prefs ??= {}) as Record<string, unknown>;
-      const locale = prefs.locale === "de" ? "en" : "de";
-      prefs.locale = locale;
-
-      const res = await rpcReq<{
-        ok?: boolean;
-        config?: Record<string, unknown>;
-        hash?: string;
-      }>(requireClient(), method, {
-        ...configRawPayload(nextConfig, current.hash),
-      });
-      expect(res.error).toBeUndefined();
-      expect(res.ok, res.error?.message).toBe(true);
-
-      const after = await rpcReq<{
-        config?: Record<string, unknown>;
-        sourceConfig?: Record<string, unknown>;
-        hash?: string;
-      }>(requireClient(), "config.get", {});
-      expect(after.ok).toBe(true);
-      expect({ config: res.payload?.config, hash: res.payload?.hash }).toEqual({
-        config: after.payload?.sourceConfig,
-        hash: after.payload?.hash,
-      });
-      expect(after.payload?.hash).not.toBe(current.hash);
-      expect(
-        ((after.payload?.config?.ui as Record<string, unknown>)?.prefs as Record<string, unknown>)
-          ?.locale,
-      ).toBe(locale);
-      requireConfigObject(res.payload?.config, "response config");
-    },
-  );
-});
-
-describe("gateway config methods", () => {
-  installConfigWriteGatewayHooks();
 
   it("accepts runtime-shaped config.set when bundled provider baseUrl was only defaulted", async () => {
     const { createConfigIO } = await import("../config/config.js");
@@ -1018,6 +1012,57 @@ describe("gateway config methods", () => {
       await restoreConfigFileForTest(original);
     }
   });
+
+  it.each(["replace", "remove"] as const)(
+    "preserves unchanged stdio consent on full save and revokes it on Control UI %s",
+    async (change) => {
+      const original = await getCurrentConfigObject();
+      const grant = mcpStdioTraceTarget("local", {
+        command: process.execPath,
+        args: ["first.mjs"],
+      });
+      if (!grant) {
+        throw new Error("Expected a stdio launch target");
+      }
+      const seed = {
+        ...original.config,
+        env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
+        mcp: {
+          servers: { local: { command: process.execPath, args: ["${MCP_SERVER_SCRIPT}"] } },
+          traceContextTargets: { local: grant },
+        },
+      };
+      const saved = async () => JSON.parse(await fs.readFile(original.path, "utf8"));
+      try {
+        await writeJsonFile(original.path, seed);
+        invalidateConfigGetResponseCache();
+        const set = await rpcReq(
+          requireClient(),
+          "config.set",
+          configRawPayload({ ...seed, logging: { level: "debug" } }, await getConfigHash()),
+        );
+        expect(set.ok, set.error?.message).toBe(true);
+        const persisted = await saved();
+        expect(persisted.mcp.traceContextTargets).toEqual({ local: grant });
+        expect(persisted.mcp.servers.local.args).toEqual(seed.mcp.servers.local.args);
+        const resolved = resolveConfigEnvVars(persisted.mcp.servers.local, persisted.env.vars);
+        expect(mcpStdioTraceTarget("local", resolved)).toBe(grant);
+        const replacement = { command: process.execPath, args: ["replacement.mjs"] };
+        for (const local of change === "remove" ? [null, replacement] : [replacement]) {
+          const patch = await rpcReq(requireClient(), "config.patch", {
+            ...configRawPayload({ mcp: { servers: { local } } }, await getConfigHash()),
+            replacePaths: ["mcp.servers.local.args"],
+          });
+          expect(patch.ok, patch.error?.message).toBe(true);
+          expect((await saved()).mcp?.traceContextTargets?.local).toBeUndefined();
+        }
+        expect((await saved()).mcp.servers.local.args).toEqual(["replacement.mjs"]);
+      } finally {
+        await restoreConfigFileForTest(original);
+        invalidateConfigGetResponseCache();
+      }
+    },
+  );
 
   it("rejects concurrent config.patch writes that share a stale base hash", async () => {
     const original = await getCurrentConfigObject();
@@ -1341,7 +1386,6 @@ describe("gateway noncommitting config RPCs", () => {
     it("returns noop for config.patch when authored config is unchanged", async () => {
       const current = await getCurrentConfigObject();
 
-      // Replaying runtime defaults would explicitly author them into the source config.
       const res = await rpcReq<{
         ok?: boolean;
         noop?: boolean;
@@ -1353,7 +1397,6 @@ describe("gateway noncommitting config RPCs", () => {
 
       expect(res.ok, res.error?.message).toBe(true);
       expect(res.payload?.noop).toBe(true);
-      // Config hash should not change (no file write)
       const after = await rpcReq<{ hash?: string }>(requireClient(), "config.get", {});
       expect(after.payload?.hash).toBe(current.hash);
     });
@@ -1560,6 +1603,37 @@ describe("gateway noncommitting config RPCs", () => {
           expect(after.payload.raw).not.toContain("profile-secret");
           expect(after.payload.raw).not.toContain("alice:secret@");
         }
+      });
+    });
+
+    it("serves config.get after an external edit without shared-state writer work", async () => {
+      const { setDiagnosticsEnabledForProcess, areDiagnosticsEnabledForProcess } =
+        await import("../infra/diagnostic-events.js");
+      const { onWorkerRequestMetrics } = await import("../infra/worker-request-diagnostics.js");
+      const original = await getCurrentConfigObject();
+      await withConfigFileFixture(original.path, async () => {
+        await writeJsonFile(original.path, { ...original.config, logging: { level: "warn" } });
+        invalidateConfigGetResponseCache();
+        const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+        setDiagnosticsEnabledForProcess(true);
+        const writerClasses: string[] = [];
+        const stop = onWorkerRequestMetrics((kind, requestClass, phase) => {
+          if (kind === "sqlite_writer" && phase === "queued") {
+            writerClasses.push(requestClass);
+          }
+        });
+        try {
+          const after = await rpcReq<{ config?: { logging?: { level?: string } } }>(
+            requireClient(),
+            "config.get",
+            {},
+          );
+          expect(after.payload?.config?.logging?.level).toBe("warn");
+        } finally {
+          stop();
+          setDiagnosticsEnabledForProcess(diagnosticsEnabled);
+        }
+        expect(writerClasses).not.toContain("config");
       });
     });
 

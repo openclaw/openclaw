@@ -10,7 +10,6 @@ const warnings = createFixedWindowBudget({ maxRequests: 1, windowMs: 60_000 });
 export type DecisionEvaluationFacts = {
   dispatched: boolean;
   questionCount?: number;
-  /** Serialized supplied JSON bytes, not model tokens or the provider wire payload. */
   jsonInputBytes?: number;
 };
 
@@ -18,18 +17,14 @@ export function decisionDebugEnabled(): boolean {
   return log.isEnabled("debug");
 }
 
-/** Consumer observations describe policy changes, not provider success or task completion. */
 export function logDecisionToolPrefilter(params: {
-  effect: "proposed" | "retained" | "skipped" | "unavailable" | "applied" | "restored";
-  modelFacingToolsBefore?: number;
-  modelFacingToolsAfter?: number;
+  effect: "text-only" | "retained" | "skipped" | "unavailable";
 }) {
   if (decisionDebugEnabled()) {
     log.debug("Decision tool prefilter observed", params);
   }
 }
 
-// Caller/plugin-authored identifiers can contain private text too.
 const reference = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 24);
 
 export function logDecisionEvaluation(params: {
@@ -47,13 +42,11 @@ export function logDecisionEvaluation(params: {
     log.isEnabled("warn") &&
     warnings.consume().allowed
   ) {
-    // Unsupported input is not necessarily context overflow. Do not invent a cause.
     log.warn("Decision input was rejected; the caller retains its fallback policy.");
   }
   if (!decisionDebugEnabled()) {
     return;
   }
-  // Existing ambient trace correlation comes from the logger, not a new audit store.
   log.debug("Decision evaluation completed", {
     purposeRef: reference(options.purpose),
     ...(params.providerId ? { providerRef: reference(params.providerId) } : {}),

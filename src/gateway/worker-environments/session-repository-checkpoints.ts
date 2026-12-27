@@ -61,7 +61,6 @@ import {
   workerWorkspaceResultStaging,
 } from "./workspace-result-staging.js";
 
-// Preserve the checkpoint owner's existing public payload type import path.
 export type { SessionRepositoryCheckpointPayload } from "./session-repository-checkpoints.types.js";
 
 type CheckpointOwner = { workspaceId: string; store?: SessionRepositoryWorkspaceStore };
@@ -223,8 +222,6 @@ async function withRepositoryCheckpoint<
             },
           );
         } catch (error) {
-          // Optional publication corruption cannot discard verified recovery bytes.
-          // Once the consumer starts, its failures and effects must propagate unchanged.
           if (useStarted) {
             throw error;
           }
@@ -319,7 +316,6 @@ export async function stageSessionRepositoryCheckpoint(
   };
 }
 
-/** Immutable artifacts can belong to preparation before any session exists. */
 export async function stageRepositoryCheckpointArtifacts(
   params: RepositoryCheckpointInput & { root: string; workspace: RepositoryCheckpointBaseline },
 ) {
@@ -339,8 +335,6 @@ export async function stageRepositoryCheckpointArtifacts(
     currentRaw: params.currentManifestRaw,
     currentRef: params.currentManifestRef,
   });
-  // Transfer bases advance after acceptance; durable recovery always stays relative
-  // to the original pinned source. Only the accepted owner can supply reused blobs.
   let originalBase = {
     base,
     baseManifestRaw: params.baseManifestRaw,
@@ -399,11 +393,8 @@ export async function stageRepositoryCheckpointArtifacts(
           isRecord(binding) &&
           binding.currentManifestRef === params.currentManifestRef &&
           binding.publicationDigest === params.publicationDigest;
-      } catch {
-        // Corrupt optional publication metadata cannot make a candidate reusable.
-      }
+      } catch {}
     }
-    // Files alone do not identify a result: empty/amended commits must survive.
     let sameHistory = false;
     try {
       const message = await git(root, ["show", "-s", "--format=%B", acceptedRef + "^"]);
@@ -414,9 +405,7 @@ export async function stageRepositoryCheckpointArtifacts(
         isRecord(record) &&
         isDeepStrictEqual(record.gitHistory, params.gitHistory) &&
         record.gitHistoryNote === note;
-    } catch {
-      // Missing history is rebuilt by the ordinary preparation path.
-    }
+    } catch {}
     if (object && samePublication && sameHistory) {
       const verify = async () => {
         const observed = await readWorkspaceResultRefObjects(root, [acceptedRef, companionRef]);
@@ -428,8 +417,6 @@ export async function stageRepositoryCheckpointArtifacts(
       await verify();
       const publishArtifacts = async (additionalRefs: readonly string[] = []) => {
         await verify();
-        // Keep requested recovery identities and their companions atomic, even
-        // when the accepted checkpoint needs no new objects or SQLite update.
         await publishCheckpointRefs(
           root,
           workspace,
@@ -451,7 +438,6 @@ export async function stageRepositoryCheckpointArtifacts(
   assertRevision();
   await requireWorkspaceResultGit(root, workspaceResultCheckpointInitArgs());
   assertRevision();
-  /** The checkpoint owns this synthetic parent; the pack stays opaque until a base is fetched. */
   const { gitHistory: workerGitHistory, gitPackPath } = params;
   let blob: string | undefined;
   if (!note && workerGitHistory && workerGitHistory.headCommit !== workerGitHistory.baseCommit) {
@@ -517,8 +503,6 @@ export async function stageRepositoryCheckpointArtifacts(
   }
   let discardPromise: Promise<void> | undefined;
   const discard = () => {
-    // These candidates are never recreated after preparation. Share completed
-    // cleanup across publish/finally, but leave failed Git cleanup retryable.
     discardPromise ??= updateWorkspaceResultRefs(root, [
       { ref: candidateRef },
       { ref: companionCandidate },
@@ -571,8 +555,6 @@ export async function stageRepositoryCheckpointArtifacts(
           },
         });
       } catch (error) {
-        // A rejected publication payload cannot discard independently validated
-        // recovery bytes. Remove only its candidate, then recheck live authority.
         await deleteStagedWorkerWorkspaceResult({ root, stagedResultRef: companionCandidate });
         assertRevision();
         workspaceLog.warn(
@@ -621,7 +603,6 @@ export async function stageRepositoryCheckpointArtifacts(
 export async function forkSessionRepositoryWorkspace(params: {
   branchPrefix?: string;
   runSetupScript?: boolean;
-  /** Only supplied inside the fresh disk capture owner, while its quiescence is held. */
   diskExport?: { checkpointRef: string; verifyCurrent: () => Promise<void> };
   sourceWorkspaceId: string;
   agentId: string;
@@ -643,7 +624,6 @@ export async function forkSessionRepositoryWorkspace(params: {
   }
   let allocatedWorkspaceId: string | undefined;
   try {
-    // Git effects need the current parent predicates, not only later writer admission.
     const caller = await prepareSessionSourceAuthority(params.assertCurrent);
     await using callerScope = new AsyncDisposableStack();
     callerScope.defer(() => caller.release?.());
@@ -698,7 +678,6 @@ export async function forkSessionRepositoryWorkspace(params: {
     assertCurrent();
     return target;
   } catch (error) {
-    // This unexposed owner belongs exclusively to this failed fork operation.
     if (allocatedWorkspaceId) {
       await store.delete({
         workspaceId: allocatedWorkspaceId,

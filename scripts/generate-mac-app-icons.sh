@@ -12,7 +12,7 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 mkdir -p "$OUTPUT_DIR"
 
-# Each family has editable vector artwork; actool owns the macOS mask and padding.
+
 /usr/bin/python3 - "$ROOT_DIR/apps/macos" "$WORK_DIR" <<'PY'
 import json
 import shutil

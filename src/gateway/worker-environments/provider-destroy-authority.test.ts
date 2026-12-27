@@ -65,7 +65,6 @@ describe("worker deletion request authority", () => {
       );
       try {
         if (force) {
-          // Finish placement preflight before provisioning can fence its synchronous reads.
           await beforeSettlement(deletionQueued.promise, deleting, "Forced deletion queue handoff");
         }
         expect(support.testState.store.get(original.environmentId)).toMatchObject({

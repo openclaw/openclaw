@@ -1,4 +1,3 @@
-import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOpenAIResponsesFunctionCallId,
   shouldNormalizeOpenAIResponsesToolCallId,
@@ -59,13 +58,6 @@ function rewriteReplayMessages(
   return changed ? result : messages;
 }
 
-/**
- * OpenAI Responses rejects replayed `function_call.call_id`,
- * `function_call.id`, and matching `function_call_output.call_id` values
- * that exceed its 64-char `call_*` / `fc_*` shape. pi-ai skips its own
- * normalizer for same-model replay, then splits persisted `call_id|fc_id`
- * pairs directly into the provider payload, so OpenClaw must normalize here.
- */
 function createOpenAIResponsesReplayIdResolver(): (id: string) => string {
   const rewrittenByOriginalId = new Map<string, string>();
   const resolveId = (id: string): string => {
@@ -129,9 +121,6 @@ export function normalizeOpenAIResponsesToolCallIds(messages: AgentMessage[]): A
   });
 }
 
-/**
- * Used when dropping the paired msg_* id so phase metadata can be preserved independently.
- */
 function extractTextSignaturePhase(signature: string): "commentary" | "final_answer" | undefined {
   if (!signature.startsWith("{")) {
     return undefined;
@@ -141,105 +130,52 @@ function extractTextSignaturePhase(signature: string): "commentary" | "final_ans
     if (parsed.v === 1 && (parsed.phase === "commentary" || parsed.phase === "final_answer")) {
       return parsed.phase;
     }
-  } catch {
-    // Not a structured signature; nothing to preserve.
-  }
+  } catch {}
   return undefined;
 }
 
-/**
- * Drops reasoning from before a model route switch and clears paired message ids.
- * The transport owns orphan detection after preparing the actual replay payload.
- */
-function dropStaleOpenAIReasoningWithAdapter<T, B>(
-  messages: T[],
-  dropBefore: number | undefined,
-  adapter: {
-    role(message: T): string | undefined;
-    timestamp(message: T): number | undefined;
-    content(message: T): readonly B[];
-    keep(block: B): boolean;
-    reasoning(block: B): boolean;
-    clearPairedSignature(block: B): B;
-    replace(message: T, content: B[]): T;
-  },
-): T[] {
-  if (dropBefore === undefined) {
-    return messages;
-  }
+type ReasoningRoute = { provider?: string; api?: string | null; id?: string };
+
+function isFromRoute(
+  message: Extract<AgentMessage, { role: "assistant" }>,
+  route: ReasoningRoute,
+): boolean {
+  return (
+    (!route.provider || message.provider === route.provider) &&
+    (!route.api || message.api === route.api) &&
+    (!route.id || message.model === route.id)
+  );
+}
+
+export function dropOpenAIReasoning(
+  messages: AgentMessage[],
+  exceptFrom?: ReasoningRoute,
+): AgentMessage[] {
   let changed = false;
-  const result: T[] = [];
-  for (const message of messages) {
-    if (adapter.role(message) !== "assistant") {
-      result.push(message);
-      continue;
+  const result = messages.flatMap((message): AgentMessage[] => {
+    if (message?.role !== "assistant" || (exceptFrom && isFromRoute(message, exceptFrom))) {
+      return [message];
     }
-    const timestamp = adapter.timestamp(message);
-    if (timestamp !== undefined && timestamp > dropBefore) {
-      result.push(message);
-      continue;
-    }
-    const original = adapter.content(message);
-    let droppedReasoning = false;
-    const content = original.filter((block) => {
-      if (!adapter.keep(block)) {
-        return false;
-      }
-      if (adapter.reasoning(block)) {
-        droppedReasoning = true;
-        return false;
-      }
-      return true;
-    });
-    if (content.length === original.length) {
-      result.push(message);
-      continue;
+    const content = message.content.filter(
+      (block) =>
+        block?.type !== "thinking" || !hasOpenAIReasoningSignature(block.thinkingSignature),
+    );
+    if (content.length === message.content.length) {
+      return [message];
     }
     changed = true;
-    if (content.length > 0) {
-      result.push(
-        adapter.replace(
-          message,
-          droppedReasoning ? content.map((block) => adapter.clearPairedSignature(block)) : content,
-        ),
-      );
-    }
-  }
+    return content.length > 0 ? [{ ...message, content: content.map(clearTextItemId) }] : [];
+  });
   return changed ? result : messages;
 }
 
-export function dropStaleOpenAIReasoning(
-  messages: AgentMessage[],
-  dropBefore?: number,
-): AgentMessage[] {
-  return dropStaleOpenAIReasoningWithAdapter<
-    AgentMessage,
-    Extract<AgentMessage, { role: "assistant" }>["content"][number]
-  >(messages, dropBefore, {
-    role: (message) => message?.role,
-    timestamp: (message) => parseDateFirstTimestampMs(message.timestamp),
-    content: (message) => (message.role === "assistant" ? message.content : []),
-    keep: (block) => Boolean(block),
-    reasoning: (block) =>
-      typeof block === "object" &&
-      block.type === "thinking" &&
-      hasOpenAIReasoningSignature(block.thinkingSignature),
-    clearPairedSignature: (block) => {
-      if (
-        !block ||
-        typeof block !== "object" ||
-        block.type !== "text" ||
-        block.textSignature === undefined
-      ) {
-        return block;
-      }
-      const phase = extractTextSignaturePhase(block.textSignature);
-      const { textSignature: _removed, ...rest } = block;
-      return phase !== undefined
-        ? { ...rest, textSignature: JSON.stringify({ v: 1, phase }) }
-        : rest;
-    },
-    replace: (message, content) =>
-      message.role === "assistant" ? { ...message, content } : message,
-  });
+function clearTextItemId(
+  block: Extract<AgentMessage, { role: "assistant" }>["content"][number],
+): typeof block {
+  if (block?.type !== "text" || block.textSignature === undefined) {
+    return block;
+  }
+  const phase = extractTextSignaturePhase(block.textSignature);
+  const { textSignature: _removed, ...rest } = block;
+  return phase === undefined ? rest : { ...rest, textSignature: JSON.stringify({ v: 1, phase }) };
 }

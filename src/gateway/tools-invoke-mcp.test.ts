@@ -63,7 +63,6 @@ vi.mock("../agents/agent-bundle-mcp-tools.js", () => ({
   retireSessionMcpRuntime: runtime.retire,
 }));
 
-// Mirrors materialization: an MCP tool is a bundle-mcp plugin tool with MCP metadata.
 function createMcpTool(toolName: string, name = `granola__${toolName}`): AnyAgentTool {
   const tool = {
     name,
@@ -192,6 +191,54 @@ describe("tools.invoke configured MCP tools", () => {
       expect(runtime.coreExecute).toHaveBeenCalledOnce();
     });
   });
+
+  it.each([
+    ["http", "selected", "messaging", "coding", false],
+    ["rpc", "selected", "messaging", "coding", false],
+    ["rpc", "other", "messaging", "coding", true],
+    ["http", "other", "coding", "messaging", false],
+    ["http", "selected", "coding", "messaging", true],
+  ] as const)(
+    "applies the session model profile to %s invocation for %s (%s / %s)",
+    async (toolCallIdPrefix, model, selected, provider, coding) => {
+      await withToolsInvokeTestState({ label: "invoke-model-profile" }, async () => {
+        runtime.cfg = {
+          ...runtime.cfg,
+          tools: {
+            profile: "coding",
+            byProvider: {
+              fixture: { profile: provider },
+              "fixture/selected": { profile: selected },
+            },
+          },
+        };
+        runtime.pluginToolNames = ["intent", "github_read"];
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: "invoke-profile",
+            updatedAt: Date.now(),
+            providerOverride: "fixture",
+            modelOverride: model,
+            modelOverrideSource: "user",
+            modelOverrideRouteResolution: "resolved",
+          },
+        );
+        const call = (name: string) =>
+          invokeGatewayTool({
+            cfg: runtime.cfg,
+            input: { name, sessionKey },
+            senderIsOwner: true,
+            toolCallIdPrefix,
+          });
+        expect(await call("intent")).toMatchObject({ ok: true });
+        expect(await call("github_read")).toMatchObject(
+          coding ? { ok: true } : { ok: false, status: 404, error: { type: "not_found" } },
+        );
+        expect(runtime.coreExecute).toHaveBeenCalledTimes(coding ? 2 : 1);
+      });
+    },
+  );
 
   it("intersects manifest grants with the provider profile", async () => {
     await withToolsInvokeTestState({ label: "mcp-invoke-provider-profile" }, async () => {
@@ -370,7 +417,6 @@ describe("tools.invoke configured MCP session policy", () => {
       await storeOverrides(undefined);
       const serverRequest = vi.fn(async () => ({ content: [] }));
       runtime.mcpExecute.mockImplementationOnce(async () => {
-        // The policy changes while the runtime waits for its connection or catalog.
         await storeOverrides({ mcpServers: { granola: false } });
         return await withSessionMcpCallerAuthority(serverRequest)();
       });
@@ -393,7 +439,6 @@ describe("tools.invoke configured MCP session policy", () => {
             controller.abort(new Error("client disconnected"));
           }),
       );
-      // Retirement closes the transport, which fails the pending tools/list.
       runtime.retire.mockImplementationOnce(async () => {
         failDiscovery(new Error("connection closed"));
         return true;

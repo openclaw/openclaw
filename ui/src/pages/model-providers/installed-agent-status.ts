@@ -7,9 +7,7 @@ export type InstalledAgent = {
   runtimeId: string;
   installation: "installed" | "missing" | "unverified";
   enabled: boolean;
-  /** Terminal command that signs the app's own CLI in on the Gateway host. */
   signInCommand?: string;
-  /** Terminal command that updates the app's own CLI when it cannot list models. */
   updateCommand?: string;
 };
 
@@ -18,7 +16,6 @@ const INSTALLATION_STATUS = {
   unverified: { kind: "warn", labelKey: "modelProviders.installedAgents.status.unverified" },
 } as const;
 
-/** Status label and next-step hint for one detected app's row. */
 export function installedAgentStatus(params: {
   agent: InstalledAgent;
   enabled: boolean;
@@ -41,11 +38,9 @@ export function installedAgentStatus(params: {
     status = { kind: "danger", labelKey: "modelProviders.installedAgents.status.signIn" };
     hint = signInHint;
   } else if (card?.catalogStatus === "unavailable") {
-    // An app on by default that lists nothing is just not set up yet; warn only after a choice.
     if (typeof configuredEnabled === "boolean") {
       status = { kind: "warn", labelKey: "modelProviders.status.modelsUnavailable" };
     }
-    // An app's own CLI that cannot list models is most often too old to serve ACP.
     hint = agent.updateCommand
       ? t("modelProviders.installedAgents.updateCommandHint", {
           name: agent.name,
@@ -57,7 +52,6 @@ export function installedAgentStatus(params: {
   } else if (!card?.checkingModels && !params.discovering()) {
     hint = signInHint;
   }
-  // Only an app's own CLI sign-in can run from the row; it needs the catalog's rejection.
   const canSignIn =
     card?.catalogStatus === "auth-rejected" && enabled && agent.signInCommand !== undefined;
   return { status, hint, canSignIn };

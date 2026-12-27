@@ -213,7 +213,6 @@ describe("web auto-reply terminal failure delivery", () => {
       expect(spies.reply).toHaveBeenCalledTimes(1);
       const sentText = spies.reply.mock.calls[0]?.[0];
       expect(sentText).toContain(TERMINAL_FAILURE_TEXT);
-      // Preserve the terminal reason instead of core's generic no-visible-reply fallback.
       expect(sentText).not.toContain("No reply was generated");
     },
   );

@@ -1,4 +1,3 @@
-// Approval tests cover channel plugin approval request formatting and dispatch.
 import { describe, expect, it, vi } from "vitest";
 import { createNativeApprovalRuntimeStub as createNativeRuntimeStub } from "../../plugin-sdk/test-helpers/native-approval.js";
 import { resolveChannelApprovalAdapter, resolveChannelApprovalCapability } from "./approvals.js";

@@ -1,10 +1,15 @@
 import { spawnSync } from "node:child_process";
+import { tracingChannel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { resolveOomScoreWrappedCommand } from "./linux-oom-score-spawn.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
+import {
+  resolveOomScoreWrappedCommand,
+  spawnWithInheritedOomScore,
+} from "./linux-oom-score-spawn.js";
 import {
   prepareOomScoreAdjustedSpawn as prepareSpawn,
   prepareOomScoreAdjustedSpawnPreservingExecEnv as preparePreservingEnv,
@@ -12,16 +17,13 @@ import {
   type OomScoreAdjustedSpawn,
 } from "./linux-oom-score.js";
 
-const wrapScript = 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"';
+const wrapScript = '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec "$0" "$@"';
 const carrierPrefix = "OC_INTERNAL_OOM_EXEC_";
 const linux = { platform: "linux", env: {}, shellAvailable: () => true } as const;
 const bashAvailable = fs.existsSync("/bin/bash");
 const policies = [preparePreservingEnv, prepareSpawn] as const;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function spawnPrepared(prepared: OomScoreAdjustedSpawn, bashAsSh = false) {
   return spawnSync(prepared.wrapped && bashAsSh ? "/bin/bash" : prepared.command, prepared.args, {
@@ -106,6 +108,29 @@ it("does not pass command names that look like shell options to exec", () => {
   });
 });
 
+it.runIf(process.platform === "linux" && !process.versions.bun)(
+  "raises the small owner's OOM score before forking an unwrapped target",
+  async ({ onTestFinished }) => {
+    const score = () => fs.readFileSync("/proc/self/oom_score_adj", "utf8").trim();
+    const original = score();
+    const channel = tracingChannel("child_process.spawn").start;
+    let inherited: string | undefined;
+    const observe = () => {
+      inherited = score();
+    };
+    channel.subscribe(observe);
+    onTestFinished(() => {
+      channel.unsubscribe(observe);
+    });
+    const child = spawnWithInheritedOomScore("/bin/true", [], {
+      env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+    });
+    await once(child, "close");
+    expect(score()).toBe(original);
+    expect(inherited).toBe("1000");
+  },
+);
+
 it("preserves native ENOENT for missing plugin commands", async () => {
   const child = spawnOomScoreAdjusted("/openclaw-nonexistent-oom-test-command", [], {
     stdio: "ignore",
@@ -178,6 +203,32 @@ it.runIf(process.platform !== "win32")("restores exact env only for the final ex
   expect(JSON.parse(child.stdout)).toEqual({ values: restored, carrierKeys: [] });
   expect(fs.existsSync(startupMarkerPath)).toBe(false);
 });
+
+it
+  .runIf(process.platform !== "win32")
+  .each(
+    policies.flatMap((prepare) =>
+      [false, ...(bashAvailable ? [true] : [])].map((bashAsSh) => ({ prepare, bashAsSh })),
+    ),
+  )(
+  "keeps the $prepare.name shim silent when the OOM score path cannot be opened (Bash as sh: $bashAsSh)",
+  ({ prepare, bashAsSh }) => {
+    const prepared = prepare(
+      process.execPath,
+      ["-e", 'process.stdout.write("alive"); process.stderr.write("target-err")'],
+      { ...linux, env: { PATH: process.env.PATH } },
+    );
+    expect(prepared.wrapped).toBe(true);
+    const script = prepared.args[1]!;
+    const patched = script.replaceAll("/proc/self/oom_score_adj", "/dev/null/oom_score_adj");
+    expect(patched).not.toBe(script);
+    const child = spawnPrepared(
+      { ...prepared, args: [prepared.args[0]!, patched, ...prepared.args.slice(2)] },
+      bashAsSh,
+    );
+    expect(child).toMatchObject({ status: 0, stdout: "alive", stderr: "target-err" });
+  },
+);
 
 const secret = "review-secret-carried-value";
 for (const attack of ["xtrace startup", "imported functions"]) {

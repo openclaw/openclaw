@@ -68,7 +68,6 @@ export async function runTalkRelayCloseHistory(input: {
     }).appendMessage(assistant);
     finalCommitted.resolve();
     return {
-      // Match the embedded runner's ownership receipt for the row just persisted.
       payloads: buildEmbeddedRunPayloads({
         assistantTexts: [modelAnswer],
         lastAssistant: assistant,

@@ -13,7 +13,6 @@ function readProcFile(path: string): string | undefined {
     const buffer = Buffer.alloc(4096);
     return buffer.toString("utf8", 0, readSync(fd, buffer));
   } catch {
-    // A process may exit during the snapshot; diagnostics must not block cleanup.
     return undefined;
   } finally {
     if (fd !== undefined) {
@@ -41,7 +40,6 @@ function captureLinuxProcessTree(pid: number | undefined) {
     const root = `/proc/${currentPid}`;
     const { threads } = entry;
     const comm = readProcFile(`${root}/comm`)?.trim();
-    // Only fixed categories escape this helper; process titles can contain arguments.
     entry.category =
       comm?.startsWith("npm ") || comm === "npm"
         ? "npm"
@@ -107,7 +105,6 @@ type ChildObservation = Pick<ChildProcess, "pid" | "exitCode" | "signalCode"> & 
   once(event: "spawn" | "exit" | "close", listener: () => void): unknown;
 };
 
-/** Failure-only metadata; never retain command arguments, environment, paths, or output. */
 export function createFixtureDiagnostics(name: string) {
   const startedAt = performance.now();
   const records: object[] = [];
@@ -170,7 +167,6 @@ export function createFixtureDiagnostics(name: string) {
         ready(value: ChildObservation) {
           child = value;
           event("on-ready");
-          // The owner installs capture and lifecycle handlers first. These only observe.
           for (const eventName of ["spawn", "exit", "close"] as const) {
             child.once(eventName, () => event(eventName));
           }

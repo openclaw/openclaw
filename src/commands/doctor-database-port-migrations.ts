@@ -40,7 +40,6 @@ class DatabasePortReservedIncognitoKeysError extends DatabasePortError {
   }
 }
 
-/** The global rename must finish on SQLite before any selected agent leaves that repair owner. */
 function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   paths: readonly string[];
   includeAgents: boolean;
@@ -65,7 +64,6 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   }
 }
 
-/** Metadata discovery can open shared state too; preserve sources before the repair gate. */
 export function inspectDatabasePortSources(
   ctx: Context,
   config: OpenClawConfig,
@@ -105,7 +103,6 @@ export function inspectDatabasePortSources(
   );
 }
 
-/** Legacy imports must finish while their destination family still accepts SQLite writes. */
 export async function assertDatabasePortPluginMigrationsComplete(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;

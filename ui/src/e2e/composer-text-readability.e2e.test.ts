@@ -31,7 +31,6 @@ suite.define(() => {
         (_, index) => `Line ${index + 1}: Keep text readable`,
       );
       await textarea.fill(lines.slice(0, 2).join("\n"));
-      // Grow through the height cap using native editing, without forcing scrollTop.
       for (const line of lines.slice(2)) {
         await textarea.press("Shift+Enter");
         await page.keyboard.insertText(line);
@@ -42,7 +41,6 @@ suite.define(() => {
       await expectEditing();
       expect(await overflow()).not.toBe("hidden");
 
-      // Moving the caret must preserve editing protection after every key.
       await pressEditing(
         "ArrowLeft",
         "ArrowRight",
@@ -60,11 +58,9 @@ suite.define(() => {
       await page.mouse.wheel(0, -80);
       await expect.poll(scrollTop).toBeLessThan(typingScrollTop);
       await expect.poll(mask).not.toBe("none");
-      // Keyboard navigation must also enter editing protection after pointer browsing.
       await pressEditing("ArrowLeft");
       await page.mouse.wheel(0, -80);
       await expect.poll(mask).not.toBe("none");
-      // Typing after browsing still clears the fade before native caret scrolling.
       await textarea.press("y");
       await expect.poll(mask).toBe("none");
 

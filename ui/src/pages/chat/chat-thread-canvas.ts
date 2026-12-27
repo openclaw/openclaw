@@ -74,14 +74,12 @@ export function collectCanvasTurns(
   matchesSearch: (message: unknown) => boolean,
 ) {
   let canvasTurn: {
-    previews: { preview: CanvasToolPreview; item: (typeof historyItems)[number] }[];
+    previews: { preview: CanvasToolPreview; item: (typeof historyItems)[number]; index: number }[];
     lastMatchingAssistantIndex: number;
   } = {
     previews: [],
     lastMatchingAssistantIndex: -1,
   };
-  // Rows in one turn share these facts so a tool result can see the assistant
-  // projection that follows it, without consuming a view from another turn.
   return historyItems.map((item, index) => {
     const message = normalizedHistory[index];
     const role = message && normalizeRoleForGrouping(message.role);
@@ -90,14 +88,12 @@ export function collectCanvasTurns(
     }
     if (role === "assistant" && message && matchesSearch(item.message)) {
       canvasTurn.lastMatchingAssistantIndex = index;
-      // A chat.final display copy is not a second placement instruction for a
-      // widget already owned by its recorded tool result.
       if (readLiveTerminalRunId(item.message)) {
         return canvasTurn;
       }
       canvasTurn.previews.push(
         ...message.content.flatMap((block) =>
-          block.type === "canvas" ? [{ preview: block.preview, item }] : [],
+          block.type === "canvas" ? [{ preview: block.preview, item, index }] : [],
         ),
       );
     }
@@ -112,8 +108,6 @@ function collectMessageCanvasPreviews(messages: readonly unknown[]) {
     }
     const runId = transcriptRunId(source);
     const message = runId ? safeNormalizeMessage(source) : null;
-    // Assistant rows can carry tools; normalization classifies those as tool results.
-    // Canvas rendering still follows their source role.
     const sourceRole = asRecord(source)?.role;
     if (
       !message ||
@@ -160,7 +154,20 @@ function projectTerminalCanvasMessage(
   ownedCanvas: ReturnType<typeof collectOwnedCanvasPreviews>,
 ): unknown {
   const runId = readLiveTerminalRunId(source);
-  const terminal = runId ? asRecord(source) : null;
+  return runId && ownedCanvas.length > 0
+    ? omitOwnedCanvasPreviews(source, (preview) =>
+        ownedCanvas.some(
+          (entry) => entry.runId === runId && canvasPreviewsMatch(entry.preview, preview),
+        ),
+      )
+    : source;
+}
+
+export function omitOwnedCanvasPreviews(
+  source: unknown,
+  isOwned: (preview: Pick<CanvasToolPreview, "viewId" | "url">) => boolean,
+): unknown {
+  const terminal = asRecord(source);
   if (!terminal) {
     return source;
   }
@@ -171,10 +178,6 @@ function projectTerminalCanvasMessage(
   if (!Array.isArray(sourceContent)) {
     return source;
   }
-  const isOwned = (preview: Pick<CanvasToolPreview, "viewId" | "url">) =>
-    ownedCanvas.some(
-      (entry) => entry.runId === runId && canvasPreviewsMatch(entry.preview, preview),
-    );
   let changed = false;
   const content = sourceContent.flatMap((value) => {
     const preview = readCanvasContentPreview(value);
@@ -194,7 +197,7 @@ function projectTerminalCanvasMessage(
   });
   const text =
     typeof terminal.text === "string"
-      ? stripOwnedCanvasShortcodes(terminal.text, runId, ownedCanvas)
+      ? extractCanvasShortcodes(terminal.text, isOwned).text
       : undefined;
   if (!changed && (text === undefined || text === terminal.text)) {
     return source;
@@ -204,7 +207,6 @@ function projectTerminalCanvasMessage(
   return projection;
 }
 
-/** Apply the same display projection before a snapshot loses the live run identity. */
 export function reconcileTerminalCanvasMessages(messages: unknown[]): unknown[] {
   const ownedCanvas = collectMessageCanvasPreviews(messages);
   let changed = false;
@@ -219,7 +221,6 @@ export function reconcileTerminalCanvasMessages(messages: unknown[]): unknown[] 
   return changed ? projected : messages;
 }
 
-/** Reconcile live copies after the owned previews and stream rows have been placed. */
 export function reconcileLiveCanvasPreviews(
   items: ChatItem[],
   hiddenKeys: ReadonlySet<string>,

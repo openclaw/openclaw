@@ -54,7 +54,6 @@ it("stages host media for an unsandboxed main-session run", async () => {
 });
 
 it("keeps host media from a sandboxed direct chat that shares the main session", async () => {
-  // The run's tools are sandboxed under the peer-scoped policy key, not the conversation key.
   const payload = await normalizeMainSessionReplyMedia("agent:main:telegram:default:direct:900");
 
   expect(payload.mediaUrls ?? []).toEqual([]);

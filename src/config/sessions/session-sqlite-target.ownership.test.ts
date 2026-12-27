@@ -15,6 +15,31 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 
 describe("explicit SQLite session target ownership", () => {
+  it("requires the registry and file to agree before overriding a directory hint", async () => {
+    await withTempHome(async (home) => {
+      const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") };
+      const directory = path.join(env.OPENCLAW_STATE_DIR, "agents", "former");
+      const file = path.join(directory, "agent", "openclaw-agent.sqlite");
+      const target = { agentId: "scribe", path: file, env };
+      openOpenClawAgentDatabase(target);
+      await closeOpenClawAgentDatabaseByPathAsync(file);
+      expect(resolveSqliteTargetFromSessionStorePath(file, target).agentId).toBe("scribe");
+      expect(
+        resolveSqliteTargetFromSessionStorePath(
+          path.join(directory, "sessions", "sessions.json"),
+          target,
+        ).agentId,
+      ).toBe("former");
+      unregisterOpenClawAgentDatabase(target);
+      expect(resolveSqliteTargetFromSessionStorePath(file, target).agentId).toBe("former");
+      const other = { ...target, agentId: "other" };
+      registerOpenClawAgentDatabase(other);
+      expect(resolveSqliteTargetFromSessionStorePath(file, other).agentId).toBe("former");
+      registerOpenClawAgentDatabase(target);
+      expect(resolveSqliteTargetFromSessionStorePath(file, target).agentId).toBe("former");
+    });
+  });
+
   it("keeps scoped rows for multiple agents in one exact SQLite locator", async () => {
     await withTempHome(async (home) => {
       const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") };

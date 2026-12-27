@@ -77,7 +77,6 @@ async function fixture(props: Partial<TooltipElement> = {}, rich?: HTMLElement) 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 function requestVisibility(f: Fixture, operation: TooltipOperation) {
-  // Fresh focus also retries a vetoed request whose trigger stayed focused.
   f.trigger.blur();
   if (operation === "show") {
     f.trigger.focus();
@@ -366,7 +365,6 @@ describe.runIf("__vitest_browser__" in globalThis)("tooltip browser ownership", 
         escapes += 1;
       }
     });
-    // A growing textarea can move an attachment action under a stationary pointer.
     await changeVisibility(f, "show", () => {
       f.trigger.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
     });
@@ -515,7 +513,6 @@ describe.runIf("__vitest_browser__" in globalThis)("tooltip browser ownership", 
       f.tooltip.addEventListener("overlay-hide", (event) => event.preventDefault());
     }
     const body = tooltipBody(f.tooltip);
-    // Freeze native presentation; later input must own the only completion.
     const animation = body.animate({ outlineOffset: ["0px", "1px"] }, { duration: 60_000 });
     animation.pause();
     try {

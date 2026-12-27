@@ -186,7 +186,6 @@ it("runs a script copy only with the cloner’s authority across another operato
       let expectedSource = source;
       for (const count of [1, 2]) {
         if (count === 2) {
-          // Only the cloner can re-save the executable; their narrower connection replaces the old grant.
           await rpc(ui(editor, "operator.write"), "cron.update", {
             id,
             patch: { payload: { kind: "script", script: `${payload.script} // edited` } },
@@ -194,7 +193,6 @@ it("runs a script copy only with the cloner’s authority across another operato
           expectedSource = (await cron.readJob(id))?.operatorSource;
           const resavedScopes = expectedSource?.source.snapshot.scopes;
           expect(resavedScopes).toEqual(["operator.write"]);
-          // Settings resends the unchanged target, wake mode and delivery with an edit.
           for (const [caller, everyMs] of [
             [manager, 90_000],
             [cloner, 120_000],
@@ -235,7 +233,6 @@ it("runs a script copy only with the cloner’s authority across another operato
       };
       setRuntimeConfigSnapshot(config);
       await toggle(true);
-      // The source is still live here. A different owner cannot take over the cloner's code.
       await expect(
         rpc(manager, "cron.update", {
           id,
@@ -248,7 +245,6 @@ it("runs a script copy only with the cloner’s authority across another operato
       expect(refused?.lastRunStatus).toBe("error");
       expect(refused?.lastError).toContain("Choose Clone from the menu");
       expect(effect).toHaveBeenCalledTimes(2);
-      // The revoked source already paused the copy; a management-only transfer leaves it paused.
       expect((await cron.readJob(id))?.enabled).toBe(false);
       const newOwner = manager.authenticatedUserProfile.profileId;
       await expect(

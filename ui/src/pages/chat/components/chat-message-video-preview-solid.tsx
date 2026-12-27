@@ -5,13 +5,18 @@ import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts
 import { requestVideoPoster } from "../../../lib/media/video-poster.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { attachmentContextCopyRef } from "./chat-attachment-context-copy.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-export type VideoPreviewProps = {
+type VideoPreviewProps = {
   key: string;
-  src: string;
+  src?: string;
+  onPoster?: (loaded: boolean) => void;
+  native: boolean;
+  quickTimeSize?: number;
+  gallery?: boolean;
   label: string;
   onOpen: () => void;
 };
@@ -27,6 +32,9 @@ export function MessageVideoPreview(props: VideoPreviewProps): JSX.Element {
 function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
   const presented = useContext(ContentPresentation);
   const [posterFailed, setPosterFailed] = createSignal(false);
+  const withoutPoster = () =>
+    (props.src && !props.native && !props.quickTimeSize) || posterFailed();
+  const copySource = () => ({ name: props.label, href: props.src });
   const downloadLabel = () => t("chat.mediaPlayer.download", { filename: props.label });
   let button!: HTMLButtonElement;
   function VideoPoster(childProps: {
@@ -41,12 +49,13 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
       controller?.abort();
       controller = undefined;
       if (currentPoster) {
+        props.onPoster?.(false);
         URL.revokeObjectURL(currentPoster);
       }
       currentPoster = undefined;
     };
     const requestPoster = () => {
-      if (!active || controller) {
+      if (!active || controller || !props.src) {
         return;
       }
       const request = new AbortController();
@@ -54,11 +63,11 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
       void requestVideoPoster({
         key: props.key,
         src: props.src,
-        width: 400,
-        height: 225,
+        quickTimeSize: props.quickTimeSize,
+        width: props.gallery ? 256 : 400,
+        height: props.gallery ? 256 : 225,
         signal: request.signal,
       }).then((blob) => {
-        // Hiding, parking, or disposal aborts this request through release().
         if (request.signal.aborted) {
           return;
         }
@@ -97,6 +106,7 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
             class="chat-message-image"
             src={url()}
             alt={props.label}
+            onLoad={() => props.onPoster?.(true)}
             onError={() => {
               release();
               childProps.onFailed();
@@ -108,7 +118,10 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
   }
 
   return (
-    <div class="chat-video-preview__content chat-video-preview__content--poster">
+    <div
+      ref={attachmentContextCopyRef(copySource)}
+      class="chat-video-preview__content chat-video-preview__content--poster"
+    >
       <button
         ref={(element) => {
           button = element;
@@ -116,10 +129,12 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
         type="button"
         class="chat-message-image-button"
         aria-label={`${t("chat.mediaPlayer.play")}: ${props.label}`}
+        title={props.label}
+        disabled={!props.src}
         onClick={() => props.onOpen()}
       >
         <Show
-          when={presented() && !posterFailed()}
+          when={presented() && !withoutPoster()}
           fallback={<span class="chat-message-image chat-video-preview__placeholder" />}
         >
           <VideoPoster getTarget={() => button} onFailed={() => setPosterFailed(true)} />
@@ -127,15 +142,13 @@ function VideoPreviewContent(props: VideoPreviewProps): JSX.Element {
         <span class="chat-video-preview__play" aria-hidden="true">
           <Icon name="play" />
         </span>
-        <Show when={posterFailed()}>
-          <span class="chat-video-preview__filename" aria-hidden="true" title={props.label}>
-            {props.label}
-          </span>
-        </Show>
+        <span class="chat-video-preview__filename" aria-hidden="true">
+          <bdi>{props.label}</bdi>
+        </span>
       </button>
-      <Show when={posterFailed()}>
+      <Show when={props.src}>
         <a
-          class="chat-video-preview__download chat-assistant-attachment-card__action"
+          class="chat-video-preview__download chat-image-action"
           href={props.src}
           download={props.label}
           target="_blank"

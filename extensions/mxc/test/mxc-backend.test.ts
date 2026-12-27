@@ -226,11 +226,26 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
     process.env = originalEnv;
   });
 
-  test.each([false, true])("buildExecSpec launcher (PTY=%s)", async (usePty) => {
+  const nativeArgv = [
+    String.raw`C:\Program Files\Review\helper.exe`,
+    "two words",
+    "冬",
+    "",
+    'a"b',
+    "c d\\",
+  ];
+  const nativeLine = String.raw`"C:\Program Files\Review\helper.exe" "two words" "冬" "" "a\"b" "c d\\"`;
+  test.each([
+    { usePty: false, stdin: false, argv: undefined, stdinMode: "pipe-closed" },
+    { usePty: true, stdin: false, argv: undefined, stdinMode: "pipe-open" },
+    { usePty: false, stdin: false, argv: nativeArgv, stdinMode: "pipe-closed" },
+    { usePty: false, stdin: true, argv: nativeArgv, stdinMode: "pipe-open" },
+  ])("buildExecSpec launcher (PTY=$usePty, stdin=$stdin, argv=$argv)", async (variant) => {
+    const { usePty, stdin, argv, stdinMode } = variant;
     const selectedWorkdir = path.join(cwd, "selected");
     mkdirSync(selectedWorkdir);
     const handle = makeHandle();
-    const spec = await buildSpec(handle, { usePty, workdir: selectedWorkdir });
+    const spec = await buildSpec(handle, { usePty, stdin, argv, workdir: selectedWorkdir });
     expect(spec).toMatchObject({
       argv: [
         process.execPath,
@@ -239,14 +254,14 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
         expect.any(String),
       ],
       cwd: path.dirname(process.execPath),
-      stdinMode: usePty ? "pipe-open" : "pipe-closed",
+      stdinMode,
     });
 
     const { config: cfg, options } = decodePayload(spec.argv);
     const expectedShell = process.env.ComSpec?.trim() || "cmd.exe";
     expect(cfg).toMatchObject({
       process: {
-        commandLine: `${expectedShell} /d /s /c "echo hello"`,
+        commandLine: argv ? nativeLine : `${expectedShell} /d /s /c "echo hello"`,
         cwd: selectedWorkdir,
         timeout: 120_000,
       },
@@ -356,7 +371,6 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
 
   test("caps AppContainer names at 64 characters", async () => {
     const cfg = await execConfig({ runtimeId: `openclaw-mxc-${"a".repeat(80)}-12345678` });
-    // MXC names the AppContainer profile after the containerId.
     expect(cfg.containerId.length).toBeLessThanOrEqual(64);
   });
 
@@ -448,7 +462,6 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
     await bridge.writeFile({ filePath: "normal.txt", data: "ok" });
     expect(readText(path.join(agentDir, "normal.txt"))).toBe("ok");
     expect(existsSync(path.join(workdir, "normal.txt"))).toBe(false);
-    // Native-tool read/write and mount shadowing are covered by fs-bridge.test.ts.
     await readOnly(bridge.mkdirp({ filePath: "skills/new" }));
     await readOnly(bridge.remove({ filePath: `.agents/${skill}` }));
     await readOnly(bridge.rename({ from: "normal.txt", to: `${mounted}.new` }));

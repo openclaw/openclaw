@@ -75,6 +75,7 @@ it("merges sidecar consolidation without lending its recall authorization", () =
   const runtime = selected()?.capability.runtime;
   add("memory-core", {
     promptBuilder: () => ["sidecar prompt"],
+    workspacePromptBuilder: () => ["sidecar workspace prompt"],
     flushPlanResolver: () => null,
     publicArtifacts: publicArtifacts(),
     runtime: memoryRuntime(),

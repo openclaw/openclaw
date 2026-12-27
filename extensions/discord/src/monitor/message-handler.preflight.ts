@@ -132,12 +132,10 @@ export async function preflightDiscordMessage(
   const allowBotsMode =
     allowBotsSetting === "mentions" ? "mentions" : allowBotsSetting ? "all" : "off";
   if (params.botUserId && author.id === params.botUserId) {
-    // Always ignore own messages to prevent self-reply loops
     return null;
   }
 
   const hydratedSources: Awaited<ReturnType<typeof hydrateDiscordMessageIfNeeded>>[] = [];
-  // The admitted event stays last so batch IDs and reply references do not change.
   for (const source of params.batch ?? [{ message, kind: undefined }]) {
     hydratedSources.push(
       source.kind
@@ -157,8 +155,6 @@ export async function preflightDiscordMessage(
 
   const pluralkitConfig = params.discordConfig?.pluralkit;
   const webhookId = resolveDiscordWebhookId(message);
-  // Shared turn admission cannot undo pending history recorded by channel preflight.
-  // Consult the same generic registry before mention/history drops can admit an echo.
   if (
     isRecentOutboundMessageIdentity({
       channel: "discord",
@@ -187,8 +183,6 @@ export async function preflightDiscordMessage(
     threadParentType,
   } = location;
   const messageText = resolveDiscordMessageBatchText(messages, { includeForwarded: true });
-  // Only bot/webhook traffic can be rejected before canonical routing; ordinary
-  // messages should reach the single authoritative binding lookup below.
   const injectedBoundThreadBinding =
     !isDirectMessage && !isGroupDm && (webhookId || author.bot)
       ? params.threadBindings.getByThreadId?.(messageChannelId)
@@ -284,8 +278,6 @@ export async function preflightDiscordMessage(
     direction: "inbound",
   });
 
-  // Routing inputs are payload-derived, but config must come from the boundary
-  // snapshot already threaded into the monitor path.
   const memberRoleIds = Array.isArray(params.data.rawMember?.roles)
     ? params.data.rawMember.roles
     : [];
@@ -394,14 +386,14 @@ export async function preflightDiscordMessage(
   const shouldRequireMentionByConfig = mentionPolicy.requireMention;
   const shouldRequireMention = shouldRequireMentionByConfig && !isBoundThreadSession;
 
-  // Only authorized guild senders should reach the expensive transcription path.
   const { resolveDiscordPreflightAudioMentionContext } = await loadPreflightAudioRuntime();
   if (params.isPolicyCurrent?.() === false) {
     return null;
   }
   const { transcript: preflightTranscript } = await resolveDiscordPreflightAudioMentionContext({
     message: messages.length === 1 ? message : { content: baseText },
-    isDirectMessage,
+    chatType: isGroupDm ? "group" : isDirectMessage ? "direct" : "channel",
+    sessionKey: boundSessionKey || effectiveRoute.sessionKey,
     shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
     mentionRegexes,
     cfg: params.cfg,
@@ -551,8 +543,6 @@ export async function preflightDiscordMessage(
         })
       : undefined;
 
-  // Discord CDN attachment URLs expire; download now (receipt time) instead
-  // of after the run queue, which may delay processing past the URL TTL.
   const mediaResolveOptions = {
     fetchImpl: params.discordRestFetch,
     ssrfPolicy: params.cfg.browser?.ssrfPolicy,

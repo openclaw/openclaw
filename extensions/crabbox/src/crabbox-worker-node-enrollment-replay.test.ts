@@ -9,7 +9,6 @@ import { createCrabboxNodeResumeScript } from "./crabbox-worker-node-process.js"
 
 const require = createRequire(import.meta.url);
 const leaseId = "cbx_replay_fixture";
-// Slowest identity probe (lsof) measured on a CPU-starved macOS host; native inspection is heavier.
 const LOADED_HOST_PROBE_MS = 27_042;
 const processResult = (stdout = "", status: number | null = 0) => ({ status, stdout });
 type ResumeProbe = {
@@ -223,7 +222,6 @@ async function replay(
       (binary === "ps" || binary.endsWith("lsof") || binary === hostArguments[0]) &&
       (options?.timeout ?? Infinity) <= LOADED_HOST_PROBE_MS
     ) {
-      // spawnSync's watchdog kills an overrun probe and reports ETIMEDOUT without a status.
       return {
         ...processResult("", null),
         error: Object.assign(new Error(`spawnSync ${binary} ETIMEDOUT`), { code: "ETIMEDOUT" }),

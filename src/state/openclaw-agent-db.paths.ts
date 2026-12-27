@@ -16,7 +16,6 @@ type OpenClawAgentSqlitePathOptions = {
 export const INCOGNITO_AGENT_SQLITE_BASENAME = "incognito-openclaw-agent.sqlite";
 
 const agentSqlitePaths = new Map<string, string>();
-// Keep the FIFO cursor so eviction never rescans deleted Map entries.
 const agentSqlitePathKeys = agentSqlitePaths.keys();
 
 export function resolveOpenClawAgentSqlitePath(options: OpenClawAgentSqlitePathOptions): string {
@@ -24,8 +23,6 @@ export function resolveOpenClawAgentSqlitePath(options: OpenClawAgentSqlitePathO
     return path.resolve(options.path);
   }
   const agentId = normalizeAgentId(options.agentId);
-  // The state-dir owner still observes env and cwd changes.
-  // Only its resolved output is memoized; a changed root selects a new entry.
   const stateDir = resolveStateDir(options.env ?? process.env);
   const cacheKey = `${agentId}:${stateDir}`;
   const cached = agentSqlitePaths.get(cacheKey);
@@ -43,7 +40,6 @@ export function resolveOpenClawAgentSqlitePath(options: OpenClawAgentSqlitePathO
   return resolved;
 }
 
-/** Resolve the lexical sentinel path used by an agent's memory session owner. */
 export function resolveIncognitoOpenClawAgentSqlitePath(
   options: Omit<OpenClawAgentSqlitePathOptions, "path">,
 ): string {
@@ -53,7 +49,6 @@ export function resolveIncognitoOpenClawAgentSqlitePath(
   );
 }
 
-/** Identify the reserved incognito sentinel without touching its filesystem path. */
 export function isIncognitoOpenClawAgentSqlitePath(
   pathname: string,
   options: Omit<OpenClawAgentSqlitePathOptions, "path">,
@@ -65,7 +60,6 @@ export function isIncognitoOpenClawAgentSqlitePath(
   );
 }
 
-/** An explicit sentinel names its physical root; ambient state cannot redirect it. */
 export function resolveExplicitIncognitoAgentSqliteTarget(
   pathname: string | undefined,
   options: { agentId?: string; env?: NodeJS.ProcessEnv } = {},
@@ -104,7 +98,6 @@ function shouldProbeUnicodeCaseVariants(left: string, right: string): boolean {
   }
   const lowercaseEquivalent = left.toLowerCase() === right.toLowerCase();
   const uppercaseEquivalent = left.toUpperCase() === right.toUpperCase();
-  // Keep lowercase-only dotted-I expansions distinct even on filesystems that collapse them.
   return (
     uppercaseEquivalent ||
     (lowercaseEquivalent && Array.from(left).length === Array.from(right).length)
@@ -161,7 +154,6 @@ function areMissingSuffixAliases(params: {
       { cause },
     );
   }
-  // A comparison becomes reusable only after every owned probe was removed.
   missingSuffixAliasCache.set(cacheKey, aliases);
   return aliases;
 }
@@ -174,8 +166,6 @@ function anchorDatabasePathWithoutNormalizing(pathname: string): string {
   if (path.sep === "\\") {
     const driveRelative = /^([A-Za-z]:)(.*)$/u.exec(platformPath);
     if (driveRelative) {
-      // Resolve only the drive's current-directory anchor. Appending the raw
-      // suffix preserves `..` for the component-wise filesystem walk below.
       const driveBase = path.resolve(`${driveRelative[1]}.`);
       return driveRelative[2]
         ? `${driveBase}${driveBase.endsWith(path.sep) ? "" : path.sep}${driveRelative[2]}`
@@ -187,8 +177,6 @@ function anchorDatabasePathWithoutNormalizing(pathname: string): string {
 }
 
 function resolveAgentDatabasePathIdentity(pathname: string): AgentDatabasePathIdentity {
-  // `path.resolve` collapses `..` before symlinks are inspected, but the filesystem
-  // resolves `link/..` from the link target. Anchor relative input without rewriting tokens.
   const lexicalPath = anchorDatabasePathWithoutNormalizing(pathname);
   try {
     const realPath = realpathSync.native(lexicalPath);
@@ -203,8 +191,6 @@ function resolveAgentDatabasePathIdentity(pathname: string): AgentDatabasePathId
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
     }
-    // Registry locators ignore input separator runs; expanded symlink targets
-    // retain raw missing suffixes, including `missing/../live.sqlite`.
     const rootPath = path.parse(lexicalPath).root;
     const observed = resolvePathPrefixSync(
       rootPath + lexicalPath.slice(rootPath.length).split(path.sep).filter(Boolean).join(path.sep),
@@ -250,7 +236,6 @@ function areSameAgentDatabasePathIdentities(
   );
 }
 
-/** Create a synchronous-operation matcher that prepares each exact locator once. */
 export function createOpenClawAgentDatabasePathMatcher(
   observations: readonly AgentDatabasePathIdentity[] = [],
 ): {
@@ -269,7 +254,6 @@ export function createOpenClawAgentDatabasePathMatcher(
     if (cached) {
       return cached;
     }
-    // Cache successes only. Filesystem errors must be retried if the caller recovers.
     const identity = resolveAgentDatabasePathIdentity(lexicalPath);
     identities.set(lexicalPath, identity);
     return identity;
@@ -282,7 +266,6 @@ export function createOpenClawAgentDatabasePathMatcher(
         resolveIdentity(pathname);
       },
       observations: () => [...identities.values()],
-      // Independent groups share observations, but retain their own first path spelling.
       createIndex() {
         const keys = new Map<string, string>();
         const groups: AgentDatabasePathIdentity[] = [];
@@ -323,7 +306,6 @@ export function createOpenClawAgentDatabasePathMatcher(
               missingParentGroups.set(parentKey, candidates);
             }
           }
-          // Only retained representatives enter the index, preserving first-match ownership.
           const key = groups[group]!.lexicalPath;
           keys.set(identity.lexicalPath, key);
           return key;
@@ -332,7 +314,6 @@ export function createOpenClawAgentDatabasePathMatcher(
       isCurrent() {
         for (const previous of identities.values()) {
           const current = resolveAgentDatabasePathIdentity(previous.lexicalPath);
-          // Equal locators alone cannot validate a snapshot after replacement.
           if (!isDeepStrictEqual(previous, current)) {
             return false;
           }
@@ -343,7 +324,6 @@ export function createOpenClawAgentDatabasePathMatcher(
   );
 }
 
-/** Compare two database locators by canonical filesystem identity when available. */
 export function isSameOpenClawAgentDatabasePath(left: string, right: string): boolean {
   return areSameAgentDatabasePathIdentities(
     resolveAgentDatabasePathIdentity(left),
@@ -360,7 +340,6 @@ export function includesOpenClawAgentDatabasePath(
     try {
       return samePath(pathname, target);
     } catch {
-      // An uncertain sibling cannot classify this target; its own inspection reports the failure.
       return false;
     }
   });
@@ -377,7 +356,6 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
     : path.join(identity.parentRealPath, ...unresolvedSegments);
 }
 
-/** Named import artifacts are offline archives, not durable runtime discovery state. */
 export function isPersistentOpenClawAgentDatabasePath(
   pathname: string,
   env: NodeJS.ProcessEnv = process.env,

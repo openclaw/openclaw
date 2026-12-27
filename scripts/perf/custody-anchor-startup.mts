@@ -1,10 +1,3 @@
-// Build: node --import ./scripts/tsx.mjs scripts/perf/custody-anchor-startup.mts build <output>
-// Measure: node scripts/perf/custody-anchor-startup.mts measure <output> <anchor.js> [anchor.js...]
-// Five interleaved fresh processes per entry after priming, with a shared warm compile cache.
-// --cold gives each process an empty compile cache; --profile records loads/CPU separately.
-// --throttle alternates SIGSTOP/SIGCONT every 5 ms until ready (a 50% duty-cycle proxy).
-// Accept lower median/p95 spawn-to-ready, preserving worker start gating and clean retirement.
-// Linux exercises native subreaper custody; macOS is only a process-group startup proxy.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";

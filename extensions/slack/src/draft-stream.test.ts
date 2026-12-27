@@ -173,8 +173,6 @@ describe("createSlackDraftStream", () => {
     const { stream, send, edit } = createDraftStreamHarness({ threadTs: "100.000" });
     await publish(stream, "_I’ll check the report._");
 
-    // The partial was admitted while a preview existed. A human can retire
-    // that preview before the throttled transport gets to publish the edit.
     humanMessage("112.000", { userId: "U_HUMAN" });
     await publish(stream, { text: "_the_", allowNewMessage: false });
     expect(send).toHaveBeenCalledTimes(1);
@@ -183,6 +181,39 @@ describe("createSlackDraftStream", () => {
     await publish(stream, { text: "_then I’ll check the key releases._", allowNewMessage: true });
     expect(send).toHaveBeenCalledTimes(2);
     expect(vi.mocked(send).mock.calls.at(-1)?.[1]).toBe("_then I’ll check the key releases._");
+  });
+
+  it("keeps a retained message editable across human replies and new drafts", async () => {
+    let next = 111;
+    const { stream, send, edit, editRendered, remove } = createDraftStreamHarness({
+      threadTs: "100.000",
+      send: async () => slackDraftSendResult(`${next++}.222`),
+    });
+    expect(stream.retainMessage()).toBeUndefined();
+    await publish(stream, "Running the suite");
+    const retained = stream.retainMessage();
+    humanMessage("111.500", { userId: "U_HUMAN" });
+    await publish(stream, "A later turn");
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await retained?.edit({ text: "Still running" });
+    expect([...edit.mock.calls, ...editRendered.mock.calls].map((call) => call[1])).toEqual([
+      "111.222",
+    ]);
+    await stream.clear();
+    expect(remove.mock.calls.map((call) => call[1])).toEqual(["112.222"]);
+    await retained?.remove();
+    expect(remove.mock.calls.map((call) => call[1])).toEqual(["112.222", "111.222"]);
+  });
+
+  it("does not retain a message Slack no longer accepts edits for", async () => {
+    const { stream, edit, editRendered } = createDraftStreamHarness();
+    await publish(stream, "Running the suite");
+    const lost = new Error("message_not_found");
+    edit.mockRejectedValue(lost);
+    editRendered.mockRejectedValue(lost);
+    await publish(stream, "Waiting for the tests");
+    expect(stream.retainMessage()).toBeUndefined();
   });
 
   it("uses the enterprise event client for draft writes", async () => {

@@ -56,13 +56,8 @@ const REQUIREMENT_LABELS = {
   os: "skillsPage.operatingSystem",
 } as const;
 
-/**
- * One row per declared requirement. The Gateway's one installer for a missing binary sits on
- * the first row it provides; the API key row replaces the plain row of the env var it names.
- */
 function requirementRows(skill: SkillStatusEntry, installBins: readonly string[]) {
   const rows: RequirementRow[] = [];
-  // A missing item is a requirement even when the declared list does not repeat it.
   const declared = (key: keyof SkillStatusEntry["requirements"]) => [
     ...new Set([...skill.requirements[key], ...skill.missing[key]]),
   ];
@@ -186,7 +181,6 @@ export function InstalledSkillPage(props: {
     resolveSafeExternalUrl(props.skill.homepage ?? "", window.location.href),
   );
   const editValue = createMemo(() => props.view.state.skillEdits[props.skill.skillKey] ?? "");
-  // Typing over a SecretRef or ${VAR} would store the key as plaintext, as in the Settings forms.
   const keySource = () =>
     storedSkillApiKeySource(props.view.apiKeyConfig.snapshot(), props.skill.skillKey);
   const keyLocked = createMemo(
@@ -206,7 +200,6 @@ export function InstalledSkillPage(props: {
   const message = () => props.view.state.skillMessages[props.skill.skillKey] ?? null;
   const installOption = createMemo(() => {
     const missingBins = new Set([...props.skill.missing.bins, ...props.skill.missing.anyBins]);
-    // An installer must provide a currently missing binary, not an unrelated dependency.
     return props.skill.install.find((option) => option.bins.some((bin) => missingBins.has(bin)));
   });
   const rows = createMemo(() => requirementRows(props.skill, installOption()?.bins ?? []));
@@ -617,7 +610,6 @@ function InstalledSkillCard(props: { skill: SkillStatusEntry; view: SkillsProps 
       </Show>
     );
   };
-  // The page reads the card when it opens; the block keeps the clamped card's height meanwhile.
   return (
     <SkillPageSection title={t("skillsPage.skillCard")}>
       <Loading

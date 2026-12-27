@@ -1,4 +1,3 @@
-// Resolves configured secret inputs and fallback values without leaking values.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getConfigResolutionFacts, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -61,9 +60,7 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
         tokenizeConcreteConfigPath(configPath).tokens,
         params.config,
       );
-    } catch {
-      // The public helper also accepts diagnostic labels that are not configuration paths.
-    }
+    } catch {}
   }
   const ref = resolveConfigSecretRef({
     config: params.config,
@@ -98,8 +95,6 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
     }
     return { refConfigured: true, value: trimmed };
   } catch (error) {
-    // Gateway credential paths report the state database refusal itself only in detailed mode.
-    // Plugin paths and generic callers keep the existing generic sentence and SDK behavior.
     const maintenanceError =
       style === "detailed" && isSupportedGatewaySecretInputPath(params.path)
         ? findStartupMaintenanceRequiredError(error)

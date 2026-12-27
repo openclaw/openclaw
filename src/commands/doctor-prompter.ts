@@ -1,4 +1,4 @@
-import { confirm, select, type SelectOptions } from "@clack/prompts";
+import { confirm, select, text, type SelectOptions } from "@clack/prompts";
 import { styleSelectParams } from "../../packages/terminal-core/src/prompt-select-styled-params.js";
 import { stylePromptMessage } from "../../packages/terminal-core/src/prompt-style.js";
 import { withDoctorPrompt } from "../infra/doctor-progress.js";
@@ -29,8 +29,6 @@ export function createDoctorPrompter(params: {
     if (!repairMode.canPrompt) {
       return p.initialValue ?? false;
     }
-    // Exit 130 (SIGINT convention) so the installer can distinguish
-    // user cancellation from normal doctor failures.
     const answer = await withDoctorPrompt(() =>
       confirm({
         ...p,
@@ -42,7 +40,6 @@ export function createDoctorPrompter(params: {
         message: stylePromptMessage(p.message),
       }),
     );
-    // Maintenance interruption declines new consent without abandoning restoration.
     return params.signal?.aborted ? false : guardCancel(answer, params.runtime, 130);
   };
   const confirmDefault = async (p: DoctorConfirmParams) => {
@@ -87,8 +84,16 @@ export function createDoctorPrompter(params: {
         130,
       ) as T;
     },
+    requestRepairText: async (message: string) => {
+      if (!repairMode.canPrompt || repairMode.updateInProgress || params.signal?.aborted) {
+        return undefined;
+      }
+      const answer = await withDoctorPrompt(() =>
+        text({ message: stylePromptMessage(message), signal: params.signal }),
+      );
+      return params.signal?.aborted ? undefined : guardCancel(answer, params.runtime, 130);
+    },
     selectRuntimeRepair: async <T>(p: SelectOptions<T>, fallback: T | undefined) => {
-      // An ambiguous persisted identity requires an operator choice, including under --fix.
       if (!repairMode.canPrompt || repairMode.updateInProgress || params.signal?.aborted) {
         return fallback;
       }

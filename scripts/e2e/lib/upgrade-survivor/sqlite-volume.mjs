@@ -62,8 +62,6 @@ export function measureVolumeDoctorBudget(stateDir) {
   counts.pluginRoots = new Set(
     (index.plugins ?? []).filter((plugin) => plugin.enabled).map((plugin) => plugin.rootDir),
   ).size;
-  // Slow-host allowance, calibrated against the 473s AWS fixture; never learn
-  // from the timed run itself, which would hide a Doctor slowdown.
   const computedSeconds = Math.ceil(
     60 +
       counts.sessions * 0.08 +
@@ -316,7 +314,6 @@ export async function seedPublishedCronJobs(stateDir, packageRoot, jobs) {
     "cron SDK version differs from the installed CLI",
   );
   const installedRequire = createRequire(packageJsonPath);
-  // Use the published writer so the fixture cannot initialize candidate schema or codecs.
   const sdkUrl = pathToFileURL(installedRequire.resolve("openclaw/plugin-sdk/cron-store-runtime"));
   const { loadCronStore, saveCronStore } = await import(sdkUrl.href);
   const storePath = path.join(stateDir, "cron", "jobs.json");
@@ -576,8 +573,6 @@ export function assertUpgradeVolumeMigrated(stateDir, stage) {
   }
   assert(migratedSessions === spec.sessions, `volume session count changed: ${migratedSessions}`);
 
-  // Successful updates may retire verified rollback originals. Match every seeded
-  // file to its completed import and check retained bytes or explicit disposal.
   const sources = readJson(sourceHashesPath);
   const moves = readRecoveryMoves(stateDir).filter(
     (move) => move.completedAt && !move.failedAt && Object.hasOwn(sources, move.sourcePath),

@@ -102,7 +102,6 @@ export function localOption(hint: string) {
   return { value: "local", label: "Use local plugin path", hint };
 }
 
-/** Runs onboarding install with an empty config and runtime unless overridden. */
 export function runInstall(
   entry: OnboardingPluginInstallOptions["entry"],
   prompter: OnboardingPluginInstallOptions["prompter"],

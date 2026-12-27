@@ -1,4 +1,3 @@
-// Comfy tests cover comfy plugin behavior.
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -32,8 +31,6 @@ describeLive("comfy live", () => {
     plugin.register(captured.api);
   });
 
-  // Capability gates must run after beforeAll loads the isolated live config;
-  // declaration-time skipIf checks would only see the empty placeholders above.
   it("runs an image workflow", async ({ skip }) => {
     if (
       !(await isComfyCapabilityConfiguredAsync({

@@ -136,9 +136,9 @@ it("charges shared current encodings once and replaces their cost with identity 
   const view = cache.get("encoded");
   const emptyBytes = view.bytes;
   cache.setRows(view, rows, true);
-  expect(view.bytes - emptyBytes).toBe(
-    112 + encoded.length * 2 + Buffer.byteLength(`[${encoded}]`),
-  );
+  const encodedBytes = encoded.length * 2 + 8 + Buffer.byteLength(`[${encoded}]`);
+  expect(view.encodedBytes).toBe(encodedBytes);
+  expect(view.bytes - emptyBytes).toBe(8 + 96 + encodedBytes);
   const shared = cache.get("shared");
   cache.setRows(shared, [encodedRow], true);
   await flushReports();
@@ -170,34 +170,56 @@ it("coalesces a turn of retention updates into one report with the final counter
 });
 
 it("invalidates exactly the full-scan membership without visiting unrelated views", async () => {
-  const rows = Array.from({ length: 20 }, (_, index) => ({ ...row, key: `row-${index}` }));
+  let keyReads = 0;
+  const makeRow = (index: number) => ({
+    ...row,
+    get key() {
+      keyReads++;
+      return `row-${index}`;
+    },
+  });
+  const rows = Array.from({ length: 20 }, (_, index) => makeRow(index));
   const views = Array.from({ length: 200 }, (_, index) => cache.get(`view-${index}`));
   for (const [index, view] of views.entries()) {
     cache.setRows(view, [rows[index % 20]!, rows[(index + 1) % 20]!], true);
   }
-  // Replacement, duplicate row keys, repeat invalidation and LRU eviction must all
-  // agree with the original scan, including old handles used after eviction/clear.
+  expect(keyReads).toBe(rows.length);
   const invalidate = (key?: string) => {
     const current = [...cache.values()];
-    const expected = current.filter((view) => key === undefined || view.rowKeys?.has(key));
-    const unaffected = current.filter((view) => !expected.includes(view));
+    const expected = new Set(
+      current.filter((view) => key === undefined || view.rows?.some((item) => item.key === key)),
+    );
+    const unaffected = current.filter((view) => !expected.has(view));
     const witnesses = unaffected.map((view) => view.rows);
-    const probes = current.flatMap((view) => (view.rowKeys ? [vi.spyOn(view.rowKeys, "has")] : []));
     using retire = vi.spyOn(cache, "retireRows");
+    keyReads = 0;
     cache.invalidateRows(key);
-    expect(new Set(retire.mock.calls.map(([view]) => view))).toEqual(new Set(expected));
+    expect(keyReads).toBe(0);
+    expect(retire).toHaveBeenCalledTimes(expected.size);
+    for (const [view] of retire.mock.calls) {
+      expect(expected.delete(view)).toBe(true);
+    }
     expect(unaffected.map((view) => view.rows)).toEqual(witnesses);
-    expect(probes.reduce((sum, probe) => sum + probe.mock.calls.length, 0)).toBe(0);
-    probes.forEach((probe) => probe.mockRestore());
   };
   invalidate("row-1");
   invalidate("row-1");
-  cache.setRows(views[0]!, [rows[3]!, rows[3]!], true);
+  const replaced = views[5]!;
+  const duplicate = makeRow(3);
+  keyReads = 0;
+  cache.setRows(replaced, [rows[3]!, duplicate, rows[7]!, duplicate], true);
+  cache.setRows(views[8]!, [duplicate], false);
+  expect(keyReads).toBe(1);
+  expect(replaced.rowKeyCount).toBe(2);
+  expect(replaced.encodedBytes).toBe(0);
+  invalidate("row-5");
+  expect(replaced.rows).toHaveLength(4);
   invalidate("row-0");
+  invalidate("row-3");
   invalidate("row-3");
   for (let index = 0; index < 512; index++) {
     cache.setRows(cache.get(`replacement-${index}`), [rows[index % 20]!], false);
   }
+  cache.setRows(cache.get("view-0"), [rows[4]!], true);
   cache.setRows(views[0]!, [rows[4]!], true);
   invalidate("row-4");
   invalidate();

@@ -6,29 +6,28 @@ const cliSignalExitCodes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 type CliExitSignal = keyof typeof cliSignalExitCodes;
 
 type SignalExitOwner = (code: number | string, reason?: string) => void;
-// Process custody outlives the Gateway generations that reset ordinary barriers.
 const processExitOwner = resolveGlobalSingleton<{ current?: SignalExitOwner }>(
   Symbol.for("openclaw.signalExitOwner"),
   () => ({}),
 );
 
-/** An exclusive process owner handles output failure through its normal shutdown. */
 export function registerSignalExitOwner(owner: SignalExitOwner): () => void {
   if (processExitOwner.current) {
     throw new Error("A process signal exit owner is already registered");
   }
   processExitOwner.current = owner;
-  const lifetime = new DisposableStack();
-  lifetime.defer(() => {
+  let active = true;
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
     if (processExitOwner.current === owner) {
       processExitOwner.current = undefined;
     }
-  });
-  return () => lifetime.dispose();
+  };
 }
 
-// Gates let bounded mutations finish before signal cleanup begins; barriers
-// then prevent one cleanup from exiting while another still owns state.
 const activeBarriers = resolveGlobalSet<SignalExitBarrier>(
   Symbol.for("openclaw.signalExitBarriers"),
   "close-and-restart",
@@ -46,7 +45,6 @@ const signalObservers = resolveGlobalSet<unknown>(
   "close-and-restart",
 );
 
-/** SIGINT/SIGTERM listeners added by `start` only redraw; the CLI owner keeps the exit. */
 export function startSignalObserver(start: () => void): () => void {
   const before = new Set([...process.listeners("SIGINT"), ...process.listeners("SIGTERM")]);
   start();
@@ -68,12 +66,34 @@ export function registerSignalExitGate(
   return () => activeGates.delete(gate);
 }
 
+export async function runWithSignalExitAbort<T>(
+  options: { reason?: unknown; hangup?: boolean },
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const finished = createDeferredCore();
+  const releaseGate = registerSignalExitGate(finished.promise, () =>
+    controller.abort(options.reason),
+  );
+  if (options.hangup) {
+    process.prependListener("SIGHUP", cliSignalListeners.SIGHUP);
+  }
+  try {
+    return await run(controller.signal);
+  } finally {
+    if (options.hangup) {
+      process.off("SIGHUP", cliSignalListeners.SIGHUP);
+    }
+    releaseGate();
+    finished.resolve();
+  }
+}
+
 export function registerSignalExitBarrier(barrier: SignalExitBarrier): () => void {
   activeBarriers.add(barrier);
   return () => activeBarriers.delete(barrier);
 }
 
-/** Temporary artifacts remain available until other shutdown owners have drained. */
 export function registerSignalExitFinalizer(finalizer: SignalExitBarrier): () => void {
   activeFinalizers.add(finalizer);
   return () => activeFinalizers.delete(finalizer);
@@ -82,7 +102,6 @@ export function registerSignalExitFinalizer(finalizer: SignalExitBarrier): () =>
 let pendingSignalExitDrain: Promise<void> | undefined;
 let pendingProcessExit: Promise<number | string> | undefined;
 
-/** Broken output must not bypass a maintenance owner's asynchronous recovery. */
 export function exitAfterSignalExitBarriers(code: number | string, reason?: string): void {
   if (processExitOwner.current) {
     processExitOwner.current(code, reason);
@@ -98,7 +117,6 @@ export function exitAfterSignalExitBarriers(code: number | string, reason?: stri
   }
   pendingProcessExit = waitForSignalExitBarriers(undefined, reason)
     .then(() => code)
-    // The output stream may itself be broken; cleanup owners report their own failures.
     .catch(() => (code === 0 || code === "0" ? 1 : code))
     .then((exitCode) => {
       const outcome = process.exitCode;
@@ -114,14 +132,11 @@ export function exitAfterSignalExitBarriers(code: number | string, reason?: stri
 }
 
 export function waitForSignalExitBarriers(signal?: CliExitSignal, reason?: string): Promise<void> {
-  // The first drain owns cancellation's cause; a later signal can still own the exit code.
   pendingSignalExitDrain ??= drainSignalExitBarriers(signal, reason).finally(() => {
     pendingSignalExitDrain = undefined;
   });
   if (signal && !cliSignalExit) {
     const code = cliSignalExitCodes[signal];
-    // Specialized update owners share this accepted outcome with the outer
-    // finalizer, even when cancellation unwinds through a later command error.
     cliSignalExit = pendingSignalExitDrain.then(
       () => code,
       () => code,
@@ -164,8 +179,6 @@ function handleCliSignal(signal: CliExitSignal): void {
       .listeners(signal)
       .some((existing) => existing !== cliSignalListeners[signal] && !signalObservers.has(existing))
   ) {
-    // Run first and relinquish the fallback synchronously: signal-exit observers
-    // must see their original listener count, and custom owners retain their drain.
     detachCliSignalExitHandlers();
     return;
   }
@@ -191,8 +204,6 @@ const cliSignalListeners = {
   SIGTERM: () => handleCliSignal("SIGTERM"),
   SIGHUP: () => handleCliSignal("SIGHUP"),
 };
-// Any EPIPE write raises SIGPIPE, including a child's closed stdin, so the
-// signal only keeps Node's ignore disposition; EPIPE on our output decides exit.
 const onCliSigpipe = () => {};
 const onCliOutputError = (error: NodeJS.ErrnoException) => {
   if (error.code === "EPIPE" && cliSignalOwners > 0) {
@@ -200,8 +211,6 @@ const onCliOutputError = (error: NodeJS.ErrnoException) => {
   }
 };
 
-/** Doctor keeps termination custody when progress spinners observe signals.
- * Retain SIGPIPE until exit: removing its last listener restores SIG_DFL, not SIG_IGN. */
 export function installCliDoctorSignalExitHandlers(): void {
   if (cliSignalOwners === 0 || cliDoctorSignalOwner) {
     return;
@@ -210,7 +219,6 @@ export function installCliDoctorSignalExitHandlers(): void {
   process.prependListener("SIGHUP", cliSignalListeners.SIGHUP);
   if (!process.listeners("SIGPIPE").includes(onCliSigpipe)) {
     process.on("SIGPIPE", onCliSigpipe);
-    // Run before console capture's generic EPIPE exit so closed output reports 141.
     process.stdout.prependListener("error", onCliOutputError);
     process.stderr.prependListener("error", onCliOutputError);
   }
@@ -222,26 +230,24 @@ function detachCliSignalExitHandlers(): void {
   }
 }
 
-/** Executable CLI commands share one signal owner; Gateway and update handlers
- * keep their specialized lifecycle and use these same barriers. */
 export function installCliSignalExitHandlers(): () => void {
   if (cliSignalOwners++ === 0) {
     process.prependListener("SIGINT", cliSignalListeners.SIGINT);
     process.prependListener("SIGTERM", cliSignalListeners.SIGTERM);
   }
-  const lifetime = new DisposableStack();
-  lifetime.defer(() => {
+  let active = true;
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
     if (--cliSignalOwners === 0) {
       cliDoctorSignalOwner = false;
       detachCliSignalExitHandlers();
     }
-  });
-  return () => lifetime.dispose();
+  };
 }
 
-// Gateway run keeps its run loop's signal handling, which needs state custody. Until that
-// loop holds custody and installs its handlers, startup shares the CLI owner: a stop then
-// unwinds startup instead of taking the default action with state locks still held.
 const gatewayStartupSignals = resolveGlobalSingleton<{
   stop?: CliExitSignal;
   handOff?: () => void;
@@ -274,32 +280,25 @@ export async function withGatewayStartupSignalOwner<T>(run: () => T | Promise<T>
   }
 }
 
-/** Exit status of a stop accepted before the Gateway run loop owned signals. */
 export function getGatewayStartupStopExitCode(): number | undefined {
   const stop = gatewayStartupSignals.handOff ? gatewayStartupSignals.stop : undefined;
   return stop ? cliSignalExitCodes[stop] : undefined;
 }
 
-/** Call in the same turn the run loop installs its handlers, so no stop goes unowned. */
 export function handOffGatewayStartupSignals(): void {
   gatewayStartupSignals.handOff?.();
 }
 
-/** Command error/output finalization cannot race an accepted signal's cleanup. */
 export async function waitForCliSignalExit(): Promise<number | string | undefined> {
   const signalExit = cliSignalExit;
   const requestedExit = pendingProcessExit;
   const [signalCode, requestedCode] = await Promise.all([signalExit, requestedExit]);
-  // The outer finalizer consumes the recorded terminal decision, so a queued
-  // successful command cannot overwrite an accepted signal or output failure.
   if (cliSignalExit === signalExit) {
     cliSignalExit = undefined;
   }
   if (pendingProcessExit === requestedExit) {
     pendingProcessExit = undefined;
   }
-  // A queued success cannot erase an accepted signal. Explicit failure
-  // requests still keep their status when both shutdown paths share a drain.
   if ((requestedCode === 0 || requestedCode === "0") && signalCode !== undefined) {
     return signalCode;
   }

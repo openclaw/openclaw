@@ -24,7 +24,6 @@ export function isLocalAssistantAttachmentSource(source: string): boolean {
 }
 
 export function isCanonicalInboundMediaSource(source: string): boolean {
-  // Match the raw one-segment form first; URL parsing would erase dot segments.
   const match = /^media:\/\/inbound\/([^/?#]+)$/i.exec(source.trim());
   if (!match?.[1]) {
     return false;
@@ -74,5 +73,30 @@ export function applyResourceBasePath(
     return `${pathname}${parsed.search}${parsed.hash}`;
   } catch {
     return source;
+  }
+}
+
+export function buildManagedOutgoingImageVariantUrl(
+  source: string,
+  variant: "full" | "thumbnail",
+  resourceBasePath?: string,
+  previewWidth: ChatImageRenditionWidth = 960,
+): string {
+  try {
+    const parsed = new URL(source, window.location.origin);
+    parsed.pathname = parsed.pathname.replace(/\/(?:full|thumbnail)$/u, `/${variant}`);
+    if (variant === "thumbnail") {
+      parsed.searchParams.set("v", CHAT_IMAGE_RENDITION_VERSION);
+      parsed.searchParams.set("width", String(previewWidth));
+    }
+    if (/^https?:\/\//iu.test(source)) {
+      return parsed.href;
+    }
+    return applyResourceBasePath(
+      `${parsed.pathname}${parsed.search}${parsed.hash}`,
+      resourceBasePath,
+    );
+  } catch {
+    return source.replace(/\/(?:full|thumbnail)(?=$|[?#])/u, `/${variant}`);
   }
 }

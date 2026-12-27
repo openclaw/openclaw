@@ -1,10 +1,14 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { isOpenClawAutomationResultMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ChatItem, MessageGroup, NormalizedMessage } from "../../lib/chat/chat-types.ts";
+import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
 export function safeNormalizeMessage(message: unknown): NormalizedMessage | null {
   if (!asRecord(message)) {
@@ -45,7 +49,6 @@ function assistantGroupIsForwardedBoundary(group: MessageGroup): boolean {
   return group.messages.some(({ message }) => messageIsForwardedBoundary(message));
 }
 
-// Background result publication owns this identity independently of the foreground run.
 export function assistantMessageIsAutomationResult(message: unknown): boolean {
   const record = asRecord(message);
   const automation = asRecord(record?.openclawAutomation);
@@ -57,6 +60,14 @@ export function assistantMessageIsAutomationResult(message: unknown): boolean {
     typeof automation.runId === "string" &&
     Boolean(automation.runId.trim())
   );
+}
+
+export function assistantMessageIsDeliveredSend(message: unknown): boolean {
+  if (!isOpenClawAutomationResultMessage(message)) {
+    return false;
+  }
+  const automation = asRecord(asRecord(message)?.openclawAutomation);
+  return !automation || automation.kind === "session";
 }
 
 export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolean {
@@ -89,8 +100,6 @@ export function isSessionActivityGroup(group: MessageGroup): boolean {
   );
 }
 
-// Display attribution also accepts projected source metadata; turn ownership
-// above requires the original forwarded-input provenance.
 export function hasForwardedSource(group: MessageGroup): boolean {
   return Boolean(group.senderSession) || assistantGroupIsForwardedBoundary(group);
 }
@@ -101,7 +110,6 @@ export function projectedContinuationBoundary(key: string, timestamp: number): C
   return { kind: "notice", key: `resume:${key}`, handoffBoundary: true, text: "", timestamp };
 }
 
-/** What woke a row that resumes this session's own work after a hidden wake. */
 export function readProjectedContinuation(
   message: unknown,
 ): ProjectedContinuationSource | undefined {
@@ -109,7 +117,25 @@ export function readProjectedContinuation(
   return source === "exec" || source === "restart" || source === "subagent" ? source : undefined;
 }
 
-/** A continuation keeps the turn it resumes, even where the row also carries `turnBoundary`. */
+export function isDirectAnswer(
+  group: Pick<
+    MessageGroup,
+    "replyToMessage" | "replyTurnSource" | "replyPreviousMessageId" | "runId" | "messages"
+  >,
+) {
+  const source = group.replyToMessage;
+  if (
+    !source ||
+    (group.replyTurnSource && source.key !== group.replyTurnSource.key) ||
+    (persistedMessageEntryId(source.message) ?? source.key) !== group.replyPreviousMessageId ||
+    readProjectedContinuation(group.messages[0]?.message)
+  ) {
+    return false;
+  }
+  const promptRun = persistedSteerTargetRunId(source.message) ?? userTurnRunId(source.message);
+  return !promptRun || !group.runId || promptRun === group.runId;
+}
+
 export function messageStartsProjectedTurnBoundary(message: unknown): boolean {
   return (
     asRecord(asRecord(message)?.["__openclaw"])?.turnBoundary === true &&
@@ -117,7 +143,6 @@ export function messageStartsProjectedTurnBoundary(message: unknown): boolean {
   );
 }
 
-/** Canonical user-turn boundary shared by insertion, outcome, and collapse projections. */
 export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   if (item.kind === "notice") {
     return item.startsTurn === true;
@@ -144,7 +169,6 @@ export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   );
 }
 
-/** Display segments also separate projected sources, without claiming execution ownership. */
 export function chatItemStartsDisplayTurn(item: ChatItem | MessageGroup): boolean {
   if (chatItemStartsUserTurn(item)) {
     return true;

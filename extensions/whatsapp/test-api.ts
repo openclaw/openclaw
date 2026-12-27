@@ -9,3 +9,5 @@ export {
   resolveWhatsAppIngressAccess,
 } from "./src/inbound-policy.js";
 export { setWhatsAppRuntime } from "./src/runtime.js";
+export const loadWhatsAppIngressRecoveryFixture = () =>
+  import("./src/inbound/ingress-recovery.test-support.js");

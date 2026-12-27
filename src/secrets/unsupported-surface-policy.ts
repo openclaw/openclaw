@@ -1,4 +1,3 @@
-/** Defines unsupported secret-ref surfaces and operator-facing policy messages. */
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
 import { isRecord } from "./shared.js";
 import { expandPathTokens, parsePathPattern } from "./target-registry-pattern.js";
@@ -25,7 +24,6 @@ const unsupportedSecretRefSurfacePatterns = [
   ...bundledChannelUnsupportedSecretRefSurfacePatterns,
 ];
 
-// Candidate scanning only sees openclaw.json; auth-profile-only surfaces are audited elsewhere.
 const unsupportedSecretRefConfigCandidateTokens = [
   ...CORE_UNSUPPORTED_SECRETREF_CONFIG_CANDIDATE_PATTERNS,
   ...bundledChannelUnsupportedSecretRefSurfacePatterns,

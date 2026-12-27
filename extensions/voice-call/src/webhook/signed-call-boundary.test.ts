@@ -1,7 +1,3 @@
-// This boundary proof uses the real CallManager, TwilioProvider, VoiceCallWebhookServer,
-// RealtimeCallHandler, HTTP server, and WebSocket upgrade path. Its only behavioral test
-// doubles are the external RealtimeVoiceProviderPlugin and its RealtimeVoiceBridge; manager
-// spies are call-through observers, and persistence uses the production SQLite state store.
 import crypto from "node:crypto";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -62,8 +58,6 @@ async function postSignedTwilioWebhook(params: {
   attempt: "missing" | "blank" | "matching" | "mismatched";
 }): Promise<{ response: Response; responseBody: string; streamUrl?: string }> {
   const url = requireBoundRequestUrl(params.server, params.baseUrl);
-  // Fixtures follow Twilio's documented voice POST and Media Streams frames:
-  // https://www.twilio.com/docs/voice/twiml#twilios-request-to-your-application and https://www.twilio.com/docs/voice/media-streams/websocket-messages
   const bodyParams = new URLSearchParams({
     AccountSid: ACCOUNT_SID,
     From: "+14155550100",
@@ -377,12 +371,10 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
       );
     }
     expect(processEvent).toHaveBeenCalledTimes(2);
-    // Admission looks up the call, then rechecks it after awaited persistence.
     expect(lookupCall).toHaveBeenCalledTimes(2);
     const chunks = [0xff, 0x7f, 0xfe].map((sample) => Buffer.alloc(160, sample));
     sendDocumentedTwilioMedia(matchingWs, MATCHING_STREAM_SID, chunks);
     sendDocumentedTwilioStop(matchingWs, MATCHING_CALL_SID, MATCHING_STREAM_SID);
-    // The carrier's stop follows its media on the same ordered stream.
     await bridgeClosed;
     expect(sendAudio.mock.calls).toEqual(chunks.map((chunk) => [chunk]));
     console.info(

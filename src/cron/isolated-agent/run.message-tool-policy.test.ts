@@ -55,7 +55,7 @@ function runJob(...args: Parameters<typeof makeJob>) {
 function mockAnnounce(overrides: Record<string, unknown> = {}) {
   h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, ...announce, ...overrides });
 }
-function resolvedTarget(overrides: Record<string, unknown> = {}) {
+function resolvedTarget(overrides: Record<string, unknown>) {
   return {
     ok: true,
     ...target,
@@ -288,7 +288,6 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
         },
       });
       await runCronIsolatedAgentTurn(makeParams(job));
-      // The automatic snapshot runs with the owner conversation's tools: no CLI cap.
       const cliRun = expectFields(mockCall(h.runCliAgentMock)[0], {}, "CLI run params");
       expect(cliRun.toolsAllow).toBeUndefined();
       expect(runPrompt(cliRun)).not.toContain("Message delivery destination metadata");
@@ -544,7 +543,6 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
     it.each([true])(
       "keeps a successful isolated turn at status ok when post-run delivery fails (bestEffort=%s)",
       async (bestEffort) => {
-        // Delivery failure must not overwrite execution status.
         h.runEmbeddedAgentMock.mockResolvedValueOnce({
           payloads: [
             { text: "Interim cron report" },

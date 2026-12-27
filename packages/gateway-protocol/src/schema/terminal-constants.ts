@@ -1,13 +1,9 @@
-/** Maximum size of one file staged through the operator terminal. */
 export const MAX_TERMINAL_UPLOAD_BYTES = 16 * 1024 * 1024;
 
-/** Lifetime of terminal upload paths, including paths retained by an unfinished UI batch. */
 export const TERMINAL_UPLOAD_RETENTION_MS = 24 * 60 * 60 * 1000;
 
-/** Base64 expansion of MAX_TERMINAL_UPLOAD_BYTES. */
 export const MAX_TERMINAL_UPLOAD_BASE64_LENGTH = Math.ceil(MAX_TERMINAL_UPLOAD_BYTES / 3) * 4;
 
-/** Browser-provided file name bound before filesystem sanitization. */
 export const MAX_TERMINAL_UPLOAD_NAME_LENGTH = 255;
 
 function base64Value(code: number): number {
@@ -28,7 +24,6 @@ export function terminalUploadDecodedSize(contentBase64: string): number {
   return Math.floor(contentBase64.length / 4) * 3 - padding;
 }
 
-/** Validates canonical padded base64, including zero-valued unused bits. */
 export function isCanonicalTerminalUploadBase64(contentBase64: string): boolean {
   if (
     contentBase64.length > MAX_TERMINAL_UPLOAD_BASE64_LENGTH ||

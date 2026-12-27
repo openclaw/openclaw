@@ -92,7 +92,6 @@ describe("ensurePlaywrightChromium", () => {
       (command: string, args: string[], options?: Record<string, unknown>) => {
         if (command === process.execPath && args.includes("chromium")) {
           const installerEnv = options?.env as NodeJS.ProcessEnv;
-          // The installer resolves relative caches from the UI package, not the caller.
           installedExecutable = path.resolve(
             String(options?.cwd),
             installerEnv.PLAYWRIGHT_BROWSERS_PATH ?? "",

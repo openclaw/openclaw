@@ -42,7 +42,6 @@ import type {
 } from "./client-voice-session-store.js";
 import type { VoiceSessionMutation } from "./client-voice-session-write.kernel.js";
 
-/** Voice metadata stays bound to its admitted physical store across provider and queue waits. */
 export function captureClientVoiceSessionSourceOptions(agentId: string) {
   const env = cloneEnvWithPlatformSemantics(process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
@@ -50,7 +49,6 @@ export function captureClientVoiceSessionSourceOptions(agentId: string) {
   return { agentId, env, path };
 }
 
-/** Retain entry ownership independently of the durable voice metadata store. */
 export async function captureClientVoiceEntrySource(
   params: { agentId: string; storePath?: string },
   assertLifetimeCurrent: () => void,
@@ -140,7 +138,6 @@ export function createClientVoiceSessionSource(
     identity = observed;
     return observed;
   });
-  // Relay acceptance remains synchronous; its reservation joins this preparation.
   void prepared.catch(() => {});
   return {
     options,
@@ -174,7 +171,6 @@ export function captureClientVoiceSessionSource(agentId: string) {
 
 export type ClientVoiceSessionSource = ReturnType<typeof captureClientVoiceSessionSource>;
 
-/** Voice metadata keeps its durable agent owner, including for incognito transcripts. */
 export function captureClientVoiceSessionWriter(params: {
   agentId: string;
   assertCurrent?: () => void;
@@ -317,7 +313,6 @@ export function captureClientVoiceSessionWriter(params: {
               : {}),
           },
         });
-        // Install acknowledged facts before releasing the existing writer FIFO.
         return {
           value: publish ? publish(committed.record, committed.entry) : committed.record,
         };
@@ -410,7 +405,6 @@ export function selectPreparedClientVoiceSource(
     : undefined;
 }
 
-/** An explicit source qualifies the run's store; an omitted source retains replay custody. */
 export function matchesClientVoiceRunSource(
   owner: { binding: ClientVoiceRunBinding; source: ClientVoiceSessionSource } | undefined,
   binding: ClientVoiceRunBinding,
@@ -426,7 +420,6 @@ export function matchesClientVoiceRunSource(
   );
 }
 
-/** Foreign sources use their publication owner; local predicates belong to the voice writer. */
 export async function prepareClientVoiceSessionSourceChecks(
   writer: Pick<ClientVoiceSessionSource, "options" | "identity">,
   authorities: readonly PreparedSessionSourceAuthority[],
@@ -448,7 +441,6 @@ export async function prepareClientVoiceSessionSourceChecks(
       checks.push(check);
     } else {
       if (admitPublishedSessionSource(check.predicate)) {
-        // Opaque guards keep live checks through native commit; ordinary writes admit once.
         if (!canAdmitOnce) {
           publishedChecks.push(check);
         }
@@ -520,7 +512,6 @@ export async function prepareClientVoiceSessionSourceChecks(
       ) {
         throw new Error("Voice session source changed its captured database owner");
       }
-      // A first native query can discover owner columns; do that before worker grants.
       hasSqliteSessionOwnerColumns(retained.database.db);
       const predicates = group.map((check) => check.predicate);
       assertions.push(() => {

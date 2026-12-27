@@ -1,4 +1,3 @@
-/** System events retain their target and requester across asynchronous admission. */
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -29,6 +28,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -52,6 +52,7 @@ function createRequest(params: Record<string, unknown>, cfg = mainConfig) {
   const respond = vi.fn();
   const publishPresence = vi.fn();
   const options = {
+    req: gatewayRequest("system-event", "system-event", params),
     params,
     respond,
     context: { publishPresence, getRuntimeConfig: () => cfg },
@@ -178,17 +179,12 @@ describe("system-event routing", () => {
           authority,
         ),
       ).toMatchObject({ kind: "committed" });
-      const respond = vi.fn();
-      const request = {
-        params: { text: "Synthetic memory wake", sessionKey, wake: true },
-        respond,
-        context: {
-          publishPresence: vi.fn(),
-          getRuntimeConfig: () => mainConfig,
-        },
-      } as unknown as GatewayRequestHandlerOptions;
-      const handler = expectDefined(systemHandlers["system-event"], "system-event handler missing");
-      await handler(request);
+      const { options, respond } = createRequest({
+        text: "Synthetic memory wake",
+        sessionKey,
+        wake: true,
+      });
+      await systemEvent(options);
       expect(respond).toHaveBeenLastCalledWith(true, { ok: true }, undefined);
       expect(mocks.enqueueEvent).toHaveBeenCalledTimes(1);
       expect(
@@ -202,7 +198,7 @@ describe("system-event routing", () => {
           authority,
         ),
       ).toMatchObject({ kind: "committed" });
-      await handler(request);
+      await systemEvent(options);
       expect(respond).toHaveBeenLastCalledWith(
         false,
         undefined,

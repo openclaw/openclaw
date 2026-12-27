@@ -43,7 +43,6 @@ it("copies inspection snapshots without sharing source extents", async () => {
     expect(fs.readFileSync(sourcePath)).toEqual(source);
     expect(fs.readdirSync(stagingRoot)).toEqual([]);
   }
-  // The dependency's actual byte-copy result excludes reflink and copy offload.
   expect(syncCopy).toHaveBeenCalled();
   expect(
     syncCopy.mock.results.every(

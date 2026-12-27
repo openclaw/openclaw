@@ -54,6 +54,12 @@ it.each<[string | undefined | null, boolean]>([
   ["agent:main:other:incognito-private", false],
   ["agent:main:dashboard:incognito-private:extra", false],
   ["agent:main:dashboard:İNCOGNITO-private", false],
+  ["agent:main:dashboard:incognito-123", true],
+  ["AGENT:MAIN:SUBAGENT:INCOGNITO-123", true],
+  ["agent:main:internal-session-effects:incognito-123", true],
+  ["dashboard:incognito-123", false],
+  ["agent:main:dashboard:regular-123", false],
+  ["agent::dashboard:incognito-123", false],
 ])("classifies private session key %s", (key, expected) => {
   expect(isIncognitoSessionKey(key)).toBe(expected);
 });

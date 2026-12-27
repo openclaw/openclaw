@@ -3,19 +3,16 @@ import { vi, type Mock } from "vitest";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../src/infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../src/infra/node-sqlite.js";
 
-/** Full node reads may add cold snapshot projections beside the node's columns. */
 export function isSessionNodePayloadSelect(sql: string): boolean {
   return /^select (?:"session_nodes"\.)?\*(?:, [\s\S]+)? from "session_nodes"(?:\s|$)/i.test(sql);
 }
 
-/** Entry data belongs to the agent writer; shared-store admission and roles have separate owners. */
 export function isSessionEntryDataSql(sql: string): boolean {
   return /\b(?:session_nodes|session_entry_snapshots|session_windows|session_participants|session_key_contract|transcript_events)\b/i.test(
     sql,
   );
 }
 
-/** Capture SQL during execution; closing a connection invalidates its statement getters. */
 export function observeSqliteReadSql(
   prototype: StatementSync,
   onRead?: (sql: string, bindings: readonly unknown[]) => void,
@@ -43,13 +40,6 @@ export function observeSqliteReadSql(
   };
 }
 
-/**
- * Count SQLite query executions per caller-defined bucket. Prepared-statement
- * caching (src/infra/kysely-sync.ts) reuses statements across calls, so
- * counting `prepare` invocations undercounts; this wraps `all`, `get`, `iterate`, and `run` on matching
- * statements and clears the statement cache at attach so statements cached
- * before the spy cannot bypass it.
- */
 export function trackSqliteStatementExecutions<Key extends string>(
   db: DatabaseSync,
   keys: readonly Key[],
@@ -81,7 +71,6 @@ export function trackSqliteStatementExecutions<Key extends string>(
     const statement = originalPrepare(sqlText);
     const key = classify(sqlText);
     if (key !== null) {
-      // Preserve both positional and named-binding overloads at the native call boundary.
       statement.run = new Proxy(statement.run.bind(statement), {
         apply(run, receiver, args) {
           counts[key] += 1;
@@ -108,20 +97,21 @@ export function trackSqliteStatementExecutions<Key extends string>(
           return rows;
         },
       });
-      const originalIterate = statement.iterate.bind(statement) as (
-        ...args: unknown[]
-      ) => ReturnType<StatementSync["iterate"]>;
-      // iterate is overloaded, so the wrapper forwards untyped and casts back.
-      statement.iterate = ((...args: unknown[]) => {
-        counts[key] += 1;
-        const rows = originalIterate(...args);
-        return (function* () {
-          for (const row of rows) {
-            observeRow(key, row);
-            yield row;
-          }
-        })();
-      }) as StatementSync["iterate"];
+      statement.iterate = new Proxy(statement.iterate.bind(statement), {
+        apply(iterate, _receiver, args) {
+          counts[key] += 1;
+          const rows = iterate(...args);
+          const next = rows.next.bind(rows);
+          rows.next = (...params) => {
+            const result = next(...params);
+            if (!result.done) {
+              observeRow(key, result.value);
+            }
+            return result;
+          };
+          return rows;
+        },
+      });
     }
     return statement;
   });
@@ -137,14 +127,11 @@ export function trackSqliteStatementExecutions<Key extends string>(
   };
 }
 
-/** Observe all host data SQL, including statements prepared before observation began. */
 export function observeHostDataSql(onQuery?: (sql: string, database?: DatabaseSync) => void): {
   calls: Mock[];
   queries: string[];
   restore: () => void;
 } {
-  // Validate the real runtime once before measurement. The owner's capability
-  // probes are setup, not an exemption for arbitrary in-memory database SQL.
   const native = requireNodeSqlite();
   const queries: string[] = [];
   const recordQuery = (sql: string, database?: DatabaseSync) => {

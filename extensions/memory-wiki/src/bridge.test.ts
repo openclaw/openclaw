@@ -116,7 +116,7 @@ describe("syncMemoryWikiBridgeSources", () => {
 
   it("imports public artifact kinds and legacy ownership, staying idempotent across reruns", async () => {
     const { workspaceDir, sync, readPage } = await createBridge("import", {
-      bridge: { indexDailyNotes: true, indexDreamReports: true, followMemoryEvents: true },
+      bridge: { indexDailyNotes: true, followMemoryEvents: true },
     });
     const legacyWorkspace = await createBridgeWorkspace("legacy");
     await writeArtifacts([
@@ -131,13 +131,13 @@ describe("syncMemoryWikiBridgeSources", () => {
     const first = await sync();
     expect(first).toMatchObject({
       workspaces: 2,
-      artifactCount: 4,
-      importedCount: 4,
+      artifactCount: 3,
+      importedCount: 3,
       updatedCount: 0,
       skippedCount: 0,
       removedCount: 0,
     });
-    expect(first.pagePaths).toHaveLength(4);
+    expect(first.pagePaths).toHaveLength(3);
     const importedPages = await Promise.all(first.pagePaths.map(readPage));
     const memoryPage = importedPages.find((page) => page.includes("# Memory Bridge: MEMORY"));
     expect(memoryPage).toContain("sourceType: memory-bridge");
@@ -151,7 +151,7 @@ describe("syncMemoryWikiBridgeSources", () => {
     expect(second).toMatchObject({
       importedCount: 0,
       updatedCount: 0,
-      skippedCount: 4,
+      skippedCount: 3,
       removedCount: 0,
     });
   });
@@ -291,8 +291,6 @@ describe("syncMemoryWikiBridgeSources", () => {
     const rightful = artifact(otherWorkspace);
     await writeArtifacts([[rightful, "# Rightful source\n"]]);
     const previousState = await readMemoryWikiSourceSyncState(vaultDir);
-    // Shipped importers used the link target as the key while retaining the
-    // linking workspace's source path and page ownership.
     await writeMemoryWikiSourceSyncState(vaultDir, {
       version: 1,
       entries: {

@@ -1,4 +1,3 @@
-// Verifies every bundled plugin ships separate identity and activity artwork.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

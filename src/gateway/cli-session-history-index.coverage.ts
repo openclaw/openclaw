@@ -1,4 +1,3 @@
-// Loads covered-aggregate facts from the temporary history index in bounded batches.
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
@@ -26,7 +25,6 @@ type CoverageDatabase = {
   coverage_segments: { import_id: number; turn: number };
 };
 
-// Comparable text is a JSON string produced by the shared history matcher.
 export function decodeIndexedHistoryText(value: string | null): string | null {
   if (value === null) {
     return null;

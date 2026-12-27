@@ -1,5 +1,5 @@
 import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   base64urlToBytes,
   deriveInviteProofKey,
@@ -9,10 +9,10 @@ import {
   parseNodeJoinLink,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createNodeInvite, decideNodeInvite, removeNode } from "./nodes.ts";
 import type { Link, NodeInvite } from "./types.ts";
 
-// Only IndexedDB and the Gateway RPC are fixtures; owner signing remains real.
 async function installOwnerKey() {
   vi.stubGlobal("indexedDB", new IDBFactory());
   const signer = await ensureOwnerDeviceSigner(link.clawId!);
@@ -45,10 +45,7 @@ beforeEach(async () => {
   vi.spyOn(Date, "now").mockReturnValue(1000);
   await installOwnerKey();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("registers only a signed cap and proof key; builds the secret-bearing command locally", async () => {
   const request = vi
@@ -66,7 +63,6 @@ it("registers only a signed cap and proof key; builds the secret-bearing command
   const joinLink = made.commands!.installedCommand.split("'")[1]!;
   expect(made.joinLink).toBe(joinLink);
   const decoded = parseNodeJoinLink(joinLink)!;
-  // The link carries the Discovery origin, so a joining device needs no second input.
   expect(decoded.discovery_url).toBe("https://discovery.example.test");
   expect(decoded.invite_id).toBe(made.inviteId);
   expect(decoded.claw_id).toBe(link.clawId);

@@ -230,7 +230,6 @@ suite.define(() => {
         serviceWorkers: "block",
       });
       if (late === "recovery scope") {
-        // Resolve auth recovery after name discovery to exercise their independent lifetimes.
         await page.addInitScript(deferRecoveryScopeHydration);
       }
       const systemInfo = {

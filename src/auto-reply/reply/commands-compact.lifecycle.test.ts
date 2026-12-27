@@ -1,5 +1,5 @@
-// Tests compact-command authority and settlement through the real session controller.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -343,12 +343,7 @@ describe("handleCompactCommand lifecycle authority", () => {
         host?.onCommitted?.({
           sessionId: "successor-session",
           sessionFile: params.sessionFile,
-          sessionTarget: {
-            agentId: "main",
-            sessionId: "successor-session",
-            sessionKey: "agent:main:main",
-            storePath,
-          },
+          sessionTarget: mainSessionTarget("successor-session", "agent:main:main", storePath),
           entry: { ...initial, sessionId: "successor-session" },
           previousSessionId: initial.sessionId,
         });

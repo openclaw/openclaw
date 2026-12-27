@@ -67,10 +67,8 @@ export function remainingCodexRequestTime(
   return remainingMs;
 }
 
-/** One caller per wire attempt; local waiter expiry need not imply a native response. */
 export function createCodexRequestAttempt(params: {
   method: string;
-  /** Only catalog requests retain these scalar facts across unobserved waiters. */
   diagnosticIdentity?: Pick<CodexRequestWaiterSummary, "clientInstanceId" | "rpcId">;
   onSettled: () => void;
   onIngressRejected?: () => void;
@@ -144,9 +142,7 @@ export function createCodexRequestAttempt(params: {
                 waiterSettledAtMs: performance.now(),
                 waiterOutcome,
               });
-            } catch {
-              // Diagnostics must not replace the request's result or error.
-            }
+            } catch {}
           }
           return true;
         };
@@ -198,8 +194,6 @@ export function createCodexRequestAttempt(params: {
     },
     reject(error, definitelyNotEnqueued = false) {
       if (finish(definitelyNotEnqueued ? "ingress-rejected" : "native-error")) {
-        // Ingress rejection remains definite even if a caller's deadline has
-        // elapsed before its timer runs. Preserve that fact before projection.
         if (definitelyNotEnqueued) {
           mayHaveWritten = false;
           params.onIngressRejected?.();
@@ -214,7 +208,6 @@ export function createCodexRequestAttempt(params: {
     },
     close(error) {
       if (finish("correlation-closed")) {
-        // Connection closure ends correlation, not the possibly written native operation.
         waiter?.reject(params.localError(error, mayHaveWritten), "client-closed");
       }
     },

@@ -205,7 +205,6 @@ export class RelayService {
       await this.#request("grant.revoke", { grantId });
       return { revoked: true, relayNotified: true };
     } catch {
-      // A missing local grant remains refused even if the relay is offline.
       return { revoked: true, relayNotified: false };
     }
   }
@@ -316,7 +315,6 @@ export class RelayService {
       assertApprovalCurrent();
       this.#options.state.assertGrantCurrent(grantId);
     } catch (error) {
-      // An uncertain approval must never leave a usable local grant behind.
       await this.revoke(grantId);
       throw error;
     }
@@ -594,7 +592,6 @@ export class RelayService {
 
   #send(socket: RelaySocket, frame: unknown): void {
     const text = JSON.stringify(frame);
-    // A saturated relay may also lose the terminal error and reconnect instead.
     if (socket.bufferedAmount + Buffer.byteLength(text) > 32 * 1024 * 1024) {
       throw new UiTunnelError("limit_exceeded", "The relay send queue exceeded 32 MiB.");
     }

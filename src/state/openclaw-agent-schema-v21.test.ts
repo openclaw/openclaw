@@ -108,7 +108,6 @@ describe("historical schema-21 storage fixture", () => {
       expect(captureDatabase(database)).toEqual(before);
       expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       expect(database.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
-      // A new transaction proves the failed reconstruction did not leave its writer open.
       database.exec("BEGIN IMMEDIATE; ROLLBACK");
     },
   );

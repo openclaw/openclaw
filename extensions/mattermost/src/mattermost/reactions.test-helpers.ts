@@ -34,7 +34,6 @@ export function createMattermostReactionFetchMock(params: {
   const allowAdd = mode === "add" || mode === "both";
   const allowRemove = mode === "remove" || mode === "both";
   const addStatus = params.status ?? 201;
-  // Mattermost answers reaction removal with 200 {"status":"OK"}, not 204.
   const removeStatus = params.status ?? 200;
   const removePath = `/api/v4/users/${userId}/posts/${params.postId}/reactions/${encodeURIComponent(params.emojiName)}`;
 

@@ -27,9 +27,11 @@ import {
   resolveLobsterPetMode,
   resolveLobsterRunOutcome,
 } from "../../components/lobster-pet-contract.ts";
+import type { PickerInteractionHandle } from "../../components/select-picker-types.ts";
 import { SessionBackgroundLayoutScope } from "../../components/session-background-layout-context.tsx";
 import { SessionBackgroundView } from "../../components/session-background-view.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
 import { LazyViewError } from "../../components/solid/lazy-view-error.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
@@ -43,15 +45,18 @@ import "../../styles/chat/composer.css";
 import "../../styles/chat/composer-surface.css";
 import "../../styles/new-session.css";
 import "../../styles/new-session-attachment-panel.css";
+import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { defineSolidBridge } from "../../lib/solid-bridge.ts";
 import { focusChatComposerFromKeydown } from "../chat/chat-pane-shared.ts";
 import { chatStartupStatusLabel } from "../chat/chat-run-startup.ts";
 import { ChatPermissionPicker } from "../chat/components/chat-permission-picker.tsx";
 import { installChatComposerPickerDismissal } from "../chat/components/chat-picker-overlay.ts";
 import { ComposerDictationStatus } from "../chat/components/chat-voice-activity.tsx";
+import { resolveAssistantDisplayAvatar } from "../chat/components/chat-welcome.ts";
 import { DirectDictationView } from "../chat/components/direct-dictation-view.tsx";
 import { CatalogBar } from "./catalog-target-view.tsx";
 import * as catalog from "./catalog-target.ts";
+import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { NewSessionComposerTextareaContext } from "./composer-textarea-context.ts";
 import { NewSessionComposer } from "./composer.tsx";
 import { ConnectMachineDialog } from "./connect-machine-dialog-view.tsx";
@@ -87,6 +92,7 @@ import type { NewSessionPlaceControlsOptions } from "./target-controls.ts";
 
 registerNewSessionSetupEnglish();
 
+const DraftAgentArc = lazy(() => import("./agent-arc.tsx"), { export: "DraftAgentArc" });
 const AttachmentDetailPanel = lazy(
   async () => {
     await import("../../styles/chat/sidebar.css");
@@ -100,7 +106,6 @@ const preloadSubmissionViews = () => {
 };
 
 export function NewSessionRoute(props: SolidRouteProps<NewSessionRouteData>) {
-  // Instant-thread handoff parks and restores this exact registered host across route roots.
   return (
     <Show
       when={restoredInstantThreadPage(props.data)}
@@ -113,10 +118,10 @@ export function NewSessionRoute(props: SolidRouteProps<NewSessionRouteData>) {
 }
 
 const pageOwners = new WeakMap<PageHost, NewSessionPageOwner>();
-// Retained draft hosts can reconnect under a fresh native bridge root.
 const renderedPages = new WeakSet<PageHost>();
 
 function DraftAgentSelect(props: {
+  interactionRef?: (picker: PickerInteractionHandle | undefined) => void;
   page: () => NewSessionPageOwner;
   ref?: (element: HTMLSpanElement) => void;
 }) {
@@ -125,6 +130,7 @@ function DraftAgentSelect(props: {
   return (
     <Show when={place().agents().length > 1}>
       <AgentSelect
+        interactionRef={props.interactionRef}
         ref={(node) => {
           props.page().agentPicker = node;
           props.ref?.(node);
@@ -153,6 +159,11 @@ function DraftBlock(props: {
 }) {
   const submission = () => props.page().submission;
   const place = () => props.page().place;
+  const worktreeNameInPicker = () =>
+    !submission().submitting &&
+    !submission().pendingPlacement.sessionKey &&
+    place().checkoutVisible &&
+    place().browser.popoverOpen("checkout");
   let root: HTMLDivElement | undefined;
   let agent: HTMLSpanElement | undefined;
   let notice: HTMLDivElement | undefined;
@@ -201,8 +212,14 @@ function DraftBlock(props: {
   const dictationStatus = (
     <ComposerDictationStatus readDictation={() => props.page().dictation.dictation} />
   );
-  const voiceControl = (
+  const recording = () =>
+    !place().remotePlacement && !place().deviceFolder
+      ? place().modelControl.recording()
+      : undefined;
+  const voiceControl: NonNullable<NewSessionComposerOptions["voiceControl"]> = (voice) => (
     <DirectDictationView
+      recordingControls={voice.recordingControls}
+      recording={recording()}
       control={props.page().dictation}
       ownerKey={props.page().routeOwnerKey()}
       inputDeviceId={props.page().context?.theme.settings.realtimeTalkInputDeviceId}
@@ -250,7 +267,11 @@ function DraftBlock(props: {
         }
         placeSelect={null}
       />
-      <Show when={place().worktree && !isWorktreeNameValid(place().worktreeName)}>
+      <Show
+        when={
+          place().worktree && !worktreeNameInPicker() && !isWorktreeNameValid(place().worktreeName)
+        }
+      >
         <DraftError message={t("newSession.worktreeNameInvalid")} />
       </Show>
       <Show when={catalog.isTarget(props.page().data) && submission().capabilities.toolOverrides}>
@@ -294,6 +315,8 @@ function DraftBlock(props: {
         }
         surroundings={surroundings}
         options={Object.assign(props.options(), {
+          hideStartTooltip:
+            worktreeNameInPicker() && submission().submitBlock()?.gate === "worktree-name",
           permissionControl,
           dictationStatus,
           voiceControl,
@@ -329,13 +352,11 @@ function DraftBlock(props: {
 
 function PageContent(shell: NewSessionPageProps, host: PageHost) {
   const context = useOptionalApplication();
-  // Native bridge roots do not inherit the router's error boundary.
   const Content = () => renderPageContent(host, shell);
   const RenderError = (props: { error: unknown; reset: () => void }) => {
     onSettled(() => {
       let active = true;
       if (context && !renderedPages.has(host)) {
-        // Only failed initial mounts reload; later errors must preserve active drafts.
         void reloadAfterRenderErrorOnce(
           createGatewayControlUiReloadOptions(context.gateway, () => active && host.isConnected),
         );
@@ -386,7 +407,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
           ),
       )
     : undefined;
-  // Recents own their row subscription; only draft-wide session facts reconcile the page.
   onSettled(() => sessionFacts?.subscribe(owner.changed));
   onSettled(() => {
     owner.connect();
@@ -417,7 +437,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
       }
     };
   });
-  // Both draft presentations share one preparation per revision, not one per binding.
   const options = createMemo(() => page().composerOptions());
   const Draft = () => (
     <NewSessionComposerTextareaContext value={owner.submission.composerTextarea}>
@@ -431,7 +450,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
   );
   onSettled(() => {
     const document = host.ownerDocument;
-    // Model configuration does not need the deferred submission views.
     const preloadOnIntent = (event: Event) => {
       if (event.target instanceof Element && event.target.closest(".chat-composer-model-control")) {
         return;
@@ -475,7 +493,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
     incognitoDisabledReason: () => page().submission.incognitoDisabledReason(),
     setVisibility: (visibility: Parameters<DraftSubmissionFlow["setVisibility"]>[0]) => {
       owner.submission.setVisibility(visibility);
-      // Say what Incognito means when it is turned on; restored drafts stay quiet.
       setNoteOpen(owner.submission.visibility === "incognito" && dockedLayout.read());
     },
   };
@@ -483,7 +500,6 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
   const creationComposer = createMemo(() => {
     const submission = page().submission;
     const composer = submission.creationComposer;
-    // Rollback restores the initial composer; keep a second one only for retained input.
     return submission.pendingMessage || composer?.hasInput ? composer : undefined;
   });
   const userId = () => {
@@ -524,13 +540,54 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
     const attachment = panel();
     return attachment ? { ...attachment.content } : null;
   };
-  // The draft binds Gateway facts before its first child reads defaults.
   return (
     <Show when={initialConnectionReady()}>
       {(_ready) => {
+        const [picker, setPicker] = createSignal<PickerInteractionHandle>();
+        let name: HTMLDivElement | undefined;
+        const bindName = (element: HTMLDivElement) => (name = element);
+        const canSwitchAgents = () =>
+          !catalog.isTarget(page().data) && page().place.agents().length > 1;
         const assistantNameControl = children(() => (
-          <Show when={!catalog.isTarget(page().data) && page().place.agents().length > 1}>
-            <DraftAgentSelect page={page} />
+          <Show when={canSwitchAgents()}>
+            <DraftAgentSelect page={page} interactionRef={setPicker} />
+          </Show>
+        ));
+        const waitingAvatar = () => (
+          <div class="agent-chat__welcome-avatar agent-arc">
+            <button
+              class="agent-arc__face"
+              type="button"
+              tabindex={-1}
+              aria-label={`${t("newSession.agent")}: ${page().welcomeOptions().assistantName}`}
+              aria-haspopup="listbox"
+              disabled={
+                !picker() ||
+                page().submission.submitting ||
+                Boolean(page().submission.pendingPlacement.sessionKey)
+              }
+              onClick={() => picker()?.toggle()}
+            >
+              <AgentIdentityAvatar agent={resolveAssistantDisplayAvatar(page().welcomeOptions())} />
+            </button>
+          </div>
+        );
+        const assistantAvatarControl = children(() => (
+          <Show
+            when={
+              canSwitchAgents() &&
+              page()
+                .place.agents()
+                .some(
+                  (agent) => normalizeAgentId(agent.id) === normalizeAgentId(page().place.agentId),
+                )
+            }
+          >
+            <Errored fallback={waitingAvatar}>
+              <Loading fallback={waitingAvatar()}>
+                <DraftAgentArc page={page} picker={picker()} nameElement={() => name} />
+              </Loading>
+            </Errored>
           </Show>
         ));
         const welcomeHint = children(() => (
@@ -580,8 +637,13 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
                     fallback={
                       <DraftWelcome
                         sessions={page().context?.sessions}
-                        options={{ ...page().welcomeOptions(), hint: welcomeHint() }}
+                        options={{
+                          ...page().welcomeOptions(),
+                          hint: welcomeHint(),
+                          assistantNameRef: bindName,
+                        }}
                         assistantNameControl={assistantNameControl()}
+                        assistantAvatarControl={assistantAvatarControl()}
                         composer={<Draft />}
                       />
                     }

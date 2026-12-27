@@ -8,7 +8,6 @@ import {
 } from "../../infra/update-capture-privacy-marker.js";
 import { createUpdateRun, finishUpdateRun } from "../../infra/update-run-ledger.js";
 
-/** Sealed copies from successful updates; each later success supersedes the one before. */
 export function writeSucceededUpdateCopies(stateDir: string, startedAt: readonly number[]) {
   return startedAt.map((at) => {
     using clock = vi.spyOn(Date, "now");

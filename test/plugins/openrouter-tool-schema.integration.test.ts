@@ -44,13 +44,11 @@ let captured: { url: string; body: CapturedRequest };
 beforeAll(async () => {
   provider = await registerSingleProviderPlugin(await loadBundledProviderPlugin("openrouter"));
   await import("../../src/llm/ai-transport-host.js");
-  // Plugin loading can install the runtime host; preserve that initialization on cleanup.
   originalHost = getAiTransportHost();
   configureAiTransportHost({
     ...originalHost,
     resolveProviderRequestCapabilities,
     requiresManagedTransport: () => true,
-    // Replace only external I/O, after the real SDK has serialized the request.
     buildModelFetch: () => async (input, init) => {
       const request = new Request(input, init);
       captured = { url: request.url, body: JSON.parse(await request.text()) };
@@ -106,7 +104,6 @@ it.each(
       },
     ];
     const providerContext = { provider: model.provider, modelId: model.id, model };
-    // Run the bundled plugin's schema and payload hooks before the managed transport.
     const context: Context = {
       messages: [{ role: "user", content: "List the open browser tabs.", timestamp: 1 }],
       tools:

@@ -1,8 +1,3 @@
-/**
- * Zalo Bot API client
- * @see https://bot.zaloplatforms.com/docs
- */
-
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -57,7 +52,6 @@ export class ZaloApiError extends Error {
     this.name = "ZaloApiError";
   }
 
-  /** True if this is a long-polling timeout (no updates available) */
   get isPollingTimeout(): boolean {
     return this.errorCode === 408;
   }
@@ -194,8 +188,6 @@ export async function sendPhoto(
       caption: params.caption === undefined ? undefined : truncateUtf16Safe(params.caption, 2000),
     },
     {
-      // Zalo receives a URL-only JSON body and may resolve that URL before replying.
-      // Wait through the hosted-media lifetime plus normal response-processing grace.
       timeoutMs: ZALO_SEND_PHOTO_REQUEST_TIMEOUT_MS,
       fetch: fetcher,
       assertDirectAdapterHandoff,
@@ -218,14 +210,10 @@ export async function sendChatAction(
   });
 }
 
-/**
- * Note: Zalo returns a single update per call, not an array like Telegram
- */
 export async function getUpdates(
   token: string,
   params?: {
     signal?: AbortSignal;
-    /** Timeout in seconds (passed as string to API) */
     timeout?: number;
   },
   fetcher?: ZaloFetch,

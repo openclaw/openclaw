@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -125,6 +126,72 @@ private class NoopDeviceAuthStore : DeviceAuthTokenStore {
 class GatewaySessionCustomHeadersTest {
   @Test
   @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
+  fun browserLoginRequiresPlatformTrustAndHostnameEvenWhenThePinMatches() =
+    runBlocking {
+      val trusted = sourceFaviconTls()
+      for (scenario in listOf("untrusted", "wrong-host", "wrong-pin", "trusted")) {
+        val served =
+          when (scenario) {
+            "untrusted" -> sourceFaviconTls()
+            "wrong-host" -> sourceFaviconTls("127.0.0.2")
+            else -> trusted
+          }
+        FixtureGatewayTls.defaultTrust = if (scenario == "wrong-host") served.third else trusted.third
+        val server = startCapturingGatewayServer(tls = served.first) {}
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val outcome = CompletableDeferred<Boolean>()
+        val captured = CompletableDeferred<OkHttpClient>()
+        val rotations = mutableListOf<String>()
+        val endpoint = GatewayEndpoint.manual("127.0.0.1", server.port, true)
+        val grant =
+          BrowserSessionAuthorization(
+            origin = gatewayProxyDestination(endpoint),
+            cookies = { if (it.encodedPath == "/") "session=synthetic" else "path=" + it.encodedPath.removePrefix("/") },
+            isCurrent = { true },
+            receiveCookies = { _, cookies -> rotations.addAll(cookies) },
+          )
+        val session =
+          ingressSession(
+            scope,
+            grant,
+            onFailure = { _, _ -> outcome.complete(false) },
+            onConnected = { outcome.complete(true) },
+            onDisconnected = { if (it.startsWith("Gateway error:")) outcome.complete(false) },
+            socketFactory = { client, request, listener ->
+              captured.complete(client)
+              client.newWebSocket(request, listener)
+            },
+          )
+        try {
+          val pin = if (scenario == "wrong-pin") "00".repeat(32) else served.second
+          connectIngressSession(session, endpoint = endpoint, tls = GatewayTlsParams(pin))
+          assertEquals(scenario, scenario == "trusted", withTimeout(TEST_TIMEOUT_MS) { outcome.await() })
+          if (scenario == "trusted") {
+            assertEquals("session=synthetic", server.takeRequest().getHeader("Cookie"))
+            val client = captured.await()
+            val responses = QueueDispatcher()
+            server.dispatcher = responses
+            for (path in listOf("first", "second")) {
+              responses.enqueueResponse(MockResponse().setBody("ok").addHeader("Set-Cookie", "session=$path; Path=/; HttpOnly"))
+              val url = gatewayProxyDestination(endpoint).resolve("/$path")!!
+              client.newCall(Request.Builder().url(url).build()).execute().use { assertEquals(200, it.code) }
+              assertEquals("path=$path", server.takeRequest(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)?.getHeader("Cookie"))
+            }
+            assertEquals(listOf("session=first; Path=/; HttpOnly", "session=second; Path=/; HttpOnly"), rotations)
+          } else {
+            assertEquals(scenario, 0, server.requestCount)
+          }
+        } finally {
+          session.disconnectAndJoin()
+          scope.cancel()
+          server.shutdown()
+          FixtureGatewayTls.defaultTrust = null
+        }
+      }
+    }
+
+  @Test
+  @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
   fun basicProxyKeepsGatewayAuthSeparateAndEnforcesTlsAndRedirectBoundaries() =
     runBlocking {
       val trusted = sourceFaviconTls()
@@ -185,6 +252,7 @@ class GatewaySessionCustomHeadersTest {
             assertEquals(scenario, expected, error?.code)
             assertEquals(scenario, expected != null, paused)
             if (expected == "PROXY_TLS_FAILURE") {
+              assertEquals("Could not verify this destination’s secure connection. Check its certificate and address.", error?.message)
               assertEquals(0, server.requestCount)
             } else {
               assertEquals("Basic YWxpY2U6c2VjcmV0".takeUnless { scenario == "missing" }, server.takeRequest().getHeader("Authorization"))
@@ -291,6 +359,12 @@ class GatewaySessionCustomHeadersTest {
     }
 
   @Test
+  fun sourceFaviconsUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =
+    runBlocking {
+      assertSourceFavicons(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = false, dualAuth = true)
+    }
+
+  @Test
   fun sourceFaviconsRecoverAfterTransientHttpFailureWithoutReconnecting() {
     runBlocking {
       assertSourceFavicons(contextPath = "/socket", basePath = "/ui", recoverFailedFavicon = true)
@@ -303,6 +377,7 @@ class GatewaySessionCustomHeadersTest {
     proxyAcceptsRead: Boolean? = null,
     expectedBasePath: String = basePath.ifEmpty { contextPath },
     recoverFailedFavicon: Boolean = false,
+    dualAuth: Boolean = false,
   ) = coroutineScope {
     val connected = CompletableDeferred<Unit>()
     val slowStarted = CompletableDeferred<Unit>()
@@ -312,7 +387,14 @@ class GatewaySessionCustomHeadersTest {
     val imageBytes = byteArrayOf(1, 2, 3, 4)
     val tls = if (proxyAcceptsRead != null) gatewayTlsTestFixture() else null
     val proxyAuthorization = "Basic c3ludGhldGljOnByb3h5"
-    val expectedAuthorization = if (proxyAcceptsRead == true) listOf(proxyAuthorization) else listOfNotNull(proxyAuthorization.takeIf { tls != null }) + listOf("Bearer issued-device-token", "Bearer shared-token")
+    val expectedAuthorization =
+      if (dualAuth) {
+        listOf(proxyAuthorization, proxyAuthorization)
+      } else if (proxyAcceptsRead == true) {
+        listOf(proxyAuthorization)
+      } else {
+        listOfNotNull(proxyAuthorization.takeIf { tls != null }) + listOf("Bearer issued-device-token", "Bearer shared-token")
+      }
     val trap = MockWebServer().apply { start() }
     val server =
       MockWebServer().apply {
@@ -338,7 +420,8 @@ class GatewaySessionCustomHeadersTest {
                       val frame = Json.parseToJsonElement(text).jsonObject
                       if (frame["method"]?.jsonPrimitive?.content == "connect") {
                         val id = frame.getValue("id").jsonPrimitive.content
-                        webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
+                        val features = if (dualAuth) """"features":{"capabilities":["gateway-http-authorization-v1"]},""" else ""
+                        webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{$features"auth":{"deviceToken":"issued-device-token","role":"operator","scopes":["operator.read"]}}}""")
                       }
                     }
                   },
@@ -347,8 +430,9 @@ class GatewaySessionCustomHeadersTest {
               iconRequests.add(request)
               if (request.path?.startsWith("$expectedBasePath/__openclaw__/link-favicon/") != true) return MockResponse().setResponseCode(404)
               val authorization = request.getHeader("Authorization")
+              if (dualAuth && (authorization != proxyAuthorization || request.getHeader("X-OpenClaw-Gateway-Authorization") != "Bearer shared-token")) return MockResponse().setResponseCode(401)
               if (proxyAcceptsRead == true && authorization != proxyAuthorization) return MockResponse().setResponseCode(401)
-              if (proxyAcceptsRead != true && authorization != "Bearer shared-token") return MockResponse().setResponseCode(401)
+              if (!dualAuth && proxyAcceptsRead != true && authorization != "Bearer shared-token") return MockResponse().setResponseCode(401)
               if (request.path?.endsWith("recover.example") == true && failFirstRecoveryRequest.getAndSet(false)) {
                 return MockResponse().setResponseCode(503)
               }
@@ -421,6 +505,7 @@ class GatewaySessionCustomHeadersTest {
       assertTrue(iconRequests.isEmpty())
       assertArrayEquals(imageBytes, load("example.com")?.bytes)
       assertEquals(expectedAuthorization, iconRequests.map { it.getHeader("Authorization") })
+      if (dualAuth) assertEquals(listOf("Bearer issued-device-token", "Bearer shared-token"), iconRequests.map { it.getHeader("X-OpenClaw-Gateway-Authorization") })
       assertTrue(iconRequests.all { it.path == "$expectedBasePath/__openclaw__/link-favicon/example.com" })
       if (tls != null) assertTrue(iconRequests.all { it.getHeader("X-Proxy-Route") == "source-proof" })
       assertArrayEquals(imageBytes, load("example.com")?.bytes)
@@ -1708,18 +1793,54 @@ class GatewaySessionCustomHeadersTest {
       }
     }
 
+  @Test
+  @Config(instrumentedPackages = ["ai.openclaw.app.gateway.GatewayTlsKt"], shadows = [FixtureGatewayTls::class])
+  fun pinMismatchNamesTheSetupCodeOnlyForSetupCodePins() =
+    runBlocking {
+      val served = sourceFaviconTls()
+      FixtureGatewayTls.defaultTrust = served.third
+      for (fromSetupCode in listOf(true, false)) {
+        val server = startCapturingGatewayServer(tls = served.first) {}
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val errors = Channel<String>(Channel.UNLIMITED)
+        val session =
+          ingressSession(
+            scope,
+            null,
+            onDisconnected = { if (it.startsWith("Gateway error")) errors.trySend(it) },
+            socketFactory = { client, request, listener -> client.newWebSocket(request, listener) },
+          )
+        try {
+          val tls = GatewayTlsParams("00".repeat(32), expectedFromSetupCode = fromSetupCode)
+          connectIngressSession(session, endpoint = GatewayEndpoint.manual("127.0.0.1", server.port, true), tls = tls)
+          val message =
+            withTimeout(TEST_TIMEOUT_MS) {
+              errors.receive()
+              errors.receive()
+            }
+          assertEquals(message, fromSetupCode, message.contains("doesn’t match the setup code"))
+          assertEquals(0, server.requestCount)
+        } finally {
+          session.disconnectAndJoin()
+          scope.cancel()
+          server.shutdown()
+        }
+      }
+    }
+
   private fun ingressSession(
     scope: CoroutineScope,
     authorization: GatewayIngressAuthorization?,
     onFailure: (ErrorShape, Boolean) -> Unit = { _, _ -> },
     onConnected: (GatewayHelloSummary) -> Unit = {},
+    onDisconnected: (String) -> Unit = {},
     socketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket,
   ) = GatewaySession(
     scope = scope,
     identityStore = testDeviceIdentityStore(RuntimeEnvironment.getApplication()),
     deviceAuthStore = NoopDeviceAuthStore(),
     onConnected = onConnected,
-    onDisconnected = {},
+    onDisconnected = onDisconnected,
     onEvent = { _, _ -> },
     onConnectFailure = onFailure,
     ingressAuthorizationProvider = { authorization },

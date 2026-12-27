@@ -2,6 +2,7 @@ import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protoco
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type {
   WorkerLease,
+  WorkerLeaseStatus,
   WorkerNodeEnrollment,
   WorkerNodeRuntimeIdentity,
   WorkerNodeRuntimePreparation,
@@ -9,6 +10,7 @@ import type {
 } from "../../plugins/types.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { WorkerCredentialBroker } from "./credential-broker.js";
+import { usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import {
   readWorkerPreparation,
@@ -18,6 +20,7 @@ import {
   readWorkerProjectSnapshot,
   type createWorkerProjectPreparation,
 } from "./project-preparation.js";
+import { ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { createWorkerProvisionCancellation } from "./provider-provisioning-cancellation.js";
@@ -46,6 +49,12 @@ type WorkerNodeProvisioningOptions = Pick<
     store: Pick<WorkerEnvironmentStore, "get" | "hasSessionAttachment">;
     ownerSignal: AbortSignal;
     commitReady: WorkerCredentialBroker["commitReady"];
+    inspectLease: (
+      record: WorkerEnvironmentRecord,
+      provider: WorkerProvider,
+      leaseId: string,
+      signal: AbortSignal,
+    ) => Promise<WorkerLeaseStatus | undefined>;
   };
 
 export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOptions) {
@@ -53,8 +62,6 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     preparedInstallation?: WorkerInstallationArtifact,
     signal?: AbortSignal,
   ) => {
-    // Packaging belongs to the service; runtime grants and node installation consume
-    // the same prepared artifact without retaining a cancelled packaging wait.
     const artifact =
       preparedInstallation?.install === "bundle"
         ? preparedInstallation
@@ -78,7 +85,6 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     }
     let identity: WorkerNodeRuntimeIdentity;
     let installation: Awaited<ReturnType<typeof prepareBundle>>;
-    // Replay also identifies the requested bytes; it must not relabel a previously enrolled node.
     try {
       await options.checkNodeRuntimeTarget?.(record, signal);
       const [bootstrapResult, installationResult] = await racePromiseWithAbortSignal(
@@ -264,7 +270,6 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
           pendingRuntime = undefined;
         }
         pending ??= prepareNodeEnrollment(record, controller.signal).then((prepared) => {
-          // A provider timeout can close this operation during artifact preparation.
           try {
             assertCurrent();
             assertRuntimeIdentity(prepared);
@@ -323,18 +328,30 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         throw new Error("Prepared worker provisioning owner is no longer current");
       }
     };
+    const inspectionLifetime = new AbortController();
+    const inspectionSignal = AbortSignal.any([workSignal, inspectionLifetime.signal]);
+    let reconnectInspection: Promise<void> | undefined;
+    const onDisconnect = () =>
+      (reconnectInspection ??= options
+        .inspectLease(enrollmentOwner ?? record, provider, lease.leaseId, inspectionSignal)
+        .then((inspection) => {
+          if (inspection?.status === "destroyed" || inspection?.status === "unknown") {
+            throw new Error(ORPHANED_LEASE_ERROR);
+          }
+        }));
+    const installsBundle = usesGatewayWorkerBundle(record);
     let nodeBuild: WorkerAdmissionHandshake;
     try {
       assertCurrent();
-      if (!options.ensureNodeWorkerBundle) {
-        throw new Error("Device worker bundle installer is unavailable");
+      const installBundle = installsBundle ? options.ensureNodeWorkerBundle : undefined;
+      if (installsBundle && !installBundle) {
+        throw new Error("Worker node bundle installer is unavailable");
       }
       const artifact = await prepareBundle(await preparedInstallation, workSignal);
       assertCurrent();
       if (preparation && artifact.tarballSha256 !== preparation.artifacts.workerArchiveSha256) {
         throw new Error("Worker bundle differs from its admitted preparation");
       }
-      // Conversation attachments do not run the agent; only worker turns need its prewarm.
       const prewarm =
         record.profileSnapshot.executionMode !== "remote-exec" &&
         !(await options.store.hasSessionAttachment(record.environmentId));
@@ -342,18 +359,23 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
       if (preparation && lease.sharedHost !== false) {
         throw new Error("Prepared worker requires a dedicated environment");
       }
-      // The enrolled node owns workspace capture independently of the agent bundle.
-      // Join both before READY or teardown so neither loses its transfer/lease owner.
       const [installed, registered] = await Promise.allSettled([
-        options.ensureNodeWorkerBundle({
-          reason: "provision",
-          environmentId: record.environmentId,
-          deviceId: lease.node.deviceId,
-          artifact,
-          prewarm,
-          signal: workSignal,
-          assertCurrent,
-        }),
+        installBundle
+          ? installBundle({
+              reason: "provision",
+              environmentId: record.environmentId,
+              deviceId: lease.node.deviceId,
+              artifact,
+              prewarm,
+              signal: workSignal,
+              onDisconnect,
+              assertCurrent,
+            })
+          : {
+              bundleHash: artifact.bundleHash,
+              openclawVersion: artifact.openclawVersion,
+              protocolFeatures: [...artifact.protocolFeatures],
+            },
         (async () => {
           if (!projectPreparation) {
             return;
@@ -380,6 +402,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
             workspace: preparedWorkspace,
             assertCurrent,
             signal: workSignal,
+            onDisconnect,
           });
         })(),
       ]);
@@ -394,10 +417,11 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     } catch (error) {
       await cancellation?.settleStopIntent();
       if (options.ownerSignal.aborted) {
-        // Owner shutdown leaves this allocation for restart recovery.
         throw error;
       }
       return await options.failBootstrap(record, lease.leaseId, provider, error, nodePatch);
+    } finally {
+      inspectionLifetime.abort();
     }
     return options.commitReady(
       record,

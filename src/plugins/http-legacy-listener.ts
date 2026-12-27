@@ -8,7 +8,6 @@ const forwardedRequests = resolveGlobalSingleton(
   () => new WeakMap<IncomingMessage, LegacyEndpoint>(),
 );
 
-/** Host-owned attribution; forwarded headers never select a legacy account endpoint. */
 export function markPluginHttpLegacyListener(req: IncomingMessage, endpoint: LegacyEndpoint): void {
   forwardedRequests.set(
     req,
@@ -19,7 +18,6 @@ export function markPluginHttpLegacyListener(req: IncomingMessage, endpoint: Leg
   );
 }
 
-/** Configured endpoint accepting this request, or undefined on the ordinary Gateway listener. */
 export function getWebhookLegacyListener(req: IncomingMessage): LegacyEndpoint | undefined {
   return forwardedRequests.get(req);
 }
@@ -29,7 +27,6 @@ const validatedClientIps = resolveGlobalSingleton(
   () => new WeakMap<IncomingMessage, string>(),
 );
 
-/** Host-owned client address after Gateway trusted-proxy attribution. */
 export function markPluginHttpRequestClientIp(req: IncomingMessage, clientIp: string): void {
   validatedClientIps.set(req, clientIp);
 }

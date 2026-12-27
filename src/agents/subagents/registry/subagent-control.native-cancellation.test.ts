@@ -1,13 +1,8 @@
-// Load the fixture mocks before their consumers.
 // oxfmt-ignore
 import { installSpawnBoundaryFixture } from "../spawn/subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
@@ -31,6 +26,7 @@ import {
   requestRpcSourceCancellation,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
 import { collectFailure } from "../spawn/subagent-spawn.fixtures.test-support.js";
@@ -109,7 +105,7 @@ describe("native subagent cancellation", () => {
       const releaseTerminal = createDeferred();
       const terminalReady = createDeferred<unknown>();
       const targetWait = createDeferred<{ completion: Promise<unknown> }>();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const releaseCancellation = createDeferred();
       const waitCleanup = new AbortController();
       const waitFacade = await runtime.createAgentTurnFacade({
@@ -178,7 +174,6 @@ describe("native subagent cancellation", () => {
         });
         return { handled: true };
       });
-      // Another session takes control of the ancestor: a plugin run is controlled by its requester.
       const takeover = "agent:main:main";
       const takeoverContext = expectDefined(
         createPluginSubagentRequesterContext({
@@ -235,17 +230,15 @@ describe("native subagent cancellation", () => {
         restoreNativeControl = () => nativeKillSpy.mockRestore();
         const tool = createSubagentsTool({ config: bound.cfg, agentSessionKey: requester });
         pending = tool.execute("native-cancel", { action: "cancel", runId: targetRunId });
-        // Observe refusal immediately while the fixture controls the publication boundary.
         pendingSettled = Promise.allSettled([pending]);
         await wait(
-          awaitGateBeforeSettlement(
-            entered.promise,
+          entered.waitBefore(
             pending,
             `Native cancellation settled before the ${transition} interruption signal`,
           ),
         );
         if (transition === "already interrupted") {
-          const claimed = createDeferred();
+          const claimed = createTestCheckpoint();
           const inspectClaim = () => {
             if (subagentRuns.get(targetRunId)?.killIntent) {
               claimed.resolve();
@@ -255,11 +248,7 @@ describe("native subagent cancellation", () => {
           try {
             inspectClaim();
             await wait(
-              awaitGateBeforeSettlement(
-                claimed.promise,
-                pending,
-                "Cancellation returned before admission interruption",
-              ),
+              claimed.waitBefore(pending, "Cancellation returned before admission interruption"),
             );
           } finally {
             stopObservingClaim();
@@ -329,10 +318,8 @@ describe("native subagent cancellation", () => {
           options.assertNoModelExecution();
         } else {
           if (interrupted) {
-            // The kill scope admitted this Stop before control changed; it finishes and reports.
             expect((await wait(pending)).details).toMatchObject({ found: true, killed: true });
           } else {
-            // Control changed before the kill scope admitted the Stop, so nothing stops.
             await wait(expect(pending).rejects.toThrow("Subagent cancellation owner changed"));
           }
           expect(target.input.abortSignal.aborted).toBe(interrupted);
@@ -350,7 +337,6 @@ describe("native subagent cancellation", () => {
         try {
           releaseFixtureWork();
           await vi.advanceTimersByTimeAsync(20);
-          // Pre-interruption cleanup produces the terminal response that the other cases observed.
           if (pending && !signal.aborted) {
             const { completion } = await wait(targetWait.promise);
             await wait(completion);

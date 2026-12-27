@@ -1,4 +1,3 @@
-/** Keep handwritten optional-property contracts when deriving JSON shapes from schemas. */
 export type SchemaContract<T> = T extends (...args: never[]) => unknown
   ? T
   : T extends readonly unknown[]

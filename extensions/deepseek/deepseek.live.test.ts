@@ -1,4 +1,3 @@
-// Deepseek tests cover deepseek plugin behavior.
 import { streamSimple, type Context, type Model } from "openclaw/plugin-sdk/llm";
 import { createSolidPngBuffer, createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import {

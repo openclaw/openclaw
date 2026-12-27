@@ -48,7 +48,6 @@ function rebuildProjectedCompletion(source: unknown, completions: readonly Subag
     : receipt;
 }
 
-/** Fold a repeated outcome into the confirmed stop operation in the same display turn. */
 export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
   if (
     !items.some(
@@ -60,7 +59,6 @@ export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
     return items;
   }
 
-  // Resolve transport wrappers and hidden operations the same way the activity rows do.
   const sources = new Map<ToolCard, number>();
   const prepared = new Map<ToolCard, NonNullable<ToolCard["activity"]>>();
   const suppressed = new Set<ToolCard>();
@@ -107,7 +105,6 @@ export function omitRepeatedSubagentStops(items: ChatItem[]): ChatItem[] {
 
   const projected: Array<ChatItem | undefined> = [...items];
   for (const [index, item] of items.entries()) {
-    // A wake also places the resumed run in the transcript.
     if (item.kind !== "message" || readProjectedContinuation(item.message)) {
       continue;
     }
@@ -246,7 +243,6 @@ function insertCollectedSubagentCompletions(
   insertChatItemsByTimestamp(items, inserts);
 }
 
-/** Read the result before call/result coalescing moves it to the invocation's start. */
 export function projectSubagentCompletions(
   items: ChatItem[],
   showToolCalls: boolean,
@@ -273,7 +269,6 @@ export function projectSubagentCompletions(
       if (continuation && chatItemStartsUserTurn(item)) {
         continuation = undefined;
       } else if (continuation && (item.kind === "stream" || item.kind === "reading-indicator")) {
-        // Before the first output, only a matching active run can identify an anonymous indicator.
         const runId = item.runId ?? soleActiveRunId;
         if (runId === continuation.runId) {
           if (!continuation.live) {
@@ -296,7 +291,6 @@ export function projectSubagentCompletions(
         : []
       : undefined;
     if (completions?.length === 0) {
-      // A hidden receipt still marks where the parent resumes its turn.
       const source = readProjectedContinuation(item.message);
       const runId = source && transcriptRunId(item.message);
       if (runId && source) {
@@ -366,7 +360,6 @@ export function projectSubagentCompletions(
         cached.sources.every((candidate, index) => candidate === sources[index])
           ? cached.message
           : rebuildProjectedCompletion(previous.message, [
-              // An agent that settles again is named once, with its latest outcome.
               ...earlier.map(
                 (entry) => fresh.find((next) => next.sessionKey === entry.sessionKey) ?? entry,
               ),

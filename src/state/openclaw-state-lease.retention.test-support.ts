@@ -9,7 +9,7 @@ const callerScope = new AsyncLocalStorage<object>();
 type LeaseOptions = Parameters<typeof withOpenClawStateLease>[0];
 
 async function captureCompletedLease(options: LeaseOptions) {
-  const caller = { label: "previous gateway generation" };
+  let caller: object | undefined = { label: "previous gateway generation" };
   const reference = new WeakRef(caller);
   let worker: Worker | undefined;
   const observeWorker = (observed: Worker) => {
@@ -23,7 +23,6 @@ async function captureCompletedLease(options: LeaseOptions) {
           assert.ok(lease.assertOwnedAsync);
           await lease.assertOwnedAsync();
         }
-        // The child keeps the real lease-owner scope, but its caller generation has advanced.
         const timer = callerScope.run({ label: "next gateway generation" }, () =>
           setInterval(() => undefined, 60_000),
         );
@@ -32,6 +31,8 @@ async function captureCompletedLease(options: LeaseOptions) {
     );
     return { reference, worker, ...retained };
   } finally {
+    // oxlint-disable-next-line no-useless-assignment -- Bun retains this fixture binding through the live timer closure.
+    caller = undefined;
     process.removeListener("worker", observeWorker);
   }
 }
@@ -48,7 +49,6 @@ await withOpenClawTestState({ label: "lease-retention" }, async (state) => {
   assert.ok(scenario === "completed" || scenario === "completed-worker", `Unknown: ${scenario}`);
   const workerHeartbeat = scenario === "completed-worker";
   if (workerHeartbeat) {
-    // Observe the heartbeat, not the shared acquisition worker. The completed case stays cold.
     await withOpenClawStateLease(options, async (lease) => lease.assertOwned());
   }
   const { reference, worker, lease, timer } = await captureCompletedLease({

@@ -4,14 +4,12 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseQaJson } from "./json.js";
 import { projectQaToolActivity, readQaCodeModeSource } from "./tool-activity.js";
 
-/** A cold Codex resume does not send raw response items to its app-server listener. */
 export async function hasPendingQaRolloutWait(
   tempRoot: string,
   threadId: string,
   turnId: string,
   needle: string,
 ): Promise<boolean> {
-  // Only the isolated QA agent's native thread. Never search the operator's Codex home.
   let rollout: string | undefined;
   for await (const file of glob(
     `state/agents/qa/agent/codex-home/sessions/*/*/*/rollout-*-${threadId}.jsonl`,

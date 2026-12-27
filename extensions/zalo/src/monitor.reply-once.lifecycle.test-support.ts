@@ -122,8 +122,6 @@ describe("Zalo reply-once lifecycle", () => {
 
       const recorded = recordSession.mock.calls[0]?.[0];
       expect(recorded?.sessionKey).toBe("agent:main:zalo:group:group-chat-1");
-      // A message-tool send without a target uses this address; under the default dmScope a
-      // direct-chat reading of it would be the agent's main session.
       const route = await zaloPlugin.messaging?.resolveOutboundSessionRoute?.({
         cfg: {},
         agentId: "main",

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chunkMarkdown } from "./markdown-chunks.js";
 
-// Independent weights for the generated alphabet: common/rare/supplementary CJK
-// cost 1/3/4 tokens; ASCII and emoji retain their UTF-16 width.
 function weightedSize(text: string): number {
   const weights: Record<string, number> = { 中: 4, 㐀: 12, 𠀀: 16 };
   return Array.from(text).reduce(
@@ -40,7 +38,6 @@ describe("weighted memory chunk budgets", () => {
   });
 
   it("keeps generated overlap and incoming lines within one weighted budget", () => {
-    // Overlap and the next line share the budget accepted by the embedding provider.
     for (const { text, tokens, budget, alphabet, size } of documents()) {
       const lines = ["intro", text, "", alphabet.repeat(3), text, "outro"];
       for (const overlap of new Set([0, 1, tokens - 1, tokens, tokens + 1, tokens * 2])) {

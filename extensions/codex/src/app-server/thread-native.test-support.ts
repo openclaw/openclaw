@@ -75,13 +75,28 @@ export async function listenForNativeResponses(
   return address.port;
 }
 
-export function sendNativeResponse(response: http.ServerResponse, id: string, item: unknown) {
+export function sendNativeResponse(
+  response: http.ServerResponse,
+  id: string,
+  item: unknown,
+  cachedTokens?: number,
+) {
   const events = [
     { type: "response.created", response: { id } },
     { type: "response.output_item.done", item },
     {
       type: "response.completed",
-      response: { id, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } },
+      response: {
+        id,
+        usage: {
+          input_tokens: 10,
+          output_tokens: 2,
+          total_tokens: 12,
+          ...(cachedTokens === undefined
+            ? {}
+            : { input_tokens_details: { cached_tokens: cachedTokens } }),
+        },
+      },
     },
   ];
   response.writeHead(200, { "Content-Type": "text/event-stream" });

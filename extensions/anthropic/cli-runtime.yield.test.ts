@@ -46,7 +46,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         writeFileSync("release", "");
         const watcher = watch("release", () => {
           watcher.close();
-          send({ type: "assistant", message: { id: "late", usage: { output_tokens: 58 },
+          send({ type: "assistant", message: { id: "late", stop_reason: null, usage: { input_tokens: 9, output_tokens: 58 },
             content: [{ type: "text", text: "duplicate conclusion" }] } });
           send({ type: "result", result: "duplicate conclusion", usage: { output_tokens: 310 } });
         });
@@ -104,6 +104,11 @@ it.each([
     if (reply) {
       expect(records.find((record) => record.type === "result")?.usage).toEqual({
         output_tokens: 310,
+      });
+      expect(records.find((record) => record.type === "assistant")?.message).toMatchObject({
+        id: "late",
+        stop_reason: null,
+        usage: { input_tokens: 9, output_tokens: 58 },
       });
       expect(JSON.stringify(records)).not.toContain("duplicate conclusion");
     }

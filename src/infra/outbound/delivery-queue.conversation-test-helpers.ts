@@ -1,4 +1,3 @@
-// Builds a recoverable conversation delivery fixture shared by queue recovery tests.
 import path from "node:path";
 import { beginConversationDeliveryOperation } from "../../config/sessions/conversation-delivery-store.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -6,7 +5,6 @@ import { buildConversationRef } from "../../routing/conversation-ref.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { enqueueDeliveryOnce } from "./delivery-queue-storage.js";
 
-/** Seeds a delivered conversation operation and its queued recovery entry. */
 export async function createConversationRecoveryFixture({
   operationId,
   stateDir,

@@ -31,6 +31,7 @@ function mount(request: ReturnType<typeof createGatewayRequestMock>) {
   const [scope, setScope] = createSignal<AccountUsageScope>({
     client,
     agentId: "main",
+    method: "codex.accountUsage",
     revision: 0,
   });
   const view = mountSolid(() => {
@@ -47,7 +48,6 @@ it("loads automatically, renders remaining quota and balance, and re-reads on a 
   await waitForSolid(() => expect(view.container.textContent).toContain("12 credits"));
   expect(view.container.textContent).toContain("Pro");
   expect(view.container.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("75");
-  // A rebuilt scope with the same fields is the same account read.
   view.setScope({ ...view.scope() });
   flush();
   expect(request).toHaveBeenCalledTimes(1);

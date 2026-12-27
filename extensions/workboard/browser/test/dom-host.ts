@@ -14,7 +14,6 @@ function mockPropsMount(marker: string, tag: "span" | "section" = "span") {
   });
 }
 
-/** The fixture exposes only the DOM-mount contract; host component internals have their own tests. */
 export function installDomComponents(host: ControlUiHost): void {
   host.components.mountDialog = vi.fn((container, initial) => {
     const element = document.createElement("section");

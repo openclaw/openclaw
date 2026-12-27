@@ -105,12 +105,8 @@ function expectFailure(
   expect(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining(error), ...meta);
 }
 
-function expectReply(
-  respond: RespondFn,
-  payload = result,
-  meta: Record<string, unknown> = { channel: "reef" },
-) {
-  expect(respond).toHaveBeenCalledWith(true, payload, undefined, meta);
+function expectReply(respond: RespondFn, payload = result) {
+  expect(respond).toHaveBeenCalledWith(true, payload, undefined, { channel: "reef" });
 }
 
 describe("conversations.list Gateway handler", () => {
@@ -154,8 +150,6 @@ it("conversations.send rejects operation-id reuse with different source input", 
   expectFailure(mismatchRespond);
 });
 
-// An agent's conversation tool dispatches in process with least-privilege scopes and its run's
-// admitted authority; the run's grant decides the owner, the same as the owner's own socket.
 it.each([
   { name: "owner socket", scopes: ["operator.admin"], run: undefined, owner: true },
   { name: "write socket", scopes: ["operator.write"], run: undefined, owner: false },

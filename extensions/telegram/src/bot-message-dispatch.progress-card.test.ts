@@ -30,11 +30,70 @@ import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js"
 import type * as TelegramEditModule from "./send-edit.js";
 
 describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
+  it.each([false, true, undefined])(
+    "renders named work only when allowed (toolProgress=%s)",
+    async (toolProgress) => {
+      vi.useFakeTimers();
+      try {
+        const { answerDraftStream } = setupDraftStreams();
+        dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ replyOptions }) => {
+          await replyOptions?.onItemEvent?.({
+            itemId: "fixture-tool",
+            kind: "tool",
+            name: "read",
+            phase: "start",
+            status: "running",
+          });
+          await vi.advanceTimersByTimeAsync(4_000);
+          await replyOptions?.onItemEvent?.({
+            itemId: "fixture-child",
+            kind: "subagent",
+            title: "Fixture child",
+            phase: "end",
+            status: "completed",
+          });
+          await vi.advanceTimersByTimeAsync(4_000);
+          return { queuedFinal: false };
+        });
+        await dispatchWithContext({
+          context: createContext({
+            ctxPayload: createDirectSessionPayload(),
+            threadSpec: { id: undefined, scope: "none" },
+            replyThreadId: undefined,
+          }),
+          streamMode: "progress",
+          telegramCfg: {
+            streaming: {
+              mode: "progress",
+              progress: {
+                toolProgress,
+                label: "working",
+                commentary: false,
+                commandText: "status",
+              },
+            },
+          },
+        });
+        const previews = answerDraftStream.updatePreview.mock.calls.map(
+          ([preview]) => preview.text,
+        );
+        if (toolProgress === false) {
+          expect([...new Set(previews)]).toEqual(["<b>working</b>"]);
+        } else {
+          const text = previews.join("\n");
+          expect(text).toContain("Read");
+          expect(text).toContain("Fixture child");
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["status", "raw"] as const)(
     "compacts consecutive tool rows only with %s command text",
     async (commandText) => {
       const { answerDraftStream } = setupDraftStreams();
-      // Dispatch catches and logs errors, so assert after dispatch.
       let preview = "";
       dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ replyOptions }) => {
         for (const id of ["1", "2", "3"]) {
@@ -145,14 +204,14 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
     expect(after.text).toContain("Repair");
   });
 
-  // The real compositor, renderer and transport expose short sends, stopped
-  // streams and lifecycle resets at Telegram's stubbed network boundary.
   it.each([
-    { mode: "progress", finalDelivery: "dispatcher" },
-    { mode: "progress", finalDelivery: "message-tool" },
+    { mode: "progress", finalDelivery: "dispatcher", retry: false },
+    { mode: "progress", finalDelivery: "dispatcher", retry: true },
+    { mode: "progress", finalDelivery: "message-tool", retry: false },
+    { mode: "progress", finalDelivery: "message-tool", retry: true },
   ] as const)(
-    "keeps cards and accepted answers across tool, final and queued transitions ($mode, $finalDelivery)",
-    async ({ mode, finalDelivery }) => {
+    "keeps cards and accepted answers across tool, final and queued transitions ($mode, $finalDelivery, retry=$retry)",
+    async ({ mode, finalDelivery, retry }) => {
       vi.useFakeTimers();
       try {
         let queuedReplyOptions: DispatchReplyWithBufferedBlockDispatcherArgs["replyOptions"];
@@ -197,6 +256,25 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
         });
         dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
           async ({ dispatcherOptions, replyOptions }) => {
+            if (retry) {
+              await emitToolStart(replyOptions, {
+                name: "exec",
+                toolCallId: "first-turn",
+                phase: "start",
+              });
+              await vi.advanceTimersByTimeAsync(1_500);
+              await draft?.flush();
+              expect([...visible.values()]).toEqual([expect.stringContaining("Exec")]);
+              await replyOptions?.onQueuedFollowupAdmitted?.();
+              if (finalDelivery === "message-tool") {
+                await bot.api.sendMessage(123, "Done");
+                await replyOptions?.onObservedReplyDelivery?.();
+              } else {
+                await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+              }
+              await replyOptions?.onQueuedFollowupSettled?.();
+              return { queuedFinal: finalDelivery === "dispatcher" };
+            }
             queuedReplyOptions = replyOptions;
             await replyOptions?.onAssistantMessageStart?.();
             await replyOptions?.onPlanUpdate?.({ phase: "update", steps: [] });
@@ -292,7 +370,6 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
               await bot.api.sendMessage(123, "Done");
               await replyOptions?.onObservedReplyDelivery?.();
               await vi.advanceTimersByTimeAsync(4_000);
-              // NO_REPLY never enters the final dispatcher; retire before turn settlement.
               expect.soft([...visible.values()]).toEqual(["Done"]);
             } else {
               await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
@@ -351,7 +428,9 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
         });
         await vi.runOnlyPendingTimersAsync();
         expect([...visible.values()]).toEqual(["Done"]);
-        if (finalDelivery === "dispatcher") {
+        if (retry) {
+          expect(bot.api.deleteMessage).toHaveBeenCalledOnce();
+        } else if (finalDelivery === "dispatcher") {
           const finalMessageId = [...visible.keys()][0];
           await queuedReplyOptions?.onQueuedFollowupAdmitted?.();
           await emitToolStart(queuedReplyOptions, {
@@ -399,94 +478,6 @@ function createReasoningFinalDelivery(): (
     await deliverPrepared(plan, { kind: "final" });
   };
 }
-
-describeTelegramDispatch("dispatchTelegramMessage queued follow-up progress card", () => {
-  it.each(["dispatcher", "message-tool"] as const)(
-    "retires an unanswered turn's progress card when a queued follow-up takes over (%s)",
-    async (finalDelivery) => {
-      vi.useFakeTimers();
-      try {
-        const actualDraft = await vi.importActual<typeof TelegramDraftModule>("./draft-stream.js");
-        const actualDelivery = await vi.importActual<typeof TelegramDeliveryModule>(
-          "./bot/delivery.replies.js",
-        );
-        deliverReplies.mockImplementation(actualDelivery.deliverStructuredReplies);
-        let draft: TelegramDraftStream | undefined;
-        createTelegramDraftStream.mockImplementation((params) => {
-          const stream = actualDraft.createTelegramDraftStream(params);
-          draft ??= stream;
-          return stream;
-        });
-        const bot = createBot();
-        let nextMessageId = 2001;
-        const visible = new Map<number, string>();
-        vi.spyOn(bot.api, "sendMessage").mockImplementation(async (_chatId, text) => {
-          const message_id = nextMessageId++;
-          visible.set(message_id, text);
-          return {
-            message_id,
-            date: 0,
-            chat: { id: 123, type: "private", first_name: "Fixture" },
-            text,
-          };
-        });
-        vi.spyOn(bot.api, "editMessageText").mockImplementation(
-          async (_chatId, messageId, text) => {
-            visible.set(messageId, String(text));
-            return true;
-          },
-        );
-        const deleteMessage = vi
-          .spyOn(bot.api, "deleteMessage")
-          .mockImplementation(async (_chatId, messageId) => {
-            visible.delete(messageId);
-            return true;
-          });
-        dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
-          async ({ dispatcherOptions, replyOptions }) => {
-            await emitToolStart(replyOptions, {
-              name: "exec",
-              toolCallId: "first-turn",
-              phase: "start",
-            });
-            await vi.advanceTimersByTimeAsync(1_500);
-            await draft?.flush();
-            expect([...visible.values()]).toEqual([expect.stringContaining("Exec")]);
-            // The first run ends without a delivered final (for example a private
-            // message_tool_only final); core admits its retry as a queued follow-up.
-            await replyOptions?.onQueuedFollowupAdmitted?.();
-            if (finalDelivery === "message-tool") {
-              await bot.api.sendMessage(123, "Recovered answer");
-              await replyOptions?.onObservedReplyDelivery?.();
-            } else {
-              await dispatcherOptions.deliver({ text: "Recovered answer" }, { kind: "final" });
-            }
-            await replyOptions?.onQueuedFollowupSettled?.();
-            return { queuedFinal: finalDelivery === "dispatcher" };
-          },
-        );
-
-        await dispatchWithContext({
-          bot,
-          cfg: { channels: { telegram: { botToken: "test-token" } } },
-          context: createContext({
-            ctxPayload: createDirectSessionPayload(),
-            threadSpec: { id: undefined, scope: "none" },
-            replyThreadId: undefined,
-          }),
-          streamMode: "progress",
-          telegramCfg: { streaming: { mode: "progress", progress: { toolProgress: true } } },
-        });
-        await vi.runOnlyPendingTimersAsync();
-
-        expect([...visible.values()]).toEqual(["Recovered answer"]);
-        expect(deleteMessage).toHaveBeenCalledOnce();
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-});
 
 describeTelegramDispatch("dispatchTelegramMessage reasoning-room-events", () => {
   it("uses agent reasoning defaults in a forum and accepts replacement snapshots before retiring prior messages", async () => {
@@ -704,4 +695,33 @@ describeTelegramDispatch("dispatchTelegramMessage reasoning-room-events", () => 
     expect(deliverReplies).not.toHaveBeenCalled();
     expect(answerDraftStream.update).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { streamMode: "off" as const, expectsPlanHandler: false },
+    { streamMode: "progress" as const, expectsPlanHandler: true },
+  ])(
+    "exposes onPlanUpdate only when Telegram draft streaming is active (streamMode=$streamMode)",
+    async ({ streamMode, expectsPlanHandler }) => {
+      if (streamMode === "progress") {
+        setupDraftStreams();
+      }
+      let sawOnPlanUpdate: boolean | undefined;
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(async ({ replyOptions }) => {
+        sawOnPlanUpdate = typeof replyOptions?.onPlanUpdate === "function";
+        return { queuedFinal: false };
+      });
+
+      await dispatchWithContext({
+        context: createContext({
+          ctxPayload: createDirectSessionPayload(),
+          threadSpec: { id: undefined, scope: "none" },
+          replyThreadId: undefined,
+        }),
+        streamMode,
+        telegramCfg: { streaming: { mode: streamMode } },
+      });
+
+      expect(sawOnPlanUpdate).toBe(expectsPlanHandler);
+    },
+  );
 });

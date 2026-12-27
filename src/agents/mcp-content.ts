@@ -9,7 +9,6 @@ import { toToolSearchJsonSafe } from "./tool-search-json.js";
 
 type McpAgentContentBlock = AgentToolResult<unknown>["content"][number];
 
-// Guest values stay private; snapshots move ownership until the bridge consumes them.
 const mcpCodeModeGuestResults = new WeakMap<AgentToolResult<unknown>, unknown>();
 
 export function setMcpCodeModeGuestResult(
@@ -29,7 +28,6 @@ export function setMcpCodeModeGuestResultFromAgentResult(
   });
 }
 
-/** Reads the owned guest snapshot without consuming it, so middleware can scrub it in place. */
 export function peekMcpCodeModeGuestResult(result: AgentToolResult<unknown>): unknown {
   return mcpCodeModeGuestResults.has(result)
     ? toToolSearchJsonSafe(mcpCodeModeGuestResults.get(result))
@@ -98,7 +96,6 @@ function stringifyMcpContent(value: unknown): string {
   }
 }
 
-/** Converts untrusted MCP content into the agent text/image contract. */
 function mcpContentBlockToAgentContent(block: unknown): McpAgentContentBlock {
   if (!isRecord(block)) {
     return { type: "text", text: stringifyMcpContent(block) };
@@ -149,16 +146,12 @@ function projectMcpCallToolResultContent(
   if (isRecord(structuredContent)) {
     try {
       const isStructuredMirror = createMcpStructuredContentMirrorMatcher(structuredContent);
-      // Compact, key-sorted JSON: deterministic for prompt caching and loop digests, and
-      // indentation would only add tokens the model and the Tool Search envelope pay for.
       const structuredJson = JSON.stringify(JSON.parse(stableStringify(structuredContent)));
       const structuredText = `structuredContent:\n${structuredJson}`;
       return {
         content: [
           { type: "text", text: structuredText },
           ...sourceContent
-            // Only a full mirror of structuredContent (or of its single wrapped value) is redundant;
-            // overlapping text can carry recovery guidance.
             .filter(
               (block) =>
                 !isRecord(block) ||
@@ -170,9 +163,6 @@ function projectMcpCallToolResultContent(
         ],
       };
     } catch (error) {
-      // A remote MCP server controls this value. Serializing it recurses per field,
-      // so a deeply nested result would otherwise surface as an uncaught RangeError
-      // on the model boundary; degrade to a handled failure instead.
       if (!(error instanceof RangeError)) {
         throw error;
       }
@@ -191,7 +181,6 @@ function projectMcpCallToolResultContent(
   return { content: sourceContent.map(mcpContentBlockToAgentContent) };
 }
 
-/** Projects a raw MCP CallToolResult exactly once at the model boundary. */
 export function projectMcpCallToolResult(
   result: { content?: unknown; structuredContent?: unknown; isError?: unknown },
   details: Record<string, unknown> = {},
@@ -215,8 +204,6 @@ export function projectMcpCallToolResult(
           ],
     details: {
       ...details,
-      // A value too deep to project is also too deep for downstream recursive
-      // digests (loop detection reads these details), so it is not retained.
       ...(result.structuredContent !== undefined && !unprojectable
         ? { structuredContent: result.structuredContent }
         : {}),
@@ -224,8 +211,6 @@ export function projectMcpCallToolResult(
     },
   };
   return setMcpCodeModeGuestResult(projected, {
-    // Guest callers read this snapshot instead of the model-facing result, so an
-    // unprojectable value is a failure for them too and carries the same notice.
     content: unprojectable ? projected.content : sourceContent,
     ...(result.structuredContent !== undefined && !unprojectable
       ? { structuredContent: result.structuredContent }
@@ -234,7 +219,6 @@ export function projectMcpCallToolResult(
   });
 }
 
-/** Keep template roles descriptive while projecting its content for the model. */
 export function projectMcpGetPromptResult(
   result: GetPromptResult,
   details: Record<string, unknown>,

@@ -1,4 +1,3 @@
-/** Best-effort durable signal log for session state changes. */
 import { assertSessionEntryCurrentAdmission } from "../config/sessions/session-entry-current-admission.js";
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import {
@@ -66,7 +65,6 @@ export { sweepSessionStateWatchNotices } from "./session-state-events.sweep.js";
 export type { SessionStateActorType } from "./session-state-event-kinds.js";
 
 const log = createSubsystemLogger("sessions/state-events");
-/** Classify the actor once at producer boundaries; missing provenance is interactive human input. */
 export function classifySessionStateActor(opts: {
   inputProvenance?: InputProvenance;
   internalEvents?: readonly unknown[];
@@ -91,7 +89,6 @@ export function classifySessionStateActor(opts: {
   return { actorType: "human", ...(opts.humanActorId ? { actorId: opts.humanActorId } : {}) };
 }
 
-/** Return the durable signal-log head for one session; degrades to 0 on read failure. */
 export async function getSessionStateVersion(
   sessionKey: string,
   agentId: string,
@@ -102,7 +99,6 @@ export async function getSessionStateVersion(
   );
 }
 
-/** Batch durable signal-log heads for session-list enrichment, keyed agent → session key. */
 export async function getSessionStateVersions(
   refs: ReadonlyArray<{ sessionKey: string; agentId: string }>,
   options: OpenClawStateDatabaseOptions = {},
@@ -128,7 +124,6 @@ export async function getSessionStateVersions(
   }
 }
 
-/** List retained signal-log events after a version without advancing watcher cursors. */
 export async function listSessionStateEventsSince(
   sessionKey: string,
   agentId: string,
@@ -156,7 +151,6 @@ export async function listSessionStateEventsSince(
   return { events: [], truncated: false, earliestAvailableSequence: 0, historyGap: false };
 }
 
-/** Ack only the frozen notice watermark; advancing to head would lose an interleaved event. */
 export function acknowledgeSessionStateNotices(
   watcherSessionKey: string,
   notices: readonly SessionStateWatchAddress[],
@@ -170,7 +164,6 @@ export function acknowledgeSessionStateNotices(
   );
 }
 
-/** Reset parent-side assumptions while retaining target history across session incarnations. */
 export async function handleSessionStateSessionReset(
   sessionKey: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -182,7 +175,6 @@ export async function handleSessionStateSessionReset(
   }
 }
 
-/** Delete all signal-log and cursor state owned by a deleted session key. */
 export async function handleSessionStateSessionDeleted(
   sessionKey: string,
   agentId: string,
@@ -200,7 +192,6 @@ async function clearSessionState(
   options: OpenClawStateDatabaseOptions,
 ): Promise<void> {
   const context = captureOpenClawStateWorkerContext(options);
-  // Reset/delete already committed; queued cleanup must immediately revoke old prompt reads.
   const finish = beginAmbientWatchPrune(context.admission.identity.key);
   try {
     await runOpenClawStateWorkerOperation(
@@ -221,7 +212,6 @@ async function clearSessionState(
   }
 }
 
-/** Record one successful compaction from the two concrete v1 owners. */
 export function recordSessionCompacted(params: {
   sessionKey?: string;
   operationId: string;
@@ -232,7 +222,6 @@ export function recordSessionCompacted(params: {
   if (!params.sessionKey) {
     return undefined;
   }
-  // Native-harness-only compaction remains log-incomplete in v1; this signal is reconciliation aid.
   return recordSessionStateEventAsync({
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
@@ -262,7 +251,6 @@ export async function recordSessionStateEventAsync(
   return (await recordSessionStateEventsAsync([input], options))[0];
 }
 
-/** Record related signals in order under one worker transaction and maintenance pass. */
 export async function recordSessionStateEventsAsync(
   inputs: readonly SessionStateEventInput[],
   options: AsyncSessionStateEventOptions = {},
@@ -341,13 +329,11 @@ export async function recordSessionStateEventsAsync(
       },
     );
   } catch (error) {
-    // A committed originating action and an uncertain signal must never be replayed.
     log.warn(`failed to record session state event: ${String(error)}`);
     return [];
   }
 }
 
-/** Record a persisted goal mutation using lineage already available at the session-store seam. */
 export async function recordSessionGoalChanged(params: {
   sessionKey: string;
   entry: SessionEntry;
@@ -454,7 +440,6 @@ async function registerWatch(
   }
 }
 
-/** Register an explicit watcher for a target session. */
 export function registerSessionStateWatch(
   params: { watcherSessionKey: string; targetSessionKey: string; targetAgentId?: string },
   options: SessionWatchOptions = {},
@@ -462,7 +447,6 @@ export function registerSessionStateWatch(
   return registerWatch(params, SESSION_WATCH_PROVENANCE_EXPLICIT, options);
 }
 
-/** Register the agent's main session to observe one routed group session. */
 export async function registerMainSessionGroupWatch(
   params: {
     sessionKey: string;
@@ -486,7 +470,6 @@ export async function registerMainSessionGroupWatch(
     agentId: params.agentId,
     mainKey: params.mainKey,
   });
-  // A group routed into main already shares its conversation; dmScope is orthogonal.
   return registerWatch(
     { watcherSessionKey, targetSessionKey: params.sessionKey, targetAgentId: params.agentId },
     SESSION_WATCH_PROVENANCE_AMBIENT_GROUP,
@@ -556,7 +539,6 @@ export function createSubagentSpawnedEvent(params: {
   };
 }
 
-/** Seed the parent cursor at the child-spawn version. */
 export async function recordSubagentSpawned(
   params: Parameters<typeof createSubagentSpawnedEvent>[0],
 ): Promise<void> {

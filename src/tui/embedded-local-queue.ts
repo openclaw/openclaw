@@ -4,9 +4,11 @@ import {
   DEFAULT_QUEUE_DROP,
 } from "../auto-reply/reply/queue/state.js";
 import type { QueueSettings } from "../auto-reply/reply/queue/types.js";
+import type { ImageContent } from "../llm/types.js";
 import { applyQueueDropPolicy } from "../utils/queue-helpers.js";
 import {
   isSameLocalRunScope,
+  type LocalQueuedPromptItem,
   type LocalRunState,
   type QueuedSessionRun,
 } from "./embedded-local-run.js";
@@ -26,8 +28,8 @@ export function findQueuedSessionRun(
 
 type LocalPendingMessage = {
   run: LocalRunState;
-  messageIndex: number;
-  message: string;
+  itemIndex: number;
+  item: LocalQueuedPromptItem;
 };
 
 export function enqueuePendingLocalMessage(
@@ -35,6 +37,7 @@ export function enqueuePendingLocalMessage(
   params: {
     runScope: { sessionKey: string; agentId?: string };
     message: string;
+    images?: ImageContent[];
     settings: QueueSettings;
   },
 ):
@@ -44,12 +47,12 @@ export function enqueuePendingLocalMessage(
   const pendingMessages: LocalPendingMessage[] = [];
   for (const run of runs.values()) {
     if (isSameLocalRunScope(run, params.runScope) && run.pendingQueue) {
-      run.pendingQueue.messages.forEach((message, messageIndex) => {
-        pendingMessages.push({ run, messageIndex, message });
+      run.pendingQueue.items.forEach((item, itemIndex) => {
+        pendingMessages.push({ run, itemIndex, item });
       });
     }
   }
-  const overflowMessages: string[] = [];
+  const overflowItems: LocalQueuedPromptItem[] = [];
   const overflowQueue = {
     items: [...pendingMessages],
     cap: params.settings.cap ?? DEFAULT_QUEUE_CAP,
@@ -59,7 +62,7 @@ export function enqueuePendingLocalMessage(
     queue: overflowQueue,
     onDrop: (dropped) => {
       if (overflowQueue.dropPolicy === "summarize") {
-        overflowMessages.push(...dropped.map((item) => item.message));
+        overflowItems.push(...dropped.map((entry) => entry.item));
       }
     },
   });
@@ -74,20 +77,20 @@ export function enqueuePendingLocalMessage(
       continue;
     }
     const indices = droppedByRun.get(dropped.run) ?? [];
-    indices.push(dropped.messageIndex);
+    indices.push(dropped.itemIndex);
     droppedByRun.set(dropped.run, indices);
   }
-  const inheritedOverflowMessages: string[] = [];
+  const inheritedOverflowItems: LocalQueuedPromptItem[] = [];
   for (const [run, indices] of droppedByRun) {
     for (const index of indices.toSorted((a, b) => b - a)) {
-      run.pendingQueue?.messages.splice(index, 1);
+      run.pendingQueue?.items.splice(index, 1);
     }
-    if (run.pendingQueue?.messages.length === 0) {
-      inheritedOverflowMessages.push(...run.pendingQueue.overflowMessages);
+    if (run.pendingQueue?.items.length === 0) {
+      inheritedOverflowItems.push(...run.pendingQueue.overflowItems);
       run.controller.abort();
     }
   }
-  overflowMessages.unshift(...inheritedOverflowMessages);
+  overflowItems.unshift(...inheritedOverflowItems);
 
   const enqueuedAt = Date.now();
   for (const run of runs.values()) {
@@ -98,6 +101,11 @@ export function enqueuePendingLocalMessage(
     run.pendingQueue.debounceMs = params.settings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS;
   }
 
+  const nextItem: LocalQueuedPromptItem = {
+    message: params.message,
+    ...(params.images?.length ? { images: params.images } : {}),
+  };
+
   if (params.settings.mode === "collect") {
     const target = [...runs.entries()].findLast(
       ([, run]) => isSameLocalRunScope(run, params.runScope) && run.pendingQueue,
@@ -105,9 +113,9 @@ export function enqueuePendingLocalMessage(
     const targetQueue = target?.[1].pendingQueue;
     if (target && targetQueue?.mode === "collect" && !target[1].controller.signal.aborted) {
       const [targetRunId] = target;
-      targetQueue.messages.push(params.message);
+      targetQueue.items.push(nextItem);
       targetQueue.dropPolicy = params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP;
-      targetQueue.overflowMessages.push(...overflowMessages);
+      targetQueue.overflowItems.push(...overflowItems);
       return { kind: "handled", runId: targetRunId };
     }
   }
@@ -116,11 +124,11 @@ export function enqueuePendingLocalMessage(
     kind: "enqueue",
     queue: {
       mode: params.settings.mode === "collect" ? "collect" : "followup",
-      messages: [params.message],
+      items: [nextItem],
       debounceMs: params.settings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS,
       lastEnqueuedAt: enqueuedAt,
       dropPolicy: params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP,
-      overflowMessages,
+      overflowItems,
     },
   };
 }

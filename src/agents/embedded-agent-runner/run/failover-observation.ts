@@ -35,7 +35,6 @@ type FailoverDecisionLoggerInput = {
 
 type FailoverDecisionLoggerBase = Omit<FailoverDecisionLoggerInput, "decision" | "status">;
 
-/** Capture sanitized attempt context before the decision and status are known. */
 export function createFailoverDecisionLogger(
   base: FailoverDecisionLoggerBase,
 ): (
@@ -60,8 +59,6 @@ export function createFailoverDecisionLogger(
   const sourceChanged = safeSourceProvider !== safeProvider || safeSourceModel !== safeModel;
   return (decision, extra) => {
     const level = decision === "continue_normal" ? "debug" : "warn";
-    // Keep normal continuation in diagnostics; avoid per-decision formatting
-    // and log transport when neither sink requests those diagnostics.
     if (level === "debug" && !log.isEnabled(level)) {
       return;
     }

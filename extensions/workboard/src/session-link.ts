@@ -52,7 +52,6 @@ export function workboardCardSessionLookupKey(card: WorkboardCard): string {
     return linked;
   }
   const key = workboardSessionKeyForCard(card);
-  // The dispatcher claim is not a session owner before acceptance records a link.
   return card.agentId === DEFAULT_WORKBOARD_DISPATCH_OWNER &&
     card.metadata?.claim?.ownerId === DEFAULT_WORKBOARD_DISPATCH_OWNER
     ? key.slice(key.indexOf("subagent:workboard-"))

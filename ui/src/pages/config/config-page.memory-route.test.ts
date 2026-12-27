@@ -2,6 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { inferBasePathFromPathname, routeIdFromPath } from "../../app-route-paths.ts";
 import { setPluginEnabled } from "../../lib/plugins/index.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { mountConfigPage } from "./config-page.test-support.ts";
@@ -28,11 +29,25 @@ function createRoute(params: Partial<Parameters<typeof createMemoryPage>[0]> = {
   };
 }
 
+it.each(["", "/ui"])("redirects saved Dreams links to Memory under %s", (basePath) => {
+  const path = `${basePath}/settings/memory/dreams`;
+  expect(inferBasePathFromPathname(path)).toBe(basePath);
+  expect(routeIdFromPath(path, basePath)).toBe("memory");
+  expect(routeIdFromPath(`${path}/extra`, basePath)).toBeNull();
+  const replace = vi.fn();
+  createRoute({ basePath, replace, routeData: memoryRoute(`${path}?agent=research`) }).mount();
+  expect(replace).toHaveBeenCalledExactlyOnceWith("memory", {
+    pathname: `${basePath}/settings/memory`,
+    search: "?agent=research",
+    hash: "",
+  });
+});
+
 it("normalizes a legacy Memory URL again after leaving and reentering Settings", () => {
   const replace = vi.fn();
-  const fixture = createRoute({ replace, routeData: memoryRoute("/settings/memory?tab=dreaming") });
+  const fixture = createRoute({ replace, routeData: memoryRoute("/settings/memory?tab=search") });
   const view = fixture.mount();
-  const destination = { pathname: "/settings/memory/dreams", search: "", hash: "" };
+  const destination = { pathname: "/settings/memory/settings", search: "", hash: "" };
   expect(replace).toHaveBeenCalledExactlyOnceWith("memory", destination);
   view.update({ pageId: "advanced", routeData: memoryRoute("/settings/advanced") });
   view.update({ pageId: "memory", routeData: { ...fixture.routeData } });

@@ -3,6 +3,7 @@
 import { Blob as NodeBlob } from "node:buffer";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { clearWarmBootState } from "../../app/warm-boot-retirement.ts";
 import { parseSidebarSnapshot } from "../../components/sidebar-snapshot-data.ts";
 import { sidebarSnapshot } from "../../components/sidebar-snapshot.test-support.ts";
 import {
@@ -12,13 +13,14 @@ import {
 import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
+import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
   type ChatMessageCache,
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
-import { SIDEBAR_SNAPSHOT_PROJECTION_VERSION } from "./session-sidebar-snapshot.ts";
 import {
   CHAT_SNAPSHOT_METADATA_STORE_NAME as METADATA,
   CHAT_SNAPSHOT_STORE_NAME as SNAPSHOTS,
@@ -94,46 +96,41 @@ function historyState(
   };
 }
 
-const envelope = (cacheKey: string, value: ChatSessionSnapshot, projectionVersion?: number) => ({
-  projectionVersion: projectionVersion ?? CHAT_SNAPSHOT_PROJECTION_VERSION,
-  sessionKey: cacheKey,
-  savedAt: 1,
-  sessionId: "session-1",
-  snapshot: value,
-});
-
-async function openDatabase(version?: number, stores: string[] = []) {
+async function openDatabase(version?: number, stores: Record<string, unknown[]> = {}) {
   const request = indexedDB.open(DB, version);
   request.addEventListener("upgradeneeded", () => {
-    for (const name of stores) {
-      request.result.createObjectStore(name, { keyPath: "sessionKey" });
+    for (const [name, records] of Object.entries(stores)) {
+      const store = request.result.createObjectStore(name, { keyPath: "sessionKey" });
+      for (const record of records) {
+        store.put(record);
+      }
     }
   });
   return requestResult(request);
 }
 
 async function putRawRecord(
-  record: unknown,
-  metadata?: unknown,
-  storeName = SNAPSHOTS,
-): Promise<void> {
-  const database = await openDatabase();
-  const transaction = database.transaction(
-    storeName === SNAPSHOTS ? [SNAPSHOTS, METADATA] : storeName,
-    "readwrite",
-  );
-  const completed = transactionDone(transaction);
-  transaction.objectStore(storeName).put(record);
-  if (storeName === SNAPSHOTS) {
-    transaction.objectStore(METADATA).put(
-      metadata ?? {
-        savedAt: Date.now(),
-        sessionKey: (record as { sessionKey: string }).sessionKey,
-        weight: 0,
-      },
-    );
-  }
-  await completed;
+  cacheKey: string,
+  value: unknown,
+  {
+    projectionVersion = CHAT_SNAPSHOT_PROJECTION_VERSION,
+    metadataSavedAt = Date.now(),
+  }: { projectionVersion?: number; metadataSavedAt?: number | string } = {},
+) {
+  const database = await snapshotDatabase.openSessionSnapshotDatabase();
+  assert.isNotNull(database);
+  const transaction = database.transaction([SNAPSHOTS, METADATA], "readwrite");
+  transaction.objectStore(SNAPSHOTS).put({
+    sessionKey: cacheKey,
+    snapshot: value,
+    projectionVersion,
+    savedAt: 1,
+    sessionId: "session-1",
+  });
+  transaction
+    .objectStore(METADATA)
+    .put({ sessionKey: cacheKey, savedAt: metadataSavedAt, weight: 0 });
+  await transactionDone(transaction);
   database.close();
 }
 
@@ -153,7 +150,6 @@ async function readRawRecord(
 
 describe("persistent chat session snapshots", () => {
   it("restores conversation display facts and bytes within their account scope", async () => {
-    // fake-indexeddb uses Node structured clone; jsdom's Blob is not cloneable there.
     vi.stubGlobal("Blob", NodeBlob);
     const thumbnail = new Blob([new Uint8Array([1, 2, 3])], { type: "image/webp" });
     const saved = {
@@ -188,11 +184,9 @@ describe("persistent chat session snapshots", () => {
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const make = (prefix: string, count: number): ChatSessionSnapshot => ({
       ...snapshot(),
-      messages: Array.from({ length: count }, (_, index) => ({
-        role: "assistant",
-        content: "Synthetic image",
-        __openclaw: { id: `${prefix}-${index}` },
-      })),
+      messages: Array.from({ length: count }, (_, index) =>
+        untimedMessage("assistant", "Synthetic image", { id: `${prefix}-${index}` }),
+      ),
       rowDisplay: Object.fromEntries(
         Array.from({ length: count }, (_, index) => [
           `${prefix}-${index}`,
@@ -330,7 +324,10 @@ describe("persistent chat session snapshots", () => {
         speed: { active: false, currentOverride: "off", label: "Standard", supported: true },
         thinkingLevel: "high",
         thinkingDefault: "medium",
-        thinkingLevels: [{ id: "high", label: "High" }],
+        thinkingLevels: [
+          { id: "medium", label: "Medium", fallback: true },
+          { id: "high", label: "High" },
+        ],
         permissionMode: "full",
         defaultPermissionMode: "workspace",
       },
@@ -368,6 +365,22 @@ describe("persistent chat session snapshots", () => {
     const reading = reader.read(sessionKey);
     reader.forget(sessionKey);
     expect(await reading).toBeNull();
+  });
+
+  it("warms a record another tab saved and shares one read with a slow open's hydration", async () => {
+    const reader = new SessionSnapshotStore();
+    await reader.loadSavedAtIndex();
+    // Saved after this store seeded its index, as another tab would.
+    await seed(snapshot("saved elsewhere"));
+    const reads = vi.spyOn(snapshotDatabase, "readStoredChatSnapshotRecord");
+    const warming = reader.warm(sessionKey);
+    // The open stopped waiting before the read finished; the pane hydrates asynchronously.
+    expect(reader.readReady(sessionKey)).toBeUndefined();
+    const hydrated = await reader.read(sessionKey);
+    expect(hydrated).toBe(await warming);
+    expect(JSON.stringify(hydrated?.messages)).toContain("saved elsewhere");
+    expect(reads).toHaveBeenCalledOnce();
+    reads.mockRestore();
   });
 
   it("persists board removal before any transcript is in memory", async () => {
@@ -412,17 +425,8 @@ describe("persistent chat session snapshots", () => {
   it("defaults omitted sidebar presence preferences in the current projection", async () => {
     const store = makeStore(undefined, true);
     const sidebarKey = `${key("").split("\u0000")[0]}\u0000sidebar:operator`;
-    expect(await store.writeSidebar(sidebarKey, sidebarSnapshot, parseSidebarSnapshot)).toBe(true);
-    await putRawRecord(
-      {
-        sessionKey: sidebarKey,
-        projectionVersion: SIDEBAR_SNAPSHOT_PROJECTION_VERSION,
-        savedAt: Date.now(),
-        model: { ...sidebarSnapshot, peoplePresenceFilter: undefined, offlineUsers: undefined },
-      },
-      undefined,
-      SIDEBAR,
-    );
+    const model = { ...sidebarSnapshot, peoplePresenceFilter: undefined, offlineUsers: undefined };
+    expect(await store.writeSidebar<unknown>(sidebarKey, model, parseSidebarSnapshot)).toBe(true);
     const restored = await store.readSidebar(sidebarKey, parseSidebarSnapshot);
     expect(restored).toMatchObject({ peoplePresenceFilter: "online", offlineUsers: [] });
   });
@@ -436,16 +440,53 @@ describe("persistent chat session snapshots", () => {
       ...snapshotHost,
       client: { recoveryScope: "account-b", recoveryScopeReady: true },
     };
-    for (const host of [snapshotHost, other, second]) {
-      cacheChatSessionSnapshot(memory, host, target, snapshot(host.settings.gatewayUrl));
-    }
+    cacheChatSessionSnapshot(memory, snapshotHost, target, snapshot("First account"));
+    cacheChatSessionSnapshot(memory, other, target, snapshot("Other Gateway"));
+    cacheChatSessionSnapshot(memory, second, target, snapshot("Second account"));
     await store.flush();
     const firstKey = resolveChatSnapshotKey(snapshotHost, target);
-    await clearStoredChatSnapshots(firstKey.slice(0, firstKey.indexOf("\u0000") + 1));
+    const otherKey = resolveChatSnapshotKey(other, target);
+    const secondKey = resolveChatSnapshotKey(second, target);
+    const warmed = await store.warm(secondKey);
+    expect(warmed).toEqual(snapshot("Second account"));
+    expect(store.readReady(firstKey)).toBeUndefined();
+    expect(store.readReady(otherKey)).toBeUndefined();
+    await prewarmChatSnapshot(firstKey);
+    const pending = store.read(firstKey);
+    await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
+    expect(await pending).toBeNull();
+    expect(store.readReady(firstKey)).toBeUndefined();
     expect(memory.has(firstKey)).toBe(false);
     expect(await store.read(firstKey)).toBeNull();
-    expect(await store.read(resolveChatSnapshotKey(other, target))).not.toBeNull();
-    expect(await store.read(resolveChatSnapshotKey(second, target))).not.toBeNull();
+    expect(store.readReady(secondKey)).toBe(warmed);
+    expect(await store.read(secondKey)).toEqual(snapshot("Second account"));
+    expect(await store.read(otherKey)).toEqual(snapshot("Other Gateway"));
+  });
+
+  it("retires a warmed chat even after other reads evict its hydration entry", async () => {
+    const reader = makeStore(undefined, true);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1);
+    await seed(snapshot("Retired conversation"));
+    expect(await reader.warm(sessionKey)).toEqual(snapshot("Retired conversation"));
+
+    now.mockReturnValue(2);
+    const newer = Array.from({ length: MAX_CACHED_CHAT_SESSIONS }, (_, index) =>
+      key(`agent:main:newer-${index}`),
+    );
+    for (const cacheKey of newer) {
+      writeSnapshotFixture(writer, cacheKey, snapshot("Newer conversation"));
+    }
+    await writer.flush();
+    const reads = await Promise.all(newer.map((cacheKey) => reader.read(cacheKey)));
+    expect(reads.every((value) => value !== null)).toBe(true);
+    expect(await readRawRecord(sessionKey)).toBeUndefined();
+    for (const cacheKey of newer) {
+      expect(reader.readReady(cacheKey)).toBeUndefined();
+    }
+
+    await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
+    expect(reader.readReady(sessionKey)).toBeUndefined();
+    expect(await reader.read(sessionKey)).toBeNull();
   });
 
   it("isolates account-less snapshots by client or host identity", () => {
@@ -491,32 +532,25 @@ describe("persistent chat session snapshots", () => {
 
   it("refuses Incognito records through direct reads and routed prewarm", async () => {
     const privateKey = key("agent:main:dashboard:incognito-existing");
-    await persist(writer, key("agent:main:ordinary"), snapshot("ordinary"));
-    // A foreign/older writer must not make private records readable by this UI.
-    await putRawRecord(envelope(privateKey, snapshot("private")));
+    await putRawRecord(privateKey, snapshot("private"));
     expect(await readStoredChatSnapshotRecord(privateKey)).toBeUndefined();
     void prewarmChatSnapshot(privateKey);
     expect(await new SessionSnapshotStore().read(privateKey)).toBeNull();
   });
 
   it.each(["direct", "prewarmed"])("retires a v16 display-trimmed snapshot (%s)", async (mode) => {
-    await persist(writer, sessionKey, snapshot("current"));
-    // v16 cut [m1, m8, m2, …, m7, m9, …, m82] at display index two.
-    // Paging before its first held row (m2) can only return m1.
     const messages = Array.from({ length: 82 }, (_, index) => index + 1)
       .filter((seq) => seq !== 1 && seq !== 8)
       .map((seq) => ({ role: "assistant", __openclaw: { id: `m${seq}`, seq } }));
     await putRawRecord(
-      envelope(
-        sessionKey,
-        {
-          ...snapshot(),
-          messages,
-          deltaCursor: "cursor-for-incomplete-history",
-          pagination: { hasMore: true, needsBoundary: true, totalMessages: 82 },
-        },
-        16,
-      ),
+      sessionKey,
+      {
+        ...snapshot(),
+        messages,
+        deltaCursor: "cursor-for-incomplete-history",
+        pagination: { hasMore: true, needsBoundary: true, totalMessages: 82 },
+      },
+      { projectionVersion: 16 },
     );
     if (mode === "prewarmed") {
       void prewarmChatSnapshot(sessionKey);
@@ -526,26 +560,38 @@ describe("persistent chat session snapshots", () => {
     expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
   });
 
+  it.each(["direct", "prewarmed"])("retires a v19 folded Matrix snapshot (%s)", async (mode) => {
+    const foldedKey = key("agent:main:main:thread:$ab");
+    await putRawRecord(foldedKey, boardSnapshot(foldedKey, "Ambiguous thread reply"), {
+      projectionVersion: 19,
+    });
+    if (mode === "prewarmed") {
+      void prewarmChatSnapshot(foldedKey);
+    }
+    expect(await new SessionSnapshotStore().read(foldedKey)).toBeNull();
+    expect(await readRawRecord(foldedKey)).toBeUndefined();
+    expect(await readRawRecord(foldedKey, METADATA)).toBeUndefined();
+  });
+
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {
     const privateKey = "agent:main:dashboard:incognito-old";
     const orphanedKey = "agent:main:subagent:incognito-metadata-only";
     const ordinaryKey = "agent:main:dashboard:retained";
-    const database = await openDatabase(2, [SNAPSHOTS, METADATA]);
-    database.close();
-    for (const cacheKey of [privateKey, ordinaryKey]) {
-      const { projectionVersion: _version, ...legacy } = envelope(cacheKey, snapshot(cacheKey));
-      await putRawRecord(legacy);
-    }
-    await putRawRecord(
-      {
-        sessionKey: ordinaryKey,
+    const keys = [privateKey, ordinaryKey];
+    const database = await openDatabase(2, {
+      [SNAPSHOTS]: keys.map((cacheKey) => ({
+        sessionKey: cacheKey,
         savedAt: 1,
         sessionId: "session-1",
-        snapshot: snapshot(ordinaryKey),
-      },
-      { sessionKey: orphanedKey, savedAt: 1, weight: 0 },
-    );
-    // A direct routed prewarm must not expose previously persisted private history.
+        snapshot: snapshot(cacheKey),
+      })),
+      [METADATA]: [...keys, orphanedKey].map((cacheKey) => ({
+        sessionKey: cacheKey,
+        savedAt: 1,
+        weight: 0,
+      })),
+    });
+    database.close();
     void prewarmChatSnapshot(privateKey);
     const reader = new SessionSnapshotStore();
     expect(await reader.read(privateKey)).toBeNull();
@@ -626,10 +672,9 @@ describe("persistent chat session snapshots", () => {
       const corrupt = key("agent:main:corrupt");
       await persist(writer, valid, snapshot("valid"));
       await putRawRecord(
-        { ...envelope(corrupt, snapshot()), snapshot: value },
-        corruption === "metadata"
-          ? { sessionKey: corrupt, savedAt: "invalid", weight: 0 }
-          : undefined,
+        corrupt,
+        value,
+        corruption === "metadata" ? { metadataSavedAt: "invalid" } : undefined,
       );
       const reader = new SessionSnapshotStore();
       await reader.loadSavedAtIndex();
@@ -683,14 +728,11 @@ describe("persistent chat session snapshots", () => {
   );
 
   it.each([1, 7])("upgrades schema v%s without retaining obsolete transcripts", async (version) => {
-    const names = version === 1 ? [SNAPSHOTS] : [SNAPSHOTS, METADATA, SIDEBAR];
-    const database = await openDatabase(version, names);
-    const transaction = database.transaction(names, "readwrite");
     const record = { sessionKey, payload: "retained" };
-    for (const name of names) {
-      transaction.objectStore(name).put(record);
-    }
-    await transactionDone(transaction);
+    const database = await openDatabase(version, {
+      [SNAPSHOTS]: [record],
+      ...(version === 7 ? { [METADATA]: [record], [SIDEBAR]: [record] } : {}),
+    });
     database.close();
     const reader = new SessionSnapshotStore();
     await (version === 1 ? reader.delete(sessionKey) : reader.loadSavedAtIndex());
@@ -754,7 +796,7 @@ describe("persistent chat session snapshots", () => {
   });
 
   it("rebuilds a missing snapshot store after a non-fatal read failure", async () => {
-    const database = await openDatabase(8, [METADATA, SIDEBAR]);
+    const database = await openDatabase(8, { [METADATA]: [], [SIDEBAR]: [] });
     database.close();
     const store = new SessionSnapshotStore();
     expect(await store.read(sessionKey)).toBeNull();

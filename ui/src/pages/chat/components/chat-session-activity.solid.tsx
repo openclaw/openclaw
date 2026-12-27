@@ -13,8 +13,6 @@ import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
 import "./chat-session-activity.css";
 import "./chat-inter-session.css";
 
-// Another session's message is incoming participant speech: it reuses the peer
-// bubble's width, shape and tint instead of a separate forwarded card.
 function ChatInterSessionMessages(props: SessionActivityProps) {
   return (
     <div
@@ -125,9 +123,7 @@ function AutomationSessionActivity(props: SessionActivityProps) {
               }
             }}
           >
-            {/* One summary for both states, so only the chevron moves on toggle. The
-                source link's click is canceled by the transcript's navigation
-                handler, which also cancels the summary's toggle activation. */}
+            {}
             <ForwardedAttribution
               group={props.group}
               options={{

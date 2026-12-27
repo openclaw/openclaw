@@ -10,7 +10,6 @@ const IRC_NICK_KIND = "plugin:irc-nick" as const;
 
 export const ircIngressIdentity = defineStableChannelIngressIdentity({
   key: "irc-id",
-  // The IRC server vouches for the connection prefix, but does not bind it to an account owner.
   authentication: "asserted",
   normalizeEntry: normalizeIrcStableEntry,
   normalizeSubject: normalizeLowercaseStringOrEmpty,

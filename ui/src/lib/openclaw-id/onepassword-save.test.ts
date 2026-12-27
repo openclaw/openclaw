@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mountOnePasswordKit } from "./onepassword-save.ts";
 
-// The official package exposes no listener disposal. Measure its exact limitation,
-// while proving our retained DOM cannot keep any kit payload after disposal.
 describe("official 1Password kit adapter lifecycle", () => {
   it("adds exactly two vendor global listeners per mount and scrubs all payload DOM", () => {
     const documentAdds = vi.spyOn(document, "addEventListener");
@@ -45,7 +43,6 @@ describe("official 1Password kit adapter lifecycle", () => {
             (value) => value.includes(encoded) || value.includes("SYNTHETIC-UNUSED-KIT"),
           ),
         ).toBe(false);
-        // An extension may respond after the owner leaves the step. Its listener must not throw.
         const listener = documentAdds.mock.calls.findLast(([name]) => name === "OPButtonEvent")![1];
         const response = new CustomEvent("OPButtonEvent", {
           detail: {
@@ -70,7 +67,6 @@ describe("official 1Password kit adapter lifecycle", () => {
       expect(bodyRemoves.mock.calls.filter(([name]) => name === "click")).toHaveLength(0);
       expect(validationError).not.toHaveBeenCalled();
     } finally {
-      // Test-only cleanup of observed callbacks; production never intercepts vendor listeners.
       for (const [name, callback] of documentAdds.mock.calls) {
         if (name === "OPButtonEvent") {
           document.removeEventListener(name, callback);

@@ -56,8 +56,7 @@ export default function ChatDropPreview(props: {
       ]}
       style={{
         "border-radius": preview().zone === "reference" ? "var(--composer-radius)" : undefined,
-        left: `${preview().left}px`,
-        top: `${preview().top}px`,
+        transform: `translate(${preview().left}px, ${preview().top}px)`,
         width: `${preview().width}px`,
         height: `${preview().height}px`,
       }}

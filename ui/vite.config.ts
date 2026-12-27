@@ -1,4 +1,3 @@
-// Control UI config module wires vite behavior.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -7,7 +6,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
-import { gzip } from "libdeflate";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import {
   runnerImport,
@@ -22,6 +20,7 @@ import {
   isControlUiVersionedPublicAsset,
 } from "../src/gateway/control-ui-root-assets.ts";
 import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
+import { CONTROL_UI_THEME_BOOT } from "../src/shared/control-ui-theme-boot.ts";
 import { shouldPrecompressControlUiAsset } from "./config/control-ui-asset-compression.ts";
 import {
   collectControlUiBootAssets,
@@ -32,6 +31,7 @@ import {
   controlUiIsolatedDesktopRuntimePlugin,
 } from "./config/control-ui-chunking.ts";
 import { createControlUiDevGateway } from "./config/control-ui-dev-gateway.ts";
+import { gzipControlUiAsset } from "./config/control-ui-gzip.ts";
 import { controlUiHoverGuardPlugin } from "./config/control-ui-hover-guard.ts";
 import { controlUiLocaleModulesPlugin } from "./config/control-ui-locales.ts";
 import { controlUiNavigationPreloadsPlugin } from "./config/control-ui-navigation-preloads.ts";
@@ -73,8 +73,6 @@ export const commonJsOptimizeDeps = [
   "highlight.js/lib/languages/yaml",
   "qrcode",
 ] as const;
-// npm excludes dist/**/*.map; sidecars would bypass that rule and ship source
-// maps that the browser never needs during normal runtime.
 const controlUiPrecompressedAssetExtensions = new Set([
   ".css",
   ".js",
@@ -105,15 +103,13 @@ export async function createControlUiPrecompressedAssetVariants(
   if (!shouldPrecompressControlUiAsset(fileName, body.byteLength, bootAssets.has(fileName))) {
     return [];
   }
-  // Gzip is synchronous WASM; run it while Brotli runs on the libuv pool.
   const brotli = compressBrotli(body, {
-    // Spend maximum compression effort only where it shortens the first load.
     params: {
       [zlibConstants.BROTLI_PARAM_QUALITY]:
         fileName === "sw.js" || bootAssets.has(fileName) ? 11 : 10,
     },
   });
-  const gzipped = Buffer.from(gzip(body, 12));
+  const gzipped = Buffer.from(gzipControlUiAsset(body));
   const variants = [
     { fileName: `${fileName}.br`, source: await brotli },
     { fileName: `${fileName}.gz`, source: gzipped },
@@ -150,7 +146,6 @@ function readPackageVersion(): string | null {
 function readGit(args: string[]): string {
   return execFileSync("git", ["--no-optional-locks", "-C", repoRoot, ...args], {
     encoding: "utf8",
-    // Metadata reads need no index lock; disabling it makes the hard startup deadline safe.
     killSignal: "SIGKILL",
     stdio: ["ignore", "pipe", "ignore"],
     timeout: CONTROL_UI_GIT_READ_TIMEOUT_MS,
@@ -237,30 +232,20 @@ export function resolveControlUiBuildInfo(
   if (gitCommit?.trim() && !normalizedGitCommit) {
     throw new Error("git rev-parse HEAD must return a full 40-character hexadecimal SHA");
   }
-  // GITHUB_SHA names the workflow invocation and can differ from a checked-out tag.
   const githubCommit = explicitCommit || gitCommit?.trim() ? null : env.GITHUB_SHA?.trim();
   const normalizedGithubCommit = normalizeControlUiBuildInfo({ commit: githubCommit }).commit;
   if (githubCommit && !normalizedGithubCommit) {
     throw new Error("GITHUB_SHA must be a full 40-character hexadecimal SHA");
   }
   const commit = envCommit ?? normalizedGitCommit ?? normalizedGithubCommit;
-  // Commit time is advisory identity like branch/dirty: read from the local
-  // object store for the exact embedded commit, null when no checkout has it
-  // (e.g. GITHUB_SHA-only builds). It must never block a build.
   const readCommitTimestamp =
-    sources.readGitCommitTimestamp ??
-    // A caller-provided commit reader can return synthetic or remote identity.
-    // Do not combine it with a filesystem-bound reader from this checkout.
-    (sources.readGitCommit ? () => null : readGitCommitTimestamp);
+    sources.readGitCommitTimestamp ?? (sources.readGitCommit ? () => null : readGitCommitTimestamp);
   const commitAt = commit
     ? normalizeControlUiBuildInfo({
         commitAt: readCommitTimestamp(commit),
       }).commitAt
     : null;
   const builtAt = normalizeBuildTimestamp(env.OPENCLAW_BUILD_TIMESTAMP);
-  // Branch/dirty identity is advisory: the readers return null instead of
-  // throwing, so malformed environment or Git state never blocks a build.
-  // Tags must not be presented as branches in GitHub-built artifacts.
   const githubBranch = env.GITHUB_REF_TYPE === "branch" ? env.GITHUB_REF_NAME : null;
   const branch =
     normalizeControlUiBuildInfo({ branch: env.GIT_BRANCH }).branch ??
@@ -356,6 +341,7 @@ export function resolveSourcePackageAliasesForVite(): ControlUiViteAlias[] {
     sourcePackageAlias("normalization-core", "grapheme"),
     sourcePackageAlias("normalization-core", "json-coercion"),
     sourcePackageAlias("normalization-core", "json-schema"),
+    sourcePackageAlias("normalization-core", "markdown-escape"),
     sourcePackageAlias("normalization-core", "markdown-plain-text"),
     sourcePackageAlias("normalization-core", "number-coercion"),
     sourcePackageAlias("normalization-core", "phone-presentation"),
@@ -431,7 +417,6 @@ function controlUiBuildIdentityHtml(html: string, buildInfo: ControlUiBuildInfo,
     : withIdentity;
 }
 
-/** Refresh only release identity; the immutable bundles and compressed variants stay byte-identical. */
 export async function refreshControlUiBuildOutput(
   buildOutDir: string,
   buildInfo: ControlUiBuildInfo = resolveControlUiBuildInfo(),
@@ -445,7 +430,6 @@ export async function refreshControlUiBuildOutput(
   const publicAssetVersion = publicContent?.hash;
   let selectedBootAssets = bootAssets;
   if (!selectedBootAssets) {
-    // Reuse the build-owned graph already serialized by this producer, never a fetched document.
     const worker = fs.readFileSync(path.join(buildOutDir, "sw.js"), "utf8");
     const encoded = worker.match(/^const OFFLINE_BOOT = (.+);$/mu)?.[1];
     if (!encoded) {
@@ -470,7 +454,6 @@ export async function refreshControlUiBuildOutput(
       const filePath = path.join(buildOutDir, asset);
       const assetSource = fs.readFileSync(path.join(publicDir, asset), "utf8");
       if (fontStylesheet) {
-        // Relative CSS URLs do not inherit their parent stylesheet's query.
         const versioned = assetSource.replace(
           /url\("([^"/?#]+\.woff2)"\)/gu,
           `url("$1?v=${publicAssetVersion}")`,
@@ -489,9 +472,6 @@ export async function refreshControlUiBuildOutput(
   const publicSwPath = path.join(here, "public/sw.js");
   const source = fs.readFileSync(publicSwPath, "utf8");
   const placeholder = '"__OPENCLAW_CONTROL_UI_BUILD_ID__"';
-  // Embed only build-owned HTML, never a fetched Gateway document (which may
-  // contain identity, route metadata, or an HTTP login response). The measured
-  // route graph also warms assets loaded before the first worker controls a tab.
   const routePath = path.join(here, "src/app-route-paths.ts");
   const { module: routes, dependencies: routeDependencies } = await runnerImport<
     typeof import("./src/app-route-paths.ts")
@@ -503,13 +483,14 @@ export async function refreshControlUiBuildOutput(
     routes: routes.APP_ROUTE_PATHS,
     routePrefixes: routes.APP_ROUTE_OFFLINE_PREFIXES,
     html: fs.readFileSync(path.join(buildOutDir, "index.html"), "utf8"),
-    // Public fonts and theme styles are selected at runtime by preferences.
-    // Keep this bounded build inventory, not all lazy pages, locales, or plugins.
     assets: [
       ...new Set([
         ...selectedBootAssets,
         ...publicAssets.filter(
-          (asset) => /\.(?:css|woff2)$/u.test(asset) && isControlUiVersionedPublicAsset(asset),
+          (asset) =>
+            asset !== "themes/native-ios.css" &&
+            /\.(?:css|woff2)$/u.test(asset) &&
+            isControlUiVersionedPublicAsset(asset),
         ),
       ]),
     ]
@@ -546,7 +527,6 @@ export async function refreshControlUiBuildOutput(
         integrity: "sha256-" + createHash("sha256").update(assetSource).digest("base64"),
       };
     });
-  // Same-commit source rebuilds must not pair a new document with an old shell.
   const cspPath = path.join(repoRoot, "src/gateway/control-ui-csp.ts");
   const { module: csp, dependencies: cspDependencies } = await runnerImport<
     typeof import("../src/gateway/control-ui-csp.ts")
@@ -576,8 +556,6 @@ export async function refreshControlUiBuildOutput(
     .replace(offlinePlaceholder, () => `const OFFLINE_BOOT = ${JSON.stringify(offlineBuild)};`);
   fs.mkdirSync(buildOutDir, { recursive: true });
   fs.writeFileSync(swPath, updated);
-  // Identity refresh rewrites the worker after asset precompression. Its sidecars
-  // must describe this final worker, including the current offline inventory.
   for (const variant of await createControlUiPrecompressedAssetVariants("sw.js", updated)) {
     fs.writeFileSync(path.join(buildOutDir, variant.fileName), variant.source);
   }
@@ -593,8 +571,6 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         this.error("Control UI build requires an output directory");
       }
       const routes = collectControlUiBootAssets(bundle);
-      // Small route chunks cost real transfer time too. Reuse the preload graph
-      // without creating sidecars for every optional chunk in the installation.
       const bootAssets = new Set([
         ...extractControlUiStartupAssetPaths(
           selectControlUiRoutePreloads(
@@ -604,17 +580,15 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         ),
         ...routes.chat,
         ...routes.new,
-        ...routes.login,
+        ...routes.offline,
       ]);
       const logger = this.environment.logger;
       let completed = 0;
       let sidecars = 0;
+      const gzipAssets: string[] = [];
       let lastProgressAt = performance.now();
       logger.info("Control UI precompression: starting");
       const compressAsset = async (output: (typeof bundle)[string]) => {
-        // Vite's post-build import analysis rewrites lazy preload markers in a
-        // later generateBundle hook. Read from disk here so sidecars always
-        // encode the exact final bytes that the identity response serves.
         const source = fs.readFileSync(path.join(buildOutDir, output.fileName));
         const variants = await createControlUiPrecompressedAssetVariants(
           output.fileName,
@@ -626,9 +600,10 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         }
         for (const variant of variants) {
           fs.writeFileSync(path.join(buildOutDir, variant.fileName), variant.source);
+          if (variant.fileName.endsWith(".gz")) {
+            gzipAssets.push(output.fileName);
+          }
         }
-        // Only completed writes renew activity; a blocked compression/write must
-        // remain silent so the caller's existing watchdog can still terminate it.
         completed++;
         sidecars += variants.length;
         const now = performance.now();
@@ -648,8 +623,6 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
           await compressAsset(outputs[nextOutput++]!);
         }
       };
-      // Keep four native jobs busy without waiting for the slowest file in each batch.
-      // Join every writer before failed-build cleanup.
       const results = await Promise.allSettled(
         Array.from({ length: Math.min(4, outputs.length) }, compressNext),
       );
@@ -658,16 +631,17 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
           throw result.reason;
         }
       }
+      fs.writeFileSync(
+        path.join(buildOutDir, "assets/gzip.list"),
+        gzipAssets.toSorted().join("\n"),
+      );
       logger.info(`Control UI precompression complete: ${completed} assets (${sidecars} sidecars)`);
     },
   };
 }
 
 function compactControlUiDocument(html: string): string {
-  // Dev and preview share this config; only production builds need the minifier.
   const { transformSync }: typeof import("esbuild") = require("esbuild");
-  // Keep recovery self-contained when every external request fails. Vite already
-  // minifies CSS; compact scripts and markup without changing visible spacing.
   const scripts = html.replace(
     /<script\b([^>]*)>([\s\S]*?)<\/script>/gu,
     (element, attributes: string, source: string) => {
@@ -679,7 +653,6 @@ function compactControlUiDocument(html: string): string {
         minify: true,
         legalComments: "none",
         charset: "utf8",
-        // The no-module explanation must still run in older browsers.
         target: /\bnomodule\b/u.test(attributes) ? "es5" : "es2020",
       });
       return `<script${attributes}>${code.trim()}</script>`;
@@ -691,7 +664,9 @@ function compactControlUiDocument(html: string): string {
       return;
     }
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
-      node.value = " ";
+      node.value = /^(?:head|svg|g|defs|linearGradient)$/u.test(node.parentNode?.nodeName ?? "")
+        ? ""
+        : " ";
     }
     if ("content" in node) {
       compactIndentation(node.content);
@@ -708,9 +683,13 @@ function controlUiBuildOutputPlugin(
   buildInfo: ControlUiBuildInfo,
   copiedInputs: Set<string>,
 ): Plugin {
+  const themeAsset = `assets/theme-boot-${createHash("sha256").update(CONTROL_UI_THEME_BOOT).digest("hex").slice(0, 12)}.js`;
   let publicDir: string | false = false;
   return {
     name: "control-ui-build-output",
+    buildStart() {
+      this.emitFile({ type: "asset", fileName: themeAsset, source: CONTROL_UI_THEME_BOOT });
+    },
     apply: "build",
     configResolved(config) {
       publicDir = (config.build.copyPublicDir && config.publicDir) || false;
@@ -721,14 +700,9 @@ function controlUiBuildOutputPlugin(
     transformIndexHtml: {
       order: "post",
       handler(html) {
-        // Vite recreates the module entry tag from a fixed attribute set. Finalize every script
-        // after synthesis so Cloudflare Rocket Loader cannot defer the Control UI boot sequence.
-        const marked = html.replace(
-          /<script\b(?![^>]*\bdata-cfasync\s*=)/giu,
-          '<script data-cfasync="false"',
-        );
-        // index.html owns the critical frame. Download the sole entry sheet
-        // without blocking its paint; the inline loader and main.ts admit it.
+        const marked = html
+          .replace("/theme-boot.js", "/" + themeAsset)
+          .replace(/<script\b(?![^>]*\bdata-cfasync\s*=)/giu, '<script data-cfasync="false"');
         const nonblocking = marked.replace(
           /<link\b(?=[^>]*\brel="stylesheet")[^>]*>/gu,
           (link) =>
@@ -748,7 +722,7 @@ function controlUiBuildOutputPlugin(
         const deferred = await refreshControlUiBuildOutput(
           buildOutDir,
           buildInfo,
-          [...bootAssets.chat, ...bootAssets.new, ...bootAssets.login],
+          [...bootAssets.chat, ...bootAssets.new, ...bootAssets.offline],
           publicDir,
           copiedInputs,
         );
@@ -784,7 +758,6 @@ function collectControlUiPublicAssets(publicDir: string): { paths: string[]; has
         visit(filePath);
         continue;
       }
-      // Source maps are diagnostics, not runtime dependencies of an open document.
       const assetPath = path.relative(publicDir, filePath).split(path.sep).join("/");
       if (entry.name.endsWith(".map") || assetPath === "sw.js") {
         continue;
@@ -861,19 +834,11 @@ export default function controlUiViteConfig(
     if (context.hostType !== "js") {
       return deps;
     }
-    // The executing importer has already loaded its whole static JS graph.
-    // Keep the lazy target, its other dependencies, and Vite's CSS preloads.
     const loaded = collectStaticImports(context.hostId);
-    // Vite removes CSS before calling this hook. Chunk metadata tells us when
-    // its stylesheet wait would otherwise delay fetching the target script.
-    // Keep optional artwork behind its existing wait so it cannot compete
-    // with foreground data on a slow connection.
     const waitsForStyles =
       parallelStyleTargets.has(filename) &&
       (styledChunks.has(filename) ||
         [...collectStaticImports(filename)].some((dep) => styledChunks.has(dep)));
-    // Warm the deep menu alongside its root import, without evaluating it or
-    // making every route download it. Selection then needs no serial fetch.
     const candidates = new Set(deps);
     if (filename === composerMenuChunk && composerSubviewChunk) {
       candidates.add(composerSubviewChunk);
@@ -917,39 +882,28 @@ export default function controlUiViteConfig(
       ],
     },
     build: {
-      // iOS Safari is listed separately: desktop Safari alone lets the CSS minifier drop
-      // WebKit prefixes that only iOS reads, such as -webkit-text-size-adjust.
       target: ["chrome147", "firefox150", "safari26.2", "ios26.2"],
       outDir: options.outDir ?? outDir,
       emptyOutDir: true,
-      // The canonical sidecar performance report already measures shipped compressed bytes.
       reportCompressedSize: false,
-      // Release packages omit maps; keep generating them without advertising dead URLs.
-      // Source builds retain automatic debugger discovery.
       sourcemap: buildInfo.release ? "hidden" : true,
       modulePreload: {
-        // Every supported browser has native modulepreload (see docs/web/control-ui.md).
         polyfill: false,
         resolveDependencies: resolveModulePreloadDependencies,
       },
       rolldownOptions: {
-        // Explicit groups do not absorb each other's dependencies. These settings
-        // preserve execution order while keeping the startup chunks bounded.
         preserveEntrySignatures: "allow-extension",
         output: {
           codeSplitting: controlUiCodeSplitting,
           strictExecutionOrder: true,
         },
       },
-      // Keep CI/onboard logs clean; the app chunk is split into stable runtime buckets above.
       chunkSizeWarningLimit: 1024,
     },
     server: {
       host: devGateway ? "127.0.0.1" : true,
       port: 5173,
       strictPort: true,
-      // FSEvents can delay or drop SSD edits under load. Native fs.watch keeps HMR
-      // prompt without polling the source tree; retain the explicit polling opt-in.
       ...(process.platform === "darwin"
         ? { watch: { useFsEvents: false, usePolling } }
         : usePolling
@@ -1018,6 +972,10 @@ export default function controlUiViteConfig(
       {
         name: "control-ui-dev-stubs",
         configureServer(server) {
+          server.middlewares.use("/theme-boot.js", (_req, res) => {
+            res.setHeader("Content-Type", "text/javascript");
+            res.end(CONTROL_UI_THEME_BOOT);
+          });
           if (devGateway) {
             return;
           }

@@ -1,10 +1,3 @@
-/**
- * Composer notices for automatic Daybreak escalation.
- *
- * Shares the `provider_policy` notice contract the event projector already emits
- * for cyber review, block, and reroute, so the Control UI keeps one card and one
- * lifecycle for every cyber outcome.
- */
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 

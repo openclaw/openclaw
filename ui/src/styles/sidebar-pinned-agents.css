@@ -46,7 +46,6 @@
   border-radius: 50%;
 }
 
-/* The emoji stays inside its disc; the run ring sits just outside it. */
 .sidebar-pinned-agent__avatar .identity-avatar--agent.is-fallback {
   overflow: hidden;
   background: color-mix(in srgb, var(--text) 6%, transparent);

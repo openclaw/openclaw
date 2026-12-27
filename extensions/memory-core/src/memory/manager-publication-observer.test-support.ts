@@ -39,7 +39,6 @@ export function observePublishedReservations(
   );
 }
 
-/** Observe executions on statements prepared by this published handle during the fixture. */
 export function observePublishedSql(publishedDb: DatabaseSync) {
   const { StatementSync } = requireNodeSqlite();
   const statements = new WeakMap<object, string>();

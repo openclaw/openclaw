@@ -102,7 +102,6 @@ it("keeps QR/relink actions and busy state tied to the shared login snapshot", (
   f.button("Show QR").click();
   expect(f.start).toHaveBeenCalledWith(false);
   f.update({ status: { linked: true }, login: qrLogin });
-  // The shown code is watched by the login owner; no separate wait action remains.
   expect(
     [...f.container.querySelectorAll('[role="status"]')].map((node) => node.textContent),
   ).toEqual(["Scan now", "Waiting for a scan. The code refreshes on its own."]);

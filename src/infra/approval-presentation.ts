@@ -1,4 +1,3 @@
-// Builds the canonical reviewer-safe projection for durable approvals.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -13,6 +12,7 @@ import {
   exceedsApprovalTextLimit,
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
+  sanitizeExecApprovalWarningTextWithStatus,
 } from "./exec-approval-text-sanitize.js";
 import type { ExecApprovalRequestPayload } from "./exec-approvals.js";
 import {
@@ -100,8 +100,6 @@ function buildApprovalPresentation(
     if (!rawTitle || !rawDescription) {
       return null;
     }
-    // Plugin text crosses every reviewer surface. Apply the same redaction and
-    // spoof-resistant escaping as exec prompts before enforcing wire-size limits.
     const title = sanitizeExecApprovalDisplayText(rawTitle);
     const description = sanitizeExecApprovalWarningText(rawDescription);
     if (
@@ -147,17 +145,21 @@ function buildApprovalPresentation(
   if (!title || !description || !/^[a-f0-9]{64}$/.test(request.proposalHash)) {
     return null;
   }
+  const summary = sanitizeExecApprovalWarningTextWithStatus(description);
+  const marker = "… [truncated; review full request]";
+  const shortened = summary.truncated || summary.oversized || summary.text.length > 512;
   return {
     kind: "system-agent",
     title: truncateUtf16Safe(sanitizeExecApprovalDisplayText(title), 80),
-    description: truncateUtf16Safe(sanitizeExecApprovalWarningText(description), 512),
+    description: shortened
+      ? truncateUtf16Safe(summary.text, 512 - marker.length) + marker
+      : summary.text,
     proposalHash: request.proposalHash,
     agentId: sanitizeOptionalSingleLine(request.agentId),
     allowedDecisions: ["allow-once", "deny"],
   };
 }
 
-/** Prepares the validated reviewer projection before approval persistence. */
 export function prepareExecApprovalPresentation(
   kind: ApprovalKind,
   request: unknown,
@@ -172,7 +174,6 @@ export function prepareExecApprovalPresentation(
       normalized.push(decision);
     }
   }
-  // Denial remains valid even when the request supplies malformed allowed decisions.
   if (!normalized.includes("deny")) {
     normalized.push("deny");
   }

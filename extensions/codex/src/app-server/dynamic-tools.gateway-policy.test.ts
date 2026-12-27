@@ -326,7 +326,6 @@ describe("Codex Gateway tool policy", () => {
       operation: "tool",
     };
     const execute = vi.spyOn(task, "execute");
-    // A prewrapped tool can carry broader construction-time policy than this turn.
     const wrapped = wrapToolWithBeforeToolCallHook(task, {
       config: policy(["task"], { task: ["read", "write"] }),
     });

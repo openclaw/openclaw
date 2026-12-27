@@ -20,7 +20,6 @@ const runtimeMocks = vi.hoisted(() => ({
   providerRuntime: undefined as unknown,
 }));
 
-// These fast-provider cases exclude cold module loading from their latency fixture.
 beforeAll(async () => {
   await import("../plugins/memory-audience.js");
 });
@@ -322,7 +321,6 @@ describe("project memory bootstrap", () => {
       manager: { listCuratedProjectCandidates: runtimeMocks.listCurated },
     });
     const memory = `# Memory\n- ${entry.snippet}\n- ${second.snippet}\n`;
-    // A private session injects the whole file; the budget can also cut one entry from it.
     await expect(
       bootstrap({ contextFiles: [{ path: "/w/MEMORY.md", content: memory }] }),
     ).resolves.toEqual([]);
@@ -331,7 +329,6 @@ describe("project memory bootstrap", () => {
     ).join("\n");
     expect(truncated).toContain("Run the second check. (Source: MEMORY.md#L3)");
     expect(truncated).not.toContain("Use the release helper.");
-    // The prompt renderer drops a foreign-project entry with the same text; recall keeps its copy.
     const foreign = (
       await bootstrap({
         contextFiles: [
@@ -343,7 +340,6 @@ describe("project memory bootstrap", () => {
       })
     ).join("\n");
     expect(foreign).toContain("Run the second check. (Source: MEMORY.md#L3)");
-    // Subagent, cron, group and channel sessions omit root memory and keep the recall.
     const shared = (
       await bootstrap({ contextFiles: [{ path: "/w/AGENTS.md", content: "Agents" }] })
     ).join("\n");

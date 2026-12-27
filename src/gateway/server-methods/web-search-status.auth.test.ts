@@ -157,6 +157,7 @@ it.each([
       access: "synthetic-access-token",
       refresh: "synthetic-refresh-token",
       expires,
+      refreshExpiresAt: expires,
     });
     mocks.catalog.mockResolvedValueOnce(undefined);
     const status = await readStatus({ tools: { web: { search: { provider: "example" } } } });

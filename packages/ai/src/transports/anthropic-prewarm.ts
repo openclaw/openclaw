@@ -1,24 +1,34 @@
 import type { MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/messages.js";
 
+const PREWARM_REFUSAL = "Cache prewarm is not available with";
+
+/** A prewarm the request's own settings rule out, refused before anything is sent. */
+export function promptCachePrewarmRefusal(reason: string): Error {
+  return new Error(`${PREWARM_REFUSAL} ${reason}.`);
+}
+
 /**
- * Anthropic answers `max_tokens: 0` only without streaming, and refuses it when the request
- * implies output: budget thinking, a forced tool, or structured output. Changing any of those
- * would change the cached prefix, so a prewarm keeps the request and refuses instead.
+ * Whether a failed prewarm was refused before sending. It reaches the caller as the message of a
+ * failed run, so the message carries the mark: no provider was contacted, nothing to back off.
  */
+export function isPromptCachePrewarmRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return message.includes(PREWARM_REFUSAL);
+}
+
 export function assertAnthropicPrewarmable(body: MessageCreateParamsStreaming): void {
   const toolChoice = body.tool_choice?.type;
   if (body.thinking?.type === "enabled") {
-    throw new Error("Anthropic cache prewarm is not available with budget thinking.");
+    throw promptCachePrewarmRefusal("budget thinking");
   }
   if (toolChoice === "any" || toolChoice === "tool") {
-    throw new Error("Anthropic cache prewarm is not available with a forced tool choice.");
+    throw promptCachePrewarmRefusal("a forced tool choice");
   }
   if (body.output_config?.format) {
-    throw new Error("Anthropic cache prewarm is not available with structured output.");
+    throw promptCachePrewarmRefusal("structured output");
   }
 }
 
-/** A non-streamed message as the stream events the reducer already reads. */
 export function anthropicMessageEvents(message: Record<string, unknown>): object[] {
   return [
     { type: "message_start", message: { ...message, content: [] } },

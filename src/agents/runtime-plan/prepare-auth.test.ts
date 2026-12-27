@@ -92,7 +92,6 @@ it("keeps a same-provider pin strict when an endpoint alias changes its credenti
   }).toThrow(/not configured/u);
 });
 
-// Provider-hook behavior is covered by its owner suites.
 vi.mock("../../plugins/provider-runtime.js", () => ({
   buildProviderMissingAuthMessageWithPlugin: () => undefined,
   resolveProviderDeprecatedAuthProfileIds: () => [],
@@ -304,7 +303,6 @@ it.each([
         ? "Explicit auth order for openai has no usable profiles."
         : "No route-compatible authentication source is configured for openai."
     } Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`;
-    // Chat replies show userMessage; without it the text classifies as a failed sign-in.
     expectAuthError({
       ...codexHarness,
       harnessAuthBootstrap: "harness",
@@ -704,6 +702,46 @@ it("does not unlock direct fallback when profiles cool down before dispatch", ()
       canRunPreparedAgentRuntimeAuthAttempt({ attempt: directAttempt, priorProfileAttempted }),
     ),
   ).toEqual([false, true]);
+});
+
+it("resumes a declared direct fallback after overlapping cooldowns only for the attempted profile", () => {
+  const store = authStore({ "openai:cooling": apiKey("earlier"), "openai:used": apiKey("used") });
+  const now = Date.now();
+  store.usageStats = {
+    "openai:cooling": { cooldownUntil: now + 60_000 },
+    "openai:used": { cooldownUntil: now + 300_000 },
+  };
+  const input = {
+    config: openAIConfig({ apiKey: "configured-platform-key" }),
+    authProfileStore: store,
+  };
+  const rateLimitRotation = {
+    provider: "openai",
+    modelId: "gpt-5.5",
+    previousProfileId: "openai:used",
+    source: { kind: "direct", evidence: "provider-config", authorization: "declared" },
+  } as const;
+  expectAuthError(input).toThrow();
+  const resumed = prepare({ ...input, rateLimitRotation });
+  expect(resumed.attempts.map((attempt) => attempt.kind)).toEqual(["direct"]);
+  expect(resumed.resumedRotation).toEqual({ priorProfileAttempted: true });
+  expectAuthError({
+    ...input,
+    rateLimitRotation: { ...rateLimitRotation, previousProfileId: "openai:gone" },
+  }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation: {
+      ...rateLimitRotation,
+      source: { ...rateLimitRotation.source, authorization: "ambient" },
+    },
+  }).toThrow();
+  expectAuthError({ ...input, rateLimitRotation, allowAuthProfileFallback: false }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation,
+    authProfileStore: authStore({}),
+  }).toThrow("no longer available");
 });
 
 it("preserves explicit environment endpoints", () => {

@@ -94,8 +94,6 @@ const UpdateAdmissionVerdictSchema = z
         facts: { ...value.facts, checks },
       },
     };
-    // Leave room in origin's 16 KiB for eight maximally escaped driver
-    // identities and the remaining origin field names, even after all prose shrinks.
     return Buffer.byteLength(JSON.stringify(identity)) <= 2 * UPDATE_RUN_TEXT_LIMIT;
   });
 
@@ -109,7 +107,6 @@ export function parseUpdateAdmissionVerdict(value: unknown): UpdateAdmissionVerd
   const verdict = parsed.data;
   return {
     ...verdict,
-    // Warnings cannot invalidate a decision or spend authoritative receipt capacity.
     warnings: verdict.warnings
       .filter((warning) => admissionReasonCode.safeParse(warning.code).success)
       .slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT),
@@ -170,7 +167,6 @@ const admission = z.object({
   checks: admissionChecks.optional(),
   fallbackReason: text.optional(),
 });
-// The ledger bounds diagnostic text independently of the command's wire verdict.
 const candidateAdmission = z.object({
   protocol: UpdateAdmissionVerdictSchema.shape.protocol,
   verdict: UpdateAdmissionVerdictSchema.shape.verdict,
@@ -240,7 +236,6 @@ const packageReleaseIdentity = z.object({
   build: z.string().max(96).nullable(),
 });
 
-/** Bounded so three paths leave room in origin's byte budget beside the other receipts. */
 export const UpdateRunPackageReleaseSchema = z.object({
   slot: z.string().max(1024),
   from: packageReleaseIdentity,
@@ -248,7 +243,6 @@ export const UpdateRunPackageReleaseSchema = z.object({
   adoption: z.literal(true).optional(),
 });
 
-/** What an in-place Git checkout activation made live, recorded before its plugin cohort. */
 const UpdateRunGitActivationSchema = z.object({
   sha: z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u),
   buildId: z.string().min(1).max(96),
@@ -291,9 +285,7 @@ export const UpdateRunRecordSchema = z.object({
         identity: z.object({ dev: z.number(), ino: z.number(), birthtimeMs: z.number() }),
       })
       .optional(),
-    // Advice for the next run about a release link switch; always rechecked on disk.
     packageRelease: UpdateRunPackageReleaseSchema.optional(),
-    // Lets the next update recognize a killed checkout update's build; rechecked on disk.
     gitActivation: UpdateRunGitActivationSchema.optional(),
     previousDrivers: z
       .array(recordedDriver)

@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { killSubagentRunAdmin } from "../agents/subagents/registry/subagent-control.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayAuthResult, ResolvedGatewayAuth } from "./auth.js";
@@ -164,13 +164,11 @@ it.each([false, true])("uses canonical admin kill with requester header=%s", asy
 it("checks HTTP kill authority after unchanged settings", async () => {
   allowTrustedProxyAuth();
   mockWorkerSession();
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const cancel = vi.fn();
   killSubagentRunAdminMock.mockImplementationOnce(
     async (_params: unknown, control: Parameters<typeof killSubagentRunAdmin>[1]) => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       control?.assertCurrent();
       cancel();
       return { found: true, killed: true };
@@ -179,13 +177,13 @@ it("checks HTTP kill authority after unchanged settings", async () => {
   const responsePromise = post(undefined, TEST_GATEWAY_TOKEN, ADMIN_SCOPE_HEADERS);
   try {
     await Promise.race([
-      entered.promise,
+      gate.entered,
       responsePromise.then(() => {
         throw new Error("kill returned before cancellation preparation");
       }),
     ]);
   } finally {
-    release.resolve();
+    gate.release();
   }
   const response = await responsePromise;
   expect(response.status).toBe(200);

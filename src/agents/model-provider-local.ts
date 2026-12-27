@@ -1,6 +1,9 @@
-/** Shared local model-provider URL classification. */
 import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { isLoopbackIpAddress, isRfc1918Ipv4Address } from "@openclaw/net-policy/ip";
+import {
+  isCarrierGradeNatIpv4Address,
+  isLoopbackIpAddress,
+  isRfc1918Ipv4Address,
+} from "@openclaw/net-policy/ip";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const SELF_HOSTED_PROVIDER_ID_PREFIXES = ["ollama", "lmstudio", "vllm", "sglang", "llama-cpp"];
@@ -23,11 +26,6 @@ export function isBareLocalProviderHostname(
   );
 }
 
-/**
- * Local endpoints can stay silent during prompt evaluation. Classify the URL
- * hostname without DNS on this hot path. IPv4-mapped IPv6 deliberately covers
- * loopback only, matching the cron model preflight policy.
- */
 export function isLocalProviderHostname(hostname: string): boolean {
   let host = hostname;
   if (host.startsWith("[") && host.endsWith("]")) {
@@ -41,11 +39,9 @@ export function isLocalProviderHostname(hostname: string): boolean {
   ) {
     return true;
   }
-  // Require a full first hextet: fc::1 expands to 00fc, outside fc00::/7.
   if (/^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host)) {
     return true;
   }
-  // parseInt alone would accept 10.0.0.5evil and disable its watchdog.
   if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
     return false;
   }
@@ -54,7 +50,6 @@ export function isLocalProviderHostname(hostname: string): boolean {
     return false;
   }
   const [a, b] = octets;
-  // Include RFC 1918 and shared CGNAT/Tailscale addresses.
   return (
     a === 10 ||
     (a === 172 && b !== undefined && b >= 16 && b <= 31) ||
@@ -73,7 +68,6 @@ export function isSelfHostedProviderId(provider: string | undefined): boolean {
   );
 }
 
-/** A local relay alone does not make the model behind it local. */
 export function isLocalGenerationModel(
   model: {
     provider: string;
@@ -112,7 +106,8 @@ export function isLocalProviderBaseUrl(
       additionalHostnames?.has(host) === true ||
       (apiKey !== undefined && isBareLocalProviderHostname(host, apiKey)) ||
       isLoopbackIpAddress(host) ||
-      isRfc1918Ipv4Address(host)
+      isRfc1918Ipv4Address(host) ||
+      isCarrierGradeNatIpv4Address(host)
     );
   } catch {
     return false;

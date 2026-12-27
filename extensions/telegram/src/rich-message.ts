@@ -13,9 +13,6 @@ import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
 export const TELEGRAM_RICH_TEXT_LIMIT = 32_768;
 const TELEGRAM_RICH_BLOCK_LIMIT = 500;
 
-// The rich wire path is blocks-only: caller-authored HTML (formatting.parseMode
-// "HTML") stays on the legacy parse_mode HTML funnel even for rich accounts, so
-// literal-newline and chunking semantics match what HTML callers authored against.
 export type TelegramInputRichMessage = Omit<InputRichMessage, "blocks"> & {
   blocks: InputRichBlock[];
 };
@@ -159,13 +156,7 @@ export function splitTelegramRichMessageTextChunks(params: {
   plan: TelegramRichMessagePlan;
   textLimit: number;
 }): TelegramRichMessagePlan[] {
-  // Convert the full markdown document first so fences/tables stay intact, then
-  // enforce block/char limits on the typed block list (including oversized pre).
   const { plan } = params;
-  // The render already committed to the document-level linkify decision (a
-  // skip anywhere disables our file-ref code-wrapping everywhere), so every
-  // chunk must carry the same wire flag; re-deriving per chunk would let
-  // Telegram re-linkify unprotected chunks.
   const skipEntityDetection = plan.richMessage.skip_entity_detection === true;
   const chunkOptions = { skipEntityDetection };
   return splitTelegramRichBlocks(plan.richMessage.blocks, {

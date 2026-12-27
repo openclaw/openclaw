@@ -27,7 +27,6 @@ export function copyDefinedSessionInfo<K extends keyof SessionInfo>(
   }
 }
 
-/** Compare only session facts that change visible TUI behavior. */
 export function sessionInfoUiEquals(left: SessionInfo, right: SessionInfo): boolean {
   return (
     left.thinkingLevel === right.thinkingLevel &&
@@ -38,6 +37,7 @@ export function sessionInfoUiEquals(left: SessionInfo, right: SessionInfo): bool
     left.verboseLevel === right.verboseLevel &&
     left.traceLevel === right.traceLevel &&
     left.reasoningLevel === right.reasoningLevel &&
+    left.effectiveQueueMode === right.effectiveQueueMode &&
     left.model === right.model &&
     left.modelProvider === right.modelProvider &&
     left.agentRuntime?.id === right.agentRuntime?.id &&

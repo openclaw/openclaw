@@ -7,7 +7,7 @@ read_when:
 title: "Hook configuration and discovery"
 ---
 
-Enabling and selecting internal hooks, and how the Gateway discovers them across sources. Part of the [Hooks](/automation/hooks) guide.
+How to enable and select internal hooks, and where the Gateway looks for them. Part of the [Hooks](/automation/hooks) guide.
 
 ## Configuration
 
@@ -39,15 +39,13 @@ The master switch and selection rules for directory-loaded hooks are:
 | Tracked hook packs declaring hook names                                       | Those names join the selection; an explicit per-hook `enabled: false` still disables a non-plugin hook.                                     |
 | Nonempty `load.extraDirs`, or a tracked install without a hook-name list      | Open-ended discovery, not a selection restricted to that directory or pack.                                                                 |
 
-Workspace hooks always need `entries.<hookKey>.enabled: true`, even with
-open-ended discovery. For other file hooks, an entry can be selected by its
-name or `hookKey`, but settings are read under `hookKey`. The CLI resolves the
-name and writes the correct key for you. Adding the first named entry can narrow
-a previously broad selection; inspect existing hooks before changing it.
+Workspace hooks always need `entries.<hookKey>.enabled: true`, even with open-ended
+discovery. Settings are read under `hookKey`; the CLI resolves a hook's name and
+writes the correct key for you. Adding the first named entry can narrow a
+previously broad selection, so check existing hooks first.
 
-Per-hook entries accept arbitrary handler-defined fields. The core types
-`enabled` as a boolean and `env` as a string-to-string map; it does not validate
-custom handler options. For example:
+Entries accept `enabled` (boolean), `env` (string-to-string map), and any fields the
+handler defines. OpenClaw does not validate handler-defined fields. For example:
 
 ```json
 {
@@ -64,25 +62,22 @@ custom handler options. For example:
 }
 ```
 
-Per-hook `env` satisfies eligibility checks but **does not mutate `process.env`**.
-On events carrying config, a handler can read it from
-`event.context.cfg?.hooks?.internal?.entries?.["my-hook"]?.env`. Other events do
-not promise a `cfg` field. Do not log entire config objects or put secrets in
-examples.
+Per-hook `env` satisfies eligibility checks but **does not change `process.env`**.
+On events that carry config, a handler can read it from
+`event.context.cfg?.hooks?.internal?.entries?.["my-hook"]?.env`. Do not log entire
+config objects.
 
 <Warning>
-`hooks.internal.handlers` is retired and fails normal config validation. Before
-running `openclaw doctor --fix`, migrate each registered module into a managed or
-workspace hook directory with `HOOK.md` and a handler. Doctor removes the old
-registrations; it does not create executable files. For a legacy-only config
-with `hooks.internal.enabled: true`, it also removes that flag to avoid broad
-discovery. Named entries, nonempty extra directories, and explicit
-`enabled: false` are preserved.
+`hooks.internal.handlers` is retired and fails config validation. Before running
+`openclaw doctor --fix`, move each registered module into a managed or workspace
+hook directory with `HOOK.md` and a handler. Doctor removes the old registrations;
+it does not create the files. If the config had only legacy handlers, it also
+removes `hooks.internal.enabled: true` to avoid broad discovery.
 </Warning>
 
 ## Hook discovery
 
-Directory discovery merges hooks by **name** using these rules:
+When two hooks share a **name**, these rules decide which one loads:
 
 | Source            | Location and collision behavior                                                                                                                                         |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -92,20 +87,16 @@ Directory discovery merges hooks by **name** using these rules:
 | Extra directories | `hooks.internal.load.extraDirs`; same source policy as managed hooks. Later extra directories win over earlier ones; the managed directory wins over extra directories. |
 | Workspace         | `<workspace>/hooks/`; can add names but cannot replace bundled, plugin, or managed names. Explicit opt-in required.                                                     |
 
-Bundled, managed, workspace, and plugin hook locations are collection
-directories: discovery inspects their immediate children for hooks or packages
-whose `package.json` declares `openclaw.hooks`.
+Bundled, managed, workspace, and plugin hook locations are collection directories:
+discovery looks one level down for hooks, or for packages whose `package.json`
+declares `openclaw.hooks`.
 
-Each explicit `hooks.internal.load.extraDirs` path can instead be a pack root,
-a single-hook root, or a collection directory. A pack root loads only its
-declared hook paths, including nested paths such as `./hooks/my-hook`. Each
-path must point directly to a hook; discovery does not recurse into another
-pack or collection. A recognized pack with no valid hooks stays empty rather
-than scanning unlisted children. A single-hook root loads its own `HOOK.md`
-and handler. Only an ordinary collection root gets the immediate-child scan.
+An `hooks.internal.load.extraDirs` path can be a collection directory, a single
+hook's directory, or a pack root. A pack loads only the hook paths it declares,
+including nested paths such as `./hooks/my-hook`.
 
-For example, to select `/opt/openclaw-hook-library/my-hook/HOOK.md` directly,
-add that hook's directory:
+For example, to load `/opt/openclaw-hook-library/my-hook/HOOK.md` directly, add that
+hook's directory:
 
 ```json
 {
@@ -119,16 +110,16 @@ add that hook's directory:
 }
 ```
 
-To scan the library's immediate children instead, add
-`/opt/openclaw-hook-library`. Only add trusted directories: any extra path
-opens hook-name selection across discovery sources beyond named entries,
-even when that path selects a single hook or pack.
-Handler files must stay within their hook directory; package and plugin hook
-paths must stay within their package root. Symlinks escaping those boundaries
-are rejected. Hook config and selected-workspace changes reload discovery in
-`hybrid` mode, including config written by a new hook-pack install or link. Hook
-files and metadata are not watched; restart after editing them or updating
-existing hook code, then verify the handler's actual side effect.
+To scan the whole library instead, add `/opt/openclaw-hook-library`. Only add
+trusted directories: any extra path also enables other eligible hooks beyond your
+named entries.
+
+Handler files must stay within their hook directory, and package and plugin hook
+paths within their package root. Symlinks that leave those boundaries are rejected.
+
+Hook config changes and new hook-pack installs load without a restart in `hybrid`
+mode. Hook files are not watched: restart after editing them or updating existing
+hook code, then check the hook's side effect.
 
 ### Hook packs
 
@@ -140,6 +131,5 @@ unified installer:
 openclaw plugins install <path-or-spec>
 ```
 
-Installation and update flags, npm restrictions, linked-root behavior and trust, and
-the deprecated `hooks install` / `hooks update` aliases are documented in
+For flags, npm restrictions, and trust, see
 [Install and update hook packs](/cli/hooks#install-and-update-hook-packs).

@@ -118,7 +118,7 @@ describe("GitHub release-note rendering", () => {
     );
   });
 
-  it("links compact refreshed notes to the pinned publisher record", () => {
+  it("renders the signed source even when the publisher has an exact audit for a new release", () => {
     const candidate = releaseRepo();
     const publisher = releaseRepo();
     writeFileSync(join(candidate.rootDir, "CHANGELOG.md"), changelogFor("- Stale record."));
@@ -137,12 +137,11 @@ describe("GitHub release-note rendering", () => {
       ),
     );
     splitChangelog({ rootDir: publisher.rootDir });
-    const publisherSha = publisher.commit();
+    publisher.commit();
     const args = ["--publication-tooling-root", publisher.rootDir];
     const body = candidate.render(target, `v${version}`, args);
-    expect(body).toContain(
-      `/blob/${publisherSha}/CHANGELOG/records/${version}.md#complete-contribution-record`,
-    );
+    expect(body).toContain("Stale record.");
+    expect(body).not.toContain("record record record");
     const bodyPath = join(candidate.rootDir, "release-body.md");
     writeFileSync(bodyPath, body);
     expect(candidate.render(target, `v${version}`, [...args, "--verify-body", bodyPath])).toBe("");

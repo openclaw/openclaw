@@ -42,6 +42,13 @@ function createReport(
   return { markdown, lines, field };
 }
 
+function formatAttendanceFlag(flag: boolean | undefined, byMs: number | undefined): string {
+  if (flag === undefined) {
+    return "n/a";
+  }
+  return flag ? formatDuration(byMs) : "no";
+}
+
 export function renderAttendance(
   result: GoogleMeetAttendanceResult,
   format: "summary" | "markdown",
@@ -57,8 +64,8 @@ export function renderAttendance(
     field("First joined", formatOptional(row.firstJoinTime ?? row.earliestStartTime));
     field("Last left", formatOptional(row.lastLeaveTime ?? row.latestEndTime));
     field("Duration", formatDuration(row.durationMs));
-    field("Late", row.late ? formatDuration(row.lateByMs) : "no");
-    field("Early leave", row.earlyLeave ? formatDuration(row.earlyLeaveByMs) : "no");
+    field("Late", formatAttendanceFlag(row.late, row.lateByMs));
+    field("Early leave", formatAttendanceFlag(row.earlyLeave, row.earlyLeaveByMs));
     field("Sessions", row.sessions.length);
     for (const session of row.sessions) {
       lines.push(
@@ -114,8 +121,6 @@ function appendTranscriptEntries(
         participant.signedinUser?.user,
     ]),
   );
-  // A participant resource spans transcription sessions within one conference.
-  // Reserve names in speech order, independently of the roster's join order.
   const speakerLabel = createTranscriptSpeakerLabels();
   for (const group of entry.transcriptEntries) {
     lines.push("", `### ${format === "summary" ? "Transcript Entries: " : ""}${group.transcript}`);
@@ -433,7 +438,6 @@ async function publishMeetExportFile(
 
 export async function writeMeetExportBundle(params: {
   outputDir?: string;
-  /** Agent runs write under their filesystem root; the operator's CLI and Gateway method omit it. */
   rootDir?: string;
   artifacts: GoogleMeetArtifactsResult;
   attendance: GoogleMeetAttendanceResult;
@@ -445,7 +449,6 @@ export async function writeMeetExportBundle(params: {
   const requestedDir =
     readNonBlankString(params.outputDir) ??
     `google-meet-export-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  // Spell both sides canonically (for example /tmp vs /private/tmp); the root-bound writer decides containment.
   const rootDir = params.rootDir && (await canonicalPathFromExistingAncestor(params.rootDir));
   const outputDir = rootDir
     ? await canonicalPathFromExistingAncestor(path.resolve(rootDir, requestedDir))
@@ -457,7 +460,6 @@ export async function writeMeetExportBundle(params: {
   if (params.zip) {
     const resolvedOutputDir = path.resolve(outputDir);
     if (resolvedOutputDir !== path.parse(resolvedOutputDir).root) {
-      // POSIX backslashes are filename characters; Windows accepts both separator spellings.
       zipOutputDir = outputDir.replace(path.sep === "\\" ? /[\\/]+$/ : /\/+$/, "");
     }
   }

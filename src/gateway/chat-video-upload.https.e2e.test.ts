@@ -77,7 +77,6 @@ test("posts one caption with the original large video after a retried upload", a
             },
           ));
           const clip = await readFile("ui/src/e2e/fixtures/video-poster.mp4");
-          // A valid MP4 free-space box keeps a real playable clip above the legacy frame budget.
           const padding = Buffer.alloc(26_000_000 - clip.length);
           padding.writeUInt32BE(padding.length);
           padding.write("free", 4);
@@ -92,12 +91,15 @@ test("posts one caption with the original large video after a retried upload", a
           const upload = (ticket: string, body: Buffer) =>
             fetch("https://127.0.0.1:" + claim.port + "/gateway/api/chat/video-upload", {
               method: "PUT",
-              headers: { Authorization: "Bearer " + ticket },
+              headers: {
+                Authorization: "Basic cHJveHk6cGFzcw==",
+                "X-OpenClaw-Gateway-Authorization": "Bearer " + ticket,
+              },
               body,
               dispatcher,
             });
           const initial = await reserve();
-          // Drop a real TLS connection after writing only the first part of the declared file.
+          expect((await upload(token, bytes)).status).toBe(404);
           await new Promise<void>((resolve, reject) => {
             const req = httpsRequest({
               host: "127.0.0.1",
@@ -130,7 +132,6 @@ test("posts one caption with the original large video after a retried upload", a
               ],
             });
           await expect(send(initial.id)).rejects.toThrow();
-          // A network error may arrive before the server has noticed the interrupted body.
           const retry = await expect
             .poll(async () => {
               try {
