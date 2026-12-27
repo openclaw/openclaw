@@ -361,10 +361,23 @@ describe("runNodeDaemonInstall", () => {
     "node",
     "run",
   ];
-  const relativeConfig = () => ({
-    programArguments: directLaunch,
-    environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
-  });
+  const relativeService = (
+    base?: string,
+    effective: string | null = base ?? null,
+    launcher?: "working-directory",
+  ) => {
+    const definition = {
+      programArguments: directLaunch,
+      environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+      workingDirectory: base && path.resolve(base),
+    };
+    return {
+      ...definition,
+      workingDirectory: effective ? path.resolve(effective) : undefined,
+      managedDefinition: definition,
+      ...(launcher ? { managedOverrides: { launcher } } : {}),
+    };
+  };
 
   it("keeps a config path read from an env file in that file", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
@@ -466,45 +479,22 @@ describe("runNodeDaemonInstall", () => {
         },
       }),
     ],
-    ["a relative config path has no working directory", () => ({ command: relativeConfig() })],
+    ["a relative config path has no working directory", () => ({ command: relativeService() })],
     [
       "a drop-in clears the working directory of a relative config path",
-      () => ({
-        command: {
-          ...relativeConfig(),
-          managedDefinition: { ...relativeConfig(), workingDirectory: path.resolve("/srv/base") },
-        },
-      }),
+      () => ({ command: relativeService("/srv/base", null) }),
     ],
     [
       "a drop-in moves the working directory of a relative config path",
-      () => ({
-        command: {
-          ...relativeConfig(),
-          workingDirectory: path.resolve("/srv/live"),
-          managedDefinition: { ...relativeConfig(), workingDirectory: path.resolve("/srv/base") },
-        },
-      }),
+      () => ({ command: relativeService("/srv/base", "/srv/live") }),
     ],
     [
       "drop-ins may change the working directory of a relative config path",
-      () => {
-        const definition = { ...relativeConfig(), workingDirectory: path.resolve("/srv/base") };
-        return {
-          command: {
-            ...definition,
-            managedDefinition: definition,
-            managedOverrides: { launcher: "working-directory" },
-          },
-        };
-      },
+      () => ({ command: relativeService("/srv/base", "/srv/base", "working-directory") }),
     ],
     [
       "the service resolves its relative config path to the shell's file",
-      () => ({
-        shell: path.resolve("/home/pi/node.json"),
-        command: { ...relativeConfig(), workingDirectory: path.resolve("/home/pi") },
-      }),
+      () => ({ shell: path.resolve("/home/pi/node.json"), command: relativeService("/home/pi") }),
     ],
     [
       "the state directory's .env sets the home for a home-relative path",
