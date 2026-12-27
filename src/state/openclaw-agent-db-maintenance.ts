@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   enableNodeSqliteKyselyStatementCache,
@@ -106,7 +107,9 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     invalidateSqliteSchemaFacts(database);
     configureSqliteMaintenanceCache(database);
     enableNodeSqliteKyselyStatementCache(database);
-    database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
+    database.exec(
+      `PRAGMA busy_timeout = ${resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)};`,
+    );
     const metadata = readExistingAgentSchemaMeta(database);
     if (!metadata) {
       if (options.register) {
@@ -156,7 +159,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
         options.integrityCheck ?? getOpenClawDatabaseMaintenanceScope()?.sqliteIntegrityCheck,
     });
     await runSqliteIntegrityOperationInWorker(operation, {
-      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
       signal: maintenance.signal,
       beforeResume: () => {
         assertOwned();

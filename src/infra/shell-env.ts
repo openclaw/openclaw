@@ -10,6 +10,7 @@ import {
   parseStrictNonNegativeInteger,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs as resolveOperationTimeoutMs } from "../config/timeout-defaults.js";
 import { killProcessTree } from "../process/kill-tree.js";
 import { isTruthyEnvValue } from "./env.js";
 import { formatErrorMessage } from "./errors.js";
@@ -17,7 +18,7 @@ import { resolveExecutableFromPathEnv } from "./executable-path.js";
 import { sanitizeHostExecEnv } from "./host-env-security.js";
 import { LruCache } from "./lru-cache.js";
 
-const DEFAULT_TIMEOUT_MS = 15_000;
+const getDefaultTimeoutMs = () => resolveOperationTimeoutMs("infra.shell-env", 15_000);
 const DEFAULT_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 const DEFAULT_SHELL = "/bin/sh";
 const LOGIN_SHELL_ENV_COMMAND = "printf '\\0'; env -0";
@@ -44,7 +45,7 @@ function resolveShellExecEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 function resolveTimeoutMs(timeoutMs: number | undefined): number {
-  return resolveTimerTimeoutMs(timeoutMs, DEFAULT_TIMEOUT_MS, 0);
+  return resolveTimerTimeoutMs(timeoutMs, getDefaultTimeoutMs(), 0);
 }
 
 function readEtcShells(): Set<string> | null {
@@ -317,11 +318,11 @@ export function shouldDeferShellEnvFallback(env: NodeJS.ProcessEnv): boolean {
 export function resolveShellEnvFallbackTimeoutMs(env: NodeJS.ProcessEnv): number {
   const raw = env.OPENCLAW_SHELL_ENV_TIMEOUT_MS?.trim();
   if (!raw) {
-    return DEFAULT_TIMEOUT_MS;
+    return getDefaultTimeoutMs();
   }
   const parsed = parseStrictNonNegativeInteger(raw);
   if (parsed === undefined) {
-    return DEFAULT_TIMEOUT_MS;
+    return getDefaultTimeoutMs();
   }
   return resolveTimeoutMs(parsed);
 }

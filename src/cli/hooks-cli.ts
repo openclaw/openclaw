@@ -17,6 +17,7 @@ import {
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope.js";
 import { captureRuntimeConfigAsyncReader, transformConfigFile } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   buildWorkspaceHookStatus,
@@ -344,7 +345,10 @@ async function loadHooksReport<T>(
       method: "hooks.status",
       signal,
       params: { agentId: rpcAgentId },
-      timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "cli.hooks-cli.gateway-hooks-status",
+        GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
+      ),
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
     });
@@ -593,7 +597,11 @@ export function registerHooksCli(program: Command): void {
       "--pre-tool-use-unavailable <mode>",
       "PreToolUse fallback mode when the originating relay is unavailable",
     )
-    .option("--timeout <ms>", "Gateway timeout in ms", "5000")
+    .option(
+      "--timeout <ms>",
+      "Gateway timeout in ms",
+      String(resolveTimeoutMs("cli.hooks-cli", 5000)),
+    )
     .action(async (opts: NativeHookRelayCliOptions) =>
       runOneShotHooksCliAction(() => runNativeHookRelayCli(opts)),
     );

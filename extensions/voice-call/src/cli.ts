@@ -307,6 +307,7 @@ export function registerVoiceCallCli(params: {
             return;
           }
           const callId = await initiateVoiceCall({
+            cfg: coreConfig,
             ensureRuntime,
             config,
             method: "voicecall.start",
@@ -336,6 +337,7 @@ export function registerVoiceCallCli(params: {
     }) =>
       runWithStandaloneRuntime(createRuntime, async (ensureRuntime) => {
         const callId = await initiateVoiceCall({
+          cfg: coreConfig,
           ensureRuntime,
           config,
           method,
@@ -381,7 +383,7 @@ export function registerVoiceCallCli(params: {
     .requiredOption("--message <text>", "Message to speak")
     .action((options: { callId: string; message: string }) => {
       const gatewayParams = { callId: options.callId, message: options.message };
-      const continueTimeoutMs = resolveContinueTimeout(config);
+      const continueTimeoutMs = resolveContinueTimeout(config, coreConfig);
       return runWithStandaloneRuntime(
         createRuntime,
         (ensureRuntime, signal) =>
@@ -390,11 +392,11 @@ export function registerVoiceCallCli(params: {
             ensureRuntime,
             signal,
             gatewayCall: () =>
-              callVoiceCallGateway("voicecall.continue.start", gatewayParams, {
-                timeoutMs: resolveOperationTimeout(config),
+              callVoiceCallGateway(coreConfig, "voicecall.continue.start", gatewayParams, {
+                timeoutMs: resolveOperationTimeout(config, coreConfig),
               }),
             resolveGatewayPayload: (payload) =>
-              pollContinueGateway(payload, continueTimeoutMs, signal),
+              pollContinueGateway(payload, continueTimeoutMs, coreConfig, signal),
             managerFallback: (manager) => manager.continueCall(options.callId, options.message),
             failureLabel: "continue",
           }),
@@ -410,7 +412,7 @@ export function registerVoiceCallCli(params: {
     .action((options: { callId: string; message: string }) =>
       managerAction({
         gatewayCall: () =>
-          callVoiceCallGateway("voicecall.speak", {
+          callVoiceCallGateway(coreConfig, "voicecall.speak", {
             callId: options.callId,
             message: options.message,
           }),
@@ -429,7 +431,7 @@ export function registerVoiceCallCli(params: {
       if (options.mode !== "say" && options.mode !== "guidance") {
         throw new Error("mode must be say or guidance");
       }
-      const gateway = await callVoiceCallGateway("voicecall.steer", {
+      const gateway = await callVoiceCallGateway(coreConfig, "voicecall.steer", {
         callId: options.callId,
         message: options.message,
         mode: options.mode,
@@ -448,7 +450,7 @@ export function registerVoiceCallCli(params: {
     .action((options: { callId: string; digits: string }) =>
       managerAction({
         gatewayCall: () =>
-          callVoiceCallGateway("voicecall.dtmf", {
+          callVoiceCallGateway(coreConfig, "voicecall.dtmf", {
             callId: options.callId,
             digits: options.digits,
           }),
@@ -463,7 +465,8 @@ export function registerVoiceCallCli(params: {
     .requiredOption("--call-id <id>", "Call ID")
     .action((options: { callId: string }) =>
       managerAction({
-        gatewayCall: () => callVoiceCallGateway("voicecall.end", { callId: options.callId }),
+        gatewayCall: () =>
+          callVoiceCallGateway(coreConfig, "voicecall.end", { callId: options.callId }),
         managerFallback: (manager) => manager.endCall(options.callId),
         failureLabel: "end",
       }),
@@ -476,6 +479,7 @@ export function registerVoiceCallCli(params: {
     .option("--json", "Print machine-readable JSON")
     .action(async (options: { callId?: string; json?: boolean }) => {
       const gateway = await callVoiceCallGateway(
+        coreConfig,
         "voicecall.status",
         options.callId ? { callId: options.callId } : undefined,
       );
@@ -539,6 +543,7 @@ export function registerVoiceCallCli(params: {
           for (const exposurePath of [tsPath, ...streamPaths]) {
             for (const tailscaleMode of ["serve", "funnel"] as const) {
               await cleanupTailscaleExposureRoute({
+                cfg: coreConfig,
                 mode: tailscaleMode,
                 port: config.tailscale.port,
                 path: exposurePath,
@@ -550,6 +555,7 @@ export function registerVoiceCallCli(params: {
         }
 
         const publicUrl = await setupTailscaleExposureRoutes({
+          cfg: coreConfig,
           mode,
           port: config.tailscale.port,
           routes: [
@@ -561,7 +567,7 @@ export function registerVoiceCallCli(params: {
           ],
         });
 
-        const tsInfo = publicUrl ? null : await getTailscaleSelfInfo();
+        const tsInfo = publicUrl ? null : await getTailscaleSelfInfo(coreConfig);
         const enableUrl = tsInfo?.nodeId
           ? `https://login.tailscale.com/f/${mode}?node=${tsInfo.nodeId}`
           : null;

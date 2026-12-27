@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
   SpeechProviderConfig,
@@ -28,6 +29,7 @@ import {
 } from "./tts.js";
 
 type InworldSynthesisRequest = {
+  cfg: OpenClawConfig;
   text: string;
   providerConfig: SpeechProviderConfig;
   providerOverrides?: SpeechProviderOverrides;
@@ -88,6 +90,7 @@ async function synthesizeInworld(req: InworldSynthesisRequest): Promise<Buffer> 
   }
 
   return inworldTTS({
+    cfg: req.cfg,
     text: req.text,
     apiKey,
     baseUrl: config.baseUrl,
@@ -202,6 +205,7 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
         throw new Error("Inworld API key missing");
       }
       return listInworldVoices({
+        cfg: req.cfg,
         apiKey,
         baseUrl: req.baseUrl ?? config?.baseUrl,
         timeoutMs: req.timeoutMs,

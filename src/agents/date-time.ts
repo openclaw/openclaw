@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { resolveDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveReportedTimeZone } from "../infra/format-time/format-datetime.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 
@@ -153,7 +154,7 @@ function detectSystemTimeFormat(): boolean {
     if (process.platform === "darwin") {
       const result = execFileSync("defaults", ["read", "-g", "AppleICUForce24HourTime"], {
         encoding: "utf8",
-        timeout: 500,
+        timeout: resolveTimeoutMs("agents.date-time.locale", 500),
         stdio: ["pipe", "pipe", "pipe"],
       }).trim();
       if (result === "1" || result === "0") {
@@ -163,7 +164,7 @@ function detectSystemTimeFormat(): boolean {
       const result = execFileSync(
         "powershell",
         ["-Command", "(Get-Culture).DateTimeFormat.ShortTimePattern"],
-        { encoding: "utf8", timeout: 1000 },
+        { encoding: "utf8", timeout: resolveTimeoutMs("agents.date-time.culture", 1000) },
       ).trim();
       if (result.startsWith("H") || result.startsWith("h")) {
         return result.startsWith("H");

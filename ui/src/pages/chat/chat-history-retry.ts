@@ -16,6 +16,7 @@ import {
   isGatewaySessionTargetChangedError,
   isRetryableGatewayReadError,
 } from "../../lib/gateway-errors.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
@@ -27,7 +28,7 @@ export async function retryChatHistoryRead<T>(options: {
   signal?: AbortSignal;
   timeoutMs?: number;
   isCurrent: () => boolean;
-  request: (signal: AbortSignal, afterTimeout: boolean) => Promise<T>;
+  request: (signal: AbortSignal, afterTimeout: boolean, remainingMs: number) => Promise<T>;
   onRetry?: () => void;
 }): Promise<T> {
   const { controller, method } = options;
@@ -35,7 +36,8 @@ export async function retryChatHistoryRead<T>(options: {
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   let lastRetryableError: unknown;
-  const timeoutMs = options.timeoutMs ?? CHAT_HISTORY_RETRY_WINDOW_MS;
+  const timeoutMs =
+    options.timeoutMs ?? resolveUiTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
   const deadlineAt = monotonicDeadlineAfter(timeoutMs);
   const timeout = setTimeout(
     () =>
@@ -58,6 +60,7 @@ export async function retryChatHistoryRead<T>(options: {
         return await options.request(
           signal,
           lastRetryableError instanceof GatewayProtocolRequestTimeoutError,
+          Math.max(1, Math.ceil(remainingMonotonicMs(deadlineAt))),
         );
       } catch (error) {
         if (!shouldRetry() || !isRetryableChatReadError(error, method)) {

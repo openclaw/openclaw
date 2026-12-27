@@ -1,6 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { createAbortError } from "../../../infra/abort-signal.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -114,7 +115,13 @@ export function createEmbeddedRunLaneController<
       elapsedMs: Math.max(0, Date.now() - laneTaskStartedAtMs),
       taskBudgetMs: laneTaskTimeoutMs,
       ...(cause === "abort-grace"
-        ? { cause, graceMs: EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS }
+        ? {
+            cause,
+            graceMs: resolveTimeoutMs(
+              "agents.embedded-run-lane-timeout-grace",
+              EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+            ),
+          }
         : { cause }),
     });
   let laneTaskDeadline: CommandQueueTaskDeadline | undefined;
@@ -125,7 +132,12 @@ export function createEmbeddedRunLaneController<
       deadline?.kind === "bounded"
         ? {
             kind: "bounded",
-            deadlineAtMs: deadline.deadlineAtMs + EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+            deadlineAtMs:
+              deadline.deadlineAtMs +
+              resolveTimeoutMs(
+                "agents.embedded-run-lane-timeout-grace",
+                EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+              ),
           }
         : deadline;
     activeWatchdogAttempt?.setExecutionDeadline(boundedLaneDeadline());
@@ -282,7 +294,11 @@ export function createEmbeddedRunLaneController<
   const resolveLaneTimeoutError = () => {
     if (
       laneTaskAbortedAtMs !== undefined &&
-      Date.now() - laneTaskAbortedAtMs >= EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS
+      Date.now() - laneTaskAbortedAtMs >=
+        resolveTimeoutMs(
+          "agents.embedded-run-lane-timeout-grace",
+          EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+        )
     ) {
       laneTaskTimeoutError ??= createLaneTimeoutError("abort-grace");
     }
@@ -584,7 +600,13 @@ export function createEmbeddedRunLaneController<
       const abortExecution = () => {
         laneTaskAbortedAtMs ??= Date.now();
         if (!operation || operation.abortSignal.aborted) {
-          watchdog.beginTerminal(Date.now() + EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS);
+          watchdog.beginTerminal(
+            Date.now() +
+              resolveTimeoutMs(
+                "agents.embedded-run-lane-timeout-grace",
+                EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+              ),
+          );
         }
       };
       abortSignal.addEventListener("abort", abortExecution, { once: true });
@@ -687,7 +709,12 @@ export function createEmbeddedRunLaneController<
         : laneTaskDeadline?.kind === "bounded"
           ? {
               kind: "bounded",
-              deadlineAtMs: laneTaskDeadline.deadlineAtMs - EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+              deadlineAtMs:
+                laneTaskDeadline.deadlineAtMs -
+                resolveTimeoutMs(
+                  "agents.embedded-run-lane-timeout-grace",
+                  EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+                ),
             }
           : laneTaskDeadline,
     createAttemptControls,

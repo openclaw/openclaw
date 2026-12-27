@@ -4,6 +4,7 @@ import {
   containsAsciiControlCharacter,
   normalizeStringEntries,
 } from "@openclaw/normalization-core/string-normalization";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "../config/timeout-defaults.js";
 import { createAbortError, isAbortError, racePromiseWithAbortSignal } from "./abort-signal.js";
 import { sleepWithAbort } from "./backoff.js";
 import { formatErrorMessage, isErrno } from "./errors.js";
@@ -169,7 +170,7 @@ export async function startSshPortForward(opts: {
     "-o",
     "UpdateHostKeys=yes",
     "-o",
-    "ConnectTimeout=5",
+    "ConnectTimeout=" + resolveTimeoutSeconds("ssh.tunnel.connect", 5),
     "-o",
     "ServerAliveInterval=15",
     "-o",
@@ -214,7 +215,10 @@ export async function startSshPortForward(opts: {
   const stop = () =>
     (stopping ??= (async () => {
       detachAbort();
-      const timer = setTimeout(() => child.kill("SIGKILL"), 1500);
+      const timer = setTimeout(
+        () => child.kill("SIGKILL"),
+        resolveTimeoutMs("infra.ssh-tunnel", 1500),
+      );
       try {
         child.kill("SIGTERM");
         await exited;

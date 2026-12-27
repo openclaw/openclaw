@@ -469,6 +469,7 @@ export class Stores {
           statePath: store.statePath,
           vaultId,
           publicationId: store.publicationId,
+          timeouts: this.policy.timeouts,
           writesEnabled: this.policy.writesEnabled,
           hubPercentile: this.policy.hubPercentile,
         },

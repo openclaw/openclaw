@@ -17,49 +17,61 @@ import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-he
 import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 
 describe("Codex plugin thread config deadline", () => {
-  it("leaves time to admit installed plugins after a later search page times out", async () => {
-    using now = vi.spyOn(performance, "now").mockReturnValue(0);
-    const timeouts: number[] = [];
-    const request = async (method: string, _params: unknown, options: { timeoutMs: number }) => {
-      if (method === "plugin/installed") {
-        return pluginInstalled([pluginSummary("healthy", { installed: true, enabled: true })]);
-      }
-      if (method === "plugin/search") {
-        timeouts.push(options.timeoutMs);
-        if (timeouts.length === 1) {
-          now.mockReturnValue(100);
-          return pluginSearch([], {}, "later");
+  it.each([
+    [4_000, undefined, 500],
+    [4_000, 450, 225],
+    [480_000, 90_000, 45_000],
+  ] as const)(
+    "retains admission time after plugin search times out (request %i, cap %s)",
+    async (requestTimeoutMs, cap, searchMs) => {
+      using now = vi.spyOn(performance, "now").mockReturnValue(0);
+      const timeouts: number[] = [];
+      const request = async (method: string, _params: unknown, options: { timeoutMs: number }) => {
+        if (method === "plugin/installed") {
+          return pluginInstalled([pluginSummary("healthy", { installed: true, enabled: true })]);
         }
-        now.mockReturnValue(100 + options.timeoutMs);
-        throw new CodexAppServerLocalRequestCancellationError(method, "timed out", true);
-      }
-      if (method === "plugin/read") {
-        return pluginDetail("healthy", [appSummary("healthy-app")]);
-      }
-      if (method === "app/installed" || method === "app/read") {
-        return codexAppInventoryResponse(method, [appInfo("healthy-app", true)]);
-      }
-      if (method === "config/read") {
-        return { config: {}, layers: [] };
-      }
-      throw new Error(`unexpected request ${method}`);
-    };
-    const result = await preparePluginThreadConfigForTest(
-      codexPluginConfig({
-        plugins: { first: curatedPlugin("missing"), healthy: curatedPlugin("healthy") },
-      }),
-      "runtime",
-    )({
-      requestTimeoutMs: 4_000,
-      signal: new AbortController().signal,
-      appCache: new CodexAppInventoryCache(),
-      metadataCache: new CodexPluginMetadataCache(),
-      client: { request },
-    }).build();
-    expect(result.policyContext.apps["healthy-app"]).toMatchObject({ pluginName: "healthy" });
-    expect(result.diagnostics.map(({ code }) => code)).toContain("plugin_search_failed");
-    expect(timeouts).toEqual([500, 400]);
-  });
+        if (method === "plugin/search") {
+          timeouts.push(options.timeoutMs);
+          if (timeouts.length === 1) {
+            now.mockReturnValue(100);
+            return pluginSearch([], {}, "later");
+          }
+          now.mockReturnValue(100 + options.timeoutMs);
+          throw new CodexAppServerLocalRequestCancellationError(method, "timed out", true);
+        }
+        if (method === "plugin/read") {
+          return pluginDetail("healthy", [appSummary("healthy-app")]);
+        }
+        if (method === "app/installed" || method === "app/read") {
+          return codexAppInventoryResponse(method, [appInfo("healthy-app", true)]);
+        }
+        if (method === "config/read") {
+          return { config: {}, layers: [] };
+        }
+        throw new Error(`unexpected request ${method}`);
+      };
+      const result = await preparePluginThreadConfigForTest(
+        codexPluginConfig({
+          plugins: { first: curatedPlugin("missing"), healthy: curatedPlugin("healthy") },
+        }),
+        "runtime",
+      )({
+        requestTimeoutMs,
+        signal: new AbortController().signal,
+        appCache: new CodexAppInventoryCache(),
+        metadataCache: new CodexPluginMetadataCache(),
+        client: {
+          request,
+          ...(cap === undefined
+            ? {}
+            : { timeoutConfig: { timeouts: { "plugin.codex.plugin-thread.discovery-cap": cap } } }),
+        },
+      }).build();
+      expect(result.policyContext.apps["healthy-app"]).toMatchObject({ pluginName: "healthy" });
+      expect(result.diagnostics.map(({ code }) => code)).toContain("plugin_search_failed");
+      expect(timeouts).toEqual([searchMs, searchMs - 100]);
+    },
+  );
 
   it("bounds a shared search by the waiting startup's own search deadline", async () => {
     vi.useFakeTimers();

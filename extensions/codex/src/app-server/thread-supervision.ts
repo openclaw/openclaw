@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   CodexAppServerUnsafeSubscriptionError,
 } from "./attempt-client-cleanup.js";
 import { unsubscribeCodexAppServerLiveThread } from "./client-runtime.js";
@@ -231,7 +231,7 @@ export async function materializePendingSupervisionBranch(
       await unsubscribeCodexAppServerLiveThread(
         params.client,
         probeThreadId,
-        CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+        resolveCodexUnsubscribeTimeoutMs(params.attempt.config),
       ).catch((cause: unknown) => {
         throw new CodexAppServerUnsafeSubscriptionError(
           `Codex model test subscription could not be released: ${probeThreadId}`,
@@ -429,7 +429,11 @@ export async function materializePendingSupervisionBranch(
       await params.abandonClient();
       throw error;
     }
-    const remaining = await cleanPendingSupervisionArtifacts(params.client, pending);
+    const remaining = await cleanPendingSupervisionArtifacts(
+      params.client,
+      pending,
+      params.attempt.config,
+    );
     const nextPending = withPendingSupervisionCleanup(pending, remaining);
     let cleanupStateError: unknown;
     if (cleanupExpected && !isDeepStrictEqual(cleanupExpected, nextPending)) {
@@ -549,7 +553,11 @@ async function recoverPendingSupervisionArtifacts(
   if (!pending.cleanupThreadIds?.length) {
     return pending;
   }
-  const remaining = await cleanPendingSupervisionArtifacts(params.client, pending);
+  const remaining = await cleanPendingSupervisionArtifacts(
+    params.client,
+    pending,
+    params.attempt.config,
+  );
   const next = withPendingSupervisionCleanup(pending, remaining);
   const incomplete = remaining.length > 0;
   if (!incomplete || remaining.length !== pending.cleanupThreadIds.length) {

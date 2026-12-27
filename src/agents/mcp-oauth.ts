@@ -1,6 +1,7 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawStateLeaseWorkerAuthority } from "../state/openclaw-state-lease-worker-owner.js";
 import {
   type OpenClawStateAsyncLeaseContext,
@@ -79,7 +80,7 @@ async function withMcpOAuthLease<T>(
       scope: "core:mcp-oauth",
       key: storeKey,
       leaseMs: MCP_OAUTH_LEASE_MS,
-      waitMs: MCP_OAUTH_LEASE_WAIT_MS,
+      waitMs: resolveTimeoutMs("agents.mcp-oauth-lease-wait", MCP_OAUTH_LEASE_WAIT_MS),
       ...(signal ? { signal } : {}),
     },
     context,

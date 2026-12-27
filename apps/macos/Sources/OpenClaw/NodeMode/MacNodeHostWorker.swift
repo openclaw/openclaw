@@ -72,7 +72,9 @@ protocol MacNodeHostWorking: Sendable {
 /// The worker never connects to Gateway; this app remains the sole node identity
 /// and keeps TCC-sensitive execution behind the native exec-host socket.
 final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
-    nonisolated static let defaultStartupTimeout: TimeInterval = 300
+    nonisolated static var defaultStartupTimeout: TimeInterval {
+        AppTimeouts.seconds("macos.node.startup", default: 300)
+    }
     private static let maxPendingInvokeControlIDs = 32
     private static let maxPendingInvokeControlsPerID = 64
 
@@ -643,7 +645,8 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                 self.writeGatewayUnavailableLocked(id: id)
                 return
             }
-            let timeoutMs = (message["timeoutMs"] as? NSNumber)?.intValue ?? 15000
+            let timeoutMs = (message["timeoutMs"] as? NSNumber)?.intValue
+                ?? AppTimeouts.milliseconds("macos.node.rpc", default: 15000)
             let gatewayGeneration = self.gatewayGeneration
             Task {
                 await self.handleGatewayRequest(
@@ -688,7 +691,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
             result = try await .success(self.session.request(
                 method: method,
                 paramsJSON: paramsJSON,
-                timeoutSeconds: max(1, Int(ceil(Double(timeoutMs) / 1000.0))),
+                timeoutMilliseconds: timeoutMs > 0 ? timeoutMs : 1000,
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: true))
         } catch {

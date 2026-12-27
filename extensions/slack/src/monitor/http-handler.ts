@@ -1,5 +1,6 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   beginWebhookRequestPipelineOrReject,
   createWebhookInFlightLimiter,
@@ -54,7 +55,10 @@ export function createSlackHttpRequestHandler(params: {
         req,
         res,
         maxBytes: SLACK_WEBHOOK_MAX_BODY_BYTES,
-        timeoutMs: SLACK_WEBHOOK_BODY_TIMEOUT_MS,
+        timeoutMs: Math.min(
+          SLACK_WEBHOOK_BODY_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.slack.webhook-read", SLACK_WEBHOOK_BODY_TIMEOUT_MS),
+        ),
         profile: "pre-auth",
       });
       if (!body.ok) {

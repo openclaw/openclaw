@@ -78,7 +78,7 @@ pub async fn configure_browser(
 async fn response<T>(
     response: tokio::sync::oneshot::Receiver<Result<T, String>>,
 ) -> Result<T, String> {
-    tokio::time::timeout(std::time::Duration::from_secs(30), response)
+    tokio::time::timeout(openclaw_gateway_client::operation_timeout("desktop.browser.response", 30_000), response)
         .await
         .map_err(|_| "The browser did not respond. Try again after the page loads.".to_string())?
         .map_err(|_| "The browser tab closed before the operation completed.".to_string())?
@@ -1096,7 +1096,8 @@ mod windows_download {
             })));
             if let Err(error) = requested { transfer.finish(Err(error.to_string())); return; }
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let wait = openclaw_gateway_client::operation_timeout("desktop.browser.download-start", 30_000);
+                tokio::time::sleep(wait.min(std::time::Duration::from_secs(30))).await;
                 let _ = app.run_on_main_thread(move || {
                     let transfer = TRANSFERS.with(|transfers| transfers.borrow().get(&id).cloned());
                     if let Some(transfer) = transfer {

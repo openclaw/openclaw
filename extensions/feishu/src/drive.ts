@@ -152,8 +152,6 @@ type FeishuDriveListRepliesResponse = FeishuDriveApiResponse<{
   page_token?: string;
 }>;
 
-const FEISHU_DRIVE_REQUEST_TIMEOUT_MS = 30_000;
-
 function requestDriveApi<T>(params: {
   client: Lark.Client;
   method: "GET" | "POST";
@@ -166,7 +164,6 @@ function requestDriveApi<T>(params: {
     url: params.url,
     params: params.query ?? {},
     data: params.data ?? {},
-    timeout: FEISHU_DRIVE_REQUEST_TIMEOUT_MS,
   });
 }
 

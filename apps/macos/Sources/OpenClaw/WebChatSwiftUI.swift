@@ -302,7 +302,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
             agentID: agentID,
             request: { method, params in
                 try await connection.request(
-                    method: method, params: params, timeoutMs: 26 * 60 * 1000, ifCurrentServerLease: lease)
+                    method: method, params: params, timeoutMs: AppTimeouts.rpc("macos.chat.backgroundRequest", default: 26 * 60 * 1000), ifCurrentServerLease: lease)
             },
             isCurrent: { await connection.isCurrentServerLease(lease) })
     }
@@ -634,7 +634,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         let responseData = try await self.connection.request(
             method: "tts.speak",
             params: JSONDecoder().decode([String: AnyCodable].self, from: encoded),
-            timeoutMs: 60000,
+            timeoutMs: AppTimeouts.rpc("macos.chat.speech", default: 60000),
             ifCurrentServerLease: serverLease)
         return try OpenClawChatGatewayPayloadCodec.decodeSpeechClip(responseData)
     }

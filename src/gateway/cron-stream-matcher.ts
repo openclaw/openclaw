@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { WorkerTaskError, WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -39,7 +40,7 @@ export function matchCronStreamLines(
     { pattern, lines },
     {
       signal,
-      timeoutMs: 3_000,
+      timeoutMs: resolveTimeoutMs("gateway.cron-stream-matcher.match-cron-stream-lines", 3_000),
       inputBytes: lines.reduce((bytes, line) => bytes + 2 * line.length + 8, 2 * pattern.length),
     },
   );

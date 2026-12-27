@@ -12,6 +12,7 @@ import {
   type MissingScopeErrorDetails,
 } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   loadDeviceAuthTokenReadOnly,
@@ -364,7 +365,9 @@ export async function probeGateway(opts: {
       clearProbeTimer();
       void (async () => {
         try {
-          await client.stopAndWait({ timeoutMs: PROBE_CLIENT_STOP_TIMEOUT_MS });
+          await client.stopAndWait({
+            timeoutMs: resolveTimeoutMs("gateway.probe.client-stop", PROBE_CLIENT_STOP_TIMEOUT_MS),
+          });
         } catch {
           client.stop();
         }

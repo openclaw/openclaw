@@ -2,6 +2,7 @@ import { Errored, Loading, Show, createMemo, createSignal, onCleanup, onSettled 
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import { isCrossOriginHttpSource } from "./chat-attachment-href.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
@@ -96,7 +97,7 @@ export const ChatSvgAttachment = defineSolidBridge<SvgAttachmentProps>(
           const timeout = setTimeout(
             () =>
               controller.abort(new DOMException("SVG attachment fetch timed out", "TimeoutError")),
-            SVG_PREVIEW_FETCH_TIMEOUT_MS,
+            resolveUiTimeoutMs("ui.chat.svg-fetch", SVG_PREVIEW_FETCH_TIMEOUT_MS),
           );
           onCleanup(() => {
             clearTimeout(timeout);

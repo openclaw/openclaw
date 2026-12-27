@@ -1,5 +1,6 @@
 import { stringEnum } from "openclaw/plugin-sdk/channel-actions";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { jsonResult as json } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
@@ -42,7 +43,7 @@ export function resolveFaceTimeToolApproval(input: unknown) {
       description: `Place a ${mode} FaceTime call to ${handle}.`,
       severity: "warning" as const,
       allowedDecisions,
-      timeoutMs: 120_000,
+      timeoutMs: resolveTimeoutMs("plugin.facetime.approval", 120_000),
     },
   };
 }

@@ -756,7 +756,7 @@ extension GatewayConnection {
         }
         guard let replacement = try? await acquireServerLease(
             ifSameRouteAs: lease,
-            timeoutMs: 5000)
+            timeoutMs: AppTimeouts.rpc("macos.gateway.lease", default: 5000))
         else { return .unresolved }
         return await self.sendWizardCancellation(sessionID, on: replacement)
     }
@@ -769,7 +769,7 @@ extension GatewayConnection {
             let data = try await lease.client.request(
                 method: "wizard.cancel",
                 params: ["sessionId": AnyCodable(sessionID)],
-                timeoutMs: 10000,
+                timeoutMs: AppTimeouts.rpc("macos.wizard.cancel", default: 10000),
                 ifCurrentConnectionGeneration: lease.socketGeneration)
             let status = try decoder.decode(WizardCancellationStatus.self, from: data)
             return switch status.status {
@@ -868,7 +868,7 @@ extension GatewayConnection {
     /// recover before onboarding freezes the successful physical connection.
     func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> ServerLease {
         try await self.acquireServerLease(
-            timeoutMs: 15000,
+            timeoutMs: AppTimeouts.rpc("macos.gateway.lease", default: 15000),
             retryTransportFailures: true,
             retryRejectedConnection: retryRejectedConnection)
     }
@@ -1709,7 +1709,7 @@ extension GatewayConnection {
 
     // MARK: - Health
 
-    func healthOK(timeoutMs: Int = 8000) async throws -> Bool {
+    func healthOK(timeoutMs: Int = AppTimeouts.milliseconds("macos.gateway.health", default: 8000)) async throws -> Bool {
         let data = try await requestRaw(method: .health, timeoutMs: Double(timeoutMs))
         return (try? self.decoder.decode(OpenClawGatewayHealthOK.self, from: data))?.ok ?? true
     }
@@ -1750,7 +1750,7 @@ extension GatewayConnection {
 
     // MARK: - Chat
 
-    func agentIdentity(sessionKey: String, timeoutMs: Double = 10000) async throws -> AgentIdentityResult {
+    func agentIdentity(sessionKey: String, timeoutMs: Double = AppTimeouts.rpc("macos.gateway.agentIdentity", default: 10000)) async throws -> AgentIdentityResult {
         // Identity and chat.send must resolve aliases to the same canonical session target.
         try await self.requestDecoded(
             method: .agentIdentityGet,

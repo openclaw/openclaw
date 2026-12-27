@@ -196,7 +196,7 @@ enum CloudflareAccessLogin {
                     }
                     if await !isCurrent() { throw CancellationError() }
                 },
-                timeout: 300)
+                timeout: AppTimeouts.seconds("macos.cloudflare.login", default: 300))
         } catch is CancellationError {
             throw CancellationError()
         } catch BoundedProcessError.timedOut {
@@ -360,8 +360,8 @@ enum CloudflareAccessLogin {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 30
+        configuration.timeoutIntervalForRequest = AppTimeouts.seconds("macos.cloudflare.request", default: 15)
+        configuration.timeoutIntervalForResource = AppTimeouts.seconds("macos.cloudflare.resource", default: 30)
         let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {

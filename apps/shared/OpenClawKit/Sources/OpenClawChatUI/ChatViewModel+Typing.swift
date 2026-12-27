@@ -143,6 +143,6 @@ extension OpenClawChatViewModel {
         if !sessionKey.lowercased().hasPrefix("agent:"), let agentID {
             params["agentId"] = AnyCodable(agentID)
         }
-        return OpenClawChatGatewayRequest(method: "session.typing", params: params, timeoutMs: 10000)
+        return OpenClawChatGatewayRequest(method: "session.typing", params: params, defaultTimeoutMs: 10000)
     }
 }

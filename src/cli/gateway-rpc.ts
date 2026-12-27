@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { inheritOptionFromParent } from "./command-options.js";
@@ -26,7 +27,12 @@ export function addGatewayClientOptions(
     .option(
       "--timeout <ms>",
       inherit ? "Timeout in ms (overrides gateway.callTimeoutMs)" : "Timeout in ms",
-      inherit ? undefined : String(defaults?.timeoutMs ?? 30_000),
+      inherit
+        ? undefined
+        : String(
+            defaults?.timeoutMs ??
+              resolveTimeoutMs("cli.gateway-rpc.add-gateway-client-options", 30_000),
+          ),
     )
     .option("--expect-final", "Wait for final response (agent)", false);
 }

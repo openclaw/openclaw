@@ -127,7 +127,7 @@ final class BrowserProfileImportModel {
             self.importAvailable = true
             return
         }
-        let request = self.startStatusRequest(timeoutMs: 5000)
+        let request = self.startStatusRequest(timeoutMs: AppTimeouts.rpc("macos.browser.status", default: 5000))
         let status = try? await request.value
         guard self.statusRequest == request else { return }
         self.importAvailable = self.isLocalMode() && status.map { Self.shouldOffer(status: $0, force: true) } == true
@@ -263,7 +263,7 @@ final class BrowserProfileImportModel {
                 method: "POST",
                 path: "/profiles/import",
                 body: body,
-                timeoutMs: 120_000)
+                timeoutMs: AppTimeouts.rpc("macos.browser.import", default: 120_000))
             // The Gateway import may finish after its banner context has gone away.
             guard self.phaseGeneration == generation, self.isOnboarded(), self.isLocalMode() else { return }
             self.setPhase(.imported(result))

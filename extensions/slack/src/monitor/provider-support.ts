@@ -1,5 +1,7 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { channelBlockedPatch, channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asOptionalObjectRecord,
   asOptionalRecord as asRecord,
@@ -23,7 +25,6 @@ type SlackSocketModeLogger = SlackSdkLogger & {
 };
 type SlackSocketDisconnect = Awaited<ReturnType<typeof waitForSlackSocketDisconnect>>;
 
-const OPENCLAW_SLACK_CLIENT_PING_TIMEOUT_MS = 15_000;
 const OPENCLAW_SLACK_SOCKET_START_FAILED_EVENT = "unable_to_socket_mode_start";
 const SLACK_SOCKET_PONG_TIMEOUT_WARNING_PREFIX = "A pong wasn't received from the server";
 const SLACK_SOCKET_PING_TIMEOUT_WARNING_PREFIX = "A ping wasn't received from the server";
@@ -62,6 +63,7 @@ function isConstructorFunction<
 
 function installSlackNativeReconnectFailureObserver(
   receiver: InstanceType<SlackSocketModeReceiverConstructor>,
+  clientPingTimeout: number,
 ) {
   const client = receiver.client;
   const start: typeof client.start = Reflect.get(client, "start");
@@ -99,9 +101,8 @@ function installSlackNativeReconnectFailureObserver(
       Reflect.set(this, "numOfConsecutiveReconnectionFailures", nextFailureCount);
       const pingTimeoutMs = Number(Reflect.get(this, "clientPingTimeoutMS"));
       const delayMs =
-        (Number.isFinite(pingTimeoutMs) && pingTimeoutMs >= 0
-          ? pingTimeoutMs
-          : OPENCLAW_SLACK_CLIENT_PING_TIMEOUT_MS) * nextFailureCount;
+        (Number.isFinite(pingTimeoutMs) && pingTimeoutMs >= 0 ? pingTimeoutMs : clientPingTimeout) *
+        nextFailureCount;
       return new Promise((resolve, reject) => {
         const cancel = () => {
           clearTimeout(Reflect.get(this, "reconnectionTimer"));
@@ -332,6 +333,7 @@ function shouldSkipOpenClawSlackSelfEvent(args: SlackSelfFilterArgs): boolean {
 
 export function createSlackBoltApp(params: {
   interop: SlackBoltResolvedExports;
+  cfg?: OpenClawConfig;
   slackMode: "socket" | "http" | "relay";
   token: string;
   appToken?: string;
@@ -351,24 +353,29 @@ export function createSlackBoltApp(params: {
   socketModeLogger: SlackSocketModeLogger;
 } {
   const socketModeLogger = createSlackSocketModeLogger();
-  const socketModeReceiverOptions: SlackSocketModeReceiverOptions = {
-    appToken: params.appToken ?? "",
-    autoReconnectEnabled: true,
-    clientPingTimeout: OPENCLAW_SLACK_CLIENT_PING_TIMEOUT_MS,
-    logger: socketModeLogger,
-    ...(params.dispatcher ? { dispatcher: params.dispatcher } : {}),
-    installerOptions: {
-      clientOptions: params.clientOptions,
-    },
-    ...(params.wrapReceiver ? { processEventErrorHandler: async () => false } : {}),
-  };
-
   let receiver:
     | InstanceType<SlackSocketModeReceiverConstructor>
     | InstanceType<SlackHttpReceiverConstructor>
     | SlackReceiver;
   let socketClient: InstanceType<SlackSocketModeReceiverConstructor>["client"] | undefined;
   if (params.slackMode === "socket") {
+    const clientPingTimeout = resolveTimeoutMs(
+      "plugin.slack.socket.client-ping",
+      15_000,
+      params.cfg,
+    );
+    const socketModeReceiverOptions: SlackSocketModeReceiverOptions = {
+      appToken: params.appToken ?? "",
+      autoReconnectEnabled: true,
+      clientPingTimeout,
+      serverPingTimeout: resolveTimeoutMs("plugin.slack.socket.server-ping", 30_000, params.cfg),
+      logger: socketModeLogger,
+      ...(params.dispatcher ? { dispatcher: params.dispatcher } : {}),
+      installerOptions: {
+        clientOptions: params.clientOptions,
+      },
+      ...(params.wrapReceiver ? { processEventErrorHandler: async () => false } : {}),
+    };
     const socketReceiver = new params.interop.SocketModeReceiver(socketModeReceiverOptions);
     const client = socketReceiver.client;
     socketClient = client;
@@ -414,7 +421,7 @@ export function createSlackBoltApp(params: {
         dispatch.call(client, data, isBinary, socket);
       }
     });
-    installSlackNativeReconnectFailureObserver(socketReceiver);
+    installSlackNativeReconnectFailureObserver(socketReceiver, clientPingTimeout);
     receiver = socketReceiver;
   } else if (params.slackMode === "http") {
     receiver = new params.interop.HTTPReceiver({

@@ -1,4 +1,5 @@
 import { note } from "../../packages/terminal-core/src/note.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { inspectHostDesktop } from "../gateway/desktop/host-source.js";
@@ -96,7 +97,9 @@ export async function noteHostDesktopHealth(
     ["sudo", "launchctl", "enable", "system/com.apple.screensharing"],
     ["sudo", "launchctl", "kickstart", "-k", "system/com.apple.screensharing"],
   ]) {
-    const result = await runCommandWithTimeout(argv, { timeoutMs: 120_000 });
+    const result = await runCommandWithTimeout(argv, {
+      timeoutMs: resolveTimeoutMs("commands.doctor-host-desktop.note-host-desktop-health", 120_000),
+    });
     if (result.code !== 0) {
       note(
         `Screen Sharing repair failed. Run ${SCREEN_SHARING_COMMAND}, or enable it in ${SCREEN_SHARING_SETTINGS}.`,

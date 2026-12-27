@@ -89,6 +89,7 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
         resolveProviderSimpleCompletionHeaders(model, options),
         options?.onResponse,
         { formatJsonSseData: formatResponsesJsonSseData },
+        options?.timeoutMs,
       );
     },
     buildParams: async (_requestModel, replayMode) => {

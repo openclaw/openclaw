@@ -5,6 +5,7 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { LocalWorkspacePausePhase } from "../agents/sandbox/types.js";
 import type { WorktreeGitPolicy } from "../agents/worktrees/checkout-git-config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import { retryableGitNetworkOperation, withGitNetworkRetry } from "../infra/git-network-retry.js";
 import { withGitObjectStoreTransport } from "../infra/git-object-store-transport.js";
@@ -38,7 +39,8 @@ type GitCommandOptions = {
   discardOutput?: { stdout?: boolean };
 };
 type GitCommandResult = { code: number | null; stdout: Buffer };
-const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+const getDefaultCommandTimeoutMs = () =>
+  resolveTimeoutMs("gateway.github-publication-git-transport.command", 60_000);
 
 export function githubPublicationApiArgs(
   endpoint: string,
@@ -61,7 +63,10 @@ export async function runPublicationCommand(argv: string[], options: GitCommandO
   return await withGitProcessOperation(options.operation ?? "publication", () =>
     withGitNetworkRetry(
       argv[0] === "git" ? retryableGitNetworkOperation(argv.slice(1)) : undefined,
-      { timeoutMs: options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS, beforeRun: options.beforeRun },
+      {
+        timeoutMs: options.timeoutMs ?? getDefaultCommandTimeoutMs(),
+        beforeRun: options.beforeRun,
+      },
       (timeoutMs) =>
         runCommandBuffered(argv, {
           ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -87,12 +92,15 @@ export async function requirePublicationCommand(
   const result = await runPublicationCommand(argv, options);
   if (result.code !== 0 || result.error) {
     if (argv[0] === "gh") {
-      throw new GitHubPublicationApiError(result, options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS);
+      throw new GitHubPublicationApiError(
+        result,
+        options.timeoutMs ?? getDefaultCommandTimeoutMs(),
+      );
     }
     throw createCommandError(
       argv[0] ?? "command",
       { ...result, stdout: Buffer.alloc(0) },
-      { timeoutMs: options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS },
+      { timeoutMs: options.timeoutMs ?? getDefaultCommandTimeoutMs() },
     );
   }
   return result.stdout.toString("utf8").trim();
@@ -173,7 +181,7 @@ export async function requireGitHubPublicationCommit(
           failure,
           missing ? "content fetch" : "commit fetch",
           result,
-          DEFAULT_COMMAND_TIMEOUT_MS,
+          getDefaultCommandTimeoutMs(),
         );
       }
       return result.stdout.toString("utf8").trim();
@@ -282,7 +290,7 @@ export async function requireGitHubPublicationCommit(
       },
     );
     if (result.code !== 0 || result.error) {
-      throw createGitHubPublicationGitError(failure, stage, result, DEFAULT_COMMAND_TIMEOUT_MS);
+      throw createGitHubPublicationGitError(failure, stage, result, getDefaultCommandTimeoutMs());
     }
     return result.stdout
       .toString("utf8")
@@ -496,8 +504,14 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       const options = {
         cwd: params.cwd,
         env,
-        timeoutMs: 600_000,
-        noOutputTimeoutMs: 180_000,
+        timeoutMs: resolveTimeoutMs(
+          "gateway.github-publication-git-transport.capture-settled-git-hub-publication-workspace-snapshot",
+          600_000,
+        ),
+        noOutputTimeoutMs: resolveTimeoutMs(
+          "gateway.github-publication-git-transport.no-output",
+          180_000,
+        ),
         discardOutput: { stdout: true },
         beforeRun: params.assertCurrent,
       };

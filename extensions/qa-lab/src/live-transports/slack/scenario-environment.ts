@@ -35,7 +35,10 @@ export type SlackQaScenarioEnvironment = {
   context: Omit<SlackQaScenarioContext, "sentTs">;
   getMessageWriteCursor: () => Promise<number>;
   observedMessages: SlackObservedMessage[];
-  readMessageWrites: (afterRequestEventId: number) => Promise<SlackObservedMessage[]>;
+  readMessageWrites: (
+    afterRequestEventId: number,
+    cfg?: OpenClawConfig,
+  ) => Promise<SlackObservedMessage[]>;
   recordScenarioMessages?: SlackChannelE2eSession["recordScenarioMessages"];
   scenario: SlackQaScenarioMetadata;
   stopGateway: (preserveDebugArtifacts: boolean) => Promise<void>;
@@ -50,7 +53,10 @@ export function createSlackQaScenarioEnvironment(params: {
   driverBotUserId: string;
   driverClient: WebClient;
   getMessageWriteCursor: () => Promise<number>;
-  readMessageWrites: (afterRequestEventId: number) => Promise<SlackObservedMessage[]>;
+  readMessageWrites: (
+    afterRequestEventId: number,
+    cfg?: OpenClawConfig,
+  ) => Promise<SlackObservedMessage[]>;
   sutAppToken: string;
   sutBotToken: string;
   sutIdentity: SlackAuthIdentity;
@@ -81,10 +87,6 @@ export function createSlackQaScenarioEnvironment(params: {
             throw new Error("Slack QA module flow requires a primary model");
           }
           const primaryModel = input.primaryModel;
-          const run = implementation.buildRun(params.sutIdentity.userId);
-          if (run.kind === "codex-approval") {
-            assertSlackCodexApprovalModelSupported(primaryModel);
-          }
           const snapshot = await readLiveQaGatewayConfig(input.gateway);
           const cfg = buildSlackQaConfig(snapshot.config as OpenClawConfig, {
             channelId: params.channelId,
@@ -95,7 +97,12 @@ export function createSlackQaScenarioEnvironment(params: {
             sutAppToken: params.sutAppToken,
             sutBotToken: params.sutBotToken,
           });
+          const run = implementation.buildRun(params.sutIdentity.userId, cfg);
+          if (run.kind === "codex-approval") {
+            assertSlackCodexApprovalModelSupported(primaryModel);
+          }
           await patchLiveQaGatewayConfig({
+            cfg,
             gateway: input.gateway,
             patch: cfg as Record<string, unknown>,
             replacePaths: [
@@ -113,7 +120,9 @@ export function createSlackQaScenarioEnvironment(params: {
           });
           const readinessMode =
             run.kind === "approval" || run.kind === "codex-approval" ? "started" : "connected";
-          await waitForSlackChannelStable(input.gateway as never, params.accountId, readinessMode);
+          await waitForSlackChannelStable(input.gateway as never, params.accountId, readinessMode, {
+            cfg,
+          });
           return { cfg, primaryModel, run };
         },
         context,

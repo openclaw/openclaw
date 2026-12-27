@@ -3,6 +3,7 @@ import type {
   GeneratedMusicAsset,
   MusicGenerationProvider,
 } from "openclaw/plugin-sdk/music-generation";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   resolveProviderOperationTimeoutMs,
@@ -63,7 +64,11 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
 
     const configured = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
     const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configured);
-    const operationTimeoutMs = req.timeoutMs ?? (model === LYRIA_4 ? 300_000 : DEFAULT_TIMEOUT_MS);
+    const operationTimeoutMs =
+      req.timeoutMs ??
+      (model === LYRIA_4
+        ? resolveTimeoutMs("plugin.google.lyria-4-music-generation", 300_000, req.cfg)
+        : resolveTimeoutMs("plugin.google.music-generation", DEFAULT_TIMEOUT_MS, req.cfg));
     const deadline = createProviderOperationDeadline({
       timeoutMs: operationTimeoutMs,
       label: "Google music generation",

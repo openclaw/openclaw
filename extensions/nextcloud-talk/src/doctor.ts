@@ -7,6 +7,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-contract";
 import { fileExists } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import {
   isNextcloudTalkAccountConfigured,
@@ -88,7 +89,8 @@ async function collectNextcloudTalkBotResponseWarnings(params: {
     }
     const result = await probeNextcloudTalkBotResponseFeature({
       account,
-      timeoutMs: 5_000,
+      cfg: params.cfg,
+      timeoutMs: resolveTimeoutMs("plugin.nextcloud-talk.doctor-probe", 5_000, params.cfg),
     });
     if (!result.ok) {
       warnings.push(`- channels.nextcloud-talk.${account.accountId}: ${result.message}`);

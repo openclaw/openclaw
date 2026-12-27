@@ -1,4 +1,5 @@
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { markGatewayRestartTrace } from "../../gateway/restart-trace.js";
 import type { GatewayServerOptions, GatewayStartupOperation } from "../../gateway/server-public.js";
@@ -289,8 +290,12 @@ export async function prepareGatewayRestartIteration(
   rotateAgentEventLifecycleGeneration();
   advanceCronActiveJobGeneration();
   abortActiveCronTaskRuns();
-  const cronTaskDrain = await waitForActiveCronTaskRuns(1_000);
-  const cronDrain = await waitForActiveCronJobs(1_000);
+  const cronTaskDrain = await waitForActiveCronTaskRuns(
+    resolveTimeoutMs("cli.run-loop-startup.wait-for-active-cron-task-runs", 1_000),
+  );
+  const cronDrain = await waitForActiveCronJobs(
+    resolveTimeoutMs("cli.run-loop-startup.wait-for-active-cron-jobs", 1_000),
+  );
   if (!isCurrent()) {
     return;
   }

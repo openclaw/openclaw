@@ -32,6 +32,7 @@ export type ResolvedGoogleChatAccount = {
   name?: string;
   enabled: boolean;
   config: GoogleChatAccountConfig;
+  timeoutConfig?: Pick<OpenClawConfig, "timeouts">;
   credentialSource: GoogleChatCredentialSource;
   credentials?: Record<string, unknown>;
   credentialsFile?: string;
@@ -211,6 +212,7 @@ function resolveGoogleChatAccountWithMode(params: {
     name: normalizeOptionalString(merged.name),
     enabled,
     config: merged,
+    ...(params.cfg.timeouts ? { timeoutConfig: { timeouts: params.cfg.timeouts } } : {}),
     credentialSource: credentials.source,
     credentials: credentials.credentials,
     credentialsFile: credentials.credentialsFile,

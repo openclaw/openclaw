@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
@@ -78,7 +79,10 @@ export async function openOwnedGatewayNodeDuplex(options: {
         invokeId = id;
       },
       isRuntimeCurrent,
-      idleTimeoutMs: NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+      idleTimeoutMs: resolveTimeoutMs(
+        "infra.node-commands.node-duplex-invoke-idle",
+        NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+      ),
     },
     signal,
   );

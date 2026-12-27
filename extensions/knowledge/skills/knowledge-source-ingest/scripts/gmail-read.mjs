@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 
 const USAGE =
   "Usage: node gmail-read.mjs check [--account ID]\n" +
@@ -48,7 +49,7 @@ const cli = (args) =>
       {
         encoding: "utf8",
         maxBuffer: 64 * 1024 * 1024,
-        timeout: 15 * 60 * 1000,
+        timeout: resolveTimeoutMs("plugin.knowledge.gmail-cli", 15 * 60_000),
         env: {
           ...process.env,
           COMPOSIO_RUN_OUTPUT_DIR: CLI_OUTPUT_DIR,

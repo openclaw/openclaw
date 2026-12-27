@@ -22,6 +22,7 @@ import { observeDocumentRootAttributes } from "../lib/reactive/document-root-att
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { resolveThemeColor } from "../lib/theme-color.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { Icon } from "./solid/icon.tsx";
 import "./image-lightbox.tsx";
 import { Menu } from "./solid/menu.tsx";
@@ -58,12 +59,17 @@ function currentTheme(): MermaidTheme {
   };
 }
 
-function cachedDiagram(key: string, source: string, theme: MermaidTheme): Promise<string> {
+function cachedDiagram(
+  key: string,
+  source: string,
+  theme: MermaidTheme,
+  timeouts: Record<string, number>,
+): Promise<string> {
   let result = diagrams.get(key);
   if (result) {
     diagrams.delete(key);
   } else {
-    result = renderMermaidSvg(source, theme);
+    result = renderMermaidSvg(source, theme, { timeouts });
     void result.catch(() => {
       if (diagrams.get(key) === result) {
         diagrams.delete(key);
@@ -136,7 +142,11 @@ function MermaidContent(props: MermaidProps, host: MermaidElement) {
       themeRevision();
       const value = source();
       const theme = currentTheme();
-      return { source: value, theme, key: JSON.stringify([value, theme]) };
+      const timeouts = {
+        "mermaid.frame-load": resolveUiTimeoutMs("ui.mermaid.frame-load", 15_000),
+        "mermaid.render": resolveUiTimeoutMs("ui.mermaid.render", 15_000),
+      };
+      return { source: value, theme, timeouts, key: JSON.stringify([value, theme, timeouts]) };
     },
     { equals: (previous, next) => previous.key === next.key },
   );
@@ -146,8 +156,8 @@ function MermaidContent(props: MermaidProps, host: MermaidElement) {
   });
 
   const layout = createMemo(() => {
-    const { source: value, theme, key } = request();
-    return cachedDiagram(key, value, theme).then((svg) => ({ svg, key }));
+    const { source: value, theme, key, timeouts } = request();
+    return cachedDiagram(key, value, theme, timeouts).then((svg) => ({ svg, key }));
   });
   const diagram = createMemo(() => {
     const result = layout();

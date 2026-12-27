@@ -10,12 +10,14 @@ import {
   normalizeMSTeamsDelegatedTokens,
 } from "./delegated-state.js";
 import { refreshMSTeamsDelegatedTokens } from "./oauth.token.js";
+import type { MSTeamsTimeoutSettings } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import { resolveMSTeamsAccountStateNamespace } from "./sqlite-state.js";
 
 const refreshes = new WeakMap<object, Map<string, Promise<string | undefined>>>();
 
 export async function resolveDelegatedAccessToken(params: {
+  cfg?: MSTeamsTimeoutSettings;
   tenantId: string;
   clientId: string;
   clientSecret: string;

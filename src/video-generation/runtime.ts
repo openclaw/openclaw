@@ -5,6 +5,7 @@ import {
 } from "../../packages/media-generation-core/src/normalization.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -172,7 +173,10 @@ async function runVideoGeneration(
             cfg: params.cfg,
             agentDir: params.agentDir,
             authStore: params.authStore,
-            timeoutMs: MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
+            timeoutMs: resolveTimeoutMs(
+              "video-generation.model-capability-lookup",
+              MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
+            ),
             inputImageRoles: params.inputImages?.map((image) => image.role),
           });
           if (!modelCapabilities) {

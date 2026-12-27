@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   PluginServiceSchedulerV1,
@@ -577,7 +578,10 @@ export class ResearchJobs {
         return job;
       }
       if (!job.deadlineAt) {
-        job.deadlineAt = this.scheduler.now() + (job.request.budget?.durationMs ?? 180_000);
+        job.deadlineAt =
+          this.scheduler.now() +
+          (job.request.budget?.durationMs ??
+            resolveTimeoutMs("plugin.deep-research.portable-run", 180_000, this.api.config));
       }
       const remaining = job.deadlineAt - this.scheduler.now();
       replayOnly = job.cancelRequested || remaining <= 0;
@@ -592,7 +596,9 @@ export class ResearchJobs {
           ...job.request,
           budget: {
             ...job.request.budget,
-            durationMs: replayOnly ? 10_000 : remaining,
+            durationMs: replayOnly
+              ? resolveTimeoutMs("plugin.deep-research.replay", 10_000, this.api.config)
+              : remaining,
           },
         },
         signal,

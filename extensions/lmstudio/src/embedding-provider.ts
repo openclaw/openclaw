@@ -250,7 +250,7 @@ export async function createLmstudioEmbeddingProvider(
             // A reused instance name must never redirect vectors to a different model.
             preferredInstanceId: model !== client.model ? model : undefined,
             requestedContextLength,
-            timeoutMs: 120_000,
+            config: options.config,
             signal,
           },
           "embedding",
@@ -299,6 +299,7 @@ export async function createLmstudioEmbeddingProvider(
     try {
       await withLocalServiceLease(undefined, async () => {
         const discovered = await fetchLmstudioModels({
+          config: options.config,
           baseUrl,
           apiKey,
           headers: headerOverrides,

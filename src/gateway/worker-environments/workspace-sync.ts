@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { withTimeout } from "../../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
@@ -62,6 +63,7 @@ import {
   workerWorkspaceRsyncRemoteCommand,
   workerWorkspaceRsyncReceiverEntryPath,
   workspaceSyncError,
+  workspaceLockTimeoutArgs,
   type WorkerWorkspaceActionsOptions,
 } from "./workspace-sync-helpers.js";
 import {
@@ -76,8 +78,10 @@ import {
   REMOTE_WORKSPACE_SETUP_SCRIPT,
 } from "./workspace-sync-scripts.js";
 
-const REMOTE_SETUP_TIMEOUT_MS = 20_000;
-const WORKSPACE_TIMEOUT_MS = 10 * 60_000;
+const getRemoteSetupTimeoutMs = () =>
+  resolveTimeoutMs("gateway.workspace-sync.remote-setup", 20_000);
+const getWorkspaceTimeoutMs = () =>
+  resolveTimeoutMs("gateway.workspace-sync.workspace", 10 * 60_000);
 const REMOTE_WORKSPACE_ROOT = ".openclaw-worker/workspaces";
 const REMOTE_GIT_PACK_NAME = ".openclaw-base.pack";
 const GIT_COMMIT_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
@@ -117,7 +121,7 @@ export function createWorkerWorkspaceActions(
     argv: (rsyncSsh: string) => string[],
     assertCurrent?: () => void,
   ) =>
-    runWorkerSshCandidates(prepared, WORKSPACE_TIMEOUT_MS, (port, timeoutMs) => {
+    runWorkerSshCandidates(prepared, getWorkspaceTimeoutMs(), (port, timeoutMs) => {
       assertCurrent?.();
       return runTask(
         argv(workerWorkspaceRsyncRemoteCommand(prepared, port)),
@@ -132,7 +136,7 @@ export function createWorkerWorkspaceActions(
     entryLimit: number;
     totalByteLimit: number;
   }) =>
-    runWorkerSshCandidates(params.prepared, WORKSPACE_TIMEOUT_MS, (port, timeoutMs) =>
+    runWorkerSshCandidates(params.prepared, getWorkspaceTimeoutMs(), (port, timeoutMs) =>
       runBoundedInboundRsyncTransfer({
         ...params,
         argv: params.argv(workerWorkspaceRsyncRemoteCommand(params.prepared, port)),
@@ -147,7 +151,7 @@ export function createWorkerWorkspaceActions(
     if (isWorkspaceInspectionCommand(command.argv)) {
       throw new Error("Repository workspace inspection requires a managed node runtime");
     }
-    const timeoutMs = command.timeoutMs ?? WORKSPACE_TIMEOUT_MS;
+    const timeoutMs = command.timeoutMs ?? getWorkspaceTimeoutMs();
     const deadlineMs = performance.now() + timeoutMs;
     const signal = command.signal
       ? AbortSignal.any([options.ownerSignal, command.signal])
@@ -205,7 +209,7 @@ export function createWorkerWorkspaceActions(
     validateWorkspaceSyncRequest(request);
     request.authorize?.();
     const prepared = await waitForPrepared(
-      WORKSPACE_TIMEOUT_MS,
+      getWorkspaceTimeoutMs(),
       "Worker tunnel did not reconnect within the workspace synchronization timeout",
     );
     const remoteRelative = [
@@ -231,7 +235,7 @@ export function createWorkerWorkspaceActions(
     const { mode, gitRoot, baseCommit } = await probeWorkspaceGitMode({
       localPath: request.localPath,
       commandOptions: workerSshCommandOptions({
-        timeoutMs: REMOTE_SETUP_TIMEOUT_MS,
+        timeoutMs: getRemoteSetupTimeoutMs(),
         signal: options.ownerSignal,
       }),
       runTask,
@@ -265,7 +269,7 @@ export function createWorkerWorkspaceActions(
           gitRoot,
           temporaryDirectory: path.join(temporaryDirectory, "transfer"),
           signal: options.ownerSignal,
-          timeoutMs: WORKSPACE_TIMEOUT_MS,
+          timeoutMs: getWorkspaceTimeoutMs(),
         });
 
         const packPath = await prepareWorkerWorkspaceGitPack({
@@ -295,7 +299,7 @@ export function createWorkerWorkspaceActions(
         const author = await resolveWorkerWorkspaceGitAuthor(request, async (argv, gitOptions) =>
           runTask(argv, {
             ...workerSshCommandOptions({
-              timeoutMs: REMOTE_SETUP_TIMEOUT_MS,
+              timeoutMs: getRemoteSetupTimeoutMs(),
               signal: options.ownerSignal,
             }),
             ...gitOptions,
@@ -352,7 +356,7 @@ export function createWorkerWorkspaceActions(
       const transfer = preparedGitTransferListPath
         ? await runWorkerSshCandidates(
             prepared,
-            WORKSPACE_TIMEOUT_MS,
+            getWorkspaceTimeoutMs(),
             async (port, remainingTimeoutMs) => {
               const deadlineMs = performance.now() + remainingTimeoutMs;
               const commandOptions = () =>
@@ -374,6 +378,7 @@ export function createWorkerWorkspaceActions(
                       canonicalHome,
                       remoteRelative,
                       resetNonce,
+                      ...workspaceLockTimeoutArgs(),
                     ],
                     port,
                   ),
@@ -451,7 +456,7 @@ export function createWorkerWorkspaceActions(
       request.baseManifestRef,
     );
     const prepared = await waitForPrepared(
-      WORKSPACE_TIMEOUT_MS,
+      getWorkspaceTimeoutMs(),
       "Worker tunnel did not reconnect within the workspace reconciliation timeout",
     );
     const temporaryDirectory = await fs.mkdtemp(

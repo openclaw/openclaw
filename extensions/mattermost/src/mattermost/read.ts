@@ -83,6 +83,7 @@ export async function readMattermostMessages(params: {
   }
 
   const client = createMattermostClient({
+    cfg: params.cfg,
     baseUrl,
     botToken,
     allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,

@@ -11,6 +11,7 @@ import type {
   GitWorktreeEffectResult,
 } from "../agents/worktrees/git-worktree-operations.js";
 import { runGitBytes, runGitBuffered } from "../agents/worktrees/git.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   CommandProcessCleanupError,
@@ -71,7 +72,7 @@ type GitWorkerRuntime = Partial<Record<(typeof POOL_OWNERS)[number], GitPool>> &
   closing?: Promise<void>;
 };
 const MAX_PENDING_OPERATIONS = 128;
-const WORKER_PHASE_TIMEOUT_MS = 30 * 60_000;
+const getWorkerPhaseTimeoutMs = () => resolveTimeoutMs("infra.git.worker-phase", 30 * 60_000);
 let reportedMissingWorkspaceGitBroker = false;
 const log = createSubsystemLogger("git/worker");
 const operationDiagnostics = channel("openclaw.git.operation");
@@ -203,7 +204,10 @@ function createGitPool(owner: (typeof POOL_OWNERS)[number]): GitPool {
               ...(owner === "workspace" ? { workerData: "workspace" } : {}),
             }
           : undefined,
-      idleTimeoutMs: owner === "reads" || owner === "workspace" ? 120_000 : undefined,
+      idleTimeoutMs:
+        owner === "reads" || owner === "workspace"
+          ? resolveTimeoutMs("infra.git.idle", 120_000)
+          : undefined,
       onWorkerRetiring:
         owner === "workspace"
           ? (workerId, reason) => log.info("workspace worker retiring", { workerId, reason })
@@ -633,7 +637,7 @@ async function executeOperation(
       return {
         input: { ok: true, value: result },
         transferList: [...new Set(transferList)],
-        timeoutMs: WORKER_PHASE_TIMEOUT_MS,
+        timeoutMs: getWorkerPhaseTimeoutMs(),
       };
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -646,7 +650,7 @@ async function executeOperation(
       hostErrors.set(origin, error);
       return {
         input: { ok: false, error: { ...serializeGitWorkerFailure(error), origin } },
-        timeoutMs: WORKER_PHASE_TIMEOUT_MS,
+        timeoutMs: getWorkerPhaseTimeoutMs(),
       };
     }
   };
@@ -679,7 +683,7 @@ async function executeOperation(
       inputBytes: options.inputBytes,
       transferList: options.transferList,
       signal: options.signal,
-      timeoutMs: WORKER_PHASE_TIMEOUT_MS,
+      timeoutMs: getWorkerPhaseTimeoutMs(),
       onNotification: inputCancellation
         ? (value) => {
             if (value === WORKSPACE_GIT_INPUT_REFUSED) {
@@ -713,7 +717,7 @@ async function executeOperation(
         ).then((replies): WorkerTaskResponse => ({
           input: replies.map((response) => response.input),
           transferList: [...new Set(replies.flatMap((response) => response.transferList ?? []))],
-          timeoutMs: WORKER_PHASE_TIMEOUT_MS,
+          timeoutMs: getWorkerPhaseTimeoutMs(),
         }));
         return createPendingPromiseTracker(hostWork)(pending);
       },

@@ -7,6 +7,7 @@ import {
   type EmbeddingProviderIndexIdentity,
 } from "openclaw/plugin-sdk/embedding-providers";
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -53,6 +54,7 @@ async function prepareEmbeddingServer(
   const mediaModels = resolveLlamaCppMediaModels(provider);
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
+    config: options.config,
     source: embeddingSource,
     cacheDir,
     download: true,
@@ -64,6 +66,7 @@ async function prepareEmbeddingServer(
       ? await sha256File(embeddingModelPath)
       : undefined;
   const server = await prepareManagedLlamaServer({
+    config: options.config,
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),
@@ -107,9 +110,8 @@ export async function createLlamaCppEmbeddingProvider(
             acquireLocalService(
               {
                 ...target,
-                reconcile: weights.changed
-                  ? (ctx) => reconcileLocalService(ctx, weights.changed)
-                  : reconcileLocalService,
+                reconcile: (ctx) =>
+                  reconcileLocalService({ ...ctx, config: options.config }, weights.changed),
               },
               signal,
             ),
@@ -143,6 +145,7 @@ export async function createLlamaCppEmbeddingProvider(
   let runtimeFacts: Awaited<ReturnType<typeof inspectLlamaServerRuntime>> | undefined;
   const refreshFacts = async (loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
+      config: options.config,
       baseUrl,
       modelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
       loadError,
@@ -183,8 +186,12 @@ export async function createLlamaCppEmbeddingProvider(
     provider: wrapped,
     runtime: {
       id: "local",
-      inlineQueryTimeoutMs: 5 * 60_000,
-      inlineBatchTimeoutMs: 10 * 60_000,
+      get inlineQueryTimeoutMs() {
+        return resolveTimeoutMs("plugin.llama-cpp.embedding-query", 5 * 60_000, options.config);
+      },
+      get inlineBatchTimeoutMs() {
+        return resolveTimeoutMs("plugin.llama-cpp.embedding-batch", 10 * 60_000, options.config);
+      },
       inlineIndexConcurrency: 1,
       cacheKeyData: identity.cacheKeyData,
       ...((identity.aliases?.length ?? 0) > 0 ? { indexIdentityAliases: identity.aliases } : {}),

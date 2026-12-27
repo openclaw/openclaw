@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPathInside } from "@openclaw/fs-safe/path";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { ensureKyselyTypes } from "./generate-kysely-types.mts";
 import { BUNDLED_PLUGIN_BUILD_ENV_NAMES } from "./lib/bundled-plugin-build-entries.mjs";
 import { BUNDLED_PLUGIN_PATH_PREFIX } from "./lib/bundled-plugin-paths.mjs";
@@ -76,8 +77,6 @@ const SELECTABLE_MAIN_CONFIG_GROUPS = [
   ...TSDOWN_DECLARATION_CONFIG_GROUPS,
 ];
 const tsdownStdio = () => ["ignore", "pipe", "pipe"] satisfies ["ignore", "pipe", "pipe"];
-const TERMINATION_GRACE_MS = 250;
-const POST_FORCE_KILL_WAIT_MS = 250;
 const ROOT_TSDOWN_OUTPUT_ROOTS = ["dist", "dist-runtime"];
 const PRESERVED_TSDOWN_OUTPUT_FILES = ["dist/cli-startup-metadata.json"];
 const PRESERVE_CLI_STARTUP_METADATA_ENV = "OPENCLAW_PRESERVE_CLI_STARTUP_METADATA";
@@ -1019,6 +1018,8 @@ export async function runTsdownBuildInvocation(
   const stdout = params.stdout ?? process.stdout;
   const stderr = params.stderr ?? process.stderr;
   const env = params.env ?? process.env;
+  const terminationGraceMs = resolveTimeoutMs("build.tsdown.shutdown", 250, env);
+  const postForceKillWaitMs = resolveTimeoutMs("build.tsdown.process-drain", 250, env);
   const scanner = params.scanner ?? createTsdownOutputScanner();
   const timeoutMs = parsePositiveIntegerEnv(
     env.OPENCLAW_TSDOWN_TIMEOUT_MS,
@@ -1101,13 +1102,13 @@ export async function runTsdownBuildInvocation(
 
   async function finishTimedOutProcessTree() {
     const graceRemainingMs =
-      forceKillAt === null ? TERMINATION_GRACE_MS : Math.max(0, forceKillAt - Date.now());
+      forceKillAt === null ? terminationGraceMs : Math.max(0, forceKillAt - Date.now());
     if (graceRemainingMs > 0) {
       await waitForProcessTreeExit(graceRemainingMs);
     }
     if (processTreeAlive()) {
       signalChild("SIGKILL");
-      await waitForProcessTreeExit(POST_FORCE_KILL_WAIT_MS);
+      await waitForProcessTreeExit(postForceKillWaitMs);
     }
   }
 
@@ -1147,13 +1148,13 @@ export async function runTsdownBuildInvocation(
           timedOut = true;
           stderr.write(`[tsdown-build] timeout after ${timeoutMs}ms${pidText}; sending SIGTERM\n`);
           signalChild("SIGTERM");
-          forceKillAt = Date.now() + TERMINATION_GRACE_MS;
+          forceKillAt = Date.now() + terminationGraceMs;
           setTimeout(() => {
             if (!settled) {
               stderr.write(`[tsdown-build] forcing SIGKILL${pidText}\n`);
               signalChild("SIGKILL");
             }
-          }, TERMINATION_GRACE_MS).unref();
+          }, terminationGraceMs).unref();
         }, timeoutMs).unref()
       : null;
 
@@ -1214,7 +1215,7 @@ export async function runTsdownBuildInvocation(
         } else if (processTreeAlive()) {
           cleanup = "remaining-descendants";
           signalChild("SIGKILL");
-          await waitForProcessTreeExit(POST_FORCE_KILL_WAIT_MS);
+          await waitForProcessTreeExit(postForceKillWaitMs);
           exitStatus = 1;
         }
         if (processTreeAlive()) {

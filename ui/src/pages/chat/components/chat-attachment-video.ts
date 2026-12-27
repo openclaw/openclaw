@@ -1,4 +1,5 @@
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 
 export type VideoCompressionRequest = { file: File; maxBytes: number };
 type VideoCompressionError = "unsupported" | "too-large" | "failed";
@@ -42,7 +43,10 @@ export function compressChatAttachmentVideo(
       const abort = () => finish();
       const armWatchdog = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => finish(), 120_000);
+        timer = setTimeout(
+          () => finish(),
+          resolveUiTimeoutMs("ui.chat.video-transcode-idle", 120_000),
+        );
       };
       listen(signal, "abort", abort, { ...listenerOptions, once: true });
       listen(

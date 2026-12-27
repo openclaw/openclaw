@@ -30,6 +30,7 @@ function createLlamaServerDiscovery(server: LlamaServerIdentity) {
         if (managed && configured?.localService) {
           return {
             provider: buildLlamaCppProviderConfig({
+              config: ctx.config,
               existing: configured,
               modelInventory: configured.models,
             }),
@@ -41,9 +42,9 @@ function createLlamaServerDiscovery(server: LlamaServerIdentity) {
     },
     staticCatalog: {
       order: "late",
-      run: async () => ({
+      run: async (ctx) => ({
         provider: managed
-          ? buildLlamaCppProviderConfig()
+          ? buildLlamaCppProviderConfig({ config: ctx.config })
           : normalizeLlamaServerProviderConfig(
               { baseUrl: server.defaultOrigin, models: [] },
               server,

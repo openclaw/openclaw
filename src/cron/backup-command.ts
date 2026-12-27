@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { resolveTimeoutSeconds } from "../config/timeout-defaults.js";
 import {
   normalizeBackupRetention,
   resolveBackupNamespace,
@@ -106,7 +107,11 @@ export function buildBackupScheduleJob(spec: BackupScheduleSpec): CronJobCreate 
     schedule: { kind: "every", everyMs: spec.everyMs },
     sessionTarget: "isolated",
     wakeMode: "now",
-    payload: { kind: "command", argv, timeoutSeconds: 24 * 60 * 60 },
+    payload: {
+      kind: "command",
+      argv,
+      timeoutSeconds: resolveTimeoutSeconds("cron.backup", 24 * 60 * 60),
+    },
     delivery: { mode: "none" },
   };
 }

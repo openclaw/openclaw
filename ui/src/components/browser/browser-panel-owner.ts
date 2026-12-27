@@ -1,3 +1,4 @@
+import { resolveSafeTimeoutDelayMs } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { hasNativeBrowserBridge } from "../../app/native-browser-bridge.ts";
 import { postNativeExternalLink } from "../../app/native-link-routing.ts";
@@ -6,6 +7,7 @@ import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
+import { OperationRetryWindow } from "../../lib/operation-retry-window.ts";
 import { createPageRequestDelay } from "../../lib/page-request.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { BrowserLogin, BrowserRequestClient } from "./browser-client.ts";
@@ -256,6 +258,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       try {
         let snapshot: Awaited<ReturnType<typeof snapshots.listTabs>> | null;
+        const retries = afterClose
+          ? new OperationRetryWindow("ui.browser.close-recheck-window")
+          : undefined;
         for (let attempt = 0; ; attempt++) {
           let failure: unknown;
           try {
@@ -267,10 +272,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             failure = error;
             snapshot = null;
           }
-          if (!afterClose || snapshot?.running || attempt === 2 || !current()) {
+          if (!retries || snapshot?.running || !current()) {
             break;
           }
-          await createPageRequestDelay(resolveGatewayReadRetryDelayMs(failure, attempt)).ready;
+          const delayMs = resolveSafeTimeoutDelayMs(
+            resolveGatewayReadRetryDelayMs(failure, attempt),
+          );
+          if (!retries.admits(delayMs, attempt < 2)) {
+            break;
+          }
+          await createPageRequestDelay(delayMs).ready;
           if (!current()) {
             return;
           }

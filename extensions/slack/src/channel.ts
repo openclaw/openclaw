@@ -1,7 +1,6 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import {
   buildLegacyDmAccountAllowlistAdapter,
-  createAccountScopedAllowlistNameResolver,
   createFlatAllowlistOverrideResolver,
 } from "openclaw/plugin-sdk/allowlist-config-edit";
 import { adaptScopedAccountAccessor } from "openclaw/plugin-sdk/channel-config-helpers";
@@ -195,14 +194,6 @@ const resolveSlackAllowlistGroupOverrides = createFlatAllowlistOverrideResolver(
   resolveEntries: (value) => value?.users,
 });
 
-const resolveSlackAllowlistNames = createAccountScopedAllowlistNameResolver({
-  resolveAccount: resolveSlackAccount,
-  resolveToken: (account: ResolvedSlackAccount) =>
-    normalizeOptionalString(account.userToken) ?? normalizeOptionalString(account.botToken),
-  resolveNames: async ({ token, entries }) =>
-    (await loadSlackResolveUsersModule()).resolveSlackUserAllowlist({ token, entries }),
-});
-
 const slackChannelOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
   chunker: null,
@@ -297,7 +288,17 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
         resolveGroupPolicy: (account) => account.groupPolicy,
         resolveGroupOverrides: resolveSlackAllowlistGroupOverrides,
       }),
-      resolveNames: resolveSlackAllowlistNames,
+      resolveNames: async ({ cfg, accountId, entries }) => {
+        const account = resolveSlackAccount({ cfg, accountId });
+        const token =
+          normalizeOptionalString(account.userToken) ?? normalizeOptionalString(account.botToken);
+        if (!token) {
+          return [];
+        }
+        return await (
+          await loadSlackResolveUsersModule()
+        ).resolveSlackUserAllowlist({ cfg, token, entries });
+      },
     },
     approvalCapability: slackApprovalCapability,
     groups: {
@@ -510,14 +511,14 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             if (kind === "group") {
               const resolved = await (
                 await loadSlackResolveChannelsModule()
-              ).resolveSlackChannelAllowlist({ token, entries });
+              ).resolveSlackChannelAllowlist({ cfg, token, entries });
               return resolved.map((entry) =>
                 toResolvedTarget(entry, entry.archived ? "archived" : undefined),
               );
             }
             const resolved = await (
               await loadSlackResolveUsersModule()
-            ).resolveSlackUserAllowlist({ token, entries });
+            ).resolveSlackUserAllowlist({ cfg, token, entries });
             return resolved.map((entry) => toResolvedTarget(entry, entry.note));
           },
           mapResolved: (entry) => entry,

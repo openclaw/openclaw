@@ -45,7 +45,7 @@ import {
   type CrabboxOperatingSystem,
 } from "./crabbox-worker-profile.js";
 import { commandResult } from "./crabbox-worker-provider.test-support.js";
-import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
+import { buildCrabboxWarmImageScrubScript } from "./crabbox-worker-warm-image-scrub.js";
 import { openCrabboxWarmImageStore } from "./crabbox-worker-warm-image-store.js";
 import { createCrabboxWarmImageManager } from "./crabbox-worker-warm-image.js";
 import { PROFILE, checkpointResult, jsonResult } from "./crabbox-worker-warm-image.test-support.js";
@@ -1108,10 +1108,14 @@ exit ${testCase.status}`,
     fs.writeFileSync(path.join(stateDir, "setup-code"), setupCode);
     const scrubTmp = path.join(home, "scrub-tmp");
     fs.mkdirSync(scrubTmp);
-    execFileSync("sh", ["-c", SCRUB_WORKER_STATE.replace('"/tmp"', JSON.stringify(scrubTmp))], {
-      cwd: home,
-      env: { HOME: home, PATH: process.env.PATH, TMPDIR: scrubTmp },
-    });
+    execFileSync(
+      "sh",
+      ["-c", buildCrabboxWarmImageScrubScript().replace('"/tmp"', JSON.stringify(scrubTmp))],
+      {
+        cwd: home,
+        env: { HOME: home, PATH: process.env.PATH, TMPDIR: scrubTmp },
+      },
+    );
     expectAbsent(stateDir);
     expect(fs.readdirSync(path.join(preparedPackage, "worker-artifacts"))).toEqual([
       `${workerBundle.sha256}.tgz`,

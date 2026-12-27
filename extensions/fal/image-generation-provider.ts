@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import { normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -671,7 +672,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
             signal: req.signal,
             timeoutMs: resolveProviderOperationTimeoutMs({
               deadline,
-              defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+              defaultTimeoutMs:
+                deadline.timeoutMs ??
+                resolveTimeoutMs("plugin.fal.image-download", DEFAULT_HTTP_TIMEOUT_MS, req.cfg),
             }),
             auditContext: "fal-image-download",
           });

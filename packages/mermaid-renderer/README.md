@@ -43,10 +43,14 @@ the isolated child frame.
 
 The renderer limits source to 20,000 UTF-16 code units, edges to 200, SVG output
 to 1,000,000 code units and 5,000 elements, and native preview area to 4,194,304
-CSS pixels. The render watchdog is 15 seconds; the native host must replace an
-unresponsive WebView because a JavaScript timer cannot interrupt synchronous
-layout. Raster decoding has a separate five-second watchdog. Failed renders
-leave source available in the caller's UI.
+CSS pixels. Frame loading and diagram layout each default to 15 seconds
+(`mermaid.frame-load`, `mermaid.render`); native bitmap decoding defaults to
+five seconds (`mermaid.image-decode`). Pass the host's timeout map in
+`renderMermaidSvg(source, theme, { timeouts })` or the native render job's
+`timeouts` field. Values are positive integer milliseconds. The native host
+must still replace an unresponsive WebView because a JavaScript timer cannot
+interrupt synchronous layout. Failed renders leave source available in the
+caller's UI.
 
 ## Dependency notices
 

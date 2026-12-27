@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { acquireGitSource } from "../infra/git-source.js";
 import { runInstallCommand } from "../infra/install-command.js";
@@ -54,7 +55,7 @@ import type {
 import type { InstallPluginResult } from "./install.js";
 import { emitPluginInstallSecurityEvent } from "./security-events.js";
 
-const DEFAULT_GIT_TIMEOUT_MS = 120_000;
+const getDefaultGitTimeoutMs = () => resolveTimeoutMs("plugins.git-install.git", 120_000);
 
 type GitPluginResolution = {
   url: string;
@@ -208,7 +209,7 @@ export async function installPluginFromGitSpec(
           cwd: repoDir,
           timeoutMs: resolveInstallWorkTimeoutMs(
             workTimeoutMs,
-            Math.max(params.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS, 300_000),
+            Math.max(params.timeoutMs ?? getDefaultGitTimeoutMs(), 300_000),
           ),
           env: createSafeNpmInstallEnv(process.env, {
             npmConfigCwd: repoDir,
@@ -273,7 +274,7 @@ export async function installPluginFromGitSpec(
   const installParams: Parameters<typeof installPackageDir>[0] = {
     targetDir: persistentRepoDir,
     mode: effectiveMode,
-    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+    timeoutMs: getDefaultGitTimeoutMs(),
     copyErrorPrefix: "failed to replace managed git plugin repository",
     hasDeps: false,
     depsLogMessage: "",

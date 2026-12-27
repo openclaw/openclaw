@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { getFileLockProcessStartTime, isPidAlive } from "../shared/pid-alive.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -35,7 +36,11 @@ export async function captureStalledGatewayStartup(env: NodeJS.ProcessEnv = proc
     (holder.role ?? "gateway") !== "gateway" ||
     holder.pid === process.pid ||
     !Number.isFinite(elapsedMs) ||
-    elapsedMs <= GATEWAY_STARTUP_BUDGET_MS ||
+    elapsedMs <=
+      resolveTimeoutMs(
+        "infra.gateway-startup-owner.gateway-startup-budget",
+        GATEWAY_STARTUP_BUDGET_MS,
+      ) ||
     holder.startTime === undefined ||
     !isPidAlive(holder.pid) ||
     classifyGatewayLockProcessNamespace(holder, lockPath) !== "same"

@@ -63,17 +63,21 @@ struct ChatMediaPlaybackLoaderTests {
         #expect(sequence.sleeps == [.seconds(1), .seconds(2)])
     }
 
-    @Test func `exhausted preparation retries return unavailable result`() async throws {
-        let sequence = PlaybackLoadSequence(Array(repeating: .preparing, count: 12))
-
-        let loaded = try await ChatMediaPlaybackLoader.load(
-            request: { sequence.request() },
-            onPreparing: { sequence.notePreparing() },
-            sleep: { sequence.sleep($0) })
-
-        #expect(loaded == nil)
-        #expect(sequence.requestCount == 12)
-        #expect(sequence.preparingCount == 12)
-        #expect(sequence.sleeps.reduce(.zero, +) == .seconds(120))
+    @Test func `preparation retries use the full configured wait budget`() async throws {
+        let suite = "ChatMediaPlaybackLoaderTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cases: [(Int?, Int, Int)] = [(nil, 120_000, 12), (2500, 2500, 3), (140_000, 140_000, 14)]
+        for (setting, budget, requests) in cases {
+            defaults.set(setting.map { ["chat.mediaPreparation": $0] } ?? [:], forKey: "timeouts")
+            let sequence = PlaybackLoadSequence(Array(repeating: .preparing, count: requests + 1))
+            let loaded = try await ChatMediaPlaybackLoader.load(
+                request: { sequence.request() }, onPreparing: { sequence.notePreparing() },
+                defaults: defaults, sleep: { sequence.sleep($0) })
+            #expect(loaded == nil)
+            #expect(sequence.requestCount == requests)
+            #expect(sequence.preparingCount == requests)
+            #expect(sequence.sleeps.reduce(.zero, +) == .milliseconds(budget))
+        }
     }
 }

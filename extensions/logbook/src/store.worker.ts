@@ -6,6 +6,7 @@ import {
   type EngineConnection,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   assertTransactionUsable,
   executeSqliteQuerySync,
@@ -28,7 +29,7 @@ import type {
   LogbookStandup,
   LogbookTimeline,
 } from "./store-contract.js";
-import { createLogbookDatabase, LOGBOOK_SQLITE_BUSY_TIMEOUT_MS } from "./store-schema-admission.js";
+import { createLogbookDatabase } from "./store-schema-admission.js";
 import { toBatch, toCard, toFrame, type LogbookDatabase } from "./store-schema.js";
 import type { LogbookBatch, LogbookCard, LogbookFrame, LogbookObservation } from "./types.js";
 
@@ -63,13 +64,14 @@ class LogbookDatabaseStore {
     dataDir: string,
     dbPath: string,
     private readonly postgresInput?: DatabaseEngineInput,
+    private readonly busyTimeoutMs = resolveTimeoutMs("plugin.logbook.sqlite-lock", 5_000),
   ) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     chmodSync(dataDir, 0o700);
     this.framesDir = path.join(dataDir, "frames");
     mkdirSync(this.framesDir, { recursive: true, mode: 0o700 });
     chmodSync(this.framesDir, 0o700);
-    const database = createLogbookDatabase(dbPath, postgresInput);
+    const database = createLogbookDatabase(dbPath, postgresInput, this.busyTimeoutMs);
     const { db } = database;
     try {
       this.db = db;
@@ -268,7 +270,7 @@ class LogbookDatabaseStore {
 
   private runTransaction<T>(operationLabel: string, operation: SynchronousSqliteCallback<T>): T {
     return runSqliteImmediateTransactionSync(this.db, operation, {
-      busyTimeoutMs: LOGBOOK_SQLITE_BUSY_TIMEOUT_MS,
+      busyTimeoutMs: this.busyTimeoutMs,
       databaseLabel: "logbook",
       operationLabel,
     });
@@ -643,10 +645,15 @@ class LogbookDatabaseStore {
 }
 
 export function createSqliteWorkerBackend(
-  input: { dataDir: string; postgresInput?: DatabaseEngineInput },
+  input: { dataDir: string; postgresInput?: DatabaseEngineInput; busyTimeoutMs?: number },
   context: { databasePath: string },
 ): SqliteWorkerBackend<LogbookOperations> {
-  const store = new LogbookDatabaseStore(input.dataDir, context.databasePath, input.postgresInput);
+  const store = new LogbookDatabaseStore(
+    input.dataDir,
+    context.databasePath,
+    input.postgresInput,
+    input.busyTimeoutMs,
+  );
   const operations: {
     [Key in keyof LogbookOperations]: (
       input: LogbookOperations[Key]["input"],

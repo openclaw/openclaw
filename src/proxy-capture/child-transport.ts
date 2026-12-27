@@ -1,4 +1,5 @@
 import { request } from "node:http";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { encodeDebugProxyPayload } from "./cli-contract.js";
 import { readDebugProxyChildEndpoint, type DebugProxySettings } from "./env.js";
@@ -59,7 +60,7 @@ export function createDebugProxyChildCaptureStore(settings: DebugProxySettings) 
             },
           );
           req.once("error", reject);
-          req.setTimeout(600_000, () =>
+          req.setTimeout(resolveTimeoutMs("proxy-capture.child-transport", 600_000), () =>
             req.destroy(
               new Error("Parent debug proxy capture outcome is unknown; no retry was attempted"),
             ),

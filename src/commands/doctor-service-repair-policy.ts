@@ -1,4 +1,5 @@
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { isContainerEnvironment } from "../infra/container-environment.js";
 import { isTruthyEnvValue } from "../infra/env.js";
@@ -77,7 +78,13 @@ export async function shouldManageGatewayService(
       return false;
     }
     const { resolveGatewayService } = await import("../daemon/service.js");
-    await resolveGatewayService().isLoaded({ env, timeoutMs: GATEWAY_SERVICE_MANAGER_TIMEOUT_MS });
+    await resolveGatewayService().isLoaded({
+      env,
+      timeoutMs: resolveTimeoutMs(
+        "commands.doctor-service-repair.gateway-service-manager",
+        GATEWAY_SERVICE_MANAGER_TIMEOUT_MS,
+      ),
+    });
     return true;
   } catch {
     return false;

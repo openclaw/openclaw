@@ -7,6 +7,7 @@ import {
   inspectPathPermissions,
   readSecureFile,
 } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { z } from "zod";
 import {
   isWindowsNativePath,
@@ -49,7 +50,12 @@ const inspect = async (script: string): Promise<string> => {
       "-EncodedCommand",
       Buffer.from(script, "utf16le").toString("base64"),
     ],
-    { env: process.env, windowsHide: true, timeout: 5000, maxBuffer: 32768 },
+    {
+      env: process.env,
+      windowsHide: true,
+      timeout: resolveTimeoutMs("plugin.browser.extension.windows-probe", 5000),
+      maxBuffer: 32768,
+    },
   );
   return stdout;
 };

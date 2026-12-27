@@ -4,7 +4,6 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { createAgentRegistry, createFileSessionStore } from "acpx/runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenKeyedStoreOptions,
   PluginStateKeyedStore,
@@ -14,8 +13,11 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawPluginService, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { prepareAcpxCodexAuthConfig } from "./codex-auth-bridge.js";
-import { DEFAULT_ACPX_TIMEOUT_SECONDS } from "./config-schema.js";
-import { resolveAcpxPluginConfig, toAcpMcpServers } from "./config.js";
+import {
+  resolveAcpxOperationTimeoutMs,
+  resolveAcpxPluginConfig,
+  toAcpMcpServers,
+} from "./config.js";
 import { withNativeCliLaunches } from "./native-cli-launch.js";
 import {
   ACPX_PROBE_LEASE_SESSION_KEY,
@@ -62,13 +64,6 @@ type CreateAcpxRuntimeServiceParams = {
   getSessionMaintenance?: () => Parameters<typeof resolveSessionMaintenanceConfig>[0];
   openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
 };
-
-function resolveAcpxTimerTimeoutMs(timeoutSeconds: number | undefined): number | undefined {
-  if (timeoutSeconds === undefined) {
-    return undefined;
-  }
-  return finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 1;
-}
 
 function resolveAgentProcessEnv(): Record<string, string> | undefined {
   if (process.env.TOKIO_WORKER_THREADS?.trim()) {
@@ -231,6 +226,7 @@ export function createAcpxRuntimeService(
           stateDir: ctx.stateDir,
         }),
       );
+      const timeoutMs = resolveAcpxOperationTimeoutMs(params.pluginConfig, ctx.config);
       const adoption = await measureAcpxStartup(ctx, "state.adopt", () =>
         adoptAcpxStateDirectory({
           rawConfig: params.pluginConfig,
@@ -250,6 +246,7 @@ export function createAcpxRuntimeService(
       const pluginConfig = await measureAcpxStartup(ctx, "config.prepare-codex-auth", () =>
         prepareAcpxCodexAuthConfig({
           pluginConfig: basePluginConfig,
+          config: ctx.config,
           runtimeSource: params.runtimeSource,
           stateDir: ctx.stateDir,
         }),
@@ -306,6 +303,7 @@ export function createAcpxRuntimeService(
         }
         return new AcpxRuntime({
           cwd: pluginConfig.cwd,
+          openclawTimeoutConfig: ctx.config,
           agentProcessEnv: resolveAgentProcessEnv(),
           agentProcessEnvAllow: pluginConfig.agentProcessEnvAllow,
           agentProcessEnvBlock: pluginConfig.agentProcessEnvBlock,
@@ -324,7 +322,7 @@ export function createAcpxRuntimeService(
           permissionMode: pluginConfig.permissionMode,
           nonInteractivePermissions: pluginConfig.nonInteractivePermissions,
           elicitationModes: ["form", "url"],
-          timeoutMs: resolveAcpxTimerTimeoutMs(pluginConfig.timeoutSeconds),
+          timeoutMs,
         });
       });
       runtime = startedRuntime;
@@ -373,14 +371,13 @@ export function createAcpxRuntimeService(
       }
 
       try {
-        const timeoutSeconds = pluginConfig.timeoutSeconds ?? DEFAULT_ACPX_TIMEOUT_SECONDS;
         const doctorReport = await measureAcpxStartup(ctx, "probe.availability", () =>
           raceWithTimeout(
             startedRuntime.doctor(),
-            resolveAcpxTimerTimeoutMs(timeoutSeconds) ?? 1,
+            timeoutMs,
             () => {
               throw new Error(
-                `embedded acpx runtime backend startup check timed out after ${timeoutSeconds}s`,
+                `embedded acpx runtime backend startup check timed out after ${timeoutMs / 1000}s`,
               );
             },
             { ref: false },

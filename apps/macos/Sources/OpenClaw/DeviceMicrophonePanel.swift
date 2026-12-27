@@ -73,7 +73,7 @@ final class DeviceMicrophoneTestModel {
             self.testState = .finalizing
             self.testTask = Task { @MainActor in
                 await wake.finalizeDiagnostic(id: diagnosticID)
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .milliseconds(AppTimeouts.milliseconds("macos.microphone.finalize", default: 2000)))
                 guard !Task.isCancelled, self.isActive, self.diagnosticID == diagnosticID,
                       self.testState == .finalizing else { return }
                 await wake.stopDiagnostic(id: diagnosticID)
@@ -105,7 +105,7 @@ final class DeviceMicrophoneTestModel {
                     await wake.stopDiagnostic(id: diagnosticID)
                     return
                 }
-                try await Task.sleep(for: .seconds(10))
+                try await Task.sleep(for: .milliseconds(AppTimeouts.milliseconds("macos.microphone.listen", default: 10000)))
                 guard !Task.isCancelled, self.isActive, self.isTesting else { return }
                 await wake.stopDiagnostic(id: diagnosticID)
                 guard !Task.isCancelled, self.isActive, self.diagnosticID == diagnosticID else { return }

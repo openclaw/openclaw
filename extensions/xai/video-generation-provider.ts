@@ -3,7 +3,10 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  resolvePositiveTimerTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -189,193 +192,202 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
 }
 
 export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
-  return {
-    ...createXaiVideoGenerationProviderMetadata({ isProviderApiKeyConfiguredAsync }),
-    async generateVideo(req) {
-      const { body, endpoint, mode } = prepareCreateRequest(req);
-      const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-        await resolveProviderApiKeyHttpRequestConfig({
-          req,
-          missingApiKeyMessage: "xAI API key missing",
-          baseUrl: req.cfg?.models?.providers?.xai?.baseUrl,
-          defaultBaseUrl: DEFAULT_XAI_VIDEO_BASE_URL,
-          request: sanitizeConfiguredModelProviderRequest(req.cfg?.models?.providers?.xai?.request),
-          provider: "xai",
-          capability: "video",
+  return Object.assign(
+    createXaiVideoGenerationProviderMetadata({ isProviderApiKeyConfiguredAsync }),
+    {
+      async generateVideo(req) {
+        const requestTimeoutMs = resolveTimeoutMs(
+          "plugin.xai.video-generation",
+          XAI_VIDEO_DEFAULT_TIMEOUT_MS,
+          req.cfg,
+        );
+        const { body, endpoint, mode } = prepareCreateRequest(req);
+        const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
+          await resolveProviderApiKeyHttpRequestConfig({
+            req,
+            missingApiKeyMessage: "xAI API key missing",
+            baseUrl: req.cfg?.models?.providers?.xai?.baseUrl,
+            defaultBaseUrl: DEFAULT_XAI_VIDEO_BASE_URL,
+            request: sanitizeConfiguredModelProviderRequest(
+              req.cfg?.models?.providers?.xai?.request,
+            ),
+            provider: "xai",
+            capability: "video",
+          });
+        const fetchXaiVideoResponse = async (params: {
+          url: string;
+          init: RequestInit;
+          stage: "poll" | "download";
+          requestFailedMessage: string;
+          auditContext: string;
+          timeoutMs?: ProviderOperationTimeoutMs;
+        }) => {
+          return await executeProviderOperationWithRetry({
+            provider: "xai",
+            stage: params.stage,
+            operation: async () => {
+              const result = await fetchWithTimeoutGuarded(
+                params.url,
+                params.init,
+                resolvePositiveTimerTimeoutMs(
+                  typeof params.timeoutMs === "function" ? params.timeoutMs() : params.timeoutMs,
+                  requestTimeoutMs,
+                ),
+                fetch,
+                {
+                  ...(allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
+                  ...(dispatcherPolicy ? { dispatcherPolicy } : {}),
+                  auditContext: params.auditContext,
+                },
+              );
+              try {
+                await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);
+                return result;
+              } catch (error) {
+                await result.release();
+                throw error;
+              }
+            },
+          });
+        };
+        const deadline = createProviderOperationDeadline({
+          timeoutMs: req.timeoutMs,
+          label: "xAI video generation",
         });
-      const fetchXaiVideoResponse = async (params: {
-        url: string;
-        init: RequestInit;
-        stage: "poll" | "download";
-        requestFailedMessage: string;
-        auditContext: string;
-        timeoutMs?: ProviderOperationTimeoutMs;
-      }) => {
-        return await executeProviderOperationWithRetry({
-          provider: "xai",
-          stage: params.stage,
-          operation: async () => {
-            const result = await fetchWithTimeoutGuarded(
-              params.url,
-              params.init,
-              resolvePositiveTimerTimeoutMs(
-                typeof params.timeoutMs === "function" ? params.timeoutMs() : params.timeoutMs,
-                XAI_VIDEO_DEFAULT_TIMEOUT_MS,
-              ),
-              fetch,
-              {
-                ...(allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
-                ...(dispatcherPolicy ? { dispatcherPolicy } : {}),
-                auditContext: params.auditContext,
+        const submitHeaders = new Headers(headers);
+        submitHeaders.set("x-idempotency-key", crypto.randomUUID());
+        const submitted = await postJsonResponse({
+          url: `${baseUrl}${endpoint}`,
+          errorLabel: "xAI video generation failed",
+          responseLabel: "xAI video generation response",
+          objectResponse: true,
+          readOptions: { malformedResponseError: XAI_VIDEO_MALFORMED_RESPONSE },
+          headers: submitHeaders,
+          body,
+          timeoutMs: resolveProviderOperationTimeoutMs({
+            deadline,
+            defaultTimeoutMs: requestTimeoutMs,
+          }),
+          fetchFn: fetch,
+          allowPrivateNetwork,
+          dispatcherPolicy,
+        });
+
+        const submitError = xaiErrorMessage(submitted);
+        const requestId = normalizeOptionalString(submitted.request_id);
+        if (!requestId) {
+          throw new Error(submitError ?? "xAI video generation response missing request_id");
+        }
+        const pollDeadline = createProviderOperationDeadline({
+          timeoutMs: resolveProviderOperationTimeoutMs({
+            deadline,
+            defaultTimeoutMs: requestTimeoutMs,
+          }),
+          label: `xAI video generation request ${requestId}`,
+        });
+        const completed = await pollProviderOperation<XaiVideoStatusResponse>({
+          deadline: pollDeadline,
+          maxAttempts: MAX_POLL_ATTEMPTS,
+          timeoutMessage: `xAI video generation task ${requestId} did not finish in time`,
+          wait: () =>
+            waitProviderOperationPollInterval({
+              deadline: pollDeadline,
+              pollIntervalMs: POLL_INTERVAL_MS,
+            }),
+          read: async () => {
+            const { response: pollResponse, release: releasePoll } = await fetchXaiVideoResponse({
+              url: `${baseUrl}/videos/${requestId}`,
+              stage: "poll",
+              requestFailedMessage: "xAI video status request failed",
+              auditContext: "xai-video-status",
+              init: {
+                method: "GET",
+                headers,
               },
-            );
+              timeoutMs: createProviderOperationTimeoutResolver({
+                deadline: pollDeadline,
+                defaultTimeoutMs: requestTimeoutMs,
+              }),
+            });
             try {
-              await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);
-              return result;
-            } catch (error) {
-              await result.release();
-              throw error;
+              const payload = await readProviderJsonObjectResponse(
+                pollResponse,
+                "xAI video generation response",
+                {
+                  malformedResponseError: XAI_VIDEO_MALFORMED_RESPONSE,
+                },
+              );
+              const video = payload.video;
+              if (video !== undefined && video !== null && !isRecord(video)) {
+                throw new Error(XAI_VIDEO_MALFORMED_RESPONSE);
+              }
+              return {
+                status: normalizeOptionalString(payload.status) ?? "",
+                videoUrl: isRecord(video) ? normalizeOptionalString(video.url) : undefined,
+                errorMessage: xaiErrorMessage(payload),
+              };
+            } finally {
+              await releasePoll();
             }
           },
+          isComplete: (payload) => payload.status.toLowerCase() === "done",
+          getFailureMessage: (payload) => {
+            const status = payload.status.toLowerCase();
+            return XAI_VIDEO_TERMINAL_FAILURE_STATUSES.has(status)
+              ? (payload.errorMessage ?? `xAI video generation ${status}`)
+              : undefined;
+          },
         });
-      };
-      const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs,
-        label: "xAI video generation",
-      });
-      const submitHeaders = new Headers(headers);
-      submitHeaders.set("x-idempotency-key", crypto.randomUUID());
-      const submitted = await postJsonResponse({
-        url: `${baseUrl}${endpoint}`,
-        errorLabel: "xAI video generation failed",
-        responseLabel: "xAI video generation response",
-        objectResponse: true,
-        readOptions: { malformedResponseError: XAI_VIDEO_MALFORMED_RESPONSE },
-        headers: submitHeaders,
-        body,
-        timeoutMs: resolveProviderOperationTimeoutMs({
-          deadline,
-          defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
-        }),
-        fetchFn: fetch,
-        allowPrivateNetwork,
-        dispatcherPolicy,
-      });
-
-      const submitError = xaiErrorMessage(submitted);
-      const requestId = normalizeOptionalString(submitted.request_id);
-      if (!requestId) {
-        throw new Error(submitError ?? "xAI video generation response missing request_id");
-      }
-      const pollDeadline = createProviderOperationDeadline({
-        timeoutMs: resolveProviderOperationTimeoutMs({
-          deadline,
-          defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
-        }),
-        label: `xAI video generation request ${requestId}`,
-      });
-      const completed = await pollProviderOperation<XaiVideoStatusResponse>({
-        deadline: pollDeadline,
-        maxAttempts: MAX_POLL_ATTEMPTS,
-        timeoutMessage: `xAI video generation task ${requestId} did not finish in time`,
-        wait: () =>
-          waitProviderOperationPollInterval({
-            deadline: pollDeadline,
-            pollIntervalMs: POLL_INTERVAL_MS,
+        const videoUrl = completed.videoUrl;
+        if (!videoUrl) {
+          throw new Error(XAI_VIDEO_MALFORMED_RESPONSE);
+        }
+        const video = await downloadGeneratedVideoAsset({
+          url: videoUrl,
+          overflowUrl: videoUrl,
+          timeoutMs: createProviderOperationTimeoutResolver({
+            deadline,
+            defaultTimeoutMs: requestTimeoutMs,
           }),
-        read: async () => {
-          const { response: pollResponse, release: releasePoll } = await fetchXaiVideoResponse({
-            url: `${baseUrl}/videos/${requestId}`,
-            stage: "poll",
-            requestFailedMessage: "xAI video status request failed",
-            auditContext: "xai-video-status",
-            init: {
-              method: "GET",
-              headers,
-            },
-            timeoutMs: createProviderOperationTimeoutResolver({
-              deadline: pollDeadline,
-              defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: requestTimeoutMs,
+          fetchFn: fetch,
+          provider: "xai",
+          label: "xAI generated video download",
+          requestFailedMessage: "xAI generated video download failed",
+          maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),
+          validateBinaryResponse: true,
+          chunkTimeoutMs: 0,
+          fetchResponse: async ({ timeoutMs }) =>
+            await fetchXaiVideoResponse({
+              url: videoUrl,
+              stage: "download",
+              requestFailedMessage: "xAI generated video download failed",
+              auditContext: "xai-video-download",
+              init: { method: "GET" },
+              timeoutMs,
             }),
-          });
-          try {
-            const payload = await readProviderJsonObjectResponse(
-              pollResponse,
-              "xAI video generation response",
-              {
-                malformedResponseError: XAI_VIDEO_MALFORMED_RESPONSE,
-              },
-            );
-            const video = payload.video;
-            if (video !== undefined && video !== null && !isRecord(video)) {
-              throw new Error(XAI_VIDEO_MALFORMED_RESPONSE);
-            }
-            return {
-              status: normalizeOptionalString(payload.status) ?? "",
-              videoUrl: isRecord(video) ? normalizeOptionalString(video.url) : undefined,
-              errorMessage: xaiErrorMessage(payload),
-            };
-          } finally {
-            await releasePoll();
-          }
-        },
-        isComplete: (payload) => payload.status.toLowerCase() === "done",
-        getFailureMessage: (payload) => {
-          const status = payload.status.toLowerCase();
-          return XAI_VIDEO_TERMINAL_FAILURE_STATUSES.has(status)
-            ? (payload.errorMessage ?? `xAI video generation ${status}`)
-            : undefined;
-        },
-      });
-      const videoUrl = completed.videoUrl;
-      if (!videoUrl) {
-        throw new Error(XAI_VIDEO_MALFORMED_RESPONSE);
-      }
-      const video = await downloadGeneratedVideoAsset({
-        url: videoUrl,
-        overflowUrl: videoUrl,
-        timeoutMs: createProviderOperationTimeoutResolver({
-          deadline,
-          defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
-        }),
-        defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
-        fetchFn: fetch,
-        provider: "xai",
-        label: "xAI generated video download",
-        requestFailedMessage: "xAI generated video download failed",
-        maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),
-        validateBinaryResponse: true,
-        chunkTimeoutMs: 0,
-        fetchResponse: async ({ timeoutMs }) =>
-          await fetchXaiVideoResponse({
-            url: videoUrl,
-            stage: "download",
-            requestFailedMessage: "xAI generated video download failed",
-            auditContext: "xai-video-download",
-            init: { method: "GET" },
-            timeoutMs,
-          }),
-      });
-      return {
-        videos: [video],
-        model: normalizeOptionalString(req.model) ?? DEFAULT_XAI_VIDEO_MODEL,
-        metadata: {
-          requestId,
-          status: completed.status,
-          videoUrl,
-          mode,
-          // Reference videos and extensions can have a lower cap than the
-          // selected model. Report the duration submitted for this operation.
-          ...(req.durationSeconds !== undefined &&
-          typeof body.duration === "number" &&
-          body.duration !== req.durationSeconds
-            ? {
-                requestedDurationSeconds: req.durationSeconds,
-                normalizedDurationSeconds: body.duration,
-              }
-            : {}),
-        },
-      };
-    },
-  };
+        });
+        return {
+          videos: [video],
+          model: normalizeOptionalString(req.model) ?? DEFAULT_XAI_VIDEO_MODEL,
+          metadata: {
+            requestId,
+            status: completed.status,
+            videoUrl,
+            mode,
+            // Reference videos and extensions can have a lower cap than the
+            // selected model. Report the duration submitted for this operation.
+            ...(req.durationSeconds !== undefined &&
+            typeof body.duration === "number" &&
+            body.duration !== req.durationSeconds
+              ? {
+                  requestedDurationSeconds: req.durationSeconds,
+                  normalizedDurationSeconds: body.duration,
+                }
+              : {}),
+          },
+        };
+      },
+    } satisfies Pick<VideoGenerationProvider, "generateVideo">,
+  );
 }

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { readSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -159,7 +160,7 @@ async function callDiscordApi<T>(params: {
       headers,
       body,
     },
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(resolveTimeoutMs("plugin.qa-lab.mantis-discord-request", 15_000)),
     policy: { hostnameAllowlist: ["discord.com"] },
     auditContext: "qa-lab-mantis-discord-smoke",
   });

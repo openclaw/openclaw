@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { prepareClientCredentialMigration } from "../infra/client-credential-migration.js";
 import type { ClientCredentialCustody } from "../infra/client-credential-store.js";
 import { recordSqliteDatabaseIntegrity } from "../infra/sqlite-database-admission.js";
@@ -83,7 +84,7 @@ export function ensureOpenClawStateRuntimeSchema(
   pathname: string,
   env: NodeJS.ProcessEnv,
   initialization: StateDatabaseInitialization,
-  busyTimeoutMs = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+  busyTimeoutMs = resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
   initializeNativeOnly = false,
   legacyCronDefaultStoreKey?: string,
   credentialCustody?: ClientCredentialCustody | null,

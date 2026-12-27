@@ -1,6 +1,7 @@
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonResponse,
   readResponseTextLimited,
@@ -74,8 +75,6 @@ const CLICKCLACK_CORRELATION_ID_MAX_LENGTH = 128;
 const CLICKCLACK_CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
 const CLICKCLACK_CORRELATION_ID_HEADER = "X-Correlation-ID";
 const CLICKCLACK_INBOUND_JSON_LIMIT_BYTES = 16 * 1024 * 1024;
-const CLICKCLACK_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
-const CLICKCLACK_EPHEMERAL_REQUEST_TIMEOUT_MS = 15_000;
 const CLICKCLACK_MESSAGE_PAGE_LIMIT = 200;
 const CLICKCLACK_DISCUSSION_ROOT_PAGE_LIMIT = 8;
 const CLICKCLACK_DISCUSSION_THREAD_REQUEST_LIMIT = 24;
@@ -496,7 +495,7 @@ export function createClickClackClient(options: {
           }),
         },
         {
-          timeoutMs: CLICKCLACK_EPHEMERAL_REQUEST_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("plugin.clickclack.ephemeral-request", 15_000),
           responseMode: "none",
         },
       );
@@ -524,7 +523,7 @@ export function createClickClackClient(options: {
         headers: {
           Authorization: `Bearer ${options.token}`,
         },
-        handshakeTimeout: CLICKCLACK_WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
+        handshakeTimeout: resolveTimeoutMs("plugin.clickclack.websocket-handshake", 30_000),
         maxPayload: CLICKCLACK_INBOUND_JSON_LIMIT_BYTES,
       });
     },

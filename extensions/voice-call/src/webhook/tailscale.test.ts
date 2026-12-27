@@ -67,17 +67,29 @@ describe("voice-call tailscale helpers", () => {
     );
   });
 
-  it.each(["serve", "funnel"] as const)("sets up and cleans up %s exposure", async (mode) => {
-    runCommandMock.mockResolvedValueOnce(dnsResult());
-    await expect(setupTailscaleExposure(config(mode))).resolves.toBe(
-      "https://bot.example.ts.net/voice",
-    );
-    await cleanupTailscaleExposure(config(mode));
-    expect(commands().slice(1)).toEqual([
-      ["tailscale", mode, "--bg", "--yes", "--set-path", route.path, route.localUrl],
-      ["tailscale", mode, "--bg", "--yes", "--set-path", route.path, "off"],
-    ]);
-  });
+  it.each([
+    ["serve", 500],
+    ["funnel", 12_000],
+  ] as const)(
+    "sets up and cleans up %s exposure with the command budget",
+    async (mode, timeoutMs) => {
+      const cfg = { timeouts: { "plugin.voice-call.tailscale.command": timeoutMs } };
+      runCommandMock.mockResolvedValueOnce(dnsResult());
+      await expect(setupTailscaleExposure(config(mode), cfg)).resolves.toBe(
+        "https://bot.example.ts.net/voice",
+      );
+      await cleanupTailscaleExposure(config(mode), cfg);
+      expect(runCommandMock.mock.calls.map(([, options]) => options.timeoutMs)).toEqual([
+        timeoutMs,
+        timeoutMs,
+        timeoutMs,
+      ]);
+      expect(commands().slice(1)).toEqual([
+        ["tailscale", mode, "--bg", "--yes", "--set-path", route.path, route.localUrl],
+        ["tailscale", mode, "--bg", "--yes", "--set-path", route.path, "off"],
+      ]);
+    },
+  );
 
   it("returns null when setup cannot resolve dns or route activation fails", async () => {
     runCommandMock

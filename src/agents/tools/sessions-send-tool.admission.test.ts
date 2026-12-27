@@ -516,19 +516,18 @@ describe("sessions_send dispatch admission", () => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       try {
         const tool = createTool({ config: { ...config, gateway: { callTimeoutMs: configured } } });
-        const settled = vi.fn<(result: Awaited<ReturnType<typeof tool.execute>>) => void>();
-        void tool
-          .execute("admission-deadline", {
-            ...target,
-            message: "Continue the task",
-            timeoutSeconds: wait,
-          })
-          .then(settled);
+        const pending = tool.execute("admission-deadline", {
+          ...target,
+          message: "Continue the task",
+          timeoutSeconds: wait,
+        });
+        const settled = vi.fn();
+        void pending.then(settled);
         await vi.advanceTimersByTimeAsync(expected - 1);
         expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(settled).toHaveBeenCalledOnce();
-        const { details } = settled.mock.calls[0][0];
+        const { details } = await pending;
         expect(details).toMatchObject({
           runId,
           status: "error",

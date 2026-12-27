@@ -3,6 +3,7 @@ import {
   readGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -32,8 +33,6 @@ import { resolveOpenRouterVideoModelCapabilities } from "./video-model-catalog.j
 export { listOpenRouterVideoModelCatalog } from "./video-model-catalog.js";
 
 const DEFAULT_MODEL = "google/veo-3.1-fast";
-const DEFAULT_TIMEOUT_MS = 600_000;
-const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 120;
 const SUPPORTED_ASPECT_RATIOS = ["16:9", "9:16"] as const;
@@ -260,6 +259,8 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         body.callback_url = callbackUrl;
       }
 
+      const httpTimeoutMs =
+        deadline.timeoutMs ?? resolveTimeoutMs("plugin.openrouter.video-http", 60_000, req.cfg);
       const submittedPayload = await postJsonResponse({
         url: `${baseUrl}/videos`,
         errorLabel: "OpenRouter video generation failed",
@@ -270,7 +271,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         body,
         timeoutMs: resolveProviderOperationTimeoutMs({
           deadline,
-          defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+          defaultTimeoutMs: httpTimeoutMs,
         }),
         fetchFn: fetch,
         allowPrivateNetwork,
@@ -290,7 +291,9 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         const pollDeadline = createProviderOperationDeadline({
           timeoutMs: resolveProviderOperationTimeoutMs({
             deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+            defaultTimeoutMs:
+              deadline.timeoutMs ??
+              resolveTimeoutMs("plugin.openrouter.video-poll", 600_000, req.cfg),
           }),
           label: deadline.label,
         });
@@ -310,7 +313,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
               headers,
               timeoutMs: resolveProviderOperationTimeoutMs({
                 deadline: pollDeadline,
-                defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+                defaultTimeoutMs: httpTimeoutMs,
               }),
               allowPrivateNetwork,
               dispatcherPolicy,
@@ -343,7 +346,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         );
       const downloadTimeoutMs = resolveProviderOperationTimeoutMs({
         deadline,
-        defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+        defaultTimeoutMs: httpTimeoutMs,
       });
       const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
       const { response: downloadResponse, release: releaseDownload } =

@@ -1,5 +1,6 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { listen } from "../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 const PLUGIN_ICON_RASTER_SIZE = 256;
 const PLUGIN_ICON_SVG_DECODE_TIMEOUT_MS = 5_000;
@@ -93,7 +94,7 @@ async function loadSvgImage(url: string): Promise<HTMLImageElement> {
         );
         image.src = url;
       }),
-    PLUGIN_ICON_SVG_DECODE_TIMEOUT_MS,
+    resolveUiTimeoutMs("ui.plugins.icon-decode", PLUGIN_ICON_SVG_DECODE_TIMEOUT_MS),
     () => {
       image.src = "";
       throw new Error("plugin SVG decode timed out");

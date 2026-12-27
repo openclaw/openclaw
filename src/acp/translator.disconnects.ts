@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayClient } from "../gateway/client.js";
 import {
   activeReplyRunId,
@@ -126,10 +127,13 @@ export class AcpTranslatorDisconnects {
 
   private armDisconnectTimer(disconnectContext: AcpDisconnectContext): void {
     this.clearDisconnectTimer();
-    this.disconnectTimer = setTimeout(() => {
-      this.disconnectTimer = null;
-      void this.reconcilePendingPrompts(disconnectContext, true);
-    }, ACP_GATEWAY_DISCONNECT_GRACE_MS);
+    this.disconnectTimer = setTimeout(
+      () => {
+        this.disconnectTimer = null;
+        void this.reconcilePendingPrompts(disconnectContext, true);
+      },
+      resolveTimeoutMs("acp.acp-gateway-disconnect-grace", ACP_GATEWAY_DISCONNECT_GRACE_MS),
+    );
     this.disconnectTimer.unref?.();
   }
 

@@ -64,9 +64,22 @@ describe("deepinfra speech provider", () => {
     vi.unstubAllEnvs();
   });
 
+  it("reads the current speech fallback after capability registration", async () => {
+    const { default: catalog } = await import("./capability-catalog.js");
+    const provider = catalog.speechProviders[0];
+    assert(provider);
+    expect(provider.defaultTimeoutMs).toBe(120_000);
+    for (const timeoutMs of [240_000, 2500]) {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.deepinfra.speech-synthesis": timeoutMs }),
+      );
+      expect(provider.defaultTimeoutMs).toBe(timeoutMs);
+    }
+  });
+
   it("normalizes provider-owned speech config", () => {
     const provider = buildDeepInfraSpeechProvider();
-    expect(provider.defaultTimeoutMs).toBe(120_000);
     const resolved = provider.resolveConfig?.({
       ...context,
       rawConfig: {

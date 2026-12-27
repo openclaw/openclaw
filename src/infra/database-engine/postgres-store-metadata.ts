@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
@@ -54,9 +55,12 @@ export async function withPostgresConnection<T>(
   };
   const abort = () => {
     if (singleConnection) {
-      disconnect = setTimeout(() => {
-        void close().catch(() => {});
-      }, 1500);
+      disconnect = setTimeout(
+        () => {
+          void close().catch(() => {});
+        },
+        resolveTimeoutMs("infra.postgres-store-metadata.abort", 1500),
+      );
       return;
     }
     cancellation = interrupt().catch(() => undefined);
@@ -69,7 +73,10 @@ export async function withPostgresConnection<T>(
     if (signal || onSingleConnection || deferControl) {
       const result = await client.query<Backend>(
         "SELECT pid, backend_start::text AS started, set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false) FROM pg_stat_activity WHERE pid = pg_backend_pid()",
-        [`${POSTGRES_LOCK_TIMEOUT_MS}ms`, `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`],
+        [
+          `${resolveTimeoutMs("infra.postgres-lock", POSTGRES_LOCK_TIMEOUT_MS)}ms`,
+          `${resolveTimeoutMs("infra.postgres-maintenance-statement", POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS)}ms`,
+        ],
       );
       signal?.throwIfAborted();
       work = result.rows[0];
@@ -84,8 +91,8 @@ export async function withPostgresConnection<T>(
       signal?.throwIfAborted();
       const probe = new Client({
         connectionString: input.connection,
-        connectionTimeoutMillis: 3000,
-        query_timeout: 3000,
+        connectionTimeoutMillis: resolveTimeoutMs("infra.postgres-store-metadata.connection", 3000),
+        query_timeout: resolveTimeoutMs("infra.postgres-store-metadata.query", 3000),
       });
       probe.on("error", () => undefined);
       control = probe;

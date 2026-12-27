@@ -7,6 +7,7 @@ import {
   runNodesCommand,
 } from "openclaw/plugin-sdk/node-cli-runtime";
 import {
+  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
@@ -25,7 +26,6 @@ export type CanvasNodesRpcOpts = GatewayRpcOpts & {
   height?: string;
 };
 
-const DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS = 30_000;
 const CANVAS_NODE_INVOKE_TRANSPORT_GRACE_MS = 10_000;
 
 function parseCanvasFiniteNumberOption(raw: string | undefined, flag: string): number | undefined {
@@ -58,14 +58,14 @@ async function runCanvasCommand(
   params?: () => Record<string, unknown>,
 ): Promise<void> {
   await runNodesCommand(`canvas ${action}`, async () => {
+    const defaultInvokeMs = resolveTimeoutMs("plugin.canvas.node-invoke", 30_000);
     const preparedParams = params?.();
     const invokeTimeoutMs = parseStrictPositiveInteger(opts.invokeTimeout);
     if (opts.invokeTimeout != null && invokeTimeoutMs === undefined) {
       throw new Error("--invoke-timeout must be a positive integer.");
     }
     const timeoutMs =
-      clampPositiveTimerTimeoutMs(invokeTimeoutMs ?? DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS) ??
-      DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS;
+      clampPositiveTimerTimeoutMs(invokeTimeoutMs ?? defaultInvokeMs) ?? defaultInvokeMs;
     const { resolveNodeFromNodeList } = await import("openclaw/plugin-sdk/gateway-runtime");
     const raw = await callGatewayCli("node.list", opts, {});
     const payload = raw && typeof raw === "object" ? (raw as { nodes?: unknown }) : {};
@@ -116,8 +116,7 @@ async function runCanvasCommand(
       configuredGatewayTimeoutMs === undefined
         ? undefined
         : Math.max(
-            clampPositiveTimerTimeoutMs(configuredGatewayTimeoutMs) ??
-              DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS,
+            clampPositiveTimerTimeoutMs(configuredGatewayTimeoutMs) ?? defaultInvokeMs,
             addTimerTimeoutGraceMs(timeoutMs, CANVAS_NODE_INVOKE_TRANSPORT_GRACE_MS) ?? timeoutMs,
           );
     const result = await callGatewayCli("node.invoke", opts, invokeParams, transportTimeoutMs);

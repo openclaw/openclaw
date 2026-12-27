@@ -148,9 +148,9 @@ describe("TwitchClientManager", () => {
     return { authentication, connection: manager.getClient(authAccount) };
   }
 
-  async function connecting() {
+  async function connecting(cfg?: OpenClawConfig) {
     connect.mockImplementationOnce(() => {});
-    const connection = manager.getClient(account);
+    const connection = manager.getClient(account, cfg);
     await Promise.resolve();
     return { connection };
   }
@@ -211,6 +211,22 @@ describe("TwitchClientManager", () => {
     const [client1, client2] = await Promise.all([first, second]);
     expect(client1).toBe(client2);
   });
+  it.each([75, 70_000])(
+    "uses the configured %dms connect budget across authentication retries",
+    async (ms) => {
+      vi.useFakeTimers();
+      const { connection } = await connecting({ timeouts: { "plugin.twitch.connect": ms } });
+      const outcome = expect(connection).rejects.toThrow("Timed out connecting to Twitch");
+      failureHandlers[0]?.("retrying auth", 1);
+      disconnects[0]?.(false, new Error("retrying"));
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(quit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await outcome;
+      expect(quit).toHaveBeenCalledOnce();
+    },
+  );
+
   it("waits through authentication failure retry disconnects", async () => {
     const { connection } = await connecting();
     failureHandlers[0]?.("bad token", 1);

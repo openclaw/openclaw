@@ -119,6 +119,24 @@ describe("minimax image-generation provider", () => {
     );
   });
 
+  it.each([
+    ["image-01", undefined, undefined],
+    ["MiniMax-H3-Image", undefined, 900_000],
+    ["MiniMax-H3-Image-Highspeed", 5_000, 5_000],
+  ] as const)(
+    "passes the timeout for %s with per-call budget %s",
+    async (model, timeoutMs, expectedMs) => {
+      const post = vi.spyOn(providerHttp, "postJsonResponse");
+      await generateImage(
+        { model, timeoutMs, cfg: { timeouts: { "plugin.minimax.h3-image-generation": 900_000 } } },
+        model === "image-01"
+          ? undefined
+          : { data: [{ b64_json: Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64") }] },
+      );
+      expect(post.mock.calls[0]?.[0].timeoutMs).toBe(expectedMs);
+    },
+  );
+
   it("advertises H3 per-model capabilities without changing image-01 defaults", () => {
     const provider = buildMinimaxImageGenerationProvider();
     expect(provider.defaultModel).toBe("image-01");
@@ -228,6 +246,7 @@ describe("minimax image-generation provider", () => {
       expect(postJsonResponse).toHaveBeenCalledOnce();
       expect(postJsonResponse.mock.calls[0]?.[0]).toMatchObject({
         url: `https://api.minimax.io${path}`,
+        timeoutMs: 610_000,
         body: {
           model,
           prompt: "draw a cat",

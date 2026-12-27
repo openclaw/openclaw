@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { SpawnResult } from "../../process/exec.js";
 import {
   NODE_WORKSPACE_QUIESCENCE_COMMAND,
@@ -16,7 +17,8 @@ import {
   workspaceSyncError,
 } from "./workspace-sync-helpers.js";
 
-const WORKSPACE_QUIESCENCE_TIMEOUT_MS = 12 * 60_000;
+const getWorkspaceQuiescenceTimeoutMs = () =>
+  resolveTimeoutMs("gateway.workspace-quiescence", 12 * 60_000);
 const WORKSPACE_QUIESCENCE_RENEW_INTERVAL_MS = 4 * 60_000;
 
 export function createWorkerWorkspaceQuiescence(params: {
@@ -61,7 +63,7 @@ export function createWorkerWorkspaceQuiescence(params: {
       const result = await run({
         action: "acquire",
         nonce: nativeNonce,
-        timeoutMs: WORKSPACE_QUIESCENCE_TIMEOUT_MS,
+        timeoutMs: getWorkspaceQuiescenceTimeoutMs(),
       });
       const acknowledgement = /^quiesced ([a-f0-9]{32})$/u.exec(result.stdout.trim());
       if (!acknowledgement || (nativeWatchdog && acknowledgement[1] !== nativeNonce)) {
@@ -92,7 +94,7 @@ export function createWorkerWorkspaceQuiescence(params: {
         const renewedResult = await run({
           action: "renew",
           nonce,
-          timeoutMs: WORKSPACE_QUIESCENCE_TIMEOUT_MS,
+          timeoutMs: getWorkspaceQuiescenceTimeoutMs(),
           validationMode,
         });
         if (renewedResult.stdout.trim() !== `renewed ${nonce}`) {

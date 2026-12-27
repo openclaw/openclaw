@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { SpawnInput, SpawnProcessAdapter } from "./types.js";
@@ -18,11 +19,14 @@ export async function waitForExecRootCompletion(
   const rootExit = createDeferredCore<Awaited<ReturnType<SpawnProcessAdapter["wait"]>>>();
   let timer: NodeJS.Timeout | undefined;
   adapter.onExit?.((code, signal) => {
-    timer = setTimeout(() => {
-      if (!isCancelled()) {
-        rootExit.resolve({ code, signal });
-      }
-    }, ROOT_EXIT_OUTPUT_GRACE_MS);
+    timer = setTimeout(
+      () => {
+        if (!isCancelled()) {
+          rootExit.resolve({ code, signal });
+        }
+      },
+      resolveTimeoutMs("process.root-exit-output-grace", ROOT_EXIT_OUTPUT_GRACE_MS),
+    );
     timer.unref();
   });
   try {

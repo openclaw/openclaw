@@ -1,4 +1,5 @@
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchXService, type XAssertActive } from "./fetch.js";
 import { uploadXMedia, type XMediaUploadParams } from "./media-api.js";
@@ -32,14 +33,13 @@ export class XApiError extends Error {
 async function readErrorDetail(
   response: Response,
   signal: AbortSignal,
+  timeoutMs: number,
   secrets: (string | undefined)[],
 ): Promise<string | undefined> {
   try {
     const { readResponseWithLimit } = await import("openclaw/plugin-sdk/response-limit-runtime");
     const body = record(
-      JSON.parse(
-        (await readResponseWithLimit(response, 16_384, { signal, timeoutMs: 30_000 })).toString(),
-      ),
+      JSON.parse((await readResponseWithLimit(response, 16_384, { signal, timeoutMs })).toString()),
     );
     const first = record(Array.isArray(body?.errors) ? body.errors[0] : undefined);
     let detail = [
@@ -189,8 +189,8 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
   let accessToken: string | undefined;
   const oauth = createXOAuthAccess(options);
 
-  function requestSignal(signal?: AbortSignal): AbortSignal {
-    const timeout = AbortSignal.timeout(30_000);
+  function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(timeoutMs);
     return signal ? AbortSignal.any([signal, timeout]) : timeout;
   }
 
@@ -219,6 +219,7 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
     path: string,
     params: RequestOptions & { billing?: Billing<T> } = {},
   ): Promise<T | Response> {
+    const timeoutMs = resolveTimeoutMs("plugin.x.api-request", 30_000);
     for (let attempt = 0; attempt < 2; attempt++) {
       const reservation = params.billing
         ? await options.spend.reserve(params.billing.maximum)
@@ -234,7 +235,7 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
         }
         const signal = params.stream
           ? (params.signal ?? AbortSignal.any([]))
-          : requestSignal(params.signal);
+          : requestSignal(timeoutMs, params.signal);
         signal.throwIfAborted();
         const body =
           params.body instanceof FormData
@@ -314,7 +315,7 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
         if (!response.ok) {
           let detail: string | undefined;
           if (path.startsWith("/2/activity/") || path.startsWith("/2/media/")) {
-            detail = await readErrorDetail(response, signal, [
+            detail = await readErrorDetail(response, signal, timeoutMs, [
               token,
               accessToken,
               options.bearerToken,

@@ -1,5 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { PluginRuntimeCloseRetainedError } from "../plugins/runtime-close-error.js";
@@ -12,7 +13,8 @@ import { formatGatewayPendingCloseSteps, measureGatewayCloseStep } from "./resta
 import type { GatewayCloseOptions } from "./server-public.js";
 
 const shutdownLog = createSubsystemLogger("gateway/shutdown");
-const RUNTIME_CLOSE_GRACE_MS = 5_000;
+const getRuntimeCloseGraceMs = () =>
+  resolveTimeoutMs("gateway.server-shutdown.runtime-close-grace", 5_000);
 
 export function createGatewayCloseSteps(
   reason: string,
@@ -24,7 +26,7 @@ export function createGatewayCloseSteps(
   const measureCloseStep = async <T>(
     name: string,
     run: () => Promise<T> | T,
-    timeoutMs = RUNTIME_CLOSE_GRACE_MS,
+    timeoutMs = getRuntimeCloseGraceMs(),
   ) => {
     const work = measureGatewayCloseStep(`restart.close.${name}`, run, [["reason", reason]]);
     if (exitAfterClose && !(await settlesWithin(work, timeoutMs))) {
@@ -57,7 +59,7 @@ export function createGatewayCloseSteps(
     });
     if (!exitAfterClose) {
       await work;
-    } else if (!(await settlesWithin(work, RUNTIME_CLOSE_GRACE_MS))) {
+    } else if (!(await settlesWithin(work, getRuntimeCloseGraceMs()))) {
       shutdownLog.warn(
         `${name}: resources remain after grace${inspectPending ? `; pending: ${JSON.stringify(inspectPending())}` : ""}`,
       );
@@ -179,7 +181,10 @@ export async function runGatewayCloseSteps(params: {
         await pending;
         continue;
       }
-      const graceMs = step.name === "gateway close" ? 10_000 : CLEANUP_GRACE_MS;
+      const graceMs =
+        step.name === "gateway close"
+          ? resolveTimeoutMs("gateway.server-shutdown.gateway-close-steps", 10_000)
+          : resolveTimeoutMs("gateway.server-shutdown.cleanup-grace", CLEANUP_GRACE_MS);
       if (!(await settlesWithin(pending, graceMs))) {
         const message = `${step.name} cleanup exceeded ${graceMs}ms; resources remain; pending: ${formatGatewayPendingCloseSteps()}`;
         params.onError(message);

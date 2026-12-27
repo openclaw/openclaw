@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { ProxyConfig } from "../../../config/zod-schema.proxy.js";
 import { probeApnsHttp2ReachabilityViaProxy } from "../../push-apns-http2.js";
 import { fetchWithRuntimeDispatcher } from "../runtime-fetch.js";
@@ -18,7 +19,7 @@ import {
 const DEFAULT_PROXY_VALIDATION_ALLOWED_URLS = ["https://example.com/"] as const;
 const DEFAULT_PROXY_VALIDATION_APNS_AUTHORITY = "https://api.sandbox.push.apple.com";
 
-const DEFAULT_PROXY_VALIDATION_TIMEOUT_MS = 5000;
+const getDefaultProxyValidationTimeoutMs = () => resolveTimeoutMs("infra.proxy-validation", 5000);
 const DENIED_CANARY_HEADER = "x-openclaw-proxy-validation-canary";
 const APNS_REACHABILITY_REASON = "InvalidProviderToken";
 
@@ -201,7 +202,7 @@ export async function probeManagedProxyLoopback(
   try {
     const response = await fetchWithRuntimeDispatcher(canary.url, {
       redirect: "manual",
-      signal: AbortSignal.timeout(DEFAULT_PROXY_VALIDATION_TIMEOUT_MS),
+      signal: AbortSignal.timeout(getDefaultProxyValidationTimeoutMs()),
     });
     void response.body?.cancel().catch(() => undefined);
     return response.ok && response.headers.get(DENIED_CANARY_HEADER) === canary.token;
@@ -233,7 +234,7 @@ export async function runProxyValidation(options: RunProxyValidationOptions) {
   const proxyUrl = config.proxyUrl;
   const timeoutMs =
     options.timeoutMs === undefined || !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0
-      ? DEFAULT_PROXY_VALIDATION_TIMEOUT_MS
+      ? getDefaultProxyValidationTimeoutMs()
       : Math.floor(options.timeoutMs);
   let proxyTls: ManagedProxyTlsOptions | undefined;
   try {

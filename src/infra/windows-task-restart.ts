@@ -5,6 +5,7 @@ import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
 import { quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
+import { resolveTimeoutSeconds } from "../config/timeout-defaults.js";
 import { quoteCmdScriptArg } from "../daemon/cmd-argv.js";
 import { resolveGatewayWindowsTaskName } from "../daemon/constants.js";
 import { renderCmdRestartLogSetup } from "../daemon/restart-logs.js";
@@ -16,7 +17,7 @@ import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import { getWindowsCmdExePath } from "./windows-install-roots.js";
 import { encodeWindowsLauncherScript } from "./windows-launcher-encoding.js";
 
-const TASK_STOP_WAIT_SECONDS = 180;
+const getTaskStopWaitSeconds = () => resolveTimeoutSeconds("infra.task-stop-wait", 180);
 const TASK_RESTART_RETRY_LIMIT = 12;
 const TASK_RESTART_RETRY_DELAY_SEC = 1;
 
@@ -43,7 +44,7 @@ export function relaunchGatewayScheduledTask(env: NodeJS.ProcessEnv = process.en
     const waitForExitCommand = [
       "$ErrorActionPreference = 'Stop'",
       `$old = Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue`,
-      `if ($null -ne $old -and -not $old.WaitForExit(${TASK_STOP_WAIT_SECONDS * 1000})) { Write-Output 'Outgoing Gateway did not exit within ${TASK_STOP_WAIT_SECONDS}s'; exit 1 }`,
+      `if ($null -ne $old -and -not $old.WaitForExit(${getTaskStopWaitSeconds() * 1000})) { Write-Output 'Outgoing Gateway did not exit within ${getTaskStopWaitSeconds()}s'; exit 1 }`,
       "exit 0",
     ].join("; ");
     const observeReplacementCommand = [

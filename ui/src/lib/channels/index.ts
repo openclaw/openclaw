@@ -24,6 +24,7 @@ import {
 import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
+import { configuredUiTimeoutMs } from "../ui-timeouts.ts";
 import type {
   ChannelConfigBase,
   ChannelConfigEdit,
@@ -394,10 +395,15 @@ export function createChannelCapability(gateway: {
         }
         return;
       }
-      const res = await client.request<ChannelsStatusSnapshot | null>("channels.status", {
-        probe,
-        timeoutMs: 8000,
-      });
+      const timeoutMs = configuredUiTimeoutMs("ui.channels.probe");
+      const res = await client.request<ChannelsStatusSnapshot | null>(
+        "channels.status",
+        {
+          probe,
+          timeoutMs: timeoutMs ?? 8_000,
+        },
+        ...(timeoutMs === undefined ? ([] as const) : ([{ timeoutMs }] as const)),
+      );
       if (!isCurrent() || channelsInvalidated) {
         return;
       }

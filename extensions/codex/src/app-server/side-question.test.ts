@@ -1627,9 +1627,13 @@ describe("runCodexAppServerSideQuestion", () => {
     expect(JSON.stringify(toolEvents)).not.toContain("sensitive side-thread query");
   });
 
-  it.each(["wiki_status", "autoreview"])(
-    "classifies active %s as timed out when side completion expires",
-    async (toolName) => {
+  it.each([
+    ["wiki_status", undefined, 600_000],
+    ["autoreview", 320_000, 320_000],
+    ["autoreview", 740_000, 740_000],
+  ] as const)(
+    "classifies active %s as timed out at the configured side completion deadline (%s)",
+    async (toolName, setting, bound) => {
       if (toolName === "autoreview") {
         createTools.mockReturnValue([
           {
@@ -1674,12 +1678,16 @@ describe("runCodexAppServerSideQuestion", () => {
           agentId: "side-agent",
           sessionKey: "global",
           opts: { runId: "run-side-timeout" },
+          cfg:
+            setting === undefined
+              ? {}
+              : { timeouts: { "plugin.codex.side-question.completion": setting } },
         });
         const runResult = runPromise.catch((error: unknown) => error);
         await turnStarted.promise;
         await vi.advanceTimersByTimeAsync(0);
         await tool.started;
-        await vi.advanceTimersByTimeAsync(590_000);
+        await vi.advanceTimersByTimeAsync(bound - 10_000);
         if (toolName === "autoreview") {
           expect(diagnosticEvents.filter((event) => event.type === "tool.execution.error")).toEqual(
             [],

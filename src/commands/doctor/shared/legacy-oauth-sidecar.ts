@@ -16,6 +16,7 @@ import {
   type LegacyOAuthRef,
 } from "../../../agents/auth-profiles/legacy-oauth-ref.js";
 import { resolveOAuthDir, resolveStateDir } from "../../../config/paths.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { decodeUtf8Input } from "../../../infra/utf8-input.js";
 import { shortenHomePath } from "../../../utils.js";
@@ -139,7 +140,14 @@ function readLegacyMacOAuthSecretKeychainKey(params: {
           LEGACY_OAUTH_SECRET_KEYCHAIN_ACCOUNT,
           "-w",
         ],
-        { encoding: "utf8", timeout: 5000, stdio: ["pipe", "pipe", "pipe"] },
+        {
+          encoding: "utf8",
+          timeout: resolveTimeoutMs(
+            "commands.legacy-oauth-sidecar.legacy-mac-o-auth-secret-keychain-key",
+            5000,
+          ),
+          stdio: ["pipe", "pipe", "pipe"],
+        },
       )
       .trim();
   } catch {

@@ -7,6 +7,7 @@ import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-sessio
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { SessionCreateOutcome, SessionCreateParams } from "../../lib/sessions/create.ts";
 import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   formatTerminalChatSendAckError,
@@ -123,7 +124,14 @@ export class DraftSessionStartup {
           attachments: params.attachments,
           idempotencyKey: runId,
         },
-        { timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS, signal, retainSentResultOnAbort: true },
+        {
+          timeoutMs: resolveUiTimeoutMs(
+            "ui.gateway.startup-admission",
+            GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          ),
+          signal,
+          retainSentResultOnAbort: true,
+        },
       ),
       runId,
     );

@@ -4,18 +4,15 @@ import {
   QuestionWaitAnswerResultSchema,
   type QuestionWaitAnswerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
-import type { callGatewayTool, GatewayCallOptions } from "./gateway.js";
+import { addSafeTimeoutDelayGraceMs } from "../../utils/timer-delay.js";
+import type { callGatewayTool } from "./gateway.js";
 
-const QUESTION_RPC_GRACE_MS = 10_000;
+const questionRpcGraceMs = () => resolveTimeoutMs("agents.question-rpc-grace", 10_000);
 
-export type GatewayQuestionCall = (
-  method: string,
-  options: GatewayCallOptions,
-  params?: unknown,
-  extra?: Parameters<typeof callGatewayTool>[3],
-) => Promise<unknown>;
+export type GatewayQuestionCall = (...args: Parameters<typeof callGatewayTool>) => Promise<unknown>;
 
 export function createQuestionPromptLifetime(signal?: AbortSignal) {
   const controller = new AbortController();
@@ -59,7 +56,7 @@ export async function awaitGatewayQuestionAnswer(params: {
 }): Promise<QuestionWaitAnswerResult> {
   const result = await params.gatewayCall(
     "question.waitAnswer",
-    { timeoutMs: params.timeoutMs + QUESTION_RPC_GRACE_MS },
+    { timeoutMs: addSafeTimeoutDelayGraceMs(params.timeoutMs, questionRpcGraceMs()) },
     { id: params.questionId, timeoutMs: params.timeoutMs },
     params.signal ? { signal: params.signal } : undefined,
   );
@@ -85,7 +82,7 @@ export function createGatewayQuestionCanceller(params: {
       try {
         await params.gatewayCall(
           "question.resolve",
-          { timeoutMs: QUESTION_RPC_GRACE_MS },
+          { timeoutMs: questionRpcGraceMs() },
           { id: params.questionId, cancel: true, resolvedBy },
         );
         return undefined;
@@ -97,7 +94,7 @@ export function createGatewayQuestionCanceller(params: {
           const result = await awaitGatewayQuestionAnswer({
             gatewayCall: params.gatewayCall,
             questionId: params.questionId,
-            timeoutMs: 1_000,
+            timeoutMs: resolveTimeoutMs("agents.question-reconcile", 1_000),
           });
           return result.status === "answered" ? result : undefined;
         } catch {
@@ -113,7 +110,11 @@ export async function wasQuestionReplacedByComposer(
   questionId: string,
 ): Promise<boolean> {
   try {
-    const result = await gatewayCall("question.get", { timeoutMs: 1_000 }, { id: questionId });
+    const result = await gatewayCall(
+      "question.get",
+      { timeoutMs: resolveTimeoutMs("agents.question-reconcile", 1_000) },
+      { id: questionId },
+    );
     const question = asNullableRecord(asNullableRecord(result)?.question);
     return (
       question?.status === "cancelled" && question.resolvedBy === QUESTION_COMPOSER_REPLACEMENT

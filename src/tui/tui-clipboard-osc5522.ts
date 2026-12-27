@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   normalizeTuiImageMimeType,
   selectPreferredImageMimeType,
@@ -273,8 +274,8 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
       const result = await sendReadRequest({
         mimePayload: chosenImageMime,
         maxResponseBytes: maxBytes,
-        okTimeoutMs: 5_000,
-        dataTimeoutMs: 30_000,
+        okTimeoutMs: resolveTimeoutMs("tui.tui-clipboard-osc5522.ok", 5_000),
+        dataTimeoutMs: resolveTimeoutMs("tui.clipboard.paste", 30_000),
         loc,
         pwB64: pwB64 ?? sessionPasswordB64,
         nameB64: pwB64 ? PASTE_EVENT_NAME_B64 : CLIENT_NAME_B64,
@@ -320,8 +321,8 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
     const result = await sendReadRequest({
       mimePayload: chosenTextMime,
       maxResponseBytes: maxBytes,
-      okTimeoutMs: 5_000,
-      dataTimeoutMs: 15_000,
+      okTimeoutMs: resolveTimeoutMs("tui.tui-clipboard-osc5522.ok", 5_000),
+      dataTimeoutMs: resolveTimeoutMs("tui.clipboard.paste-data", 15_000),
       loc,
       pwB64: pwB64 ?? sessionPasswordB64,
       nameB64: pwB64 ? PASTE_EVENT_NAME_B64 : CLIENT_NAME_B64,
@@ -566,7 +567,7 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
           mimePayload: ".",
           maxResponseBytes: 64 * 1024,
           okTimeoutMs: options?.okTimeoutMs ?? (protocolSupported ? 2_000 : 500),
-          dataTimeoutMs: 5_000,
+          dataTimeoutMs: resolveTimeoutMs("tui.clipboard.query", 5_000),
           pwB64: sessionPasswordB64,
           nameB64: CLIENT_NAME_B64,
         });
@@ -589,8 +590,8 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
         const imageResult = await sendReadRequest({
           mimePayload: chosenMime,
           maxResponseBytes: maxBytes,
-          okTimeoutMs: options?.dataTimeoutMs ?? 30_000,
-          dataTimeoutMs: options?.dataTimeoutMs ?? 30_000,
+          okTimeoutMs: options?.dataTimeoutMs ?? resolveTimeoutMs("tui.clipboard.read", 30_000),
+          dataTimeoutMs: options?.dataTimeoutMs ?? resolveTimeoutMs("tui.clipboard.read", 30_000),
           pwB64: sessionPasswordB64,
           nameB64: CLIENT_NAME_B64,
         });

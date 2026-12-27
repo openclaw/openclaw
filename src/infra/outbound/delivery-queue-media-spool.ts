@@ -5,6 +5,7 @@ import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-sourc
 import { hasNonEmptyString as isNonEmptyMediaSource } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { resolveDeliveryQueueMediaDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   buildOutboundMediaLoadOptions,
@@ -220,7 +221,8 @@ export async function pruneOrphanedDeliveryQueueMedia(
 ): Promise<void> {
   const captured = context ?? captureDeliveryQueueStateContext(params?.stateDir);
   const stateDir = captured.stateDir;
-  const cutoffMs = (params?.nowMs ?? Date.now()) - ORPHAN_GRACE_MS;
+  const cutoffMs =
+    (params?.nowMs ?? Date.now()) - resolveTimeoutMs("infra.orphan-grace", ORPHAN_GRACE_MS);
   const spoolRoot = path.resolve(resolveDeliveryQueueMediaDir(stateDir));
   let retainPaths: Set<string> | undefined;
   const loadRetainedPaths = async () => {

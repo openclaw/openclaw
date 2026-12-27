@@ -17,7 +17,7 @@ struct ESPSetupGatewayPreview {
         let data = try await appModel.operatorSession.request(
             method: "device.pair.setupCode",
             paramsJSON: #"{"includeQr":false,"bootstrapProfile":"voice-node"}"#,
-            timeoutSeconds: 20,
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.device.setupCode", default: 20000),
             ifCurrentRoute: route)
         let code = try JSONDecoder().decode(Response.self, from: data).setupCode
         guard code.utf8.count <= 4096, let link = GatewayConnectDeepLink.fromSetupCode(code) else {

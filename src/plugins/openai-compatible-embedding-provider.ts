@@ -22,6 +22,7 @@ import type {
   ConfiguredProviderLocalServiceTarget,
 } from "../agents/provider-local-service-target.js";
 import { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { readResponseTextPrefix } from "../infra/http-body.js";
@@ -562,7 +563,10 @@ export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter 
       },
       runtime: {
         id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
-        inlineBatchTimeoutMs: 10 * 60_000,
+        inlineBatchTimeoutMs: resolveTimeoutMs(
+          "plugins.openai-compatible-embedding-provider.inline-batch",
+          10 * 60_000,
+        ),
         ...(isLoopbackBaseUrl(client.baseUrl) ? { inlineIndexConcurrency: 1 } : {}),
         cacheKeyData,
         ...(legacyHeaders

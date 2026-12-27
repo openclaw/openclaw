@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   WhatsAppQaApprovalScenarioRun,
   WhatsAppQaScenarioImplementation,
@@ -88,7 +89,11 @@ export const whatsappDeliveryScenarios = {
       afterSend: async (context) => {
         const reaction = await waitForWhatsAppSutReactionToTrigger(context, {
           expectation: { anyEmoji: true },
-          timeoutMs: 30_000,
+          timeoutMs: resolveTimeoutMs(
+            "plugin.qa-lab.whatsapp.status-reaction",
+            30_000,
+            context.cfg,
+          ),
         });
         return `status reaction ${reaction.reaction?.emoji ?? "<unknown>"} observed`;
       },

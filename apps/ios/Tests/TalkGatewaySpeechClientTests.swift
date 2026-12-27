@@ -104,9 +104,9 @@ struct TalkGatewaySpeechClientTests {
         var requestedMethod: String?
         var requestedParams: TalkSpeakParams?
         var requestedTimeout: Int?
-        let client = TalkGatewaySpeechClient { method, paramsJSON, timeoutSeconds in
+        let client = TalkGatewaySpeechClient { method, paramsJSON, timeoutMs in
             requestedMethod = method
-            requestedTimeout = timeoutSeconds
+            requestedTimeout = timeoutMs
             requestedParams = try JSONDecoder().decode(
                 TalkSpeakParams.self,
                 from: Data((paramsJSON ?? "").utf8))
@@ -133,7 +133,7 @@ struct TalkGatewaySpeechClientTests {
             directive: directive))
 
         #expect(requestedMethod == "talk.speak")
-        #expect(requestedTimeout == 125)
+        #expect(requestedTimeout == 125000)
         #expect(requestedParams?.text == "hello")
         #expect(requestedParams?.voiceid == "resolved-voice")
         #expect(requestedParams?.modelid == "resolved-model")

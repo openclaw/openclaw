@@ -12,6 +12,7 @@ import {
   type WorkerAdmissionHandshake,
 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { extractErrorCode, hasErrnoCode, isMissingPathError } from "../infra/errors.js";
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
@@ -633,7 +634,10 @@ export class NodeWorkerBundleInstaller {
                       {
                         cwd: destination,
                         preparedEnv: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
-                        timeout: WORKER_PREWARM_TIMEOUT_MS,
+                        timeout: resolveTimeoutMs(
+                          "node-host.node-worker-bundle-installer.worker-prewarm",
+                          WORKER_PREWARM_TIMEOUT_MS,
+                        ),
                         maxBuffer: 1024 * 1024,
                       },
                     );

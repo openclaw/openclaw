@@ -1,6 +1,7 @@
 import { isRfc1918Ipv4Address } from "@openclaw/net-policy/ip";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { normalizeLowercaseStringOrEmpty as normalizeInterfaceName } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout as defaultRunCommandWithTimeout } from "../process/exec.js";
 import {
   listExternalInterfaceAddresses,
@@ -136,7 +137,7 @@ export async function resolveAdvertisedLanHostCore(
   let stdout: string;
   try {
     const result = await runCommandWithTimeout(argv, {
-      timeoutMs: DEFAULT_ROUTE_HINT_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("infra.route-hint", DEFAULT_ROUTE_HINT_TIMEOUT_MS),
       maxOutputBytes: DEFAULT_ROUTE_HINT_OUTPUT_BYTES,
     });
     if (result.code !== 0) {

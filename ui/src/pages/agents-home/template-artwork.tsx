@@ -1,6 +1,7 @@
 import { createSignal, onSettled, Show } from "solid-js";
 import { fnv1aUtf16 } from "../../../../src/shared/fnv1a.js";
 import { Icon } from "../../components/solid/icon.tsx";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 const ARTWORK_REVEAL_BUDGET_MS = 500;
 const CATALOG_AVATAR_INKS = ["#b0635b", "#896da4", "#458378", "#9c6f3e", "#63805c", "#6078aa"];
@@ -21,7 +22,10 @@ export async function preloadTemplateArtwork(urls: readonly string[]): Promise<v
       }),
     ),
     new Promise((resolve) => {
-      budget = setTimeout(resolve, ARTWORK_REVEAL_BUDGET_MS);
+      budget = setTimeout(
+        resolve,
+        resolveUiTimeoutMs("ui.templates.artwork-reveal", ARTWORK_REVEAL_BUDGET_MS),
+      );
     }),
   ]);
   clearTimeout(budget);

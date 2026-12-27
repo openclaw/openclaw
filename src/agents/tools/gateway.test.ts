@@ -20,6 +20,7 @@ import {
   readGatewayCallOptions,
   resolveMessageActionAgentRuntimeIdentityToken,
 } from "./gateway.js";
+import { callInProcessGatewayTool } from "./in-process-gateway.js";
 
 const mocks = vi.hoisted(() => ({
   callGateway: vi.fn<(options: CallGatewayOptions) => Promise<unknown>>(),
@@ -153,7 +154,7 @@ describe("gateway tool defaults", () => {
     "uses configured %s and explicit %s on the transport",
     async (callTimeoutMs, timeoutMs, expected) => {
       mocks.config = { gateway: { callTimeoutMs } };
-      await callGatewayTool("health", { timeoutMs });
+      await callInProcessGatewayTool("health", {}, { timeoutMs });
       expect(capturedGatewayCall().timeoutMs).toBe(expected);
     },
   );

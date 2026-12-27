@@ -21,6 +21,7 @@ import {
 } from "openclaw/plugin-sdk/fetch-runtime";
 import {
   isFutureDateTimestampMs,
+  resolveTimeoutMs,
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -47,12 +48,12 @@ import {
   findTelegramRequestAuthorityError,
   getTelegramRequestAuthority,
 } from "./request-authority.js";
+import type { TelegramTimeoutConfig } from "./request-timeouts.js";
 
 export { normalizeTelegramApiRoot as resolveTelegramApiBase } from "./api-root.js";
 
 const log = createSubsystemLogger("telegram/network");
 
-const TELEGRAM_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS = 300;
 const TELEGRAM_API_HOSTNAME = "api.telegram.org";
 const TELEGRAM_FALLBACK_IPS: readonly string[] = ["149.154.167.220"];
 
@@ -131,6 +132,7 @@ function createDnsResultOrderLookup(order: TelegramDnsResultOrder): LookupFuncti
 const TELEGRAM_KEEPALIVE_INITIAL_DELAY_MS = 30_000;
 
 function resolveTelegramDispatcherPolicy(params: {
+  cfg?: TelegramTimeoutConfig;
   autoSelectFamily: boolean;
   dnsResultOrder: TelegramDnsResultOrder;
   useEnvProxy: boolean;
@@ -144,7 +146,11 @@ function resolveTelegramDispatcherPolicy(params: {
       ? { family: 4, autoSelectFamily: false }
       : {
           autoSelectFamily: params.autoSelectFamily,
-          autoSelectFamilyAttemptTimeout: TELEGRAM_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
+          autoSelectFamilyAttemptTimeout: resolveTimeoutMs(
+            "plugin.telegram.address-family-attempt",
+            300,
+            params.cfg,
+          ),
         }),
     lookup: createDnsResultOrderLookup(params.dnsResultOrder),
   };
@@ -181,12 +187,13 @@ function withPinnedLookup(
 function createTelegramDispatcher(
   policy: PinnedDispatcherPolicy,
   pipelining: 0 | 1 = TELEGRAM_DISPATCHER_PIPELINING,
+  cfg?: TelegramTimeoutConfig,
 ): {
   dispatcher: TelegramDispatcher;
   mode: TelegramDispatcherMode;
   effectivePolicy: PinnedDispatcherPolicy;
 } {
-  const poolOptions = telegramAgentPoolOptions(pipelining);
+  const poolOptions = telegramAgentPoolOptions(pipelining, cfg);
   let dispatcher: TelegramDispatcher;
 
   if (policy.mode === "explicit-proxy") {
@@ -228,7 +235,7 @@ function createTelegramDispatcher(
         mode: "direct",
         ...(connectOptions ? { connect: connectOptions } : {}),
       };
-      return createTelegramDispatcher(directPolicy, pipelining);
+      return createTelegramDispatcher(directPolicy, pipelining, cfg);
     }
   }
   return { dispatcher, mode: policy.mode, effectivePolicy: policy };
@@ -344,7 +351,11 @@ export type TelegramDebugProxyCapture = {
 
 export function createTelegramTransport(
   proxyFetch?: typeof fetch,
-  options?: { network?: TelegramNetworkConfig; debugProxyCapture?: TelegramDebugProxyCapture },
+  options?: {
+    network?: TelegramNetworkConfig;
+    debugProxyCapture?: TelegramDebugProxyCapture;
+    cfg?: TelegramTimeoutConfig;
+  },
 ): TelegramTransport {
   const debugProxyCapture = options?.debugProxyCapture;
   const autoSelectDecision = resolveTelegramAutoSelectFamilyDecision({
@@ -381,12 +392,17 @@ export function createTelegramTransport(
   const useEnvProxy = !resolvedExplicitProxyUrl && hasEnvProxy;
   const defaultDispatcherPolicy = resolveTelegramDispatcherPolicy({
     autoSelectFamily: autoSelectDecision,
+    cfg: options?.cfg,
     dnsResultOrder: dnsDecision.value,
     useEnvProxy,
     forceIpv4: false,
     proxyUrl: resolvedExplicitProxyUrl,
   });
-  const defaultDispatcher = createTelegramDispatcher(defaultDispatcherPolicy);
+  const defaultDispatcher = createTelegramDispatcher(
+    defaultDispatcherPolicy,
+    TELEGRAM_DISPATCHER_PIPELINING,
+    options?.cfg,
+  );
   const shouldBypassEnvProxy = matchesNoProxy(`https://${TELEGRAM_API_HOSTNAME}`);
   const hasExplicitDnsResultOrder =
     (dnsDecision.source === "config" ||
@@ -420,7 +436,11 @@ export function createTelegramTransport(
       createDispatcher: (freshConnection = false) => {
         let dispatcher = dispatchers.get(freshConnection);
         if (!dispatcher) {
-          dispatcher = createTelegramDispatcher(policy, freshConnection ? 0 : 1).dispatcher;
+          dispatcher = createTelegramDispatcher(
+            policy,
+            freshConnection ? 0 : 1,
+            options?.cfg,
+          ).dispatcher;
           dispatchers.set(freshConnection, dispatcher);
           ownedDispatchers.add(dispatcher);
         }

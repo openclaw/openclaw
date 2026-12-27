@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   getProcessInstanceStartTime,
   isPidDefinitelyDead,
@@ -238,7 +239,8 @@ export function terminateRetainedProcessGroup(
     signal("SIGKILL");
   };
   const settled = (async () => {
-    const graceEndsAt = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
+    const graceEndsAt =
+      performance.now() + resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS);
     const deadline = graceEndsAt + 2000;
     try {
       signal(initialSignal);
@@ -285,8 +287,14 @@ export function terminateLostBrokerChild(
     }
     return terminateRetainedProcessGroup(groupIdentity);
   }
-  const termination = killProcessTree(pid, { detached, graceMs: GRACEFUL_CANCEL_TIMEOUT_MS });
-  const deadline = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS + 2000;
+  const termination = killProcessTree(pid, {
+    detached,
+    graceMs: resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+  });
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS) +
+    resolveTimeoutMs("process.cleanup.terminate-lost-broker-child", 2000);
   const settled = (async () => {
     for (;;) {
       if (detached) {
@@ -312,7 +320,8 @@ export async function drainCurrentBrokerProcessGroup(): Promise<void> {
   if (process.platform === "win32") {
     return;
   }
-  const deadline = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
+  const deadline =
+    performance.now() + resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS);
   const signaled = new Map<string, NodeJS.Signals>();
   for (;;) {
     const members = [...readProcessGroupMembers(1000)];
@@ -420,9 +429,15 @@ export function terminateBrokerProcessGroup(pgid: number) {
       }
       await signal(phase);
       if (!retired && phase === "SIGTERM") {
-        forceTimer = setTimeout(escalate, GRACEFUL_CANCEL_TIMEOUT_MS);
+        forceTimer = setTimeout(
+          escalate,
+          resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+        );
       }
-      const deadline = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS + 2000;
+      const deadline =
+        performance.now() +
+        resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS) +
+        resolveTimeoutMs("process.cleanup", 2000);
       for (;;) {
         await forcing;
         if (retired || (await isProcessGroupGoneAsync(pgid))) {

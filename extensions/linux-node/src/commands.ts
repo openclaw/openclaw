@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { clamp } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  addTimerTimeoutGraceMs,
+  clamp,
+} from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginNodeHostCommand,
   OpenClawPluginNodeHostCommandAvailabilityContext,
@@ -177,7 +181,7 @@ async function listLinuxVideoDevices(ffmpeg: string): Promise<VideoDevice[]> {
     const probe = await runCommandWithTimeout(
       [ffmpeg, "-hide_banner", "-f", "v4l2", "-list_formats", "all", "-i", id],
       {
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("plugin.linux-node.camera-probe", 5_000),
         maxOutputBytes: { stdout: 4096, stderr: 64 * 1024 },
         outputCapture: "tail",
       },
@@ -287,7 +291,7 @@ export function createLinuxNodeCommands(
         const result = await runCommandWithTimeout(
           [notifySend, "--urgency", urgency, "--", title, body],
           {
-            timeoutMs: 10_000,
+            timeoutMs: resolveTimeoutMs("plugin.linux-node.notify", 10_000),
           },
         );
         assertToolResult(result, "NOTIFICATIONS_UNAVAILABLE");
@@ -346,7 +350,13 @@ export function createLinuxNodeCommands(
               String(ffmpegQuality),
               outputPath,
             ],
-            { timeoutMs: delayMs + 20_000 },
+            {
+              timeoutMs:
+                addTimerTimeoutGraceMs(
+                  resolveTimeoutMs("plugin.linux-node.camera-snapshot", 20_000),
+                  delayMs,
+                ) ?? delayMs,
+            },
           );
           assertToolResult(result, "CAMERA_UNAVAILABLE");
           const image = await readMedia(outputPath);
@@ -412,7 +422,13 @@ export function createLinuxNodeCommands(
               "+faststart",
               outputPath,
             ],
-            { timeoutMs: durationMs + 30_000 },
+            {
+              timeoutMs:
+                addTimerTimeoutGraceMs(
+                  resolveTimeoutMs("plugin.linux-node.camera-clip", 30_000),
+                  durationMs,
+                ) ?? durationMs,
+            },
           );
           assertToolResult(result, "CAMERA_UNAVAILABLE");
           const clip = await readMedia(outputPath);
@@ -441,7 +457,10 @@ export function createLinuxNodeCommands(
         }
         const params = parseParams(paramsJSON);
         const timeoutMs = clamp(
-          Math.floor(readFiniteNumber(params.timeoutMs) ?? 10_000),
+          Math.floor(
+            readFiniteNumber(params.timeoutMs) ??
+              resolveTimeoutMs("plugin.linux-node.location", 10_000),
+          ),
           1000,
           60_000,
         );

@@ -184,8 +184,8 @@ export async function createWhatsAppQaTransportAdapter(
       runtimeEnv,
       sutAuthDir,
     }).prepareFlow,
-    waitReady: async ({ gateway }) =>
-      await waitForWhatsAppChannelStable(gateway as never, accountId),
+    waitReady: async ({ gateway, timeoutMs }) =>
+      await waitForWhatsAppChannelStable(gateway, accountId, { timeoutMs }),
     buildAgentDelivery: () => ({
       channel: "whatsapp",
       to: dmTargets.gatewayTarget,

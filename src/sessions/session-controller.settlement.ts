@@ -1,5 +1,6 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { runWithSessionControllerCleanup } from "./session-controller.cleanup-context.js";
 import type { ReplyOperation } from "./session-controller.contracts.js";
@@ -16,7 +17,10 @@ export function waitForReplyOperationSourceRelease(operation: ReplyOperation): P
 
 export function waitForReplyBarrierSettlement(
   barrier: PromiseLike<unknown>,
-  timeout: number | ReplyFollowupAdmissionBarrierTimeoutPolicy = REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  timeout: number | ReplyFollowupAdmissionBarrierTimeoutPolicy = resolveTimeoutMs(
+    "sessions.reply-run-idle-settle",
+    REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  ),
 ): Promise<void> {
   return new Promise<void>((resolve) => {
     let settled = false;
@@ -34,12 +38,18 @@ export function waitForReplyBarrierSettlement(
       timer.unref?.();
     };
     if (typeof timeout === "number") {
-      schedule(resolveTimerTimeoutMs(timeout, REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS), finish);
+      schedule(
+        resolveTimerTimeoutMs(
+          timeout,
+          resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
+        ),
+        finish,
+      );
     } else {
       const startedAt = performance.now();
       const maxTimeoutMs = resolveTimerTimeoutMs(
         timeout.maxTimeoutMs,
-        REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+        resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
       );
       const shouldExtend = () => {
         try {
@@ -54,9 +64,21 @@ export function waitForReplyBarrierSettlement(
           finish();
           return;
         }
-        schedule(Math.min(REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS, remainingMs), checkOwnerActivity);
+        schedule(
+          Math.min(
+            resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
+            remainingMs,
+          ),
+          checkOwnerActivity,
+        );
       };
-      schedule(Math.min(REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS, maxTimeoutMs), checkOwnerActivity);
+      schedule(
+        Math.min(
+          resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
+          maxTimeoutMs,
+        ),
+        checkOwnerActivity,
+      );
     }
     void Promise.resolve(barrier).then(finish, finish);
   });
@@ -67,7 +89,14 @@ export async function waitForReplyOperationOwnerSettlement(
   timeoutMs: number,
 ): Promise<boolean> {
   return await runWithSessionControllerCleanup(() =>
-    settlesWithin(operation.ownerSettlement, resolveTimerTimeoutMs(timeoutMs, 100, 100)),
+    settlesWithin(
+      operation.ownerSettlement,
+      resolveTimerTimeoutMs(
+        timeoutMs,
+        resolveTimeoutMs("sessions.session-controller-settlement", 100),
+        100,
+      ),
+    ),
   );
 }
 
@@ -86,7 +115,8 @@ export function waitForReplyRunEndBySessionId(
         ? operation.ownerSettlement.then(() => true)
         : waitForReplyOperationOwnerSettlement(
             operation,
-            timeoutMs ?? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+            timeoutMs ??
+              resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
           ),
     ),
   ).then((outcomes) => outcomes.every(Boolean));

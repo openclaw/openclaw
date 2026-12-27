@@ -1,5 +1,6 @@
 import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -80,7 +81,10 @@ function isConnectionRefused(error: unknown): boolean {
 
 async function readChromeVersion(
   cdpUrl: string,
-  timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.reachability",
+    CHROME_REACHABILITY_TIMEOUT_MS,
+  ),
   ssrfPolicy?: SsrFPolicy,
   versionPath = "/json/version",
   signal?: AbortSignal,
@@ -107,7 +111,10 @@ async function readChromeVersion(
 
 export async function readChromeVersionWithCredentialFallback(
   cdpUrl: string,
-  timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.reachability",
+    CHROME_REACHABILITY_TIMEOUT_MS,
+  ),
   ssrfPolicy?: SsrFPolicy,
   signal?: AbortSignal,
 ): Promise<ChromeVersion> {
@@ -148,13 +155,15 @@ function chromeVersionFromCdpResult(result: unknown): ChromeVersion | undefined 
 
 async function diagnoseCdpHealthCommand(
   wsUrl: string,
-  timeoutMs = CHROME_WS_READY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.chrome.ws-ready", CHROME_WS_READY_TIMEOUT_MS),
   lookup?: CdpEndpointPin["lookup"],
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
   const timeout = normalizeBrowserTimerDelayMs(timeoutMs);
-  const timerDelayMs = normalizeBrowserTimerDelayMs(timeout + Math.min(25, timeout));
+  const timerDelayMs = normalizeBrowserTimerDelayMs(
+    timeout + Math.min(resolveTimeoutMs("plugin.browser.cdp.health-grace", 25), timeout),
+  );
   const handshake = new AbortController();
   const timer = setTimeout(
     () => handshake.abort(new Error(`WebSocket handshake did not complete within ${timeout}ms`)),
@@ -258,8 +267,14 @@ const WSL_EMPTY_REPLY_PORTPROXY_HINT =
 
 export async function diagnoseChromeCdp(
   cdpUrl: string,
-  timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
-  handshakeTimeoutMs = CHROME_WS_READY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.reachability",
+    CHROME_REACHABILITY_TIMEOUT_MS,
+  ),
+  handshakeTimeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.ws-ready",
+    CHROME_WS_READY_TIMEOUT_MS,
+  ),
   ssrfPolicy?: SsrFPolicy,
   signal?: AbortSignal,
 ): Promise<ChromeCdpDiagnostic> {

@@ -10,6 +10,7 @@ import {
 import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { SqliteWorkerError, type SqliteWorkerStore } from "openclaw/plugin-sdk/sqlite-runtime";
 import { isLogbookWriteOperation } from "./store-contract.js";
 import type {
@@ -76,7 +77,11 @@ export class LogbookStore {
       {
         moduleUrl: workerModuleUrl,
         databasePath: path.join(dataDir, "logbook.sqlite"),
-        input: { dataDir: root, postgresInput },
+        input: {
+          dataDir: root,
+          postgresInput,
+          busyTimeoutMs: resolveTimeoutMs("plugin.logbook.sqlite-lock", 5_000),
+        },
       },
       postgresInput,
     );

@@ -6,7 +6,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
-import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
+import {
+  defaultExecApprovalTimeoutMs,
+  execApprovalTransportTimeoutMs,
+} from "../infra/exec-approvals-core.js";
 import type {
   ExecApprovalCommandSpan,
   ExecApprovalUnavailableDecision,
@@ -19,8 +22,6 @@ import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decisio
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
-
-const APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
 
 const loadExecApprovalCommandSpansRuntime = createLazyPromise(
   () => import("./bash-tools.exec-approval-request.runtime.js"),
@@ -73,7 +74,7 @@ function parseDecision(value: unknown): ParsedDecision {
 }
 
 function resolveDefaultExecApprovalExpiresAtMs(): number {
-  return resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
+  return resolveExpiresAtMsFromDurationMs(defaultExecApprovalTimeoutMs()) ?? 0;
 }
 
 class ExecApprovalRunAbortedError extends Error {
@@ -98,7 +99,7 @@ async function registerExecApprovalRequest(
   }
   const registrationResult = await callGatewayTool(
     "exec.approval.request",
-    { timeoutMs: APPROVAL_REQUEST_TIMEOUT_MS },
+    { timeoutMs: execApprovalTransportTimeoutMs() },
     params,
     { expectFinal: false },
   );
@@ -139,7 +140,7 @@ export async function resolveRegisteredExecApprovalDecision(params: {
       ? await params.approvalTransport.waitDecision({ id: params.approvalId })
       : await callGatewayTool<{ decision: string }>(
           "exec.approval.waitDecision",
-          { timeoutMs: APPROVAL_REQUEST_TIMEOUT_MS },
+          { timeoutMs: execApprovalTransportTimeoutMs() },
           { id: params.approvalId },
         );
     if (
@@ -252,7 +253,7 @@ async function buildHostApprovalDecisionParams(
       params.trigger === "cron" && params.host === "gateway" ? true : undefined,
     approvalReviewerDeviceIds: params.approvalReviewerDeviceIds,
     ...buildExecApprovalTurnSourceContext(params),
-    timeoutMs: DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
+    timeoutMs: defaultExecApprovalTimeoutMs(),
     twoPhase: true,
   };
 }

@@ -1,6 +1,7 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { callGateway } from "../../../gateway/call.js";
 import {
@@ -288,7 +289,13 @@ export abstract class SubagentWaitManager {
         const now = Date.now();
         const hardDeadlineMs = resolveSubagentRunDeadlineMs(entry, observedStartedAt);
         const hardRunTimeoutEndedAt =
-          hardDeadlineMs !== undefined && now + WAIT_TIMEOUT_DEADLINE_SKEW_MS >= hardDeadlineMs
+          hardDeadlineMs !== undefined &&
+          now +
+            resolveTimeoutMs(
+              "agents.subagent-registry-run-wait.wait-timeout-deadline-skew",
+              WAIT_TIMEOUT_DEADLINE_SKEW_MS,
+            ) >=
+            hardDeadlineMs
             ? hardDeadlineMs
             : undefined;
         const completion = await this.options.resolveSubagentSessionCompletion({

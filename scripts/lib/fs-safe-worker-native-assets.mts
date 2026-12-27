@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import * as tar from "tar/raw";
 import { parse } from "yaml";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS } from "../../src/shared/worker-bundle-hash.ts";
 import { pnpmLockfileDocuments } from "./pnpm-lockfile-documents.mjs";
 
@@ -148,7 +149,9 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
           const slug = name.slice(name.lastIndexOf("/") + 1);
           const response = await fetch(`${registryUrl}${name}/-/${slug}-${version}.tgz`, {
             redirect: "error",
-            signal: AbortSignal.timeout(60_000),
+            signal: AbortSignal.timeout(
+              resolveTimeoutMs("build.worker.native-asset.download", 60_000),
+            ),
           });
           if (!response.ok || !response.body) {
             await response.body?.cancel();

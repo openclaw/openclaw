@@ -31,7 +31,10 @@ pub(crate) const QUICKCHAT_WIDTH: f64 = 640.0;
 pub(crate) const QUICKCHAT_COMPACT_WINDOW_HEIGHT: f64 = 152.0;
 pub(crate) const QUICKCHAT_TEXT_WINDOW_HEIGHT: f64 = 520.0;
 pub(crate) const QUICKCHAT_WIDGET_WINDOW_HEIGHT: f64 = 560.0;
-const RECOVERY_TIMEOUT: Duration = Duration::from_secs(15);
+fn recovery_timeout() -> Duration {
+    openclaw_gateway_client::configured_timeout("desktop.quickchat.recovery")
+        .unwrap_or_else(|| (crate::gateway_ws::terminal_receipt_wait() + Duration::from_secs(10)).max(Duration::from_secs(15)))
+}
 const RECOVERY_MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Serialize)]
@@ -305,9 +308,9 @@ impl QuickChatState {
             (identity, result)
         };
         let recovered_messages = if result.completed_run() {
-            let deadline = Instant::now() + RECOVERY_TIMEOUT;
-            let recovered = tokio::time::timeout(
-                RECOVERY_TIMEOUT, self.recover_reply(gateway, &result, Some(&identity), deadline),
+            let deadline = Instant::now() + recovery_timeout();
+            let recovered = tokio::time::timeout_at(
+                deadline.into(), self.recover_reply(gateway, &result, Some(&identity), deadline),
             ).await.map_err(|_| "Reply recovery timed out.".to_string())
                 .and_then(|result| result)
                 .map_err(|error| format!(
@@ -436,7 +439,7 @@ impl QuickChatState {
                     match tokio::time::timeout_at(
                         deadline.into(),
                         gateway
-                            .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation),
+                            .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation, Some(deadline)),
                     )
                     .await
                     .map_err(|_| "Reply recovery timed out.")??
@@ -1458,7 +1461,7 @@ pub async fn quickchat_recover_reply(
         .cloned()
         .ok_or("No matching Quick Chat reply.")?;
     state
-        .recover_reply(&gateway, &reply, None, Instant::now() + RECOVERY_TIMEOUT)
+        .recover_reply(&gateway, &reply, None, Instant::now() + recovery_timeout())
         .await
 }
 
@@ -1471,7 +1474,7 @@ pub async fn quickchat_confirm_silent_reply(
 ) -> Result<bool, String> {
     require_quickchat_webview(&webview)?;
     Ok(gateway
-        .confirm_terminal_reply(run_id, gateway_generation)
+        .confirm_terminal_reply(run_id, gateway_generation, None)
         .await?
         == Some(ConfirmedTerminalReply::Silent))
 }
@@ -1916,7 +1919,7 @@ mod tests {
                 &gateway,
                 &ack,
                 None,
-                Instant::now() + RECOVERY_TIMEOUT,
+                Instant::now() + recovery_timeout(),
             ));
             let recovered = loop {
                 tokio::select! {
@@ -2246,7 +2249,7 @@ mod tests {
             fixture.reconnect().await;
             let gateway = fixture.client.clone();
             let recover =
-                state.recover_reply(&gateway, &ack, None, Instant::now() + RECOVERY_TIMEOUT);
+                state.recover_reply(&gateway, &ack, None, Instant::now() + recovery_timeout());
             if receipt.get("runId").is_none() {
                 receipt["runId"] = json!(run);
             }

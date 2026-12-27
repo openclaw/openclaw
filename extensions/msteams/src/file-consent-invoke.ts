@@ -3,11 +3,13 @@ import { buildFileInfoCard, parseFileConsentInvoke, uploadToConsentUrl } from ".
 import { normalizeMSTeamsConversationId } from "./inbound.js";
 import type { MSTeamsMonitorLogger } from "./monitor-types.js";
 import { getPendingUploadFs, removePendingUploadFs } from "./pending-uploads-fs.js";
+import type { MSTeamsTimeoutSettings } from "./request-timeout.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
 
 export async function runMSTeamsFileConsentInvokeHandler(
   context: MSTeamsTurnContext,
   log: MSTeamsMonitorLogger,
+  cfg?: MSTeamsTimeoutSettings,
 ): Promise<void> {
   try {
     const expiredUploadMessage =
@@ -48,6 +50,7 @@ export async function runMSTeamsFileConsentInvokeHandler(
       if (pendingFile) {
         try {
           await uploadToConsentUrl({
+            cfg,
             url: consentResponse.uploadInfo.uploadUrl,
             buffer: pendingFile.buffer,
             contentType: pendingFile.contentType,

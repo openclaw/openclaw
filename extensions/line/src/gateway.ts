@@ -1,6 +1,7 @@
 import { clearAccountFieldsFromConfigSection } from "openclaw/plugin-sdk/channel-config-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveLineAccount } from "./accounts.js";
 import { getLineRuntime } from "./runtime.js";
 import { describeLineWebhookDelivery } from "./status.js";
@@ -29,7 +30,9 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
 
     let lineBotLabel = "";
     try {
-      const probe = await (await import("./probe.js")).probeLineBot(token, 2500);
+      const probe = await (
+        await import("./probe.js")
+      ).probeLineBot(token, resolveTimeoutMs("plugin.line.startup-probe", 2_500, ctx.cfg));
       const displayName = probe.ok ? probe.bot?.displayName?.trim() : null;
       if (displayName) {
         lineBotLabel = ` (${displayName})`;

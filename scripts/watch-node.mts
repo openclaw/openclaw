@@ -9,6 +9,7 @@ import {
   GATEWAY_SERVICE_STOP_TIMEOUT_MS,
   GATEWAY_SUPERVISOR_EXIT_MARGIN_MS,
 } from "../gateway-shutdown-budget.mjs";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { toErrorObject } from "./lib/error-format.mts";
 import { sleep } from "./lib/sleep.mjs";
 import {
@@ -23,10 +24,8 @@ const WATCH_RESTART_SIGNAL = "SIGTERM";
 const WATCH_RESTARTABLE_CHILD_EXIT_CODES = new Set([143]);
 const WATCH_IGNORED_PATH_SEGMENTS = new Set([".git", "dist", "node_modules"]);
 const WATCH_LOCK_POLL_MS = 100;
-const WATCH_SHUTDOWN_KILL_GRACE_MS = 5_000;
 const WATCH_LOCK_DIR = path.join(".local", "watch-node");
 const WATCH_DIST_ENTRY_POLL_MS = 1_000;
-const WATCH_DIST_ENTRY_TIMEOUT_MS = 5 * 60 * 1_000;
 const AUTO_DOCTOR_DISABLE_VALUES = new Set(["0", "false", "no", "off"]);
 type ProcessSignal = NodeJS.Signals;
 type WatchExit = number | ProcessSignal;
@@ -36,7 +35,7 @@ type WatchPathClassifier = ReturnType<typeof createRunNodePathClassifier>;
 const resolveWatchShutdownGraceMs = (args: string[]) =>
   isForegroundGatewayRunArgv([process.execPath, WATCH_NODE_RUNNER, ...args])
     ? GATEWAY_SERVICE_STOP_TIMEOUT_MS + GATEWAY_SUPERVISOR_EXIT_MARGIN_MS
-    : WATCH_SHUTDOWN_KILL_GRACE_MS;
+    : resolveTimeoutMs("dev.child.shutdown", 5_000);
 
 type WatchLock = {
   pid: number;
@@ -295,7 +294,7 @@ export async function runWatchMain(): Promise<WatchExit> {
     let autoDoctorAttempted = false;
     let shutdownExitCode: number | null = null;
     let shutdownKillTimer: TimerHandle | null = null;
-    let shutdownGraceMs = WATCH_SHUTDOWN_KILL_GRACE_MS;
+    let shutdownGraceMs = resolveTimeoutMs("dev.child.shutdown", 5_000);
     let watcherStartupError: Error | null = null;
 
     const signalWatchProcess = (child: ChildProcess, signal: ProcessSignal) => {
@@ -541,7 +540,7 @@ export async function runWatchMain(): Promise<WatchExit> {
       onTimeout: () => void;
     }) => {
       void (async () => {
-        const deadline = Date.now() + WATCH_DIST_ENTRY_TIMEOUT_MS;
+        const deadline = Date.now() + resolveTimeoutMs("dev.watch.dist-entry", 5 * 60 * 1_000);
         const isCurrent = () =>
           generation === deferredRestartGeneration &&
           !settled &&

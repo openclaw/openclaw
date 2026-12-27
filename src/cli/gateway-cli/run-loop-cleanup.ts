@@ -1,5 +1,6 @@
 import { MessageChannel } from "node:worker_threads";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { measureGatewayCloseStep } from "../../gateway/restart-trace.js";
 import {
   hasGatewayCleanupRetainedError,
@@ -57,7 +58,11 @@ export function createGatewayRunCleanup(
     retainedDetails.add(detail);
     logger.warn(`${name}: ${detail}; resources remain`);
   };
-  const settleResource = async (name: string, run: () => void | Promise<void>, graceMs = 5_000) => {
+  const settleResource = async (
+    name: string,
+    run: () => void | Promise<void>,
+    graceMs = resolveTimeoutMs("cli.run-loop-cleanup.settle-resource", 5_000),
+  ) => {
     try {
       const work = measureGatewayCloseStep(name, run);
       if (!(await settlesWithin(work, graceMs))) {
@@ -106,7 +111,7 @@ export function createGatewayRunCleanup(
       }
     });
   };
-  const flushLogs = (graceMs = 3_000) =>
+  const flushLogs = (graceMs = resolveTimeoutMs("cli.run-loop-cleanup.flush-logs", 3_000)) =>
     settleResource(
       "restart.close.log-flush",
       () => flushGatewayLogsBeforeExit(logger, graceMs),
@@ -187,7 +192,7 @@ export function createGatewayRunCleanup(
       const exitCode = cleanupFailed && code === 0 ? 1 : code;
       if (ownsProcessLifecycle && canClearRequestWatchdogs()) {
         requestSettledExitWatchdog(
-          SETTLED_EXIT_WATCHDOG_MS,
+          resolveTimeoutMs("cli.settled-exit-watchdog", SETTLED_EXIT_WATCHDOG_MS),
           cleanupFailed && exitCode === 1 ? "SIGUSR2" : undefined,
           flushLogger,
         );
@@ -221,7 +226,7 @@ export function createGatewayRunCleanup(
         await settleResource(
           "process cleanup",
           shutdownProcessSupervisor,
-          GRACEFUL_CANCEL_TIMEOUT_MS + 1_000,
+          resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS) + 1_000,
         );
       } catch (error) {
         retainResources("process cleanup", formatErrorMessage(error));

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
@@ -78,7 +79,9 @@ async function shouldFallbackScheduledTaskLaunch(params: {
   scriptPath: string;
   command: GatewayServiceCommandConfig | null;
 }): Promise<boolean> {
-  const deadline = performance.now() + SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs("daemon.scheduled-task-fallback", SCHEDULED_TASK_FALLBACK_TIMEOUT_MS);
   const readLaunchObservation = async (timeoutMs: number) => {
     const runtime = await readScheduledTaskRuntime(params.env, {
       timeoutMs,
@@ -202,7 +205,7 @@ export async function runScheduledTaskOrThrow(params: {
     return "direct-fallback";
   }
   throw new Error(
-    `Scheduled Task ${params.taskName} did not start within ${SCHEDULED_TASK_FALLBACK_TIMEOUT_MS / 1000}s after schtasks /Run; refusing a direct fallback because the queued task could still start.`,
+    `Scheduled Task ${params.taskName} did not start within ${resolveTimeoutMs("daemon.scheduled-task-fallback", SCHEDULED_TASK_FALLBACK_TIMEOUT_MS) / 1000}s after schtasks /Run; refusing a direct fallback because the queued task could still start.`,
   );
 }
 

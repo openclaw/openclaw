@@ -614,6 +614,38 @@ it.each(["preparation", "setup", "completion", "diagnostics"] as const)(
   },
 );
 
+it.each([
+  { wait: 8_000, lifecycle: 13_000, expectedWait: "8000ms" },
+  { wait: 360_000, lifecycle: 580_000, expectedWait: "360000ms" },
+  { wait: 60_000, lifecycle: 20_000, expectedWait: "20000ms" },
+  { wait: -1, lifecycle: 0, expectedWait: "240000ms" },
+])(
+  "passes the readiness budget to the CLI within the lifecycle deadline: $expectedWait",
+  async ({ wait, lifecycle, expectedWait }) => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const runCommand = vi
+      .fn<CrabboxCommandRunner>()
+      .mockImplementation(async (argv) =>
+        commandResult({ stdout: argv[1] === "status" ? inspectJson() : "" }),
+      );
+    const provider = providerWithRunner(runCommand);
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.crabbox.machine0-ready-wait": wait,
+        "plugin.crabbox.machine0-lifecycle": lifecycle,
+        "plugin.crabbox.warmup": 73_000,
+      }),
+    );
+    await provider.provision({ ...PROFILE, provider: "machine0" });
+    const warmup = runCommand.mock.calls.find(([argv]) => argv[1] === "warmup");
+    expect(warmup?.[1].timeoutMs).toBe(73_000);
+    const status = runCommand.mock.calls.find(([argv]) => argv[1] === "status");
+    expect(status?.[0].slice(-4)).toEqual(["--wait", "--wait-timeout", expectedWait, "--json"]);
+    expect(status?.[1].timeoutMs).toBe(lifecycle || 300_000);
+  },
+);
+
 it.each([false, true])("preserves readiness budgets with wall clock rewind=%s", async (rewind) => {
   let elapsedMs = 0;
   const inspectTimeouts: number[] = [];
@@ -956,10 +988,12 @@ it("renews before idle expiry", async () => {
     ],
     expect.objectContaining({ timeoutMs: 500 }),
   );
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.crabbox.heartbeat": 125 }));
   await vi.advanceTimersByTimeAsync(499);
   expect(heartbeat).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);
   expect(heartbeat).toHaveBeenCalledTimes(2);
+  expect(heartbeat.mock.lastCall?.[1].timeoutMs).toBe(125);
 });
 
 it("fences heartbeat before a delayed or failed teardown binary acquisition", async () => {

@@ -650,46 +650,63 @@ describe("createAcpxRuntimeService", () => {
     await service.stop?.(ctx);
   });
 
-  it("bounds startup diagnostics after an unhealthy probe", async () => {
-    vi.stubEnv("OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE", "1");
-    const ctx = createServiceContext(testWorkspace.dir);
-    const doctorStarted = createDeferred<void>();
-    const releaseDoctor = createDeferred<{ ok: boolean; message: string }>();
-    const runtime = createMockRuntime({
-      isHealthy: () => false,
-      doctor: vi.fn(() => {
-        doctorStarted.resolve();
-        return releaseDoctor.promise;
-      }),
-    });
-    acpxRuntimeConstructorMock.mockImplementation(function MockAcpxRuntime() {
-      return runtime;
-    });
-    const service = createAcpxRuntimeService(ctx, {
-      pluginConfig: { timeoutSeconds: 0.001 },
-      openKeyedStore: createEmptyAcpxKeyedStore,
-    });
-    vi.useFakeTimers();
-    let settled = false;
-    const started = Promise.resolve(service.start(ctx)).then(() => {
-      settled = true;
-    });
-    try {
-      await doctorStarted.promise;
-      await vi.advanceTimersByTimeAsync(1);
-      expect(settled).toBe(true);
-      expect(runtime.doctor).toHaveBeenCalledOnce();
-      expect(getAcpRuntimeBackend("acpx")?.healthy?.()).toBe(false);
-      expect(ctx.logger.warn).toHaveBeenCalledWith(
-        "embedded acpx runtime setup failed: embedded acpx runtime backend startup check timed out after 0.001s",
-      );
-    } finally {
-      releaseDoctor.resolve({ ok: false, message: "unavailable" });
-      await started;
-      await service.stop?.(ctx);
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    { configuredMs: undefined, specificSeconds: undefined, expectedMs: 120_000 },
+    { configuredMs: 1_001, specificSeconds: undefined, expectedMs: 1_001 },
+    { configuredMs: 250_000, specificSeconds: undefined, expectedMs: 250_000 },
+    { configuredMs: 250_000, specificSeconds: 0.001, expectedMs: 1 },
+    { configuredMs: -1, specificSeconds: undefined, expectedMs: 120_000 },
+  ])(
+    "bounds startup diagnostics and native controls at $expectedMs ms ($configuredMs/$specificSeconds)",
+    async ({ configuredMs, specificSeconds, expectedMs }) => {
+      vi.stubEnv("OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE", "1");
+      const ctx = createServiceContext(testWorkspace.dir);
+      const doctorStarted = createDeferred<void>();
+      const releaseDoctor = createDeferred<{ ok: boolean; message: string }>();
+      const runtime = createMockRuntime({
+        isHealthy: () => false,
+        doctor: vi.fn(() => {
+          doctorStarted.resolve();
+          return releaseDoctor.promise;
+        }),
+      });
+      acpxRuntimeConstructorMock.mockImplementation(function MockAcpxRuntime() {
+        return runtime;
+      });
+      const service = createAcpxRuntimeService(ctx, {
+        pluginConfig: { timeoutSeconds: specificSeconds },
+        openKeyedStore: createEmptyAcpxKeyedStore,
+      });
+      vi.useFakeTimers();
+      let settled = false;
+      if (configuredMs !== undefined) {
+        ctx.config = { timeouts: { "plugin.acpx.runtime-operation": configuredMs } };
+      }
+      const started = Promise.resolve(service.start(ctx)).then(() => {
+        settled = true;
+      });
+      try {
+        await doctorStarted.promise;
+        expect(acpxRuntimeConstructorMock).toHaveBeenCalledWith(
+          expect.objectContaining({ timeoutMs: expectedMs }),
+        );
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect(runtime.doctor).toHaveBeenCalledOnce();
+        expect(getAcpRuntimeBackend("acpx")?.healthy?.()).toBe(false);
+        expect(ctx.logger.warn).toHaveBeenCalledWith(
+          `embedded acpx runtime setup failed: embedded acpx runtime backend startup check timed out after ${expectedMs / 1000}s`,
+        );
+      } finally {
+        releaseDoctor.resolve({ ok: false, message: "unavailable" });
+        await started;
+        await service.stop?.(ctx);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("resolves the current allowed agent and the default timeout", async () => {
     const ctx = createServiceContext(testWorkspace.dir);

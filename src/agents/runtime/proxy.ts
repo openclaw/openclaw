@@ -6,6 +6,7 @@ import {
 } from "@openclaw/ai/internal/runtime";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../../infra/http-body.js";
 import { withResponseBodyTimeout } from "../../infra/http-response-body-timeout.js";
 import type {
@@ -137,7 +138,7 @@ export function streamProxy(
     let cleanupReason: unknown;
     const readIdleTimeoutMs = resolvePositiveTimerTimeoutMs(
       options.timeoutMs,
-      PROXY_SSE_READ_IDLE_TIMEOUT_MS,
+      resolveTimeoutMs("agents.proxy-sse-read-idle", PROXY_SSE_READ_IDLE_TIMEOUT_MS),
     );
     const cancelReader = (reason?: unknown) =>
       reader ? (cancellation ??= reader.cancel(reason).catch(() => undefined)) : Promise.resolve();

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
 import type {
@@ -48,7 +49,13 @@ export function createGatewayServerMutableState(): GatewayServerMutableState {
   return {
     discovery: null,
     maintenance: null,
-    stopMediaCleanup: () => waitForMediaCleanupDrains({ timeoutMs: MEDIA_CLEANUP_STOP_TIMEOUT_MS }),
+    stopMediaCleanup: () =>
+      waitForMediaCleanupDrains({
+        timeoutMs: resolveTimeoutMs(
+          "gateway.server-media-cleanup-lifecycle.media-cleanup-stop",
+          MEDIA_CLEANUP_STOP_TIMEOUT_MS,
+        ),
+      }),
     stopScheduledServices: async () => {},
     stopDeliveryRecovery: async () => {},
     stopGatewayUpdateCheck: async () => {},

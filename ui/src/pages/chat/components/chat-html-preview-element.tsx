@@ -19,6 +19,7 @@ import { useApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { WidgetSandboxHost, WIDGET_LOAD_TIMEOUT_MS } from "../../../lib/widget-sandbox-host.ts";
 import { inspectHtmlPreviewSource, prepareHtmlPreviewAssets } from "./chat-html-preview-assets.ts";
 import { applyHtmlPreviewEdits, type HtmlPreviewEdit } from "./chat-html-preview-source.ts";
@@ -246,6 +247,10 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
                   preview.binding.client.request<SessionsFilesAssetsResult>(
                     "sessions.files.assets",
                     { ...source, refs },
+                    {
+                      signal,
+                      timeoutMs: resolveUiTimeoutMs("ui.widget.document", WIDGET_LOAD_TIMEOUT_MS),
+                    },
                   )
               : assetBaseUrl
                 ? async (refs: string[]) =>
@@ -377,7 +382,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
             const document = await client.request<CanvasDocumentViewResult>(
               "canvas.document.preview",
               { html: current.html },
-              { timeoutMs: WIDGET_LOAD_TIMEOUT_MS },
+              { timeoutMs: resolveUiTimeoutMs("ui.widget.document", WIDGET_LOAD_TIMEOUT_MS) },
             );
             if (!isCurrent(current)) {
               return undefined;

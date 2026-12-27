@@ -6,6 +6,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { CONTROL_UI_BUILD_ID_ATTRIBUTE } from "../gateway/control-ui-root-assets.js";
 import { selectControlUiRoutePreloads } from "../gateway/control-ui-route-preloads.js";
 import type { runCommandWithTimeout } from "../process/exec.js";
@@ -354,8 +355,11 @@ export async function ensureControlUiAssetsBuilt(
     const { runCommandWithTimeout } = await import("../process/exec.js");
     build = await runCommandWithTimeout([process.execPath, uiScript, "build"], {
       cwd: repoRoot,
-      timeoutMs: CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS,
-      killGraceMs: 15_000,
+      timeoutMs: resolveTimeoutMs(
+        "infra.control-ui-assets-build",
+        CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS,
+      ),
+      killGraceMs: resolveTimeoutMs("infra.control-ui-assets.kill-grace", 15_000),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
   } catch (error) {

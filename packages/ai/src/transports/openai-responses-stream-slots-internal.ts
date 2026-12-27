@@ -1,3 +1,4 @@
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";
@@ -53,7 +54,9 @@ type ResponsesOutputState = {
 
 export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTracker>;
 
-export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
+export function resolveResponsesBookkeepingTimeoutMs(): number {
+  return resolvePackageTimeoutMs("ai.responses-bookkeeping", 900_000);
+}
 
 export function createResponsesOutputTracker(
   message: Pick<AssistantMessage, "content">,

@@ -80,6 +80,7 @@ export const imessageSetupWizard: ChannelSetupWizard = {
     try {
       await options?.beforePersistentEffect?.();
       const result = await installIMessageCli(runtime, {
+        cfg,
         upgrade: cliDetected,
         cliPath: normalizedCliPath,
       });

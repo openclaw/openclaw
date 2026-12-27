@@ -115,6 +115,91 @@ export function asNonNegativeInteger(value: unknown): number | undefined {
 
 export const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 export const MAX_TIMER_TIMEOUT_SECONDS = Math.floor(MAX_TIMER_TIMEOUT_MS / 1000);
+
+type TimeoutSettings = { timeouts?: Readonly<Record<string, number>> };
+const timeoutSettingsKey = "openclaw.timeoutDefaults";
+let runtimeTimeouts: TimeoutSettings["timeouts"];
+let previousPublishedTimeouts: unknown;
+let previousTimeoutEnv: string | undefined;
+let environmentTimeouts: ReadonlyMap<string, number> | undefined;
+
+export function setRuntimeTimeoutDefaults(timeouts: TimeoutSettings["timeouts"]) {
+  const workerThreads =
+    typeof process !== "undefined" ? process.getBuiltinModule?.("node:worker_threads") : undefined;
+  workerThreads?.setEnvironmentData?.(timeoutSettingsKey, timeouts);
+  previousPublishedTimeouts = workerThreads ? timeouts : undefined;
+  runtimeTimeouts = timeouts;
+}
+
+export function captureTimeoutEnvironmentData() {
+  const workerThreads =
+    typeof process !== "undefined" ? process.getBuiltinModule?.("node:worker_threads") : undefined;
+  return [timeoutSettingsKey, workerThreads?.getEnvironmentData?.(timeoutSettingsKey)] as const;
+}
+
+function publishedTimeouts() {
+  const inherited: unknown = captureTimeoutEnvironmentData()[1];
+  if (inherited !== previousPublishedTimeouts) {
+    previousPublishedTimeouts = inherited;
+    runtimeTimeouts =
+      inherited && typeof inherited === "object" && !Array.isArray(inherited)
+        ? Object.fromEntries(
+            Object.entries(inherited).filter(([, value]) => typeof value === "number"),
+          )
+        : undefined;
+  }
+  return runtimeTimeouts;
+}
+
+function environmentTimeoutMs(key: string): number | undefined {
+  const raw = typeof process !== "undefined" ? process.env?.OPENCLAW_TIMEOUTS : undefined;
+  if (raw !== previousTimeoutEnv) {
+    previousTimeoutEnv = raw;
+    environmentTimeouts = undefined;
+    if (raw) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const values = new Map<string, number>();
+          for (const [name, value] of Object.entries(parsed)) {
+            const delay = asSafeIntegerInRange(value, { min: 1, max: MAX_TIMER_TIMEOUT_MS });
+            if (delay !== undefined) {
+              values.set(name, delay);
+            }
+          }
+          environmentTimeouts = values;
+        }
+      } catch {}
+    }
+  }
+  return environmentTimeouts?.get(key);
+}
+
+function configuredTimeoutMs(key: string, cfg: TimeoutSettings | undefined) {
+  const values = cfg === undefined ? publishedTimeouts() : cfg.timeouts;
+  const value = values && Object.hasOwn(values, key) ? values[key] : undefined;
+  return (
+    asSafeIntegerInRange(value, { min: 1, max: MAX_TIMER_TIMEOUT_MS }) ?? environmentTimeoutMs(key)
+  );
+}
+
+export function resolvePackageTimeoutMs(
+  key: string,
+  fallbackMs: number,
+  cfg?: TimeoutSettings,
+): number {
+  return configuredTimeoutMs(key, cfg) ?? fallbackMs;
+}
+
+export function resolvePackageTimeoutSeconds(
+  key: string,
+  fallbackSeconds: number,
+  cfg?: TimeoutSettings,
+): number {
+  const value = configuredTimeoutMs(key, cfg);
+  return value === undefined ? fallbackSeconds : Math.ceil(value / 1000);
+}
+
 export const MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000;
 export const UNIX_EPOCH_ISO_STRING = "1970-01-01T00:00:00.000Z";
 

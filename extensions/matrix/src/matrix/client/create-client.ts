@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import type { MatrixClient } from "../sdk.js";
 import { resolveValidatedMatrixHomeserverUrl } from "./config.js";
 import {
@@ -27,6 +28,7 @@ const loadMatrixCreateClientRuntimeDeps = createLazyRuntimeModule(() =>
 );
 
 type MatrixClientCreationParams = {
+  cfg?: MatrixTimeoutConfig;
   homeserver: string;
   userId?: string;
   accessToken: string;
@@ -109,6 +111,7 @@ export async function createMatrixClient(
     deviceId: params.deviceId,
     encryption: params.encryption,
     localTimeoutMs: params.localTimeoutMs,
+    cfg: params.cfg,
     initialSyncLimit: params.initialSyncLimit,
     syncStore,
     recoveryKeyPath: storagePaths?.recoveryKeyPath,

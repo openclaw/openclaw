@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { Type } from "typebox";
 import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createMediaAssistantTextCoercer } from "../../media-understanding/assistant-text.js";
@@ -248,8 +249,14 @@ export function createPdfTool(options?: {
               ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
               ...(isHttpUrl
                 ? {
-                    readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
-                    bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                    readIdleTimeoutMs: resolveTimeoutMs(
+                      "agents.media-tool.remote-media-read-idle",
+                      REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                    ),
+                    bodyTimeoutMs: resolveTimeoutMs(
+                      "media.fetch.total",
+                      DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                    ),
                   }
                 : {}),
               ssrfPolicy: remoteMediaSsrfPolicy,

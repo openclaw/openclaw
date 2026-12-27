@@ -5,6 +5,7 @@ import {
   timestampMsToIsoString,
 } from "@openclaw/normalization-core/number-coercion";
 import type { TranscriptUtterance as ProjectedTranscriptUtterance } from "../../packages/gateway-protocol/src/schema/transcripts.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sha256File, sha256Hex } from "../infra/crypto-digest.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { ensureAbsoluteDirectory } from "../infra/fs-safe.js";
@@ -602,7 +603,7 @@ export class TranscriptsStore {
         scope: "meeting-transcript.export",
         key: transcriptSessionExportKey(session),
         leaseMs: 60_000,
-        waitMs: 10_000,
+        waitMs: resolveTimeoutMs("transcripts.store.wait", 10_000),
         leaseLabel: "meeting transcript export lease",
         operationLabel: "meeting-transcripts.export.lease",
       },

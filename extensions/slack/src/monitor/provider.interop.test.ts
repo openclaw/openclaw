@@ -134,6 +134,23 @@ describe("createSlackBoltApp", () => {
     };
   }
 
+  it.each([
+    [undefined, 15_000, 30_000],
+    [
+      { "plugin.slack.socket.client-ping": 250, "plugin.slack.socket.server-ping": 60_000 },
+      250,
+      60_000,
+    ],
+  ] as const)(
+    "passes the effective heartbeat deadlines to the socket receiver",
+    (timeouts, clientPingTimeout, serverPingTimeout) => {
+      expect(createFakeApp({ cfg: { timeouts } }).receiver.args).toMatchObject({
+        clientPingTimeout,
+        serverPingTimeout,
+      });
+    },
+  );
+
   it("filters Socket Mode noise through the configured receiver logger", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { receiver, socketModeLogger } = createFakeApp();

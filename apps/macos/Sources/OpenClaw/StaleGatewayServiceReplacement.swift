@@ -117,7 +117,7 @@ struct StaleGatewayServiceReplacement {
         guard let authority = previous.serviceAuthority else { return false }
         let target = "gui/\(getuid())/\(authority.plist.deletingPathExtension().lastPathComponent)"
         let job = await ShellExecutor.runDetailed(
-            command: ["/bin/launchctl", "print", target], cwd: nil, env: nil, timeout: 2)
+            command: ["/bin/launchctl", "print", target], cwd: nil, env: nil, timeout: AppTimeouts.seconds("macos.service.launchctl", default: 2))
         return job.success && GatewayLaunchAgentManager.runsDirectGateway(
             job.stdout, authority: authority, stateDirectory: state)
     }
@@ -188,7 +188,7 @@ struct StaleGatewayServiceReplacement {
     nonisolated static func awaitTrial(
         releases: URL,
         restartError: String? = nil,
-        deadline: Date = Date().addingTimeInterval(21 * 60),
+        deadline: Date = Date().addingTimeInterval(AppTimeouts.seconds("macos.service.replacement", default: 21 * 60)),
         startGrace: TimeInterval = 15,
         waitForNextPoll: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }) async throws
     {

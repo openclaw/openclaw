@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 export const PROCESS_MACHINE_IDENTITY_KEY = "openclaw.processMachineIdentity";
 
@@ -28,7 +29,7 @@ function probeMachineIdentity(): string | null {
     } else if (process.platform === "darwin") {
       const result = spawnSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], {
         encoding: "utf8",
-        timeout: 1000,
+        timeout: resolveTimeoutMs("infra.current-machine-identity", 1000),
         maxBuffer: 64 * 1024,
         killSignal: "SIGKILL",
         stdio: ["ignore", "pipe", "ignore"],

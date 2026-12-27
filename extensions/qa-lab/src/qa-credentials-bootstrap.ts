@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 
 const BROKER_DEPLOYMENT = "reminiscent-ibex-847";
 const BROKER_SITE_URL = `https://${BROKER_DEPLOYMENT}.convex.site`;
-const CLI_LOOKUP_TIMEOUT_MS = 15_000;
 
 type QaConvexLauncher = { command: string; prefix: string[]; label: string };
 export type QaConvexLookupOptions = {
@@ -102,7 +102,7 @@ export async function runQaConvexLookup(
       cwd: options.cwd,
       env,
       signal: options.signal,
-      timeoutMs: CLI_LOOKUP_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.qa-lab.credential-cli-lookup", 15_000),
     });
   } catch (error) {
     options.signal?.throwIfAborted();

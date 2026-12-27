@@ -1,8 +1,8 @@
 export const WORKSPACE_QUIESCENCE_WINDOWS_LEASE_JS = String.raw`function withWindowsWorkspaceLease(databasePath, workspaceKey, run) {
   const { DatabaseSync } = require("node:sqlite");
-  const database = new DatabaseSync(databasePath);
+  const database = new DatabaseSync(databasePath, { timeout: workspaceLockWaitMs });
   try {
-    database.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+    database.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
     if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_leases'").get()) {
       database.exec("CREATE TABLE IF NOT EXISTS workspace_leases (workspace_key TEXT PRIMARY KEY, lease_json TEXT NOT NULL)");
     }

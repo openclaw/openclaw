@@ -5,6 +5,7 @@ import {
   resolvePositiveTimerTimeoutMs,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveLsofCommandSync } from "../infra/ports-lsof.js";
 import { parseWindowsNetstatListeners } from "../infra/ports-netstat.js";
@@ -28,7 +29,7 @@ const FUSER_SIGNALS: Record<"SIGTERM" | "SIGKILL", string> = {
   SIGTERM: "TERM",
   SIGKILL: "KILL",
 };
-const PORT_TOOL_TIMEOUT_MS = 10_000;
+const getPortToolTimeoutMs = () => resolveTimeoutMs("cli.ports.port-tool", 10_000);
 
 function readExecOutput(value: string | Buffer | undefined): string {
   if (typeof value === "string") {
@@ -107,7 +108,7 @@ function runFuser(port: number, signal?: "SIGTERM" | "SIGKILL"): PortProcess[] {
       env: resolveDiagnosticProcessEnv(),
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: PORT_TOOL_TIMEOUT_MS,
+      timeout: getPortToolTimeoutMs(),
       killSignal: "SIGKILL",
     });
     return parseFuserPidList(stdout).map((pid) => ({ pid }));
@@ -182,7 +183,7 @@ function listPortListeners(port: number): PortProcess[] {
       const out = execFileSync(getWindowsSystem32ExePath("netstat.exe"), ["-ano"], {
         env: resolveDiagnosticProcessEnv(),
         encoding: "utf-8",
-        timeout: PORT_TOOL_TIMEOUT_MS,
+        timeout: getPortToolTimeoutMs(),
         killSignal: "SIGKILL",
       });
       const listeners = parseWindowsNetstatListeners(out, port);
@@ -197,7 +198,7 @@ function listPortListeners(port: number): PortProcess[] {
     const out = execFileSync(lsof, ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-FpFc"], {
       env: resolveDiagnosticProcessEnv(),
       encoding: "utf-8",
-      timeout: PORT_TOOL_TIMEOUT_MS,
+      timeout: getPortToolTimeoutMs(),
       killSignal: "SIGKILL",
     });
     return parseLsofOutput(out);
@@ -261,10 +262,14 @@ export async function forceFreePortAndWait(
     requiredHosts?: readonly string[];
   } = {},
 ) {
-  const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 1500, 0);
+  const timeoutMs = resolveTimerTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("cli.ports.free", 1500),
+    0,
+  );
   const intervalMs = resolvePositiveTimerTimeoutMs(opts.intervalMs, 100);
   const sigtermTimeoutMs = Math.min(
-    resolveTimerTimeoutMs(opts.sigtermTimeoutMs, 600, 0),
+    resolveTimerTimeoutMs(opts.sigtermTimeoutMs, resolveTimeoutMs("cli.ports.sigterm", 600), 0),
     timeoutMs,
   );
 
@@ -362,7 +367,11 @@ export async function waitForPortBindable(
   port: number,
   opts: { timeoutMs?: number; intervalMs?: number; host?: string } = {},
 ): Promise<number> {
-  const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 3000, 0);
+  const timeoutMs = resolveTimerTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("cli.ports.bind", 3000),
+    0,
+  );
   const intervalMs = resolvePositiveTimerTimeoutMs(opts.intervalMs, 150);
   const host = opts.host;
   let waited = 0;

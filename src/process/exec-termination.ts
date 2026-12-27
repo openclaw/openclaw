@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import process from "node:process";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { getWindowsSystem32ExePath } from "../infra/windows-install-roots.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
@@ -65,10 +66,13 @@ export function createCommandTerminationController(params: {
         spawnCommand([getWindowsSystem32ExePath("taskkill.exe"), ...args], {
           baseEnv: params.baseEnv,
           env: params.env,
-          forceKillAfterDelay: COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+          forceKillAfterDelay: resolveTimeoutMs(
+            "process.exec-spawn.command-process-tree-kill-grace",
+            COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+          ),
           reject: false,
           stdio: "ignore",
-          timeout: WINDOWS_TASKKILL_TIMEOUT_MS,
+          timeout: resolveTimeoutMs("process.windows-taskkill", WINDOWS_TASKKILL_TIMEOUT_MS),
         }),
       );
     } catch {}

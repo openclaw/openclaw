@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   selectPreferredLocalModelId,
@@ -219,6 +220,7 @@ export async function inspectOllamaModelsForSetup(
   baseUrl: string,
   models: OllamaModelWithContext[],
   signal?: AbortSignal,
+  config?: OpenClawConfig,
 ): Promise<{ inspected: OllamaModelWithContext[]; inspectionFailures: string[] }> {
   const apiBase = resolveOllamaApiBase(baseUrl);
   const inspected: OllamaModelWithContext[] = [];
@@ -230,7 +232,7 @@ export async function inspectOllamaModelsForSetup(
       batch.map(async (model) => {
         try {
           const showInfo = await readOllamaModelShowInfo(apiBase, model.name, {
-            timeoutMs: 3000,
+            config,
             signal,
             auditContext: "ollama-setup.tools-scan",
           });
@@ -251,15 +253,16 @@ export async function scanOllamaModelsForSetup(params: {
   baseUrl: string;
   models: OllamaTagModel[];
   inspectTools?: boolean;
+  config?: OpenClawConfig;
   signal?: AbortSignal;
 }) {
-  const { baseUrl, models, signal } = params;
+  const { baseUrl, models, signal, config } = params;
   const firstModels = models.slice(0, OLLAMA_CONTEXT_ENRICH_LIMIT);
   const inspection: { inspected: OllamaModelWithContext[]; inspectionFailures: string[] } =
     params.inspectTools
-      ? await inspectOllamaModelsForSetup(baseUrl, firstModels, signal)
+      ? await inspectOllamaModelsForSetup(baseUrl, firstModels, signal, config)
       : {
-          inspected: await enrichOllamaModelsWithContext(baseUrl, firstModels, { signal }),
+          inspected: await enrichOllamaModelsWithContext(baseUrl, firstModels, { signal, config }),
           inspectionFailures: [],
         };
   if (
@@ -271,6 +274,7 @@ export async function scanOllamaModelsForSetup(params: {
       baseUrl,
       models.slice(OLLAMA_CONTEXT_ENRICH_LIMIT),
       signal,
+      config,
     );
     inspection.inspected.push(...remainingScan.inspected);
     inspection.inspectionFailures.push(...remainingScan.inspectionFailures);

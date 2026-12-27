@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -41,7 +42,7 @@ export async function cleanTemporaryPacks(
         beforeInput: assertCurrent,
         executionIntent: "agent-tool",
         signal,
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("agents.git-pack-cleanup", 30_000),
         killProcessTree: true,
         requireProcessTreeExtinction: true,
         maxOutputBytes: 4096,

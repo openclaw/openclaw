@@ -1,4 +1,5 @@
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { BtwOverlay } from "./components/btw-overlay.js";
 import { createTuiRunIdTracker, MAX_TRACKED_RUNS } from "./tui-session-run-coordinator.js";
@@ -136,7 +137,12 @@ export function createBtwPresenter(deps: {
           }
         }
       } else if (!remindAtByRun.has(runId)) {
-        track(runId, deps.screenReader ? Date.now() + BTW_ANSWER_TIMEOUT_MS : NO_REMINDER);
+        track(
+          runId,
+          deps.screenReader
+            ? Date.now() + resolveTimeoutMs("tui.btw-answer", BTW_ANSWER_TIMEOUT_MS)
+            : NO_REMINDER,
+        );
         if (deps.screenReader) {
           deps.chatLog.addSystem("Asking side question");
           scheduleNotice();

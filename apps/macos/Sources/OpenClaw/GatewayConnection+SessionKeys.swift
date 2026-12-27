@@ -23,7 +23,7 @@ extension GatewayConnection {
         return "main"
     }
 
-    func mainSessionKey(timeoutMs: Double = 15000) async -> String {
+    func mainSessionKey(timeoutMs: Double = AppTimeouts.rpc("macos.gateway.config", default: 15000)) async -> String {
         if let cached = cachedMainSessionKey() {
             return cached
         }
@@ -32,7 +32,7 @@ extension GatewayConnection {
 
     /// The resolved key belongs to this hello's physical socket. Callers must
     /// recheck the lease synchronously when presenting it outside this actor.
-    func mainSessionKey(ifCurrentServerLease lease: ServerLease, timeoutMs: Double = 15000) async throws -> String {
+    func mainSessionKey(ifCurrentServerLease lease: ServerLease, timeoutMs: Double = AppTimeouts.rpc("macos.gateway.config", default: 15000)) async throws -> String {
         guard await self.isCurrentServerLease(lease) else { throw CancellationError() }
         if let cached = self.cachedMainSessionKey() { return cached }
         do {
@@ -46,7 +46,7 @@ extension GatewayConnection {
         }
     }
 
-    func refreshMainSessionKey(timeoutMs: Double = 15000) async -> String {
+    func refreshMainSessionKey(timeoutMs: Double = AppTimeouts.rpc("macos.gateway.config", default: 15000)) async -> String {
         do {
             let data = try await request(method: "config.get", params: nil, timeoutMs: timeoutMs)
             return try Self.mainSessionKey(fromConfigGetData: data)

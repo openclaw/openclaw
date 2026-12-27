@@ -82,9 +82,10 @@ beforeEach(() => {
 
 it("uses setup-time container detection for a bare HTTP URL", async () => {
   detectSignalTransportMock.mockResolvedValue(container(url));
-  const input = await prepareInput({ signalNumber: " +1 (555) 555-0123 ", httpUrl: url });
+  const cfg = { timeouts: { "plugin.signal.probe": 3_900 } };
+  const input = await prepareInput({ signalNumber: " +1 (555) 555-0123 ", httpUrl: url }, cfg);
   const next = apply(input);
-  expect(detectSignalTransportMock).toHaveBeenCalledWith({ url, account: phone });
+  expect(detectSignalTransportMock).toHaveBeenCalledWith({ cfg, url, account: phone });
   expect(next?.account).toBe(phone);
   expect(next?.transport).toEqual(container(url));
 });

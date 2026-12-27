@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { withCommandProcessScope, type SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import {
   crabboxCommandError,
@@ -11,7 +12,7 @@ import { CRABBOX_HEARTBEAT_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 type HeartbeatContext = {
   binary: string;
   heartbeatIntervalMs: number;
-  heartbeatTimeoutMs: number;
+  idleTimeoutMs: number;
   id: string;
   idleTimeout: string;
   provider: string;
@@ -75,10 +76,7 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
     if (idle !== undefined) {
       entry.idleTimeout = `${idle}ms`;
       entry.heartbeatIntervalMs = heartbeatIntervalMs(idle);
-      entry.heartbeatTimeoutMs = Math.min(
-        CRABBOX_HEARTBEAT_TIMEOUT_MS,
-        Math.max(1, Math.floor(idle / 2)),
-      );
+      entry.idleTimeoutMs = idle;
     }
     const notice = lifetime?.policyNotice;
     if (notice && notice !== entry.notice) {
@@ -136,7 +134,10 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
         ],
         binary: entry.binary,
         signal: entry.controller.signal,
-        timeoutMs: entry.heartbeatTimeoutMs,
+        timeoutMs: Math.min(
+          resolveTimeoutMs("plugin.crabbox.heartbeat", CRABBOX_HEARTBEAT_TIMEOUT_MS),
+          Math.max(1, Math.floor(entry.idleTimeoutMs / 2)),
+        ),
       });
     } catch (error) {
       if (isCurrent(entry) && !entry.failureWarned) {

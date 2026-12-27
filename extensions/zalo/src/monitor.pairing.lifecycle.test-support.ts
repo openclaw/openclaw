@@ -49,8 +49,9 @@ describe("Zalo pairing lifecycle", () => {
       if (failed) {
         sendMessageMock.mockRejectedValueOnce(new Error("pairing send failed"));
       }
+      const setup = createLifecycleMonitorSetup({ accountId, dmPolicy: "pairing", allowFrom: [] });
       const monitor = await startWebhookLifecycleMonitor({
-        ...createLifecycleMonitorSetup({ accountId, dmPolicy: "pairing", allowFrom: [] }),
+        ...setup,
         cacheKey: existing ? "zalo-pairing-existing-request" : "zalo-pairing-lifecycle",
       });
       await withStoppedMonitor(monitor, async () => {
@@ -83,6 +84,8 @@ describe("Zalo pairing lifecycle", () => {
             "zalo-token",
             expect.objectContaining({ chat_id: chatId, text: expect.stringContaining("PAIRCODE") }),
             undefined,
+            undefined,
+            setup.config,
           );
         }
         if (failed) {

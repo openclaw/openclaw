@@ -4,6 +4,7 @@ import {
   isAnthropicOAuthApiKey,
 } from "@openclaw/ai/internal/anthropic";
 import { resolveAnthropicMessagesUrl } from "@openclaw/ai/transports";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import "../../llm/ai-transport-host.js";
 import { readResponseBodySnippet } from "../../infra/http-error-body.js";
 import type { Model } from "../../llm/types.js";
@@ -86,7 +87,10 @@ async function postNativePdfJson(params: NativePdfJsonRequest): Promise<Record<s
     url,
     headers,
     body: params.body,
-    timeoutMs: NATIVE_PDF_PROVIDER_FETCH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "agents.native-pdf-provider-fetch",
+      NATIVE_PDF_PROVIDER_FETCH_TIMEOUT_MS,
+    ),
     ...(params.signal ? { signal: params.signal } : {}),
     fetchFn: fetch,
     beforeRequest: () => assertProviderAuthAuthority(params.model),

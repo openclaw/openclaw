@@ -633,7 +633,7 @@ final class TalkModeManager {
         audioSessionDeactivationAction: (@MainActor () throws -> Void)? = nil,
         chimePlaybackOverride: (@MainActor (TalkChimeLifecycle.Cue) async -> Void)? = nil,
         recognitionFinalizationSleep: @escaping @Sendable () async throws -> Void = {
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(NativeTimeouts.seconds("ios.talk.recognitionFinalize", default: 2)))
         })
     {
         // The Gateway owns speech language; discard the retired app preference.
@@ -1161,7 +1161,7 @@ final class TalkModeManager {
         try self.startRecognition(chimeGate: gate, appendedInput: appendedInput)
         let generation = self.recognitionGeneration
         if !Self.isSimulator {
-            let deadline = ContinuousClock.now + .seconds(2)
+            let deadline = ContinuousClock.now + .seconds(NativeTimeouts.seconds("ios.talk.chime", default: 2))
             while self.isCurrentStartAttempt(attemptID),
                   !self.isMicrophoneMuted,
                   self.recognitionGeneration == generation,
@@ -1528,7 +1528,7 @@ final class TalkModeManager {
     }
 
     func beginPushToTalkOnce(
-        maxDurationSeconds: TimeInterval = 12,
+        maxDurationSeconds: TimeInterval = NativeTimeouts.seconds("ios.talk.pushToTalk", default: 12),
         transcriptionOnly: Bool = false,
         canStartCapture: @MainActor () -> Bool = { true },
         onCaptureReserved: @MainActor (String) -> Void = { _ in }) async throws -> TalkPushToTalkOnceStart
@@ -2290,7 +2290,7 @@ final class TalkModeManager {
         streamingOwner.task?.cancel()
         if let params = streamingOwner.liveMessageSubscription {
             _ = try? await context.gateway.request(
-                method: "sessions.messages.unsubscribe", params: params, timeoutMs: 5000, ifCurrentRoute: context.route)
+                method: "sessions.messages.unsubscribe", params: params, timeoutMs: Double(NativeTimeouts.milliseconds("ios.talk.sessionSubscription", default: 5000)), ifCurrentRoute: context.route)
         }
         if let streamingTask = streamingOwner.task {
             await streamingTask.value
@@ -2376,7 +2376,7 @@ final class TalkModeManager {
                 _ = try? await gateway.request(
                     method: "sessions.messages.subscribe",
                     params: params,
-                    timeoutMs: 5000,
+                    timeoutMs: Double(NativeTimeouts.milliseconds("ios.talk.sessionSubscription", default: 5000)),
                     ifCurrentRoute: context.route)
             }
             guard self.isCurrentTranscriptProcessing(generation) else { return }
@@ -2504,7 +2504,7 @@ final class TalkModeManager {
                 context: context,
                 runId: runId,
                 since: Self.chatSendHistorySince(response: acknowledgement, startedAt: startedAt),
-                timeoutSeconds: completion.state == .final ? 12 : 25)
+                timeoutSeconds: NativeTimeouts.seconds("ios.talk.history", default: completion.state == .final ? 12 : 25))
             guard self.isCurrentTranscriptProcessing(generation) else { return nil }
         }
         guard let assistantText else {
@@ -2907,7 +2907,7 @@ final class TalkModeManager {
                 let response = try await gateway.request(
                     method: "talk.voice.complete",
                     paramsJSON: String(bytes: data, encoding: .utf8),
-                    timeoutSeconds: 70,
+                    timeoutMilliseconds: NativeTimeouts.milliseconds("ios.talk.voiceSelection", default: 70000),
                     ifCurrentRoute: route)
                 guard try JSONDecoder().decode(TalkClientMutationResult.self, from: response).ok else {
                     throw NSError(domain: "TalkVoiceSelection", code: 2, userInfo: [
@@ -3132,7 +3132,7 @@ final class TalkModeManager {
         let res = try await gateway.request(
             method: "talk.client.create",
             paramsJSON: json,
-            timeoutSeconds: 12,
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.talk.sessionCreate", default: 12000),
             ifCurrentRoute: route)
         return try JSONDecoder().decode(TalkRealtimeClientSession.self, from: res)
     }
@@ -3250,7 +3250,7 @@ final class TalkModeManager {
         _ = try await owner.gateway.request(
             method: "talk.client.close",
             paramsJSON: json,
-            timeoutSeconds: 10,
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.talk.sessionClose", default: 10000),
             ifCurrentRoute: owner.route)
     }
 
@@ -3356,19 +3356,20 @@ final class TalkModeManager {
         context: TalkGatewayContext,
         runId: String,
         since: Double?,
-        timeoutSeconds: Int) async throws -> String?
+        timeoutSeconds: TimeInterval) async throws -> String?
     {
-        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
             try Task.checkCancellation()
             if let text = try await fetchLatestAssistantText(
                 context: context,
                 runId: runId,
-                since: since)
+                since: since,
+                timeoutMs: max(1, Int(ceil(deadline.timeIntervalSinceNow * 1000))))
             {
                 return text
             }
-            try await Task.sleep(nanoseconds: 300_000_000)
+            try await Task.sleep(for: .seconds(max(0, min(0.3, deadline.timeIntervalSinceNow))))
         }
         return nil
     }
@@ -3376,9 +3377,10 @@ final class TalkModeManager {
     private func fetchLatestAssistantText(
         context: TalkGatewayContext,
         runId: String,
-        since: Double? = nil) async throws -> String?
+        since: Double? = nil,
+        timeoutMs: Int) async throws -> String?
     {
-        let request = OpenClawChatGatewayRequests.history(sessionKey: context.sessionKey, agentID: nil)
+        let request = OpenClawChatGatewayRequests.history(sessionKey: context.sessionKey, agentID: nil, timeoutMs: timeoutMs)
         let res = try await context.gateway.request(
             request,
             ifCurrentRoute: context.route)
@@ -4441,7 +4443,7 @@ extension TalkModeManager {
             let res = try await gateway.request(
                 method: "talk.config",
                 paramsJSON: paramsJSON,
-                timeoutSeconds: 8,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.talk.config", default: 8000),
                 ifCurrentRoute: gatewayRoute)
             guard let json = try JSONSerialization.jsonObject(with: res) as? [String: Any] else {
                 return nil

@@ -23,7 +23,6 @@ import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import type { ClawdbotConfig, OutboundIdentity, ReplyPayload, RuntimeEnv } from "../runtime-api.js";
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
-import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { createFeishuClient } from "./client.js";
 import { resolveCardHeader, resolveCardNote } from "./identity-header.js";
 import {
@@ -361,7 +360,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               appId: account.appId,
               appSecret: account.appSecret,
               domain: account.domain,
-              httpTimeoutMs: resolveConfiguredHttpTimeoutMs(account),
+              config: { httpTimeoutMs: account.config.httpTimeoutMs },
+              timeoutConfig: account.timeoutConfig,
             }
           : null;
       if (!creds) {

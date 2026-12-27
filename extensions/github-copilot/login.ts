@@ -1,4 +1,5 @@
 import {
+  resolveTimeoutMs,
   nonNegativeSecondsToSafeMilliseconds,
   positiveSecondsToSafeMilliseconds,
   resolveTimerTimeoutMs,
@@ -153,7 +154,10 @@ export async function runGitHubCopilotDeviceFlow(
       requireHttps: true,
       policy: githubAuthSsrfPolicy(host),
       auditContext: "github-copilot-device-flow",
-      timeoutMs: GITHUB_DEVICE_FLOW_REQUEST_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.github-copilot.device-login-request",
+        GITHUB_DEVICE_FLOW_REQUEST_TIMEOUT_MS,
+      ),
     });
     try {
       if (!response.ok) {

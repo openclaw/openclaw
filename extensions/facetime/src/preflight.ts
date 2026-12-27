@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { asRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { FACETIME_FEED_DEVICE_NAME, FACETIME_MIC_DEVICE_NAME } from "./audio-pump.js";
@@ -128,7 +129,7 @@ export async function runFaceTimePreflight(params: {
   });
 
   const executable = await runCommandWithTimeout(["/bin/test", "-x", params.captureBinary], {
-    timeoutMs: 5_000,
+    timeoutMs: resolveTimeoutMs("plugin.facetime.preflight.command", 5_000, params.fullConfig),
   });
   pushCheck(checks, {
     id: "capture-binary",
@@ -141,7 +142,7 @@ export async function runFaceTimePreflight(params: {
   });
 
   const result = await runCommandWithTimeout(["/usr/bin/pgrep", "-x", "FaceTime"], {
-    timeoutMs: 5_000,
+    timeoutMs: resolveTimeoutMs("plugin.facetime.preflight.command", 5_000, params.fullConfig),
   });
   pushCheck(checks, {
     id: "call-app-running",
@@ -152,7 +153,13 @@ export async function runFaceTimePreflight(params: {
 
   const profiler = await runCommandWithTimeout(
     ["/usr/sbin/system_profiler", "SPAudioDataType", "-json"],
-    { timeoutMs: 10_000 },
+    {
+      timeoutMs: resolveTimeoutMs(
+        "plugin.facetime.preflight.audio-profiler",
+        10_000,
+        params.fullConfig,
+      ),
+    },
   );
   const audioDevices = profiler.code === 0 ? parseCoreAudioDevices(profiler.stdout ?? "") : [];
   const deviceNames = new Set(audioDevices.map((device) => device.name));
@@ -175,7 +182,7 @@ export async function runFaceTimePreflight(params: {
   let currentAudioError: string | undefined;
   if (executable.code === 0) {
     const defaults = await runCommandWithTimeout([params.captureBinary, "--default-devices"], {
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("plugin.facetime.preflight.command", 5_000, params.fullConfig),
     });
     if (defaults.code === 0) {
       try {
@@ -203,7 +210,7 @@ export async function runFaceTimePreflight(params: {
     }
 
     const capture = await runCommandWithTimeout([params.captureBinary, "--check"], {
-      timeoutMs: 8_000,
+      timeoutMs: resolveTimeoutMs("plugin.facetime.preflight.capture", 8_000, params.fullConfig),
     });
     pushCheck(checks, {
       id: "process-tap",

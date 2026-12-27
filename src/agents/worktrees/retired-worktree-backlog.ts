@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import {
   isRetiredCheckoutName,
@@ -8,7 +9,8 @@ import {
 
 export function scanRetiredCheckoutBacklog(root: string): RetiredCheckoutBacklog {
   const directories: string[] = [];
-  const listingDeadline = performance.now() + 500;
+  const listingDeadline =
+    performance.now() + resolveTimeoutMs("agents.retired-worktree-backlog.listing-deadline", 500);
   let directoriesComplete = true;
   function visitDirectories(directory: string, visit: (name: string) => void): void {
     try {
@@ -49,7 +51,9 @@ export function scanRetiredCheckoutBacklog(root: string): RetiredCheckoutBacklog
     bytes: 0,
     bytesComplete: true,
   };
-  const deadline = performance.now() + 100;
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs("agents.retired-worktree-backlog.scan-retired-checkout-backlog", 100);
   let remaining = 16_384;
   let exhausted = false;
   function measure(target: string, device?: number): void {

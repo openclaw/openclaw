@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OpenClawIPC
+import OpenClawKit
 
 struct AppProfile: Equatable, Sendable {
     struct ValidationError: LocalizedError, Equatable, Sendable {
@@ -103,4 +104,22 @@ enum AppDefaults {
         }
         return defaults
     }()
+}
+
+enum AppTimeouts {
+    static func overrideMilliseconds(_ key: String) -> Int? {
+        NativeTimeouts.overrideMilliseconds(key, defaults: AppDefaults.standard)
+    }
+
+    static func milliseconds(_ key: String, default fallback: Int) -> Int {
+        NativeTimeouts.milliseconds(key, default: fallback, defaults: AppDefaults.standard)
+    }
+
+    static func rpc(_ key: String, default fallback: Int) -> Double {
+        Double(self.milliseconds(key, default: fallback))
+    }
+
+    static func seconds(_ key: String, default fallback: TimeInterval) -> TimeInterval {
+        NativeTimeouts.seconds(key, default: fallback, defaults: AppDefaults.standard)
+    }
 }

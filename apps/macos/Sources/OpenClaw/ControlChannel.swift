@@ -295,7 +295,7 @@ final class ControlChannel {
         self.setStateThrottled(.connecting)
         do {
             try await self.gateway.refresh()
-            guard try await self.gateway.healthOK(timeoutMs: 5000) else {
+            guard try await self.gateway.healthOK(timeoutMs: AppTimeouts.milliseconds("macos.gateway.health", default: 5000)) else {
                 throw NSError(
                     domain: "Gateway",
                     code: 0,
@@ -337,6 +337,8 @@ final class ControlChannel {
     {
         let generation = self.synchronizeRouteGeneration()
         let start = Date()
+        let timeout = timeout ?? AppTimeouts.overrideMilliseconds("macos.gateway.health")
+            .map { Double($0) / 1000 }
         let params = timeout.map { ["timeout": AnyHashable(Int($0 * 1000))] }
         let timeoutMs = (timeout ?? 15) * 1000
         let payload = try await self.request(
@@ -797,7 +799,7 @@ final class ControlChannel {
                 let data = try await self.gateway.request(
                     method: "config.get",
                     params: nil,
-                    timeoutMs: 8000,
+                    timeoutMs: AppTimeouts.rpc("macos.gateway.config", default: 8000),
                     ifCurrentServerLease: delivery.serverLease)
                 let snapshot = try JSONDecoder().decode(ConfigSnapshot.self, from: data)
                 let ui = snapshot.config?["ui"]?.dictionaryValue
@@ -823,7 +825,7 @@ final class ControlChannel {
             let data = try await self.gateway.request(
                 method: "users.prefs.get",
                 params: ["keys": OpenClawKit.AnyCodable(["ui.accent"])],
-                timeoutMs: 8000,
+                timeoutMs: AppTimeouts.rpc("macos.gateway.config", default: 8000),
                 ifCurrentServerLease: serverLease)
             return try GatewayUserPreferences.decodeProfileAccent(data)
         } catch {

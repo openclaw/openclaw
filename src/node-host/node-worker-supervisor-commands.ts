@@ -6,6 +6,7 @@ import type {
   SessionsProcessesStopResult,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   boundedWorkerError,
   boundedWorkerErrorWithCode,
@@ -153,7 +154,7 @@ async function invokeNodeWorkerDesktopLaunch(params: {
   try {
     await raceWithTimeout(
       exited.promise,
-      DESKTOP_LAUNCH_TIMEOUT_MS,
+      resolveTimeoutMs("node-host.desktop-launch", DESKTOP_LAUNCH_TIMEOUT_MS),
       () => stop(new Error("node worker desktop launcher timed out")),
       { ref: false, signal, onAbort: (aborted) => stop(signalError(aborted)) },
     );

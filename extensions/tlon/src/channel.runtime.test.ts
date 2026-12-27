@@ -57,24 +57,53 @@ describe("probeTlonAccount", () => {
   });
 
   it.each([
-    { status: 200, expected: { ok: true } },
-    { status: 503, expected: { ok: false, error: "Name request failed: 503" } },
-  ])("releases a $status response guard", async ({ status, expected }) => {
-    const release = vi.fn(async () => {});
-    vi.mocked(urbitFetch).mockResolvedValue({
-      response: new Response(null, { status }),
-      release,
-      finalUrl: "https://example.com/~/name",
-      refreshTimeout: vi.fn(),
-    });
+    {
+      status: 200,
+      configured: undefined,
+      caller: undefined,
+      expectedRequestMs: 30_000,
+      expected: { ok: true },
+    },
+    {
+      status: 200,
+      configured: 45_000,
+      caller: undefined,
+      expectedRequestMs: 45_000,
+      expected: { ok: true },
+    },
+    { status: 200, configured: 800, caller: 0, expectedRequestMs: 800, expected: { ok: true } },
+    { status: 200, configured: 500, caller: 1500, expectedRequestMs: 1500, expected: { ok: true } },
+    {
+      status: 503,
+      configured: -1,
+      caller: undefined,
+      expectedRequestMs: 30_000,
+      expected: { ok: false, error: "Name request failed: 503" },
+    },
+  ])(
+    "uses a $expectedRequestMs ms name request and releases the $status response",
+    async ({ status, configured, caller, expectedRequestMs, expected }) => {
+      const release = vi.fn(async () => {});
+      vi.mocked(urbitFetch).mockResolvedValue({
+        response: new Response(null, { status }),
+        release,
+        finalUrl: "https://example.com/~/name",
+        refreshTimeout: vi.fn(),
+      });
 
-    await expect(probeTlonAccount(account)).resolves.toEqual({
-      ...expected,
-      elapsedMs: expect.any(Number),
-    });
+      const cfg =
+        configured === undefined
+          ? undefined
+          : { timeouts: { "plugin.tlon.probe-name": configured } };
+      await expect(probeTlonAccount(account, caller, cfg)).resolves.toEqual({
+        ...expected,
+        elapsedMs: expect.any(Number),
+      });
 
-    expect(release).toHaveBeenCalledOnce();
-  });
+      expect(vi.mocked(urbitFetch).mock.lastCall?.[0].timeoutMs).toBe(expectedRequestMs);
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
 
   it("honors the status adapter timeout", async () => {
     vi.useFakeTimers();

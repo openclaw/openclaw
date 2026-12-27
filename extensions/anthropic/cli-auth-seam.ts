@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import {
   filterStringEntries,
@@ -59,17 +60,21 @@ export async function probeClaudeCliAuthStatus(params?: {
     });
     const invocation = materializeWindowsSpawnProgram(program, ["auth", "status", "--json"]);
     params?.signal?.throwIfAborted();
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.anthropic.cli-auth-probe",
+      CLAUDE_CLI_AUTH_TIMEOUT_MS,
+    );
     const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
       baseEnv: env,
       maxOutputBytes: 64 * 1024,
       maxCombinedOutputBytes: 64 * 1024,
       terminateOnOutputLimit: true,
-      timeoutMs: CLAUDE_CLI_AUTH_TIMEOUT_MS,
+      timeoutMs,
       killProcessTree: true,
     });
     params?.signal?.throwIfAborted();
     if (result.termination === "timeout") {
-      return { status: "timeout" as const, timeoutMs: CLAUDE_CLI_AUTH_TIMEOUT_MS };
+      return { status: "timeout" as const, timeoutMs };
     }
     if (result.termination !== "exit" || result.code === null) {
       return { status: "unreadable" as const };

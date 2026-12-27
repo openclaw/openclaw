@@ -1,5 +1,6 @@
 package ai.openclaw.app.accessibility
 
+import ai.openclaw.wear.shared.OperationTimeout
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
@@ -10,7 +11,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
-private const val GESTURE_RESULT_TIMEOUT_MS = 10_000L
+private val GESTURE_RESULT_TIMEOUT_MS get() = OperationTimeout.AccessibilityGesture.millis
 
 sealed interface MobileUiAction {
   sealed interface NodeAction : MobileUiAction {

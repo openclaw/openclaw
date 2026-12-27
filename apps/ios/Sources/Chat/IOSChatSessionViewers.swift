@@ -31,7 +31,7 @@ actor IOSChatSessionViewers {
                 _ = try await gateway.request(
                     method: Self.method,
                     params: params,
-                    timeoutMs: 10000,
+                    timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.viewerUpdate", default: 10000)),
                     ifCurrentRoute: route)
                 self.declared = (route, params)
             } catch {

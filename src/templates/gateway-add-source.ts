@@ -8,6 +8,7 @@ import {
   MAX_TEMPLATE_UPLOAD_EXTRACTED_BYTES,
   MAX_TEMPLATE_UPLOAD_ENTRIES,
 } from "../../packages/gateway-protocol/src/template-source-limits.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withExtractedArchiveRoot } from "../infra/install-flow.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import {
@@ -79,7 +80,10 @@ export async function withResolvedTemplateAddSource<T>(
     const resolved = await withExtractedArchiveRoot({
       archivePath,
       tempDirPrefix: "openclaw-template-upload-extract-",
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs(
+        "templates.gateway-add-source.resolved-template-add-source",
+        30_000,
+      ),
       rootMarkers: ["package.json", "CLAW.md"],
       limits: {
         maxArchiveBytes: MAX_TEMPLATE_UPLOAD_ARCHIVE_BYTES,

@@ -19,6 +19,7 @@ import {
   completeOAuthCallback,
   startMcpOAuthAuthorization,
 } from "../../agents/mcp-oauth.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { resolveOperatorMcpOAuthConnection } from "../../plugins/mcp-auth-status.js";
@@ -170,7 +171,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
           try {
             try {
               const result = await browser.authorizePrepared<"authorized">({
-                timeoutMs: 10 * 60_000,
+                timeoutMs: resolveTimeoutMs("gateway.mcp-auth-login", 10 * 60_000),
                 prepare: async (redirectUrl) => {
                   const started = await startMcpOAuthAuthorization(identity, config, {
                     redirectUrl,

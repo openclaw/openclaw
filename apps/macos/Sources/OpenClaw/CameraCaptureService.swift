@@ -208,13 +208,13 @@ actor CameraCaptureService {
     }
 
     private func waitForExposureAndWhiteBalance(device: AVCaptureDevice) async {
-        let stepNs: UInt64 = 50_000_000
-        let maxSteps = 30 // ~1.5s
-        for _ in 0..<maxSteps {
+        let budget = AppTimeouts.milliseconds("macos.camera.exposure", default: 1500)
+        let deadline = ContinuousClock.now + .milliseconds(budget)
+        while !Task.isCancelled, ContinuousClock.now < deadline {
             if !(device.isAdjustingExposure || device.isAdjustingWhiteBalance) {
                 return
             }
-            try? await Task.sleep(nanoseconds: stepNs)
+            try? await Task.sleep(until: min(deadline, .now + .milliseconds(50)), clock: .continuous)
         }
     }
 

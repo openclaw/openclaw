@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveIrcAccount } from "./accounts.js";
 import { connectIrcClient } from "./client.js";
 import { buildIrcConnectOptions } from "./connect-options.js";
@@ -26,7 +27,8 @@ export async function probeIrc(
   const started = performance.now();
   try {
     const connectOptions = buildIrcConnectOptions(account, {
-      connectTimeoutMs: opts?.timeoutMs ?? 8000,
+      cfg,
+      connectTimeoutMs: opts?.timeoutMs ?? resolveTimeoutMs("plugin.irc.probe-connect", 8_000, cfg),
     });
     delete connectOptions.nickserv;
     const client = await connectIrcClient(connectOptions);

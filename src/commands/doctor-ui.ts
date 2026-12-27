@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import {
   ensureControlUiAssetsBuilt,
@@ -79,7 +80,9 @@ export async function detectUiProtocolFreshnessIssues(): Promise<
         "--format=%h %s",
         "packages/gateway-protocol/src",
       ],
-      { timeoutMs: 5000 },
+      {
+        timeoutMs: resolveTimeoutMs("commands.doctor-ui.detect-ui-protocol-freshness-issues", 5000),
+      },
     );
     const output = gitLog.code === 0 ? gitLog.stdout.trim() : "";
     if (!output) {

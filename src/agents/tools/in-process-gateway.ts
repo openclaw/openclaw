@@ -489,11 +489,11 @@ async function callInProcessGatewayToolBound<T>(
         if (creation?.childSessionPublication) {
           throw new Error("Automatic public work sessions require the live in-process Gateway.");
         }
-        const gatewayOptions =
-          options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs };
+        const gatewayOptions = options.timeoutMs == null ? {} : { timeoutMs: options.timeoutMs };
         const dispatch = (requireAgentRuntimeIdentity?: true) =>
           callGatewayTool<T>(method, gatewayOptions, params, {
             scopes,
+            ...(options.timeoutMs === null ? { noRequestTimeout: true } : {}),
             ...(requireAgentRuntimeIdentity ? { requireAgentRuntimeIdentity } : {}),
             ...(options.signal ? { signal: options.signal } : {}),
           });

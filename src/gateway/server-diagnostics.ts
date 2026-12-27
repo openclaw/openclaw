@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../config/io.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isDiagnosticsEnabled,
@@ -66,7 +67,7 @@ export function createGatewayDiagnosticsConfigurator(params: {
         : undefined;
     startGatewayDiagnosticHeartbeat(params.scheduler, undefined, {
       getConfig: getRuntimeConfig,
-      startupGraceMs: 60_000,
+      startupGraceMs: resolveTimeoutMs("gateway.server-diagnostics.startup-grace", 60_000),
       testTimings,
       sampleLiveness: () => {
         const sample = params.sampleLiveness();

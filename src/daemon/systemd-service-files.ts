@@ -4,6 +4,7 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -463,7 +464,7 @@ export async function readSystemdServiceExecStartAsRoot(
 export async function readSystemdServiceCommandLocation(
   env: GatewayServiceEnv,
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"],
-  inspectionTimeoutMs = 5000,
+  inspectionTimeoutMs = resolveTimeoutMs("daemon.systemd-service-files.inspection", 5000),
   requireLoaded = true,
 ): Promise<
   | { kind: "not-loaded" }

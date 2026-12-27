@@ -330,17 +330,18 @@ export default definePluginEntry({
       risk: "low",
       tags: ["codex", "plugins", "discovery"],
     });
-    for (const command of createCodexCliSessionNodeHostCommands((agentId) =>
-      sessionCatalogControlFactory.forNode(agentId),
+    for (const command of createCodexCliSessionNodeHostCommands(
+      (agentId) => sessionCatalogControlFactory.forNode(agentId),
+      resolveCurrentConfig,
     )) {
       api.registerNodeHostCommand(command);
     }
     for (const policy of createCodexCliSessionNodeInvokePolicies()) {
       api.registerNodeInvokePolicy(policy);
     }
-    api.registerNodeHostCommand(createCodexNodeAppServerCommand());
+    api.registerNodeHostCommand(createCodexNodeAppServerCommand(resolveCurrentConfig));
     api.registerNodeInvokePolicy(createCodexNodeAppServerInvokePolicy());
-    api.registerNodeHostCommand(createCodexNodeExecServerCommand());
+    api.registerNodeHostCommand(createCodexNodeExecServerCommand(resolveCurrentConfig));
     api.registerNodeInvokePolicy(createCodexNodeExecServerInvokePolicy());
     api.registerCommand(
       createCodexCommand({
@@ -349,9 +350,17 @@ export default definePluginEntry({
         deps: {
           bindingStore,
           listCodexCliSessionsOnNode: (params) =>
-            listCodexCliSessionsOnNode({ runtime: api.runtime, ...params }),
+            listCodexCliSessionsOnNode({
+              runtime: api.runtime,
+              config: resolveCurrentConfig(),
+              ...params,
+            }),
           resolveCodexCliSessionForBindingOnNode: (params) =>
-            resolveCodexCliSessionForBindingOnNode({ runtime: api.runtime, ...params }),
+            resolveCodexCliSessionForBindingOnNode({
+              runtime: api.runtime,
+              config: resolveCurrentConfig(),
+              ...params,
+            }),
           codexPluginsManagementIo: {
             readConfig: () => {
               const codexPlugins =
@@ -393,7 +402,11 @@ export default definePluginEntry({
         pluginConfig: resolveCurrentPluginConfig(),
         config: resolveCurrentConfig(),
         resumeCodexCliSessionOnNode: (params) =>
-          resumeCodexCliSessionOnNode({ runtime: api.runtime, ...params }),
+          resumeCodexCliSessionOnNode({
+            runtime: api.runtime,
+            config: resolveCurrentConfig(),
+            ...params,
+          }),
       }),
     );
     api.onConversationBindingResolved((event) =>

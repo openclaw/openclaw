@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
@@ -56,7 +57,10 @@ export async function resolveProjectProfileDestination(params: {
     try {
       const result = await runCommandWithTimeout(
         ["git", "-C", params.workspace.path, "config", "--get", "remote.origin.url"],
-        { timeoutMs: PROJECT_ORIGIN_TIMEOUT_MS, env: { GIT_NO_LAZY_FETCH: "1" } },
+        {
+          timeoutMs: resolveTimeoutMs("gateway.project-origin", PROJECT_ORIGIN_TIMEOUT_MS),
+          env: { GIT_NO_LAZY_FETCH: "1" },
+        },
       );
       if (result.code !== 0) {
         return undefined;

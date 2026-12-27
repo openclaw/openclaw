@@ -12,6 +12,7 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
@@ -123,7 +124,8 @@ export async function prepareUpdate(params: {
   onProgress?: (record: UpdateRunRecord) => void;
   signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
-  const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("update.prepare-deadline", PREPARE_DEADLINE_MS);
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
@@ -571,7 +573,7 @@ export async function prepareUpdate(params: {
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
-          { timeoutMs: 30_000 },
+          { timeoutMs: resolveTimeoutMs("update.run", 30_000) },
         );
         if (repaired.code !== 0) {
           return await fail(
@@ -673,7 +675,7 @@ export async function prepareUpdate(params: {
         if (gitCheckout) {
           await runCommandWithTimeout(
             gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
-            { timeoutMs: 30_000, killProcessTree: true },
+            { timeoutMs: resolveTimeoutMs("update.run", 30_000), killProcessTree: true },
           ).catch(() => undefined);
         }
         await fs

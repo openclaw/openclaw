@@ -101,10 +101,15 @@ describe("mantis Slack desktop smoke runtime", () => {
     stderrWrite.mockRestore();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.doUnmock("./cli.runtime.js");
     await fs.rm(repoRoot, { force: true, recursive: true });
   });
   it("leases a desktop box, runs Slack QA inside it, copies artifacts, and stops on pass", async () => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.qa-lab.mantis-slack-setup-request": 31_234 }),
+    );
     const runtimeEnv = {
       PATH: process.env.PATH,
       OPENAI_API_KEY: "openai-runtime-key",
@@ -163,12 +168,21 @@ describe("mantis Slack desktop smoke runtime", () => {
         stdout: { write },
         exitCode: 0,
       };
+      const signal = new AbortController().signal;
+      const timeout = vi.fn(() => signal);
+      const fetch = vi.fn(async () => ({
+        json: async () => ({ ok, team_id: "Tfixture", user_id: "Ufixture" }),
+      }));
       await runInNewContext("(async () => {" + authScript + "})()", {
         process: probe,
-        AbortSignal: { timeout: () => undefined },
-        fetch: async () => ({
-          json: async () => ({ ok, team_id: "Tfixture", user_id: "Ufixture" }),
-        }),
+        AbortSignal: { timeout },
+        fetch,
+      });
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(31_234);
+      expect(fetch).toHaveBeenCalledExactlyOnceWith("https://slack.com/api/auth.test", {
+        method: "POST",
+        headers: { authorization: "Bearer fixture-token" },
+        signal,
       });
       expect(probe.exitCode).toBe(ok ? 0 : 1);
       expect(write).toHaveBeenCalledExactlyOnceWith(
@@ -210,11 +224,6 @@ describe("mantis Slack desktop smoke runtime", () => {
       "MANTIS_REMOTE_HEARTBEAT",
       'tail -n 200 "$diagnostic_file"',
       "OPENCLAW_MANTIS_SLACK_BROWSER_PROFILE_DIR",
-      `const response = await fetch("https://slack.com/api/auth.test", {
-  method: "POST",
-  headers: { authorization: \`Bearer \${token}\` },
-  signal: AbortSignal.timeout(15_000),
-});`,
     ]);
     expect(remoteScript).not.toContain('--output-dir "$out/slack-qa"');
     expect(remoteScript).not.toContain('test -s "$out/slack-desktop-smoke.png"');
@@ -224,6 +233,26 @@ describe("mantis Slack desktop smoke runtime", () => {
       hydrateMode: "source",
       status: "pass",
     });
+  });
+
+  it("extends the default remote command budget for both waits of each selected approval scenario", async () => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.qa-lab.mantis-slack-checkpoint": 180_000 }),
+    );
+    const { commands } = await runFixture(
+      { approvalCheckpoints: true, slackChannelId: SLACK_ARTIFACT_TEST_CHANNEL },
+      {
+        onCopy: (outputDir) =>
+          writeApprovalCheckpointArtifacts(outputDir, [
+            "slack-approval-exec-native",
+            "slack-approval-plugin-native",
+          ]),
+      },
+    );
+    const script = remoteCommand(commands)?.args.at(-1);
+    expect(script).toContain("OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_TIMEOUT_MS:-180000");
+    expect(script).toContain("OPENCLAW_MANTIS_REMOTE_COMMAND_TIMEOUT_SECONDS:-840");
   });
 
   it("runs approval checkpoint mode with default approval scenarios and records screenshots", async () => {

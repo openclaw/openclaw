@@ -1,5 +1,7 @@
 import os from "node:os";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { buildOpenAICompatibleLiveModels } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { discoverOpenAICompatibleLocalModels } from "openclaw/plugin-sdk/provider-setup";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -18,6 +20,7 @@ import {
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
 
 export async function discoverLlamaServer(params: {
+  config?: OpenClawConfig;
   server?: LlamaServerIdentity;
   baseUrl?: string;
   apiKey?: string;
@@ -50,7 +53,11 @@ export async function discoverLlamaServer(params: {
     routerModelProps: true,
     isCatalogModel: isLlamaServerCatalogModel,
     discoverRuntimeContext: !params.availabilityOnly,
-    timeoutMs: LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.llama-cpp.server-discovery",
+      LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
+      params.config,
+    ),
     signal: params.signal,
     captureServingLimits: params.captureServingLimits,
     onDiscoveryResult(listing) {

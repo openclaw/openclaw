@@ -17,8 +17,6 @@ import {
   resolveClawRouterCapabilityHttpContext,
 } from "./capability-offers.js";
 
-export const CLAWROUTER_IMAGE_TIMEOUT_MS = 180_000;
-export const MINIMAX_H3_IMAGE_TIMEOUT_MS = 610_000;
 export const GOOGLE_IMAGE_MODELS = ["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"];
 export const MINIMAX_H3_IMAGE_MODELS = [
   "minimax/MiniMax-H3-Image",
@@ -268,12 +266,9 @@ export function assertClawRouterImageResponseOk(response: Response, operation: s
   }
 }
 
-export async function fetchClawRouterImageModels(params: {
-  context: ReturnType<typeof resolveClawRouterImageHttpContext>;
-  timeoutMs: () => number;
-  signal?: AbortSignal;
-  ssrfPolicy?: ImageGenerationRequest["ssrfPolicy"];
-}): Promise<ImageCatalogEntry[]> {
+export async function fetchClawRouterImageModels(
+  params: Parameters<typeof fetchClawRouterCapabilityOffers>[0],
+): Promise<ImageCatalogEntry[]> {
   const offers = await fetchClawRouterCapabilityOffers({
     ...params,
     requireFreshProxyCatalog: true,
@@ -375,7 +370,8 @@ export async function listClawRouterImageModelCatalog(
   }
   return fetchClawRouterImageModels({
     context: resolveClawRouterImageHttpContext({ cfg: ctx.config }, auth.apiKey),
-    timeoutMs: () => ctx.timeoutMs ?? 10_000,
+    cfg: ctx.config,
+    timeoutMs: ctx.timeoutMs,
     signal: ctx.signal,
   });
 }

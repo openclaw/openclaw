@@ -11,6 +11,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { findSessionTranscriptArchiveEventReadOnly } from "../../../config/sessions/session-history.js";
 import { resolveFreshSessionTotalTokens } from "../../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { isFastTestRuntimeEnv } from "../../../infra/env.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { isSilentAssistantTranscriptMessage } from "../../../shared/chat-message-content.js";
@@ -320,7 +321,9 @@ export async function captureSubagentCompletionReply(
   },
 ): Promise<string | undefined> {
   const waitForReply = options?.waitForReply;
-  const maxWaitMs = isFastTestRuntimeEnv() ? 50 : 1_500;
+  const maxWaitMs = isFastTestRuntimeEnv()
+    ? 50
+    : resolveTimeoutMs("agents.subagent-announce-output.max-wait", 1_500);
   const retryIntervalMs = isFastTestRuntimeEnv() ? FAST_TEST_RETRY_INTERVAL_MS : 100;
   const readOutput = () =>
     readSubagentOutput(sessionKey, options?.outcome, {

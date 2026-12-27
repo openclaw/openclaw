@@ -1,4 +1,5 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -19,10 +20,13 @@ export async function supportsPostCoreExecutor(root: string, nodeRunner: string)
     {
       cwd: root,
       baseEnv: {},
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs(
+        "infra.update-post-core-capability.supports-post-core-executor",
+        30_000,
+      ),
       killProcessTree: true,
       requireProcessTreeExtinction: true,
-      killGraceMs: 500,
+      killGraceMs: resolveTimeoutMs("infra.update-post-core-capability.kill-grace", 500),
       maxOutputBytes: 64 * 1024,
     },
   );

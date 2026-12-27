@@ -5,8 +5,9 @@ import {
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
 } from "@openclaw/gateway-client/browser";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import * as nodes from "../lib/nodes/index.ts";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import {
   gatewayErrorFrame,
   gatewayEventFrame,
@@ -230,6 +231,32 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(wsInstances).toHaveLength(5);
   });
+
+  it.each([375, 80_000])(
+    "captures a configured %i ms handshake at socket creation for all phases",
+    async (budget) => {
+      client = createClient({ clientName: "openclaw-control-ui" });
+      let current = budget;
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.gateway.handshake" ? current : undefined)),
+      );
+      client.start();
+      current = 5;
+      const ws = getLatestWebSocket();
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(ws.lastClose).toBeNull();
+      expect(client.needsReachabilityReconnect).toBe(false);
+      ws.emitOpen();
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(ws.lastClose).toBeNull();
+      ws.emitConnectChallenge({ nonce: "budget", ts: Date.now() });
+      await client.connectSent;
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose?.reason).toBe("connect timeout");
+    },
+  );
 
   it("finishes a slow Control UI handshake on the original socket", async () => {
     const onHello = vi.fn();

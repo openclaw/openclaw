@@ -5,7 +5,8 @@ import Testing
 @testable import OpenClawDiscovery
 
 struct TailscaleServeGatewayDiscoveryTests {
-    @Test func `discovers serve gateway from tailnet peers`() async {
+    @Test(arguments: [nil, 125, 2500] as [Int?])
+    func `discovers serve gateway from tailnet peers within the configured probe window`(_ probeMs: Int?) async {
         let statusJson = """
         {
           "Self": {
@@ -34,12 +35,17 @@ struct TailscaleServeGatewayDiscoveryTests {
         """
 
         let context = TailscaleServeGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { statusJson },
-            probeHost: { host, _ in
-                host == "gateway-host.tailnet-example.ts.net"
+            tailscaleStatus: { _, _ in statusJson },
+            probeHost: { host, timeout in
+                #expect(timeout == (probeMs.map { Double($0) / 1000 } ?? 1.6))
+                return host == "gateway-host.tailnet-example.ts.net"
             })
+        let timeouts = DiscoveryTimeouts(milliseconds: { key in
+            key == "macos.discovery.serveProbe" ? probeMs : nil
+        })
 
-        let beacons = await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)
+        let beacons = await TailscaleServeGatewayDiscovery.discover(
+            timeoutSeconds: 10, timeouts: timeouts, context: context)
         #expect(beacons.count == 1)
         #expect(beacons.first?.displayName == "gateway-host")
         #expect(beacons.first?.tailnetDns == "gateway-host.tailnet-example.ts.net")
@@ -49,7 +55,7 @@ struct TailscaleServeGatewayDiscoveryTests {
 
     @Test func `returns empty when status unavailable`() async {
         let context = TailscaleServeGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { nil },
+            tailscaleStatus: { _, _ in nil },
             probeHost: { _, _ in true })
 
         let beacons = await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: 2.0, context: context)

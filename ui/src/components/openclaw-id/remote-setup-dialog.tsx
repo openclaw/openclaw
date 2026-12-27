@@ -1,9 +1,9 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import "./owner-devices-dialog.css";
 import "./reset-dialog.css";
 import "./remote-setup-dialog.css";
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
@@ -36,6 +36,7 @@ import { createDocumentVisibility } from "../../lib/reactive/platform.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { hasPausedAutomations } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
@@ -197,9 +198,12 @@ type Outcome = boolean | { search: string };
 // Leaves time for the Gateway and Discovery to accept the confirmation before the approval expires.
 const APPROVAL_MARGIN_MS = 15_000;
 const PROGRESS_CHECK_MS = 2_000;
-const PROGRESS_WAIT_MS = 90_000;
+const progressWaitMs = () => resolveUiTimeoutMs("ui.openclaw-id.setup-progress", 90_000);
 const PEOPLE_CHECK_MS = 5_000;
-const READ_OPTIONS = { background: true, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } as const;
+const readOptions = () => ({
+  background: true as const,
+  timeoutMs: resolveUiTimeoutMs("ui.openclaw-id.setup-read", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+});
 type Options = {
   client: GatewayBrowserClient;
   gateway: ApplicationGateway;
@@ -326,7 +330,7 @@ export function showRemoteSetupDialog(options: Options) {
       let running = false;
       let switching = false;
       let cancelling = false;
-      let waitLeft = PROGRESS_WAIT_MS;
+      let waitLeft = progressWaitMs();
       let waitStarted: number | undefined;
       let cancelFailed = false;
       let checking = false;
@@ -347,7 +351,7 @@ export function showRemoteSetupDialog(options: Options) {
         );
       });
       const startWait = () => {
-        waitLeft = PROGRESS_WAIT_MS;
+        waitLeft = progressWaitMs();
         waitStarted = undefined;
         setWaitOver(false);
         setStalled(false);
@@ -360,9 +364,9 @@ export function showRemoteSetupDialog(options: Options) {
       };
       const canRecover = () => step() === "progress" && isPreparation(status()) && !attempt;
       const readStatus = () =>
-        client.request<OpenClawIdStatusResult>("openclawId.status", {}, READ_OPTIONS);
+        client.request<OpenClawIdStatusResult>("openclawId.status", {}, readOptions());
       const readPeople = () =>
-        client.request<FormerPeople | null>("openclawId.formerPeople", {}, READ_OPTIONS);
+        client.request<FormerPeople | null>("openclawId.formerPeople", {}, readOptions());
       const readProgress = async (wanted: () => boolean) => {
         const next = await readStatus();
         const ready =

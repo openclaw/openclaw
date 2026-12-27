@@ -1,0 +1,3 @@
+import OpenClawNativeState
+
+public typealias NativeTimeouts = OpenClawNativeTimeoutDefaults

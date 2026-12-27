@@ -19,6 +19,7 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
@@ -393,7 +394,9 @@ export async function reconcileStoredChatOutboxHead(
               : {}),
             limit: 1,
           },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+          {
+            timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+          },
         );
     if (!ownerIsCurrent()) {
       return "stop";

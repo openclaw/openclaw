@@ -7,6 +7,7 @@ import path from "node:path";
 import { Readable, type Duplex, type Writable } from "node:stream";
 import { createSecureContext, createServer as createTlsServer, getCACertificates } from "node:tls";
 import { URL } from "node:url";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   createNodeProxyAgent,
   resolveEnvNodeProxyUrlForTarget,
@@ -257,7 +258,7 @@ export async function startSecretEgressProxyServer(params: {
     maxSockets: 64,
     maxTotalSockets: 64,
     maxFreeSockets: 4,
-    timeout: 30_000,
+    timeout: resolveTimeoutMs("secrets.proxy-server.secret-egress-proxy-server", 30_000),
   };
   const bypassHosts = new Set((params.bypassHosts ?? []).map(normalizeHostname));
   const allowedHosts =

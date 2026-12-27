@@ -19,7 +19,10 @@ class MockWebSocket extends EventEmitter {
   readyState = 0;
   readonly send = vi.fn<(data: string) => void>();
 
-  constructor() {
+  constructor(
+    _url: string,
+    readonly options: { handshakeTimeout?: number },
+  ) {
     super();
     MockWebSocket.instances.push(this);
   }
@@ -137,6 +140,7 @@ afterEach(async () => {
     await client.stopAndWait();
   }
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -654,6 +658,91 @@ it("clamps oversized tick watchdog intervals before scheduling", async () => {
 
   expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), MAX_SAFE_TIMEOUT_DELAY_MS);
   client.stop();
+});
+
+it("uses the current outbound handshake budget for each dial, challenge, and connect", async () => {
+  const onClose = vi.fn();
+  const client = new GatewayClient({ env: {}, deviceIdentity: null, onClose });
+  clients.push(client);
+  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.handshake":45000}');
+  client.start();
+  const first = MockWebSocket.instances[0];
+  assert(first);
+  expect(first.options.handshakeTimeout).toBe(45_000);
+  first.open();
+  await vi.advanceTimersByTimeAsync(44_999);
+  expect(onClose).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onClose).toHaveBeenLastCalledWith(4000, "connect timeout", expect.anything());
+
+  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.handshake":500}');
+  await vi.advanceTimersByTimeAsync(1_000);
+  const retry = MockWebSocket.instances[1];
+  assert(retry);
+  expect(retry.options.handshakeTimeout).toBe(500);
+  retry.readyState = MockWebSocket.OPEN;
+  retry.emit("open");
+  await vi.advanceTimersByTimeAsync(499);
+  expect(onClose).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onClose).toHaveBeenLastCalledWith(1008, "connect challenge timeout", expect.anything());
+});
+
+it("reads the default RPC budget per request and preserves per-call overrides", async () => {
+  const { client, socket } = connect({});
+  socket.respond({ ...hello, policy: { tickIntervalMs: 60_000 } });
+  for (const [configured, explicit, expected] of [
+    [45_000, undefined, 45_000],
+    [50, undefined, 50],
+    [75, 10, 10],
+  ] as const) {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway-client.request": configured }));
+    const failed = vi.fn();
+    void client.request("status", {}, { timeoutMs: explicit }).catch(failed);
+    await vi.advanceTimersByTimeAsync(expected - 1);
+    expect(failed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ timeoutMs: expected }),
+    );
+  }
+});
+
+it("only changes the silence deadline, not the negotiated tick cadence", async () => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.tick-watch":23}');
+  const { socket, onClose } = connect({}, { tickWatchMinIntervalMs: 5 });
+  socket.respond({ ...hello, policy: { tickIntervalMs: 5 } });
+  await vi.advanceTimersByTimeAsync(24);
+  expect(onClose).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onClose).toHaveBeenCalledWith(4000, "tick timeout", expect.anything());
+});
+
+it("times out the stop wait without cancelling the later forced socket termination", async () => {
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    '{"gateway-client.stop-wait":30,"gateway-client.stop-grace":1500}',
+  );
+  const { client, socket } = connect({});
+  const close = vi.spyOn(socket, "close").mockImplementation(() => {});
+  try {
+    const terminate = vi.spyOn(socket, "terminate");
+    const failed = vi.fn();
+    void client.stopAndWait().catch(failed);
+    await vi.advanceTimersByTimeAsync(29);
+    expect(failed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(
+      new Error("gateway client stop timed out after 30ms"),
+    );
+    await vi.advanceTimersByTimeAsync(1469);
+    expect(terminate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(terminate).toHaveBeenCalledOnce();
+  } finally {
+    close.mockRestore();
+    socket.close();
+  }
 });
 
 it("clamps oversized stopAndWait timeouts before scheduling", async () => {

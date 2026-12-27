@@ -7,6 +7,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../../config/sessions/session-entry-current-check.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
@@ -79,7 +80,7 @@ export async function cleanupFailedAcpSpawn(params: {
             { preparedCheck: assertCleanupCurrent },
           ),
           signal: cancellation.signal,
-          timeoutMs: 10_000,
+          timeoutMs: resolveTimeoutMs("acp.spawn", 10_000),
         },
       );
     });

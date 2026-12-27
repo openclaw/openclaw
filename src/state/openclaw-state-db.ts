@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import {
@@ -284,7 +285,14 @@ export function initializeNativeOpenClawStateDatabase(
     requireNativeDatabaseFile("postgres", "repair");
   }
   initializeNativeOpenClawStateConnection(options, (db, pathname, env, initialization) =>
-    ensureSchema(db, pathname, env, initialization, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, true),
+    ensureSchema(
+      db,
+      pathname,
+      env,
+      initialization,
+      resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+      true,
+    ),
   );
 }
 
@@ -318,7 +326,7 @@ export async function openOpenClawStateDatabaseForDoctor(
 
 function* openStateDatabaseSteps(
   options: DoctorStateDatabaseOpenOptions = {},
-  busyTimeoutMs = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+  busyTimeoutMs = resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
   lockFailureReporting: SqliteLockFailureReporting = "report",
   remainingColdAdmissionTimeout?: () => number,
 ): Generator<StateDatabaseOpenStep, OpenClawStateDatabase, OpenClawStateDatabase> {
@@ -445,7 +453,10 @@ function* openStateDatabaseSteps(
     return database;
   } catch (error) {
     if (database.db.isOpen && !isPostgresSqlConnection(database.db)) {
-      setSqliteBusyTimeout(database.db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+      setSqliteBusyTimeout(
+        database.db,
+        resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+      );
     }
     throw error;
   }
@@ -543,7 +554,10 @@ export function runWithOpenClawStateBusyTimeout<T>(
     });
   } finally {
     if (opened.db.isOpen && !isPostgresSqlConnection(opened.db)) {
-      setSqliteBusyTimeout(opened.db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+      setSqliteBusyTimeout(
+        opened.db,
+        resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+      );
     }
   }
 }
@@ -574,7 +588,7 @@ export function runOpenClawStateWriteTransaction<T>(
       database ??
       openOpenClawStateDatabaseWithBusyTimeout(
         options,
-        OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         "report",
         remaining,
       );
@@ -624,7 +638,9 @@ export function runOpenClawStateWriteTransaction<T>(
       : withStateDatabaseColdAdmission(
           {
             databasePath: resolveDatabasePath(options),
-            busyTimeoutMs: transactionOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs:
+              transactionOptions.busyTimeoutMs ??
+              resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
             canRetry() {
               if (
                 callbackEntered ||

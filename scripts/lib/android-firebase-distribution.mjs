@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Agent, fetch } from "undici";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 
 const API = "https://firebaseappdistribution.googleapis.com";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -93,9 +94,16 @@ async function withConnections(operation) {
   }
 }
 
-async function request(url, options, label, retrySafe = false) {
+async function request(
+  url,
+  options,
+  label,
+  retrySafe = false,
+  budget = retrySafe ? 120_000 : 10 * 60_000,
+  attemptMs = retrySafe ? 30_000 : budget,
+) {
   const attempts = retrySafe ? 4 : 1;
-  const deadline = Date.now() + (retrySafe ? 120_000 : 10 * 60_000);
+  const deadline = Date.now() + budget;
   for (let attempt = 1; ; attempt++) {
     let status;
     let reason;
@@ -105,9 +113,7 @@ async function request(url, options, label, retrySafe = false) {
       const response = await fetch(url, {
         ...options,
         redirect: "error",
-        signal: AbortSignal.timeout(
-          Math.max(1, Math.min(retrySafe ? 30_000 : 10 * 60_000, deadline - Date.now())),
-        ),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(attemptMs, deadline - Date.now()))),
       });
       if (response.ok) {
         const text = await response.text();
@@ -230,6 +236,10 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
   }
 
   async function api(dispatcher, resource, options = {}, label = "request") {
+    const retrySafe = !options.method || options.method === "GET";
+    const budget = retrySafe
+      ? resolveTimeoutMs("release.firebase.read", 120_000, env)
+      : resolveTimeoutMs("release.firebase.write", 10 * 60_000, env);
     return request(
       `${API}${resource}`,
       {
@@ -242,7 +252,9 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
         },
       },
       label,
-      !options.method || options.method === "GET",
+      retrySafe,
+      budget,
+      retrySafe ? resolveTimeoutMs("release.firebase.read-attempt", 30_000, env) : budget,
     );
   }
 
@@ -453,7 +465,8 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
             saved.operation = operationName(upload.name);
             saveReceipt(receiptPath, receipt);
           }
-          const deadline = Date.now() + 5 * 60_000;
+          const deadline =
+            Date.now() + resolveTimeoutMs("release.firebase.upload-processing", 5 * 60_000, env);
           while (true) {
             const operation = await api(
               dispatcher,

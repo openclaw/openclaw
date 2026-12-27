@@ -1,4 +1,5 @@
 import type { ExecutionIdentityAdmissionToken } from "../../../audit/execution-identity-admission.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { recordSessionParticipantBestEffort } from "../../../sessions/session-participant-recording.js";
 import { AGENT_LANE_SUBAGENT } from "../../lanes.js";
 import type { AcpSpawnBootstrapDeliveryPlan } from "./acp-spawn-bootstrap-delivery.js";
@@ -42,7 +43,10 @@ export async function launchAcpChildThroughGateway(params: {
           label: params.label || undefined,
           ...(params.attachments ? { attachments: params.attachments } : {}),
         },
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs(
+          "agents.acp-spawn-gateway.launch-acp-child-through-gateway",
+          10_000,
+        ),
       },
       {
         sessionSpawnContext: buildSubagentExecutionSessionSpawnContext(params.lineage),

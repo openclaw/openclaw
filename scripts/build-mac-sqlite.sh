@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+stage_timeout_seconds() {
+  if [[ -z "${OPENCLAW_TIMEOUTS:-}" ]]; then printf '%s\n' "$2"; return; fi
+  node -e 'let value; try { value = JSON.parse(process.env.OPENCLAW_TIMEOUTS)[process.argv[1]]; } catch {}
+    console.log(Number.isSafeInteger(value) && value > 0 && value <= 2147000000 ? Math.ceil(value / 1000) : process.argv[2])' "$1" "$2"
+}
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="$ROOT_DIR/scripts/lib/sqlite-macos.json"
 ARCH="${1:-}"
@@ -31,7 +37,7 @@ if [[ -f "$CACHE_DIR/$ARCHIVE" && ! -L "$CACHE_DIR/$ARCHIVE" ]]; then
 fi
 if [[ "$actual" != "$ARCHIVE_SHA" ]]; then
   curl --fail --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 \
+    --connect-timeout "$(stage_timeout_seconds build.sqlite-connect 15)" --max-time "$(stage_timeout_seconds build.sqlite-download 180)" --retry 3 --retry-delay 2 \
     --output "$WORK/$ARCHIVE" "$URL"
   if [[ "$(shasum -a 256 "$WORK/$ARCHIVE" | awk '{print $1}')" != "$ARCHIVE_SHA" ]]; then
     echo "ERROR: SQLite $ARCHIVE sha256 mismatch" >&2

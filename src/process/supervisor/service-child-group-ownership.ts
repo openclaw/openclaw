@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   isPidDefinitelyDead,
   isPidDefinitelyDeadAsync,
@@ -396,7 +397,12 @@ function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
   return pids.every((pid) => Number.isSafeInteger(pid) && pid > 0) ? pids : undefined;
 }
 
-export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | undefined {
+export function hasLiveOwnedProcessGroupMembers(
+  timeoutMs = resolveTimeoutMs(
+    "process.service-child-group-ownership.has-live-owned-process-group-members",
+    1_000,
+  ),
+): boolean | undefined {
   let budget = Math.max(1, Math.min(1_000, timeoutMs));
   let observedOwner = false;
   try {
@@ -451,7 +457,9 @@ function readLinuxProcessRow(pid: number): ProcessRow | undefined {
   }
 }
 
-function readProcessRows(timeoutMs = 1_000): ProcessRow[] {
+function readProcessRows(
+  timeoutMs = resolveTimeoutMs("process.service-child-group-ownership.process-rows", 1_000),
+): ProcessRow[] {
   if (process.platform === "linux") {
     return readdirSync("/proc")
       .filter((name) => /^\d+$/.test(name))
@@ -569,7 +577,9 @@ function darwinDescendantRows(deadline: number): ProcessRow[] | undefined {
 
 export function findEscapedDescendants(rootPid: number | undefined): ReleasedProcess[] | undefined {
   if (process.platform === "darwin") {
-    const deadline = performance.now() + 2_000;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs("process.service-child-group-ownership.find-escaped-descendants", 2_000);
     let rows: ProcessRow[] | undefined;
     try {
       rows = darwinDescendantRows(deadline);

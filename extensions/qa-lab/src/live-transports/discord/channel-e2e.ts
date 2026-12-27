@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DiscordApiError, requestDiscord } from "@openclaw/discord/api.js";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaChannelE2eDriver, QaChannelE2eMessage } from "../shared/channel-e2e.types.js";
 import { inspectDiscordE2eReadiness, type DiscordE2eChannel } from "./channel-e2e-doctor.js";
 import { createDiscordE2eRecorder, type DiscordE2eNativeMessage } from "./channel-e2e-recorder.js";
@@ -158,7 +159,7 @@ export function createDiscordChannelE2eSession(params: {
       method,
       body: options.body,
       signal: options.cleanup ? undefined : signal,
-      timeoutMs: 15_000,
+      timeoutMs: resolveTimeoutMs("plugin.qa-lab.discord.http", 15_000),
       retry: { attempts: 1 },
     });
     pending.add(operation);
@@ -388,7 +389,8 @@ export function createDiscordChannelE2eSession(params: {
         throw new Error("Discord reply wait requires an owned driver message cursor");
       }
       requireOwned(trigger, channelId, true);
-      const timeoutMs = input.timeoutMs ?? 60_000;
+      const timeoutMs =
+        input.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.discord.correlated-reply", 60_000);
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
         throw new Error("Discord reply timeout must be positive");
       }

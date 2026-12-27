@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import {
   ProjectCheckoutBusyError,
@@ -100,7 +101,10 @@ export async function collectProjectCloneShapeHealthFindings(
             { target: project.repoRoot, url: project.originUrl },
             {
               env,
-              timeoutMs: 30 * 60_000,
+              timeoutMs: resolveTimeoutMs(
+                "commands.doctor-project-clone-shape.inspect",
+                30 * 60_000,
+              ),
               signal: lease.signal,
               assertCurrent: () => lease.assertCurrent(),
               startRun: async <T>(run: () => T): Promise<Awaited<T>> => {

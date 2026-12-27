@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
@@ -67,7 +68,10 @@ export function createWorkerRetainedLifecycle(
     if (!provider.supportsResourceReceipts || !provider.setRetainedState) {
       throw new Error("Worker provider cannot honor retained resource custody");
     }
-    const inspectionSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    const inspectionSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(resolveTimeoutMs("gateway.provider-retained-lifecycle.observe", 15_000)),
+    ]);
     const observed = requireWorkerLeaseStatus(
       await options.callProvider(
         live.environmentId,
@@ -133,7 +137,10 @@ export function createWorkerRetainedLifecycle(
       await options.tunnelManager?.stop(live.environmentId, live.ownerEpoch);
       current(live, assertCurrent, signal);
     }
-    const mutationSignal = AbortSignal.any([signal, AbortSignal.timeout(240_000)]);
+    const mutationSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(resolveTimeoutMs("gateway.provider-retained-lifecycle.mutate", 240_000)),
+    ]);
     const observation = await options.callProvider(
       live.environmentId,
       action,
@@ -286,7 +293,10 @@ export function createWorkerRetainedLifecycle(
           throw new Error("Retained node reconnect admission is unavailable");
         }
         await setRuntimeAdmission(resumed, request.assertCurrent, signal, false);
-        const reconnectSignal = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+        const reconnectSignal = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(resolveTimeoutMs("gateway.provider-retained-lifecycle", 120_000)),
+        ]);
         await options.resumeNode(resumed.environmentId, {
           signal: reconnectSignal,
           assertCurrent: assertRunning,

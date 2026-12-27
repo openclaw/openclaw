@@ -1,6 +1,10 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
-import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  resolveExpiresAtMsFromDurationSeconds,
+} from "openclaw/plugin-sdk/number-runtime";
 import {
   generatePkceVerifierChallenge,
   ProviderAuthFailure,
@@ -48,6 +52,7 @@ type ChutesStoredOAuth = OAuthCredentials & {
 
 async function requestChutesTokenGrant(params: {
   body: URLSearchParams;
+  config?: OpenClawConfig;
   responseLabel: "Chutes token exchange" | "Chutes token refresh";
   now?: number;
   signal?: AbortSignal;
@@ -61,7 +66,11 @@ async function requestChutesTokenGrant(params: {
         body: params.body,
       },
       signal: buildOAuthRequestSignal({
-        timeoutMs: CHUTES_OAUTH_REQUEST_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.chutes.oauth-request",
+          CHUTES_OAUTH_REQUEST_TIMEOUT_MS,
+          params.config,
+        ),
         ...(params.signal ? { signal: params.signal } : {}),
       }),
     }),
@@ -134,6 +143,7 @@ async function requestChutesTokenGrant(params: {
 }
 
 async function fetchChutesUserInfo(params: {
+  config?: OpenClawConfig;
   accessToken: string;
   signal?: AbortSignal;
 }): Promise<ChutesUserInfo | null> {
@@ -142,7 +152,11 @@ async function fetchChutesUserInfo(params: {
       url: CHUTES_USERINFO_ENDPOINT,
       init: { headers: { Authorization: `Bearer ${params.accessToken}` } },
       signal: buildOAuthRequestSignal({
-        timeoutMs: CHUTES_OAUTH_REQUEST_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.chutes.oauth-request",
+          CHUTES_OAUTH_REQUEST_TIMEOUT_MS,
+          params.config,
+        ),
         ...(params.signal ? { signal: params.signal } : {}),
       }),
     }),
@@ -160,6 +174,7 @@ async function fetchChutesUserInfo(params: {
 
 export async function refreshChutesOAuthCredential(
   credential: OAuthCredential,
+  config?: OpenClawConfig,
 ): Promise<OAuthCredential> {
   const refreshToken = normalizeOptionalString(credential.refresh);
   if (!refreshToken) {
@@ -186,6 +201,7 @@ export async function refreshChutesOAuthCredential(
 
   const token = await requestChutesTokenGrant({
     body,
+    config,
     responseLabel: "Chutes token refresh",
   });
 
@@ -199,6 +215,7 @@ export async function refreshChutesOAuthCredential(
 }
 
 export async function loginChutes(params: {
+  config?: OpenClawConfig;
   app: ChutesOAuthAppConfig;
   onAuth: (event: { url: string }) => Promise<void>;
   onPrompt: (prompt: OAuthPrompt, signal?: AbortSignal) => Promise<string>;
@@ -222,7 +239,7 @@ export async function loginChutes(params: {
   const linkShown = createDeferred();
   const callback = waitForLocalOAuthCallback({
     expectedState: state,
-    timeoutMs: 3 * 60 * 1000,
+    timeoutMs: resolveTimeoutMs("plugin.chutes.oauth-callback", 3 * 60 * 1000, params.config),
     port: redirect.port ? Number.parseInt(redirect.port, 10) : 80,
     callbackPath: redirect.pathname || "/",
     redirectUri,
@@ -260,6 +277,7 @@ export async function loginChutes(params: {
 
   const token = await requestChutesTokenGrant({
     body,
+    config: params.config,
     responseLabel: "Chutes token exchange",
     now,
     ...(signal ? { signal } : {}),
@@ -271,6 +289,7 @@ export async function loginChutes(params: {
   let info: ChutesUserInfo | null = null;
   try {
     info = await fetchChutesUserInfo({
+      config: params.config,
       accessToken: token.access,
       ...(signal ? { signal } : {}),
     });

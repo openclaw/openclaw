@@ -14,6 +14,7 @@ import {
   type MeetingSessionRuntimeHandles,
   type MeetingSessionRuntimeJoinContext,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
@@ -45,7 +46,7 @@ import type {
 import { createVoiceCallGateway, joinMeetViaVoiceCallGateway } from "./voice-call-gateway.js";
 
 const probes = MeetingPlatformAdapter.createRuntimeProbes<
-  GoogleMeetConfig,
+  GoogleMeetConfig & { fullConfig: OpenClawConfig },
   GoogleMeetMode,
   GoogleMeetTransport,
   GoogleMeetChromeHealth,
@@ -69,7 +70,11 @@ const probes = MeetingPlatformAdapter.createRuntimeProbes<
       throw new Error("test_listen supports chrome or chrome-node transports");
     }
   },
-  resolveSpeechTimeoutMs: (_request, config) => Math.min(config.chrome.joinTimeoutMs, 5_000),
+  resolveSpeechTimeoutMs: (_request, config) =>
+    Math.min(
+      config.chrome.joinTimeoutMs,
+      resolveTimeoutMs("plugin.google-meet.probe.speech", 5_000, config.fullConfig),
+    ),
   refreshCaptionHealth: async (context, session) => await context.refreshCaptionHealth(session),
   speechModeError:
     "test_speech requires mode: agent or bidi; use join mode: transcribe for observe-only sessions.",
@@ -284,6 +289,7 @@ export class GoogleMeetRuntime extends MeetingSessionRuntime<
 
   async createViaBrowser() {
     const result = await GOOGLE_MEET_PLATFORM_ADAPTER.create!.browser({
+      fullConfig: this.params.fullConfig,
       runtime: this.params.runtime,
       config: this.params.config,
     });
@@ -320,7 +326,7 @@ export class GoogleMeetRuntime extends MeetingSessionRuntime<
 
   #probeContext(): GoogleMeetRuntimeProbeContext {
     return {
-      config: this.params.config,
+      config: { ...this.params.config, fullConfig: this.params.fullConfig },
       resolveAgentId: (request) => this.#resolveAgentId(request.agentId),
       list: () => this.list(),
       join: async (request) => await this.join(request),

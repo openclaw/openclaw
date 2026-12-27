@@ -28,6 +28,7 @@ import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
 import { getCliPluginInvocationResources } from "../../cli/runtime-cleanup-scope.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { danger } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { runCliPluginInspection } from "../../plugins/plugin-instance-invocation.js";
@@ -161,8 +162,15 @@ export async function channelsCapabilitiesCommand(
     return;
   }
   const timeoutMs = Math.min(
-    parseTimeoutMsWithFallback(opts.timeout, 10_000, { invalidType: "error" }),
-    CHANNEL_CAPABILITIES_TIMEOUT_MAX_MS,
+    parseTimeoutMsWithFallback(
+      opts.timeout,
+      resolveTimeoutMs("commands.capabilities.channels-capabilities-command", 10_000),
+      { invalidType: "error" },
+    ),
+    resolveTimeoutMs(
+      "commands.capabilities.channel-capabilities-timeout-max",
+      CHANNEL_CAPABILITIES_TIMEOUT_MAX_MS,
+    ),
   );
   const rawTarget = normalizeOptionalString(opts.target) ?? "";
 

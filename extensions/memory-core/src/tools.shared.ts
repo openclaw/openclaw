@@ -6,7 +6,6 @@ import {
   type MemoryToolContract,
   type MemoryToolOptions,
 } from "./memory-tool-contract.js";
-import { DEFAULT_MEMORY_SEARCH_TIMEOUT_MS } from "./memory/search-deadline.js";
 
 const SESSION_CANONICAL_KEY_MIGRATION_REQUIRED = "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED";
 const SESSION_CANONICAL_KEY_MIGRATION_WARNING =
@@ -68,7 +67,7 @@ export function buildMemorySearchUnavailableResult(
     warning?: string;
     action?: string;
     agentId?: string;
-    deadline?: boolean;
+    deadlineTimeoutMs?: number;
     code?: string;
     billingInactive?: boolean;
   },
@@ -83,7 +82,7 @@ export function buildMemorySearchUnavailableResult(
   const isMissingNodeSqlite = /missing node:sqlite|no such built-?in module: node:sqlite/.test(
     normalizedReason,
   );
-  const isSearchDeadline = overrides?.deadline === true;
+  const isSearchDeadline = overrides?.deadlineTimeoutMs !== undefined;
   const deadlineAction = overrides?.agentId
     ? `Retry memory_search. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent ${overrides.agentId}, and rebuild with openclaw memory index --force --agent ${overrides.agentId} only if it reports the index dirty or incomplete`
     : "Retry memory_search. If memory-corpus timeouts persist, inspect this agent's memory index before rebuilding it.";
@@ -122,7 +121,7 @@ export function buildMemorySearchUnavailableResult(
     results: [],
     disabled: true,
     unavailable: true,
-    ...(isSearchDeadline ? { timedOut: true, timeoutMs: DEFAULT_MEMORY_SEARCH_TIMEOUT_MS } : {}),
+    ...(isSearchDeadline ? { timedOut: true, timeoutMs: overrides.deadlineTimeoutMs } : {}),
     error: reason,
     warning,
     action,

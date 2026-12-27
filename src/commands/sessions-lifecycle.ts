@@ -14,6 +14,7 @@ import { formatCliJsonFailure, rethrowExpectedCliError } from "../cli/failure-ou
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { SESSION_ARCHIVE_REQUEST_TIMEOUT_MS } from "../shared/session-archive-timeout.js";
@@ -116,7 +117,7 @@ async function listRequestedSessions(
         "sessions.describe",
         rpcOptions,
         { key, ...(agent ? { agentId: agent } : {}) },
-        { defaultTimeoutMs: 30_000 },
+        { defaultTimeoutMs: resolveTimeoutMs("commands.sessions-lifecycle", 30_000) },
       )) as SessionsDescribeResult;
       if (!response || !("session" in response)) {
         throw new Error("Gateway returned an invalid sessions.describe response.");
@@ -304,7 +305,12 @@ export async function sessionsLifecycleCommand(
           "sessions.delete",
           rpcOptions,
           mutationTarget(index, null),
-          { defaultTimeoutMs: SESSION_ARCHIVE_REQUEST_TIMEOUT_MS },
+          {
+            defaultTimeoutMs: resolveTimeoutMs(
+              "shared.session-archive.request",
+              SESSION_ARCHIVE_REQUEST_TIMEOUT_MS,
+            ),
+          },
         );
         const archived = response?.archived ?? [];
         if (response?.ok !== true || response.deleted !== false || !isStringArray(archived)) {
@@ -357,7 +363,12 @@ export async function sessionsLifecycleCommand(
                 ...(session.archived === true ? { archivedOnly: true } : {}),
               }),
         },
-        { defaultTimeoutMs: SESSION_ARCHIVE_REQUEST_TIMEOUT_MS },
+        {
+          defaultTimeoutMs: resolveTimeoutMs(
+            "shared.session-archive.request",
+            SESSION_ARCHIVE_REQUEST_TIMEOUT_MS,
+          ),
+        },
       );
       if (operation === "archive") {
         const response = rawResponse as SessionsPatchResult;

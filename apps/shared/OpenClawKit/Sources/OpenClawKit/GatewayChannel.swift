@@ -62,7 +62,11 @@ public actor GatewayChannelActor {
     private var acceptedHTTPBearer: (generation: UInt64, token: String?)?
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
-    var connectTimeoutSeconds: Double = 30
+    private var connectTimeoutOverride = NativeTimeouts.overrideMilliseconds("gateway.connect").map { Double($0) / 1000 }
+    var connectTimeoutSeconds: Double {
+        get { self.connectTimeoutOverride ?? 30 }
+        set { self.connectTimeoutOverride = newValue }
+    }
     #if DEBUG
     var testConnectAttemptFinishedHandler: (@Sendable () -> Void)?
     var testConnectRunFinishedHandler: (@Sendable () -> Void)?
@@ -73,7 +77,7 @@ public actor GatewayChannelActor {
     var testNetworkPathRecoveryFinished: (@Sendable () -> Void)?
     var testKeepaliveSleep: (@Sendable (Duration) async throws -> Void)?
     #endif
-    private let connectChallengeTimeoutSeconds: Double = 6.0
+    private var connectChallengeTimeoutSeconds: Double { NativeTimeouts.seconds("gateway.challenge", default: 6) }
     private let keepaliveIntervalSeconds: Double = 15.0
     private static let keepaliveMissLimit = 2
     private let networkPathUpdates: (@Sendable () -> AsyncStream<GatewayNetworkPath>)?
@@ -82,7 +86,8 @@ public actor GatewayChannelActor {
     private var networkPathProbeGeneration: UInt64?
     private var networkPathTracker = GatewayNetworkPathTracker()
     var networkPathSettleDuration: Duration = .seconds(1)
-    var networkPathProbeTimeout: Duration = .seconds(5)
+    var networkPathProbeTimeout: Duration = .milliseconds(
+        NativeTimeouts.milliseconds("gateway.pathProbe", default: 5000))
     private var tickTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
     private var inboundFrameCount: UInt64 = 0
@@ -92,7 +97,6 @@ public actor GatewayChannelActor {
     private var persistedDeviceAuthRoles = Set<String>()
     private var reconnectPausedForAuthFailure = false
     private var finalCredentialRejection: GatewayConnectAuthError?
-    private let defaultRequestTimeoutMs: Double = 15000
     private let extraHeadersProvider: (@Sendable () async throws -> [String: String])?
     private let connectSnapshotAdmissionHandler: (@Sendable (HelloOk, UInt64) async -> Void)?
     private let pushHandler: (@Sendable (GatewayPush, UInt64) async -> Void)?
@@ -322,6 +326,7 @@ public actor GatewayChannelActor {
     private func makeUpgradeRequest() async throws -> URLRequest {
         self.workerEdgeCredentials = nil
         var request = URLRequest(url: self.url)
+        if let timeout = self.connectTimeoutOverride { request.timeoutInterval = timeout }
         guard self.url.scheme?.lowercased() == "wss" else { return request }
         guard let headers = try await self.extraHeadersProvider?(), !headers.isEmpty else { return request }
         for (name, value) in GatewayCustomHeaders.sanitized(headers) {
@@ -1340,7 +1345,8 @@ extension GatewayChannelActor {
     }
 
     private func watchTicks(connectionGeneration: UInt64) async {
-        let tolerance = self.tickIntervalMs * 2
+        let tolerance = NativeTimeouts.overrideMilliseconds("gateway.tickWatchdog").map(Double.init)
+            ?? self.tickIntervalMs * 2
         while self.isConnected(connectionGeneration: connectionGeneration) {
             guard await self.sleepUnlessCancelled(nanoseconds: UInt64(tolerance * 1_000_000)) else { return }
             guard self.isConnected(connectionGeneration: connectionGeneration) else { return }
@@ -1563,7 +1569,8 @@ extension GatewayChannelActor {
         reportSocketLoss: Bool,
         responseFormat: ResponseFormat) async throws -> Data
     {
-        let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
+        let effectiveTimeout = Self.resolveRequestTimeoutMs(
+            timeoutMs, defaultMs: Double(NativeTimeouts.milliseconds("gateway.request", default: 15000)))
         let payload = try self.encodeRequest(method: method, params: params, kind: "request")
         let cancellationGate = Mutex(false)
         let response: RequestResponse

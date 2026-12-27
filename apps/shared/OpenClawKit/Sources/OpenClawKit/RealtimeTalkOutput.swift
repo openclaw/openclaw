@@ -202,7 +202,9 @@ final class RealtimeTalkOutput: @unchecked Sendable {
                     "markName": AnyCodable(markName),
                 ]
                 do {
-                    _ = try await transport.request("talk.session.acknowledgeMark", payload, 8000)
+                    _ = try await transport.request(
+                        "talk.session.acknowledgeMark", payload,
+                        Double(NativeTimeouts.milliseconds("talk.session.acknowledgeMark", default: 8000)))
                 } catch {
                     let message = String(error.localizedDescription.prefix(180))
                     logger.warning(

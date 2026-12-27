@@ -1,5 +1,6 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { MAX_IMAGE_BYTES, saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
-import { TLON_MEDIA_FETCH_TIMEOUTS } from "../media-fetch-timeouts.js";
+import { resolveTlonMediaFetchTimeouts } from "../media-fetch-timeouts.js";
 
 const MAX_IMAGES_PER_MESSAGE = 8;
 
@@ -22,6 +23,7 @@ export async function downloadMessageImages(
   content: unknown,
   maxBytes?: number,
   abortSignal?: AbortSignal,
+  cfg?: OpenClawConfig,
 ) {
   const images: string[] = [];
   const attachments: TlonInboundMedia[] = [];
@@ -51,7 +53,7 @@ export async function downloadMessageImages(
       const saved = await saveRemoteMedia({
         url,
         maxBytes: Math.min(maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
-        ...TLON_MEDIA_FETCH_TIMEOUTS,
+        ...resolveTlonMediaFetchTimeouts(cfg),
         ssrfPolicy: undefined,
         requestInit: { method: "GET", ...(abortSignal ? { signal: abortSignal } : {}) },
       });

@@ -240,7 +240,7 @@ final class CuaDriverHostCoordinator {
             return
         }
 
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(AppTimeouts.seconds("macos.cua.start", default: 10))
         while ContinuousClock.now < deadline {
             let ready = await self.readinessProbe(socketDirectory.socketPath)
             let permissions = ready ? await self.permissionSnapshot() : nil
@@ -284,10 +284,10 @@ final class CuaDriverHostCoordinator {
         await self.beforeDaemonStop()
         self.stoppingGenerations.insert(child.generation)
         child.process.closeLiveness()
-        await Self.waitUntilStopped(child.process, timeout: .seconds(2))
+        await Self.waitUntilStopped(child.process, timeout: .seconds(AppTimeouts.seconds("macos.cua.drain", default: 2)))
         for stop in [child.process.terminate, child.process.forceKill] where child.process.isRunning {
             stop()
-            await Self.waitUntilStopped(child.process, timeout: .seconds(1))
+            await Self.waitUntilStopped(child.process, timeout: .seconds(AppTimeouts.seconds("macos.cua.stop", default: 1)))
         }
         if self.runningChild?.generation == child.generation {
             self.runningChild = nil

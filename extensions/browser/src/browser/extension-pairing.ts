@@ -166,7 +166,7 @@ export async function buildBrowserExtensionPairing(params: {
     }
     relayUrl.searchParams.set("listener", listener);
     if (!gateway) {
-      const owner = await readServingRelayStatus(relayPort, name ?? "default", token);
+      const owner = await readServingRelayStatus(relayPort, name ?? "default", token, params.cfg);
       const releasedOwner = owner && owner.authVersion !== 3;
       if (releasedOwner && !nativeGateway) {
         throw new Error("Update the running browser relay before requesting a v3 pairing.");

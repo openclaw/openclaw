@@ -12,6 +12,7 @@ import {
   runUtilityCompletion,
 } from "../agents/utility-completion.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export async function completeComposerPrediction(params: {
@@ -73,7 +74,10 @@ export async function completeComposerPrediction(params: {
         "Return only the message, without quotes or markup, or exactly NO_SUGGESTION.",
       ].join("\n"),
       prompt: params.conversation,
-      timeoutMs: 8_000,
+      timeoutMs: resolveTimeoutMs(
+        "gateway.composer-prediction-completion.complete-composer-prediction",
+        8_000,
+      ),
       answerTokenBudget: 160,
       assertCurrent: params.assertCurrent,
       operatorAuthority: params.operatorAuthority,

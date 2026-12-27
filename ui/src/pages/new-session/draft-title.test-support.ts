@@ -47,6 +47,7 @@ export function createDraftTitleFixture(
   onTestFinished(() => {
     disposeTitles();
     fixture.flow.disconnect();
+    fixture.place.modelControl.reset();
   });
   return { ...fixture, titles, synchronizeTitles, disposeTitles };
 }

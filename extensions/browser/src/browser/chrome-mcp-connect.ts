@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { redactCdpUrl } from "./cdp.helpers.js";
 import {
@@ -56,12 +57,16 @@ export function createChromeMcpSession(
     await refreshChromeMcpCleanupProcess(session);
   };
   client.close = transport.close = () => owner.close(session);
+  const handshakeMs = resolveTimeoutMs(
+    "plugin.browser.mcp.handshake",
+    CHROME_MCP_HANDSHAKE_TIMEOUT_MS,
+  );
   const ready = (async () => {
     try {
       await waitForChromeMcpOperation(
         (async () => {
-          await client.connect(transport);
-          const tools = await client.request({ method: "tools/list" });
+          await client.connect(transport, { timeout: handshakeMs });
+          const tools = await client.request({ method: "tools/list" }, { timeout: handshakeMs });
           session.tools = tools.tools;
           if (!tools.tools.some((tool) => tool.name === "list_pages")) {
             throw new Error("Chrome MCP server did not expose the expected navigation tools.");
@@ -70,7 +75,7 @@ export function createChromeMcpSession(
         })(),
         undefined,
         {
-          ms: CHROME_MCP_HANDSHAKE_TIMEOUT_MS,
+          ms: handshakeMs,
           error: () => new Error("Chrome MCP handshake timed out"),
           unref: true,
         },

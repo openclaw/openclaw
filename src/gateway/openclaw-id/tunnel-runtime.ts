@@ -9,6 +9,7 @@ import {
   isIrohEndpointKey,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -62,7 +63,7 @@ export function tunnelKeyPath(stateDir: string): string {
   return resolveTunnelPaths(stateDir).keyPath;
 }
 
-const STAGE_TIMEOUT_MS = 30_000;
+const getStageTimeoutMs = () => resolveTimeoutMs("gateway.tunnel.stage", 30_000);
 
 async function askStageChild(message: TunnelStageMessage): Promise<string | null> {
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
@@ -85,7 +86,7 @@ async function askStageChild(message: TunnelStageMessage): Promise<string | null
     });
     void gone.then(() => resolve(undefined));
   });
-  const timer = setTimeout(() => child.kill("SIGKILL"), STAGE_TIMEOUT_MS);
+  const timer = setTimeout(() => child.kill("SIGKILL"), getStageTimeoutMs());
   try {
     child.send(message, (error) => {
       if (error) {
@@ -128,7 +129,7 @@ export async function tunnelTransportProblem(
     env: resolveRuntimeWorkerEnv(entry, process.env),
     execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
     stdio: ["ignore", "pipe", "pipe", "ipc"],
-    timeout: STAGE_TIMEOUT_MS,
+    timeout: getStageTimeoutMs(),
   });
   try {
     let errors = "";

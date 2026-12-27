@@ -11,6 +11,7 @@ import { describeCodexNativeWebSearch } from "../agents/codex-native-web-search.
 import { formatCliCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite, resolveGatewayPort } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
@@ -57,7 +58,8 @@ import type { OnboardMode } from "./onboard-types.js";
 
 type ConfigureSectionChoice = WizardSection | "__continue";
 
-const GATEWAY_HINT_PROBE_TIMEOUT_MS = 300;
+const getGatewayHintProbeTimeoutMs = () =>
+  resolveTimeoutMs("commands.configure-wizard.gateway-hint-probe", 300);
 
 async function promptWebToolsConfig(
   nextConfig: OpenClawConfig,
@@ -286,7 +288,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           url: localUrl,
           token: localProbeAuth.auth.token,
           password: localProbeAuth.auth.password,
-          timeoutMs: GATEWAY_HINT_PROBE_TIMEOUT_MS,
+          timeoutMs: getGatewayHintProbeTimeoutMs(),
         });
       })();
       const remoteProbePromise = remoteUrl
@@ -303,7 +305,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
               configuredRemote: true,
               token: remoteProbeAuth.auth.token,
               ...(remoteProbeAuth.auth.password ? { password: remoteProbeAuth.auth.password } : {}),
-              timeoutMs: GATEWAY_HINT_PROBE_TIMEOUT_MS,
+              timeoutMs: getGatewayHintProbeTimeoutMs(),
             });
           })()
         : Promise.resolve(null);

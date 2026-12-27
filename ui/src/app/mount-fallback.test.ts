@@ -267,6 +267,27 @@ describe("Control UI mount fallback", () => {
     );
   });
 
+  it.each([250, 30_000])(
+    "waits the configured mount budget before probing (%s ms)",
+    async (budget) => {
+      const { win, fetch, signals } = pendingProbe();
+      win.document.documentElement.setAttribute(
+        "data-openclaw-bootstrap-config",
+        JSON.stringify({
+          timeouts: { "ui.document.mount": budget, "ui.document.mount-probe": 90 },
+        }),
+      );
+      installShell(win);
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signals[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(90);
+      expect(signals[0]?.aborted).toBe(true);
+      rendered(win);
+    },
+  );
+
   it("gives a slow module download a fresh grace window after DOMContentLoaded", async () => {
     const fetch = vi.fn().mockRejectedValue(new Error("offline"));
     const win = createIsolatedWindow(undefined, fetch);

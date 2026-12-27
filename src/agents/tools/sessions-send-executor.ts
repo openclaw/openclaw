@@ -11,6 +11,7 @@ import {
   sessionEntryViewPrecondition,
 } from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { shouldResumeParentSubagent } from "../../gateway/session-subagent-resume.js";
 import {
@@ -373,7 +374,8 @@ export async function executeSessionsSend(
     }),
   );
   const timeoutMs = finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 0;
-  const replyTimeoutMs = timeoutSeconds === 0 ? 30_000 : timeoutMs;
+  const replyTimeoutMs =
+    timeoutSeconds === 0 ? resolveTimeoutMs("agents.sessions-send.reply", 30_000, cfg) : timeoutMs;
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const sameSession = requesterSessionKey === resolvedKey && targetAgentId === requesterAgentId;
   if (timeoutSeconds !== 0 && sameSession) {

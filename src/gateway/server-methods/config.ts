@@ -31,6 +31,7 @@ import {
 } from "../../config/runtime-schema.js";
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
@@ -438,7 +439,7 @@ async function commitGatewayConfigWriteOrRespond(
     const checked = await runSshMachineCommand({
       machine: { name, settings },
       argv: ["/bin/sh", "-c", ":"],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("gateway.config", 10_000),
     }).catch(() => undefined);
     if (!checked?.success) {
       respondError(

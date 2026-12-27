@@ -11,6 +11,7 @@ import { DEFAULT_IDENTITY_FILENAME } from "../../agents/workspace-bootstrap-poli
 import { loadWorkspaceBootstrapFiles } from "../../agents/workspace-file-read.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { selectBoundedContextStart } from "../../config/sessions/session-bounded-context-selection.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { DecisionBatch } from "../../decisions/types.js";
 import { decisionJsonLimits } from "../../decisions/validation-common.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -116,7 +117,13 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
         agentId: run.run.agentId,
         purpose: "group.participation",
         rubricVersion: "4",
-        timeoutMs: run.run.timeoutMs > 0 ? Math.min(run.run.timeoutMs, 30_000) : 30_000,
+        timeoutMs:
+          run.run.timeoutMs > 0
+            ? Math.min(
+                run.run.timeoutMs,
+                resolveTimeoutMs("auto-reply.group-participation", 30_000),
+              )
+            : resolveTimeoutMs("auto-reply.group-participation", 30_000),
         signal: operation.abortSignal,
         assertCurrent,
       },

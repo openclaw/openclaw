@@ -38,7 +38,7 @@ struct IOSSidebarPins: Equatable {
         let data = try await request(.init(
             method: "users.prefs.get",
             params: ["keys": .init([self.preferenceKey])],
-            timeoutMs: 8000))
+            timeoutMs: Double(NativeTimeouts.milliseconds("ios.sidebar.pins", default: 8000))))
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard reply.status == "ok", let entries = reply.entries else { throw CocoaError(.featureUnsupported) }
         return entries[self.preferenceKey]
@@ -60,7 +60,7 @@ struct IOSSidebarPins: Equatable {
                     "entries": .init([self.preferenceKey: entries]),
                     "expectedEntries": .init([self.preferenceKey: expected]),
                 ],
-                timeoutMs: 8000))
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.sidebar.pins", default: 8000))))
             switch try JSONDecoder().decode(Reply.self, from: data).status {
             case "ok": return Self(entries: entries)
             case "conflict" where attempt == 0: continue

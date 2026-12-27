@@ -36,6 +36,7 @@ export class GithubClient {
   constructor(
     private readonly cfg: GithubSourceConfig,
     readonly status: SourceStatus,
+    private readonly timeoutMs?: number,
   ) {
     try {
       this.base = parseApiBase(cfg.apiBaseUrl, "GitHub");
@@ -96,6 +97,7 @@ export class GithubClient {
           },
           this.status,
           this.policy,
+          this.timeoutMs,
         );
         data = response.data;
         if (response.status >= 200 && response.status < 300 && data === undefined) {

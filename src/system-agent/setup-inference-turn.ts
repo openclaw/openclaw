@@ -21,6 +21,7 @@ import {
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { SessionManager } from "../agents/sessions/index.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { clearAgentRunContext } from "../infra/agent-run-registry.js";
@@ -96,8 +97,11 @@ export async function runSetupInferenceTurn(params: {
     (route.runner === "embedded" &&
     (!route.agentHarnessRuntimeOverride || route.agentHarnessRuntimeOverride === "openclaw") &&
     !isLocalSystemAgentRoute(route)
-      ? SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS
-      : SETUP_INFERENCE_TEST_TIMEOUT_MS);
+      ? resolveTimeoutMs(
+          "system-agent.setup-inference-remote-test",
+          SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS,
+        )
+      : resolveTimeoutMs("system-agent.setup-inference-test", SETUP_INFERENCE_TEST_TIMEOUT_MS));
   const started = Date.now();
   const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-setup-inference-"));
   const failed = (status: SetupInferenceFailureStatus, error: string): SetupTurnFailure => {

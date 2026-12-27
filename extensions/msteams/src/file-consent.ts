@@ -3,7 +3,10 @@ import { isPrivateIpAddress } from "openclaw/plugin-sdk/ssrf-policy";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { GRAPH_HOSTS, SHAREPOINT_HOSTS } from "./microsoft-hosts.js";
-import { resolveMSTeamsSharePointUploadTimeoutMs } from "./request-timeout.js";
+import {
+  resolveMSTeamsSharePointUploadTimeoutMs,
+  type MSTeamsTimeoutSettings,
+} from "./request-timeout.js";
 import { buildUserAgent } from "./user-agent.js";
 
 const CONSENT_UPLOAD_HOST_ALLOWLIST = [
@@ -117,6 +120,7 @@ export function parseFileConsentInvoke(activity: { name?: string; value?: unknow
 }
 
 export async function uploadToConsentUrl(params: {
+  cfg?: MSTeamsTimeoutSettings;
   url: string;
   buffer: Buffer;
   contentType?: string;
@@ -134,7 +138,7 @@ export async function uploadToConsentUrl(params: {
       },
       body: Uint8Array.from(params.buffer),
     },
-    resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length),
+    resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length, params.cfg),
   );
 
   await res.body?.cancel().catch(() => undefined);

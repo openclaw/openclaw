@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+  resolvePluginApprovalTimeoutMs,
   PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
   truncatePluginApprovalDetail,
 } from "../infra/plugin-approvals.js";
@@ -50,7 +50,7 @@ export async function requestParticipationToolAccess(params: {
     return undefined;
   }
   const tool = refusal.tool;
-  const timeoutMs = DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS;
+  const timeoutMs = resolvePluginApprovalTimeoutMs();
   const deadline = monotonicNow() + timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
   let pending = true;
   let answered = false;

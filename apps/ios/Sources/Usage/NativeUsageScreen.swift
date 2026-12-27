@@ -272,7 +272,7 @@ struct NativeUsageScreen: View {
         return try await self.appModel.operatorSession.request(
             method: "sessions.usage",
             paramsJSON: params,
-            timeoutSeconds: 30)
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.usage.read", default: 30000))
     }
 
     private func requestModels() async throws -> Data {
@@ -282,17 +282,17 @@ struct NativeUsageScreen: View {
         return try await self.appModel.operatorSession.request(
             method: "models.list",
             paramsJSON: "{}",
-            timeoutSeconds: 30)
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.usage.read", default: 30000))
     }
 
-    private func requestPlans() async throws -> Data {
+    private func requestPlans(timeoutMs: Int) async throws -> Data {
         #if DEBUG
         if NativeUsagePreview.isEnabled { return Data(NativeUsagePreview.plans.utf8) }
         #endif
         return try await self.appModel.operatorSession.request(
             method: "usage.status",
-            paramsJSON: "{}",
-            timeoutSeconds: 30)
+            params: [:],
+            timeoutMs: Double(timeoutMs))
     }
 
     private func loadReport() async {
@@ -386,8 +386,14 @@ struct NativeUsageScreen: View {
             return
         }
         do {
-            for attempt in 0..<3 {
-                let data = try await self.requestPlans()
+            let deadline = NativeTimeouts.overrideMilliseconds("ios.usage.refresh")
+                .map { Date().addingTimeInterval(Double($0) / 1000) }
+            let readBudget = NativeTimeouts.overrideMilliseconds("ios.usage.read")
+            var attempt = 0
+            while deadline.map({ $0.timeIntervalSinceNow > 0 }) ?? (attempt < 3) {
+                let remaining = deadline.map { max(1, Int(ceil($0.timeIntervalSinceNow * 1000))) }
+                let timeout = [remaining, readBudget].compactMap { $0 }.min() ?? 30000
+                let data = try await self.requestPlans(timeoutMs: timeout)
                 let result = try await GatewayPayloadDecoding.decode(NativeUsagePlans.self, from: data)
                 try Task.checkCancellation()
                 guard self.planRequest == request else { return }
@@ -397,7 +403,11 @@ struct NativeUsageScreen: View {
                     self.plans = result
                     return
                 }
-                if attempt < 2 { try await Task.sleep(for: .seconds(2 * (attempt + 1))) }
+                attempt += 1
+                if deadline != nil || attempt < 3 {
+                    let delay = Double(2 * min(attempt, 2))
+                    try await Task.sleep(for: .seconds(max(0, min(delay, deadline?.timeIntervalSinceNow ?? delay))))
+                }
             }
             self.plansRefreshing = false
             self.plansFailed = true

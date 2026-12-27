@@ -124,7 +124,7 @@ enum VoiceWakeForwarder {
                 search: nil,
                 archived: false,
                 includeGlobal: false,
-                timeoutMs: 10000)
+                timeoutMs: AppTimeouts.rpc("macos.gateway.sessions", default: 10000))
             let data = try await GatewayConnection.shared.request(request)
             return try JSONDecoder().decode(SessionListResponse.self, from: data).sessions
         } catch {

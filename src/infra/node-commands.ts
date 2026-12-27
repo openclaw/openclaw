@@ -94,7 +94,5 @@ export function isBrowserProxyNodeInvokeCommand(command: unknown): boolean {
 }
 
 export const NODE_MCP_TOOL_CALL_TIMEOUT_MS = 120_000;
-export const NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS = NODE_MCP_TOOL_CALL_TIMEOUT_MS + 5_000;
 
 export const NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS = 30_000;
-export const NODE_PLUGIN_TOOL_CALL_GATEWAY_TIMEOUT_MS = NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS + 5_000;

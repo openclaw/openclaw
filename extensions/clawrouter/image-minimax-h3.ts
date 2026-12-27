@@ -298,7 +298,8 @@ export async function generateClawRouterMiniMaxH3Image(
   const context = resolveClawRouterCapabilityHttpContext(req.cfg, auth.apiKey, "image");
   const offers = await fetchClawRouterCapabilityOffers({
     context,
-    timeoutMs: remaining,
+    cfg: req.cfg,
+    remainingOperationMs: remaining,
     signal: req.signal,
     ssrfPolicy: req.ssrfPolicy,
     requireFreshProxyCatalog: true,

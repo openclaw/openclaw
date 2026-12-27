@@ -3,6 +3,7 @@ import { sleepWithAbort } from "@openclaw/retry";
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
 import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   captureDeliveryQueueStateContext,
@@ -140,7 +141,10 @@ export async function sendGatewayLifecycleNotice(
           context,
         );
       }),
-      10_000,
+      resolveTimeoutMs(
+        "gateway.server-restart-sentinel-notice.send-gateway-lifecycle-notice",
+        10_000,
+      ),
       "update.run notice",
     );
   } catch (error) {

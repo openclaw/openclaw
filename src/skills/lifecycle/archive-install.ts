@@ -3,6 +3,7 @@ import {
   getAgentWorkspaceAccess,
   WorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ArchiveLogger } from "../../infra/archive.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -270,7 +271,9 @@ export async function applyExtractedSkillRoot(
       sourceDir: params.extractedRoot,
       targetDir,
       mode: effectiveMode,
-      timeoutMs: params.timeoutMs ?? 120_000,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs("skills.archive-install.apply-extracted-skill-root", 120_000),
       logger: params.logger,
       copyErrorPrefix: "failed to install skill",
       beforePersistentApply: params.beforePersistentApply,
@@ -346,7 +349,9 @@ export async function installSkillArchiveFromPath(params: {
   const result = await withExtractedArchiveRoot({
     archivePath: params.archivePath,
     tempDirPrefix: "openclaw-skill-archive-",
-    timeoutMs: params.timeoutMs ?? 120_000,
+    timeoutMs:
+      params.timeoutMs ??
+      resolveTimeoutMs("skills.archive-install.install-skill-archive-from-path", 120_000),
     logger: params.logger,
     rootMarkers: ["SKILL.md"],
     onExtracted: async (rootDir) =>

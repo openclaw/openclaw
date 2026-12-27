@@ -13,6 +13,7 @@ import { MODEL_RUN_OUTPUT } from "./events.js";
 export function resolveGatewayCallTimeout(
   timeoutValue: unknown,
   configuredTimeoutMs?: number,
+  fallbackMs = 10_000,
 ): {
   timeoutMs: number | null;
   startupTimeoutMs: number;
@@ -24,14 +25,16 @@ export function resolveGatewayCallTimeout(
   const resolvedHandshakeTimeoutMs = hasEnvHandshakeTimeout
     ? resolvePreauthHandshakeTimeoutMs()
     : undefined;
-  const defaultTimeoutMs = Math.max(
-    asSafeIntegerInRange(configuredTimeoutMs, { min: 1, max: MAX_TIMER_TIMEOUT_MS }) ?? 10_000,
-    resolvedHandshakeTimeoutMs ?? 0,
-  );
+  const configured = asSafeIntegerInRange(configuredTimeoutMs, {
+    min: 1,
+    max: MAX_TIMER_TIMEOUT_MS,
+  });
+  const defaultTimeoutMs = Math.max(configured ?? fallbackMs, resolvedHandshakeTimeoutMs ?? 0);
   const explicitTimeoutMs =
     typeof timeoutValue === "number" && Number.isFinite(timeoutValue) ? timeoutValue : undefined;
   const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
-  const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
+  const timeoutMs =
+    timeoutValue === null ? null : (explicitTimeoutMs ?? configured ?? defaultTimeoutMs);
   const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
   return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
 }

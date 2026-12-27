@@ -3,6 +3,7 @@ import {
   ensureManagedCrabboxBinary,
   resolveCrabboxBinary,
 } from "@openclaw/crabbox-provider/cli-runtime-api.js";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import {
   isRecord,
   normalizeOptionalString as trimToValue,
@@ -303,7 +304,7 @@ function sshCommandForPort(inspect: CrabboxInspect, sshPort: string) {
     "-o",
     "BatchMode=yes",
     "-o",
-    "ConnectTimeout=15",
+    `ConnectTimeout=${resolveTimeoutSeconds("plugin.qa-lab.mantis-ssh-connect", 15)}`,
     "-o",
     "StrictHostKeyChecking=no",
     "-o",

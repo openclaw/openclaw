@@ -1,5 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { managedHandoffBootSchema } from "./update-managed-service-handoff-boot-schema.js";
 
 const windowsBootIdentityArgs = [
@@ -15,7 +16,12 @@ export function readWindowsBootIdentityAsync(env: NodeJS.ProcessEnv): Promise<st
     execFile(
       "powershell.exe",
       windowsBootIdentityArgs,
-      { env, windowsHide: true, timeout: windowsBootIdentityTimeoutMs, killSignal: "SIGKILL" },
+      {
+        env,
+        windowsHide: true,
+        timeout: resolveTimeoutMs("infra.windows-boot-identity", windowsBootIdentityTimeoutMs),
+        killSignal: "SIGKILL",
+      },
       (error, stdout) => {
         const boot = managedHandoffBootSchema.safeParse({
           platform: "win32",
@@ -54,7 +60,9 @@ export function createManagedHandoffBootIdentityReader(serviceManagerEnv: NodeJS
         {
           env: serviceManagerEnv,
           ...(freebsd ? { maxBuffer: 16 } : { encoding: "utf8" as const, windowsHide: true }),
-          timeout: windows ? windowsBootIdentityTimeoutMs : 1000,
+          timeout: windows
+            ? resolveTimeoutMs("infra.windows-boot-identity", windowsBootIdentityTimeoutMs)
+            : resolveTimeoutMs("infra.update-managed-service-handoff-boot.boot-identity", 1000),
           killSignal: "SIGKILL",
           stdio: ["ignore", "pipe", "ignore"],
         },

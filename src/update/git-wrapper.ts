@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
@@ -27,7 +28,11 @@ export async function retireStandaloneGitWrapper(params: {
   const { previousRoot, replacementRoot } = params;
   const git = await fs.stat(path.join(previousRoot, ".git")).catch(() => null);
   const checkoutRoot = git?.isFile()
-    ? await resolveGitReleaseCheckout(previousRoot, previousRoot, UPDATE_RUNNER_TIMEOUT_MS)
+    ? await resolveGitReleaseCheckout(
+        previousRoot,
+        previousRoot,
+        resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
+      )
     : previousRoot;
   const launcher = pathApi.join(
     replacementRoot ? pathApi.dirname(replacementRoot) : resolveGitReleasePrefix(),
@@ -90,9 +95,9 @@ export async function retireStandaloneGitWrapper(params: {
     if (!matchesWindows && !matchesPosix) {
       continue;
     }
-    await createSystemPackageOwnershipInspection(UPDATE_RUNNER_TIMEOUT_MS).assertEntryUnowned(
-      wrapperPath,
-    );
+    await createSystemPackageOwnershipInspection(
+      resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
+    ).assertEntryUnowned(wrapperPath);
     try {
       const currentFile = await readRegularFile({ filePath: wrapperPath, maxBytes: 4096 });
       const current = await fs.lstat(wrapperPath, { bigint: true });

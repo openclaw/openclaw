@@ -1,6 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
 import net from "node:net";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -16,6 +18,7 @@ import type { FaceTimeDialRequest } from "./outbound-call.js";
 export type { FaceTimeHelperPeer } from "./helper-results.js";
 
 type HelperSocketServerParams = {
+  fullConfig?: OpenClawConfig;
   host: string;
   port: number;
   logger: RuntimeLogger;
@@ -514,6 +517,10 @@ export class FaceTimeHelperSocketServer {
     socket.write(`${envelope}\r\n`);
   }
 
+  #actionTimeoutMs() {
+    return resolveTimeoutMs("plugin.facetime.helper.action", 5_000, this.params.fullConfig);
+  }
+
   async #sendAction(action: string, data: Record<string, unknown>): Promise<HelperActionResult> {
     const socket = [...this.#sockets].find(
       (candidate) =>
@@ -525,13 +532,13 @@ export class FaceTimeHelperSocketServer {
         "Authenticated FaceTime dialing helper is not connected to the facetime event socket",
       );
     }
-    return await this.#sendActionOnSocket(socket, action, data);
+    return await this.#sendActionOnSocket(socket, action, data, this.#actionTimeoutMs());
   }
 
   async #sendActionToAll(
     action: string,
     data: Record<string, unknown>,
-    timeoutMs = 5_000,
+    timeoutMs = this.#actionTimeoutMs(),
     requiredPeerProcessIds: readonly number[] = [],
   ): Promise<HelperActionResult> {
     const sockets = [...this.#sockets].filter(
@@ -576,7 +583,7 @@ export class FaceTimeHelperSocketServer {
     socket: net.Socket,
     action: string,
     data: Record<string, unknown>,
-    timeoutMs = 5_000,
+    timeoutMs: number,
   ): Promise<HelperActionResult> {
     if (this.#pending.size >= MAX_PENDING_ACTIONS) {
       throw new FaceTimeHelperUnavailableError("FaceTime helper action queue is full");

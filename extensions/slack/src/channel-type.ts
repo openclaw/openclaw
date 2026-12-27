@@ -110,7 +110,7 @@ export async function resolveSlackConversationInfo(params: {
       }
       const client = createSlackReadClient(
         token,
-        { teamId: params.teamId },
+        { cfg: params.cfg, teamId: params.teamId },
         undefined,
         params.assertDirectAdapterHandoff,
       );

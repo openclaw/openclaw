@@ -2,6 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { mapJsonSchema, validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { quoteUnsafeIntegerLiterals } from "openclaw/plugin-sdk/json-unsafe-integers";
 import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { boundToolCallArgumentsForReplay } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   applyProviderPayloadHook,
@@ -10,6 +11,7 @@ import {
   failTransportStream,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { APPLE_FM_PROVIDER_ID } from "./defaults.js";
 import type { AppleFmNative } from "./native.js";
 
 const OMITTED_GENERATION_KEYWORDS = new Set([
@@ -39,7 +41,7 @@ function nativeGenerationSchema(schema: unknown): unknown {
 
 export function createAppleFmStream(
   native: Pick<AppleFmNative, "run">,
-  timeoutSeconds?: number,
+  config?: OpenClawConfig,
 ): StreamFn {
   return (model, context, options) => {
     const stream = createAssistantMessageEventStream();
@@ -76,6 +78,7 @@ export function createAppleFmStream(
           throw new Error("Apple Foundation Models requires an object request.");
         }
         options?.signal?.throwIfAborted();
+        const timeoutSeconds = config?.models?.providers?.[APPLE_FM_PROVIDER_ID]?.timeoutSeconds;
         const result = await native.run(
           {
             ...payload,
@@ -89,8 +92,11 @@ export function createAppleFmStream(
               : payload.tools,
           },
           {
+            config,
             signal: options?.signal,
-            timeoutMs: timeoutSeconds === undefined ? undefined : timeoutSeconds * 1_000,
+            timeoutMs:
+              options?.timeoutMs ??
+              (timeoutSeconds === undefined ? undefined : timeoutSeconds * 1_000),
           },
         );
         options?.signal?.throwIfAborted();

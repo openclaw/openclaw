@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import {
@@ -15,6 +15,7 @@ import { prepareWorkerProjectSnapshot } from "./workspace-git-base.js";
 import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllEnvs());
 const readText = (root: string, file: string) => fs.readFile(path.join(root, file), "utf8");
 const manifests = (home: string) => path.join(home, ".openclaw-worker", "manifests", "prepared");
 
@@ -32,28 +33,41 @@ it("verifies transferred objects once and reuses completed worker objects with p
   const f = await fixture();
   let fscks = 0;
   let scans = 0;
+  let gitBudgetMs = 600_000;
+  let manifestBudgetMs = 600_000;
   let previousCommit: string | undefined;
   f.runScript.mockImplementation((script) =>
     runProjectScriptWithGitProbe(
       script,
       f.home,
-      (args) => {
+      (args, options) => {
+        expect(options.timeout).toBe(gitBudgetMs);
         if (args.includes("fsck")) {
           fscks++;
         }
         return undefined;
       },
-      () => {
+      (_args, options) => {
+        expect(options.timeout).toBe(manifestBudgetMs);
         scans++;
         return undefined;
       },
     ),
   );
-  for (const [project, expectedFscks] of [
-    [f.project, 1],
-    [f.project, 0],
-    [await advanceProject(f.repository), 0],
+  for (const [project, expectedFscks, gitMs, manifestMs] of [
+    [f.project, 1, 45_000, 750_000],
+    [f.project, 0, undefined, undefined],
+    [await advanceProject(f.repository), 0, 750_000, 45_000],
   ] as const) {
+    gitBudgetMs = gitMs ?? 600_000;
+    manifestBudgetMs = manifestMs ?? 600_000;
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "gateway.project-preparation": gitMs,
+        "gateway.workspace-manifest-script": manifestMs,
+      }),
+    );
     fscks = 0;
     scans = 0;
     const operation = await f.preparedOperation(undefined, { project });

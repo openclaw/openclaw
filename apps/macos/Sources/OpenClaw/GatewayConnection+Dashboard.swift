@@ -30,7 +30,7 @@ extension GatewayConnection {
             // to a route. This read-only preflight owns ordinary TLS renewal; route-
             // and socket-bound mutations must never gain recovery or retargeting.
             let lease = try await self.acquireServerLease(
-                timeoutMs: 15000, retryTransportFailures: false, preflightRoute: route)
+                timeoutMs: AppTimeouts.rpc("macos.gateway.lease", default: 15000), retryTransportFailures: false, preflightRoute: route)
             guard lease.route.matches(config: config),
                   lease.route.authority == route.authority,
                   lease.route.deviceAuthGatewayID == route.deviceAuthGatewayID,

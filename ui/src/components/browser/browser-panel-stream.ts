@@ -3,6 +3,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { hasEmbedderTransport } from "../../app/remote-ingress.ts";
 import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { configuredUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { BrowserRequestClient } from "./browser-client.ts";
 import { isBrowserScreencastUnsupportedError, requestBrowserScreencast } from "./browser-client.ts";
 import type {
@@ -249,13 +250,14 @@ export class BrowserPanelStream {
     this.close(false);
     const dimensions = this.dimensions();
     const { promise: firstFrame, resolve } = Promise.withResolvers<boolean>();
+    const timeoutMs = configuredUiTimeoutMs("ui.browser.screencast-first-frame");
     const timeout = setTimeout(() => {
       if (this.current(attempt)) {
         this.recover(attempt);
       } else if (this.attempt === attempt) {
         this.close(false);
       }
-    }, DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+    }, timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
     const settle = (received: boolean) => {
       clearTimeout(timeout);
       resolve(received);
@@ -274,19 +276,24 @@ export class BrowserPanelStream {
       presented: false,
     };
     this.attempt = attempt;
-    void this.connect(attempt, { maxWidth: dimensions.maxWidth, maxHeight: dimensions.maxHeight });
+    void this.connect(
+      attempt,
+      { maxWidth: dimensions.maxWidth, maxHeight: dimensions.maxHeight },
+      timeoutMs,
+    );
     return await firstFrame;
   }
 
   private async connect(
     attempt: Attempt,
     dimensions: { maxWidth: number; maxHeight: number },
+    timeoutMs: number | undefined,
   ): Promise<void> {
     try {
       const wsPath = await requestBrowserScreencast(
         attempt.client,
         { targetId: attempt.targetId, ...dimensions },
-        { signal: attempt.controller.signal },
+        { signal: attempt.controller.signal, ...(timeoutMs !== undefined && { timeoutMs }) },
       );
       if (!this.current(attempt)) {
         return;

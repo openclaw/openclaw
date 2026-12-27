@@ -62,29 +62,40 @@ afterEach(() => {
   }
 });
 
-it("resolves the bot through the guarded network boundary and releases it", async () => {
-  const release = vi.fn();
-  fetchWithSsrFGuardMock.mockResolvedValue({
-    response: Response.json({ ok: true, result: { id: 700000001, username: "qa_bot" } }),
-    release,
-  });
+it.each([
+  [undefined, 30_000],
+  [1_234, 1_234],
+  [70_000, 70_000],
+])(
+  "resolves the bot through the guarded network boundary using %s and releases it",
+  async (configured, expected) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.qa-lab.telegram.private-bot-api": configured }),
+    );
+    const release = vi.fn();
+    fetchWithSsrFGuardMock.mockResolvedValue({
+      response: Response.json({ ok: true, result: { id: 700000001, username: "qa_bot" } }),
+      release,
+    });
 
-  await expect(
-    resolveTelegramPrivateProductionBot({ TELEGRAM_BOT_TOKEN: "test-token" }),
-  ).resolves.toEqual({
-    id: "700000001",
-    token: "test-token",
-    username: "qa_bot",
-  });
-  expect(fetchWithSsrFGuardMock).toHaveBeenCalledWith({
-    url: "https://api.telegram.org/bottest-token/getMe",
-    init: { method: "POST" },
-    timeoutMs: 30_000,
-    maxRedirects: 0,
-    auditContext: "qa-lab-telegram-private-production-bot-api",
-  });
-  expect(release).toHaveBeenCalledOnce();
-});
+    await expect(
+      resolveTelegramPrivateProductionBot({ TELEGRAM_BOT_TOKEN: "test-token" }),
+    ).resolves.toEqual({
+      id: "700000001",
+      token: "test-token",
+      username: "qa_bot",
+    });
+    expect(fetchWithSsrFGuardMock).toHaveBeenCalledWith({
+      url: "https://api.telegram.org/bottest-token/getMe",
+      init: { method: "POST" },
+      timeoutMs: expected,
+      maxRedirects: 0,
+      auditContext: "qa-lab-telegram-private-production-bot-api",
+    });
+    expect(release).toHaveBeenCalledOnce();
+  },
+);
 
 it("publishes complete private handoffs before accepting native UI acknowledgements", async () => {
   const { proofRoot, requestPath, send } = fixture();
@@ -185,6 +196,45 @@ it("publishes complete private handoffs before accepting native UI acknowledgeme
   }
   expect(fs.readdirSync(proofRoot)).toEqual([]);
 });
+
+it.each([
+  { budgetMs: 150, elapsedMs: 150, expired: true },
+  { budgetMs: 750_000, elapsedMs: 700_000, expired: false },
+])(
+  "honors a $budgetMs ms private app reply budget and cleans the handoff",
+  async ({ budgetMs, elapsedMs, expired }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.qa-lab.telegram.private-app-reply": budgetMs }),
+    );
+    const { proofRoot, send } = fixture();
+    const realWrite = process.stdout.write.bind(process.stdout);
+    vi.spyOn(process.stdout, "write").mockImplementation((...args) => {
+      if (args[0] !== sendSignal) {
+        return realWrite(...args);
+      }
+      writeJson(path.join(proofRoot, `${requestToken}.ack.json`), {
+        schemaVersion: 1,
+        token: requestToken,
+        sentText: "ping",
+        replyText: "pong",
+        replyObservedIn: "bot-dm",
+        replyToRequestedMessage: true,
+      });
+      vi.spyOn(Date, "now")
+        .mockReturnValueOnce(1_000_000)
+        .mockReturnValue(1_000_000 + elapsedMs);
+      return true;
+    });
+    const turn = send("bot-dm", "ping");
+    if (expired) {
+      await expect(turn).rejects.toThrow("Timed out waiting for Telegram.app");
+    } else {
+      await expect(turn).resolves.toEqual({ replyText: "pong" });
+    }
+    expect(fs.readdirSync(proofRoot)).toEqual([]);
+  },
+);
 
 it("preserves an existing handoff and does not announce a failed publication", async () => {
   const { proofRoot, requestPath, send } = fixture();

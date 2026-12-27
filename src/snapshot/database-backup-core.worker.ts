@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PortDescriptor } from "../infra/database-engine/port-descriptor.js";
 import {
@@ -608,10 +609,13 @@ async function commitReplicatedRetirement(
   };
   await client.query("SET LOCAL client_min_messages = warning");
   client.on("notice", onWarning);
-  const timer = setTimeout(() => {
-    unconfirmed = true;
-    abort.abort(deferred);
-  }, 3000);
+  const timer = setTimeout(
+    () => {
+      unconfirmed = true;
+      abort.abort(deferred);
+    },
+    resolveTimeoutMs("snapshot.database-backup-core.commit-replicated-retirement", 3000),
+  );
   try {
     await client.query("COMMIT");
   } catch (error) {

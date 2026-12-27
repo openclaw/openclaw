@@ -180,9 +180,12 @@ acquire_lock
 kill_all_openclaw() {
   local max_attempts=20
   local poll_seconds=0.3
+  local attempt deadline=0
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then deadline="$(mac_app_poll_deadline macos.restart-process-stop)"; fi
 
 
-  for ((attempt=0; attempt<max_attempts; attempt++)); do
+  for ((attempt=0; deadline || attempt<max_attempts; attempt++)); do
+    if ((deadline)) && (($(mac_app_poll_remaining_ms "$deadline") <= 0)); then break; fi
     local pids=""
     pids="$(openclaw_process_pids)"
     if [[ -z "${pids}" ]]; then
@@ -331,7 +334,10 @@ managed_openclaw_supervisor_labels() {
 }
 
 kill_managed_openclaw() {
-  for _ in {1..10}; do
+  local attempt deadline=0
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then deadline="$(mac_app_poll_deadline macos.restart-managed-stop)"; fi
+  for ((attempt=0; deadline || attempt < 10; attempt++)); do
+    if ((deadline)) && (($(mac_app_poll_remaining_ms "$deadline") <= 0)); then break; fi
     local pids=""
     pids="$(managed_openclaw_process_pids)"
     if [[ -z "${pids}" ]]; then

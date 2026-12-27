@@ -4,6 +4,7 @@ import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import { redactToolPayloadText } from "../logging/redact.js";
@@ -60,7 +61,8 @@ const CREDENTIAL_ARGS = [
   "-c",
   "credential.helper=!gh auth git-credential",
 ];
-const NETWORK_TIMEOUT_MS = 180_000;
+const getNetworkTimeoutMs = () =>
+  resolveTimeoutMs("gateway.github-publication-publish.network", 180_000);
 
 function gitHubPublicationFailureLine(output: string, secrets: readonly string[] = []): string {
   const lines = output
@@ -131,7 +133,7 @@ export async function publishGitHubWorktree(params: {
       ...(argv[0] === "git" ? { cwd } : {}),
       env: options.env ?? (params.materialize && argv[0] === "git" ? transportEnv : undefined),
       input: options.input,
-      timeoutMs: NETWORK_TIMEOUT_MS,
+      timeoutMs: getNetworkTimeoutMs(),
     });
     if ((result.code !== 0 || result.error) && !options.allowFailure) {
       throw new GitHubPublicationKnownFailure(
@@ -156,7 +158,7 @@ export async function publishGitHubWorktree(params: {
   const api = async (endpoint: string, body?: unknown) => {
     const result = await runPublicationCommand(
       githubPublicationApiArgs(endpoint, body === undefined ? "GET" : "POST", target.githubHost),
-      { env: identity.env, timeoutMs: NETWORK_TIMEOUT_MS, input: JSON.stringify(body) },
+      { env: identity.env, timeoutMs: getNetworkTimeoutMs(), input: JSON.stringify(body) },
     );
     if (result.code !== 0 || result.error) {
       const stderr = result.stderr.toString("utf8");

@@ -15,6 +15,7 @@ import {
   type StructuredInputRecord,
   type StructuredInputValue,
 } from "../../agents/harness/structured-input.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 
 const MAX_CORRELATION_TEXT = 128;
 
@@ -190,7 +191,10 @@ export function createAcpElicitationHandler(
       sessionKey: params.targetSessionKey,
       agentId: params.agentId,
       runId: params.runId,
-      timeoutMs: DEFAULT_ELICITATION_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "auto-reply.acp-elicitation-handler.elicitation",
+        DEFAULT_ELICITATION_TIMEOUT_MS,
+      ),
       delivery: params.delivery,
       signal: context.signal,
       isActive: params.isActive,

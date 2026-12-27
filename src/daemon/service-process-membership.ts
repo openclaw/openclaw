@@ -2,13 +2,14 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { readProcessCoalition } from "@openclaw/proc-safe/darwin";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveDiagnosticProcessEnv } from "../infra/process-env.js";
 import { spawnPsSync } from "../infra/spawn-ps.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 
 type ServiceProcessMembership = "inside" | "outside" | "unknown" | "absent";
 type ResourceCoalition = { id: number; name?: string };
-const PROBE_TIMEOUT_MS = 2_000;
+const getProbeTimeoutMs = () => resolveTimeoutMs("daemon.service-process-membership.probe", 2_000);
 declare const SEALED_RUNTIME_BUILD: boolean;
 
 export function resolveServiceProcessMembershipBlock(
@@ -51,7 +52,7 @@ function readResourceCoalition(pid: number): ResourceCoalition | null | undefine
   const result = spawnSync("/bin/launchctl", ["print", `pid/${pid}`], {
     encoding: "utf8",
     env: resolveDiagnosticProcessEnv(),
-    timeout: PROBE_TIMEOUT_MS,
+    timeout: getProbeTimeoutMs(),
     killSignal: "SIGKILL",
     maxBuffer: 1024 * 1024,
   });
@@ -124,7 +125,7 @@ function inspectLaunchdMembership(
 ): ServiceProcessMembership {
   const groups = new Map<number, number>();
   for (const pid of new Set([subjectPid, gatewayPid])) {
-    const result = spawnPsSync(["-o", "pid=,pgid=,sess=", "-p", String(pid)], PROBE_TIMEOUT_MS);
+    const result = spawnPsSync(["-o", "pid=,pgid=,sess=", "-p", String(pid)], getProbeTimeoutMs());
     if (result.error || result.status !== 0) {
       return "unknown";
     }

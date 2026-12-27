@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readLiveModelCatalogString } from "../../packages/normalization-core/src/string-coerce.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import { retainSafeHeadersForCrossOriginRedirect } from "../infra/net/redirect-headers.js";
 import {
@@ -164,7 +165,8 @@ export async function getCachedUpstreamProviderCatalog(
           const budget = getProviderCatalogDiscoveryBudget();
           const remainingMs = budget
             ? budget.deadlineMs - performance.now()
-            : (params.timeoutMs ?? 15_000);
+            : (params.timeoutMs ??
+              resolveTimeoutMs("plugin-sdk.provider-catalog-live-acquisition-internal", 15_000));
           const timeoutMs = remainingMs === Infinity ? 0 : Math.floor(remainingMs);
           if (timeoutMs <= 0 && remainingMs !== Infinity) {
             throw new Error("Upstream provider catalog acquisition deadline exceeded");

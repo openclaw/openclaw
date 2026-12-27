@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../../../infra/http-body.js";
 import { startOAuthLoopbackCallbackServer } from "../../../infra/oauth-loopback-callback.js";
 import {
@@ -121,7 +122,7 @@ async function startCallbackServer(expectedState: string) {
   const callback = await startOAuthLoopbackCallbackServer({
     redirectUrl: REDIRECT_URI,
     expectedState,
-    timeoutMs: CALLBACK_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("llm.anthropic.callback", CALLBACK_TIMEOUT_MS),
     bindHostname: resolveCallbackHost(),
   });
   return {
@@ -160,7 +161,10 @@ async function postJson(
       Accept: "application/json",
     },
     body: JSON.stringify(body),
-    signal: buildOAuthRequestSignal({ signal, timeoutMs: 30_000 }),
+    signal: buildOAuthRequestSignal({
+      signal,
+      timeoutMs: resolveTimeoutMs("llm.anthropic.post-json", 30_000),
+    }),
   });
 
   const buffer = await readResponseWithLimit(response, OAUTH_RESPONSE_MAX_BYTES, {

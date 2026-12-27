@@ -245,7 +245,7 @@ final class VoicePushToTalk {
         }
 
         // Otherwise, give Speech a brief window to deliver the final result; then fall back.
-        SimpleTaskSupport.schedule(task: &self.timeoutTask, delay: 1.5) { [weak self] in
+        SimpleTaskSupport.schedule(task: &self.timeoutTask, delay: AppTimeouts.seconds("macos.voice.finalTranscript", default: 1.5)) { [weak self] in
             guard let self, self.sessionID == sessionID else { return }
             self.finalize(transcriptOverride: nil)
         }

@@ -240,6 +240,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         identityBinding.relayUrl,
         identityBinding.handle,
         keys,
+        { config: ctx.cfg },
       );
       const stores = await openStores(runtime, keys, { authoritySignal: authority.signal });
       const inboxCursor = new ReefInboxCursorStore(runtime, identityBinding, authority.signal);
@@ -438,7 +439,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             onNoticeError: (error) =>
               ctx.log?.error?.(`reef rejection notice processing failed: ${String(error)}`),
           }),
-        createReefWebSocket,
+        (url) => createReefWebSocket(url, { config: ctx.cfg }),
         {
           initialCursor: await inboxCursor.load(),
           persistCursor: (cursor) => inboxCursor.advance(cursor),

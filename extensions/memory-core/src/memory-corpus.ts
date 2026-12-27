@@ -13,7 +13,7 @@ import { isMemoryEmbeddingBillingInactiveError } from "./memory/manager-embeddin
 import { createPausedDeadline } from "./memory/paused-deadline.js";
 import {
   createMemorySearchDeadlineError,
-  DEFAULT_MEMORY_SEARCH_TIMEOUT_MS,
+  resolveMemoryCorpusTimeoutMs,
   isMemorySearchDeadlineError,
   resolveMemorySearchAbortError,
 } from "./memory/search-deadline.js";
@@ -104,20 +104,22 @@ export async function attemptMemoryCorpus<T>(params: {
 export async function runMemoryCorpusDeadline<T>(params: {
   operation: "memory_search" | "memory_get";
   parentSignal?: AbortSignal;
+  timeoutMs?: number;
   run: (signal: AbortSignal, deadlineControl: MemorySearchDeadlineControl) => Promise<T>;
 }): Promise<T> {
   if (params.parentSignal?.aborted) {
     throw resolveMemorySearchAbortError(params.parentSignal);
   }
   const controller = new AbortController();
+  const timeoutMs = params.timeoutMs ?? resolveMemoryCorpusTimeoutMs();
   const timeoutError = createMemorySearchDeadlineError(
-    `${params.operation} timed out after ${DEFAULT_MEMORY_SEARCH_TIMEOUT_MS / 1000}s`,
+    `${params.operation} timed out after ${timeoutMs / 1000}s`,
   );
   const expire = () => controller.abort(timeoutError);
   const control = createMemorySearchDeadlineControl();
   const deadline = createPausedDeadline({
     kind: "corpus",
-    timeoutMs: DEFAULT_MEMORY_SEARCH_TIMEOUT_MS,
+    timeoutMs,
     signal: controller.signal,
     control,
     expire,
@@ -151,6 +153,7 @@ export async function runMemoryCorpusDeadline<T>(params: {
 
 export function composeMemoryCorpusMetadata(
   ordered: readonly MemoryCorpusAttempt<unknown>[],
+  timeoutMs: number,
   extraWarnings: readonly string[] = [],
 ) {
   const warnings = ordered.flatMap((attempt) => {
@@ -173,7 +176,7 @@ export function composeMemoryCorpusMetadata(
     ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
     ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
     ...(ordered.some((attempt) => "deadline" in attempt && attempt.deadline)
-      ? { timedOut: true, timeoutMs: DEFAULT_MEMORY_SEARCH_TIMEOUT_MS }
+      ? { timedOut: true, timeoutMs }
       : {}),
   };
 }

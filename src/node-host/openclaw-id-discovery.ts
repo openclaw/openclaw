@@ -14,6 +14,7 @@ import {
   type SendNodeMailRequest,
   type StatementSigner,
 } from "../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import {
@@ -63,7 +64,7 @@ export async function nodeDiscoveryCall(params: {
     url: new URL(requestPath, params.origin).href,
     auditContext: "node-openclaw-id",
     signal: params.signal,
-    timeoutMs: 15_000,
+    timeoutMs: resolveTimeoutMs("node-host.openclaw-id-discovery.node-discovery-call", 15_000),
     maxRedirects: 0,
     requireHttps: new URL(params.origin).protocol === "https:",
     policy: { allowPrivateNetwork: true, allowedHostnames: [host], hostnameAllowlist: [host] },

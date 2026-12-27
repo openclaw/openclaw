@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runInstallCommand } from "../infra/install-command.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { syncManagedNpmRootPeerDependencies } from "../infra/npm-managed-root.js";
@@ -28,7 +29,10 @@ export async function pruneManagedNpmPeerDependenciesAfterUninstall(params: {
   };
   const commandOptions = {
     cwd: params.npmRoot,
-    timeoutMs: 300_000,
+    timeoutMs: resolveTimeoutMs(
+      "plugins.uninstall-managed-npm.prune-managed-npm-peer-dependencies-after-uninstall",
+      300_000,
+    ),
     env: createSafeNpmInstallEnv(process.env, {
       legacyPeerDeps: true,
       npmConfigCwd: params.npmRoot,

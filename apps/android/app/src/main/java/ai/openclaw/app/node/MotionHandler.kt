@@ -2,6 +2,7 @@ package ai.openclaw.app.node
 
 import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.hasPermission
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.content.Context
 import android.hardware.Sensor
@@ -24,7 +25,6 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 private const val ACCELEROMETER_SAMPLE_TARGET = 20
-private const val ACCELEROMETER_SAMPLE_TIMEOUT_MS = 6_000L
 
 /** Optional range shared by Android motion commands. */
 internal data class MotionRangeRequest(
@@ -140,7 +140,7 @@ private class SystemMotionDataSource(
     sensorManager: SensorManager,
     sensor: Sensor,
   ): Int? =
-    readSensorSample<Float>(sensorManager, sensor, 1200L, unregisterOnRejection = true) { event, complete ->
+    readSensorSample<Float>(sensorManager, sensor, OperationTimeout.StepCounterSample.millis, unregisterOnRejection = true) { event, complete ->
       complete(event?.values?.firstOrNull())
     }?.toInt()?.takeIf { it >= 0 }
 
@@ -150,7 +150,7 @@ private class SystemMotionDataSource(
   ): Double? {
     var count = 0
     var sumDelta = 0.0
-    return readSensorSample(sensorManager, sensor, ACCELEROMETER_SAMPLE_TIMEOUT_MS) { event, complete ->
+    return readSensorSample(sensorManager, sensor, OperationTimeout.AccelerometerSample.millis) { event, complete ->
       val values = event?.values
       if (values != null && values.size >= 3) {
         val magnitude =

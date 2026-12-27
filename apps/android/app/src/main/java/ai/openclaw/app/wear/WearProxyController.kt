@@ -7,6 +7,7 @@ import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.takeCodePoints
 import ai.openclaw.app.takeUtf8Bytes
+import ai.openclaw.wear.shared.OperationTimeout
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
@@ -396,7 +397,7 @@ internal class WearProxyController(
           if (key == selectedLookupKey) {
             describe()
           } else {
-            withTimeoutOrNull(8_000L - started.elapsedNow().inWholeMilliseconds) { describe() }
+            withTimeoutOrNull(OperationTimeout.WatchPeerDescribe.millis - started.elapsedNow().inWholeMilliseconds) { describe() }
           }
         }
     val selectedSession = selectedSessionKey?.let { describedSessions[it]?.getOrNull() }?.takeIf { it.stringOrNull("key") == selectedSessionKey }

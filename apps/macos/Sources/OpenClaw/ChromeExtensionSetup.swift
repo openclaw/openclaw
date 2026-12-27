@@ -228,7 +228,7 @@ final class ChromeExtensionSetup {
         environment["OPENCLAW_CONFIG_PATH"] = OpenClawPaths.configURL.path
         environment["OPENCLAW_NO_RESPAWN"] = "1"
         let output = await ShellExecutor.runDetailed(
-            command: launch.command, cwd: launch.currentDirectoryURL?.path, env: environment, timeout: 60)
+            command: launch.command, cwd: launch.currentDirectoryURL?.path, env: environment, timeout: AppTimeouts.seconds("macos.browser.extensionSetup", default: 60))
         guard isCurrent(), !Task.isCancelled else { throw SetupError.retired }
         // Pending/blocked are successful canonical projections, not process failures.
         guard output.success, !output.timedOut,

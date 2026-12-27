@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimerTimeoutMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   QaBusEditMessageInput,
   QaBusEvent,
@@ -21,14 +21,29 @@ type QaTransportAdapterDefinition = Awaited<
   ReturnType<NonNullable<QaRunnerCliRegistration["adapterFactory"]>["create"]>
 >;
 
+type QaReadyParams = Parameters<QaTransportAdapterDefinition["waitReady"]>[0];
+
 export async function waitForQaTransportAccountReady(
-  params: Parameters<QaTransportAdapterDefinition["waitReady"]>[0] & {
+  params: QaReadyParams & {
+    gateway: QaReadyParams["gateway"] & { cfg?: OpenClawConfig };
     accountId: string;
     channel: string;
   },
 ): Promise<void> {
-  const timeoutMs = params.timeoutMs ?? 45_000;
+  const timeoutMs =
+    params.timeoutMs ??
+    resolveTimeoutMs("plugin.qa-lab.transport-ready", 45_000, params.gateway.cfg);
   const pollIntervalMs = params.pollIntervalMs ?? 500;
+  const probeTimeoutMs = resolveTimeoutMs(
+    "plugin.qa-lab.transport-status-probe",
+    2_000,
+    params.gateway.cfg,
+  );
+  const rpcTimeoutMs = resolveTimeoutMs(
+    "plugin.qa-lab.transport-status-rpc",
+    5_000,
+    params.gateway.cfg,
+  );
   const deadline = Date.now() + timeoutMs;
   let lastAccountStatus = `no ${params.channel} accounts reported`;
   let lastProbeError: string | undefined;
@@ -38,8 +53,8 @@ export async function waitForQaTransportAccountReady(
     try {
       const payload = (await params.gateway.call(
         "channels.status",
-        { probe: false, timeoutMs: Math.min(2_000, remainingMs) },
-        { timeoutMs: Math.min(5_000, remainingMs) },
+        { probe: false, timeoutMs: Math.min(probeTimeoutMs, remainingMs) },
+        { timeoutMs: Math.min(rpcTimeoutMs, remainingMs) },
       )) as {
         channelAccounts?: Record<
           string,
@@ -157,7 +172,7 @@ export type QaTransportNativeCommandInput = Parameters<
 
 export async function waitForQaTransportCondition<T>(
   check: () => T | Promise<T | null | undefined> | null | undefined,
-  timeoutMs = 15_000,
+  timeoutMs = resolveTimeoutMs("plugin.qa-lab.transport-condition", 15_000),
   intervalMs = 100,
   describeTimeout?: () => string,
 ): Promise<T> {

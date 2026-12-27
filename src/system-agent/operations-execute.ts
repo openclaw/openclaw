@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { buildAgentMainSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { TuiBoundGateway } from "../tui/tui-types.js";
@@ -535,12 +536,28 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     case "status": {
       const { statusCommand } = await import("../commands/status.command.js");
-      await statusCommand({ timeoutMs: 10_000 }, runtime);
+      await statusCommand(
+        {
+          timeoutMs: resolveTimeoutMs(
+            "system-agent.operations-execute.system-agent-operation",
+            10_000,
+          ),
+        },
+        runtime,
+      );
       return { applied: false };
     }
     case "health": {
       const { healthCommand } = await import("../commands/health.js");
-      await healthCommand({ timeoutMs: 10_000 }, runtime);
+      await healthCommand(
+        {
+          timeoutMs: resolveTimeoutMs(
+            "system-agent.operations-execute.system-agent-operation",
+            10_000,
+          ),
+        },
+        runtime,
+      );
       return { applied: false };
     }
     case "gateway-status": {

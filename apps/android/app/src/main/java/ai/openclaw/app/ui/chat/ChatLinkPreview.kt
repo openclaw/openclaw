@@ -4,6 +4,7 @@ import ai.openclaw.app.takeUtf16Safe
 import ai.openclaw.app.ui.image.SafeWebFetcher
 import ai.openclaw.app.ui.image.isPubliclyRoutableHost
 import ai.openclaw.app.ui.image.safePublicHttpClient
+import ai.openclaw.wear.shared.OperationTimeout
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import org.commonmark.node.Code
@@ -17,7 +18,6 @@ import java.util.Locale
 internal const val LINK_PREVIEW_TITLE_MAX_CHARS = 120
 internal const val LINK_PREVIEW_DESCRIPTION_MAX_CHARS = 200
 internal const val LINK_PREVIEW_BODY_MAX_BYTES = 512 * 1024
-private const val LINK_PREVIEW_TIMEOUT_MILLIS = 6_000L
 private const val LINK_PREVIEW_CACHE_ENTRIES = 64
 private const val LINK_PREVIEW_ACCEPT = "text/html, application/xhtml+xml;q=0.9"
 
@@ -94,10 +94,10 @@ internal fun parseOpenGraph(
 
 internal class LinkPreviewFetcher(
   client: OkHttpClient = safePublicHttpClient,
-  timeoutMillis: Long = LINK_PREVIEW_TIMEOUT_MILLIS,
+  timeoutMillis: Long? = null,
   hostPolicy: (HttpUrl) -> Boolean = ::isPubliclyRoutableHost,
 ) {
-  private val webFetcher = SafeWebFetcher(client, timeoutMillis, hostPolicy)
+  private val webFetcher = SafeWebFetcher(client, timeoutMillis, hostPolicy, OperationTimeout.LinkPreview)
 
   suspend fun fetch(originalUrl: String): LinkPreviewResult {
     val response =

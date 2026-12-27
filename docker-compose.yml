@@ -90,7 +90,7 @@ services:
           "dist/docker-healthcheck.js",
         ]
       interval: 30s
-      timeout: 5s
+      timeout: ${OPENCLAW_DOCKER_HEALTHCHECK_TIMEOUT:-5s}
       retries: 5
       start_period: 20s
 

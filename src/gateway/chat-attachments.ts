@@ -14,6 +14,7 @@ import {
   kindFromMime,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { ImageContent } from "../llm/types.js";
@@ -145,7 +146,10 @@ async function enrichOffloadedMediaMetadata(refs: OffloadedRef[]): Promise<void>
   const metadata = await probeMediaFilesWithinBudget(
     candidates.map(({ kind, ref }) => ({ filePath: ref.path, kind })),
     {
-      budgetMs: CHAT_ATTACHMENT_MEDIA_PROBE_BUDGET_MS,
+      budgetMs: resolveTimeoutMs(
+        "gateway.chat-attachment-media-probe-budget",
+        CHAT_ATTACHMENT_MEDIA_PROBE_BUDGET_MS,
+      ),
       concurrency: CHAT_ATTACHMENT_MEDIA_PROBE_CONCURRENCY,
       maxProbes: MAX_CHAT_ATTACHMENT_MEDIA_PROBES,
     },

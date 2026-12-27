@@ -11,6 +11,7 @@ import {
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
 import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
@@ -129,7 +130,7 @@ export async function preflight(params: {
       reason = "missing-tool";
       const npm = await runCommandWithTimeout(resolveNpmCommand(["--version"]), {
         env,
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs("update.preflight-identity", 10_000),
         killProcessTree: true,
       });
       if (npm.code !== 0) {
@@ -141,7 +142,7 @@ export async function preflight(params: {
       const checkout = params.checkoutToCheck ?? params.runningRoot;
       const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
         env,
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("update.preflight-check", 30_000),
         killProcessTree: true,
       });
       let changes = status.stdout.trim().split("\n").filter(Boolean);

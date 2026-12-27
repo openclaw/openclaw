@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import pg, { type QueryResult } from "pg";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   fingerprintPostgresGeneration,
   inspectPostgresGeneration,
@@ -51,7 +52,7 @@ function attachHost(host: MessagePort) {
 
 const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
-const TRANSPORT_TIMEOUT_MS = 10_000;
+const getTransportTimeoutMs = () => resolveTimeoutMs("infra.bridge.transport", 10_000);
 
 const storeFamilies = new Set<string>(
   listDatabaseEngineStores()
@@ -224,13 +225,13 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         identity.applicationName,
         ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
       ],
-      query_timeout: TRANSPORT_TIMEOUT_MS,
+      query_timeout: getTransportTimeoutMs(),
     };
     const result = await client.query<{ generated_name: string | null }>(settings);
     if (initial && data.readOnly) {
       const readOnly = {
         text: "SET default_transaction_read_only = on",
-        query_timeout: TRANSPORT_TIMEOUT_MS,
+        query_timeout: getTransportTimeoutMs(),
       };
       await client.query(readOnly);
     }
@@ -248,7 +249,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       connectionString: url,
       connectionTimeoutMillis: connectTimeoutMs,
       keepAlive: true,
-      keepAliveInitialDelayMillis: TRANSPORT_TIMEOUT_MS,
+      keepAliveInitialDelayMillis: 10_000,
       types: {
         getTypeParser: (oid, format) =>
           (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) && format !== "binary"
@@ -284,7 +285,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       if (switching) {
         await configureSchema(namespace);
       } else {
-        const validation = { text: "SELECT 1", query_timeout: TRANSPORT_TIMEOUT_MS };
+        const validation = { text: "SELECT 1", query_timeout: getTransportTimeoutMs() };
         await client.query(validation);
       }
     } catch {

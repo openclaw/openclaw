@@ -18,6 +18,7 @@ import {
 } from "./session-subscriptions.test-support.js";
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "./timeouts.js";
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 function approvalClient(replay: () => unknown) {
@@ -487,11 +488,14 @@ it("keeps a timed-out final unsubscribe retryable on its original lease", async 
   const { client, request } = createStalledRequestClient("sessions.messages.unsubscribe", "main");
   const coordinator = new Coordinator(client);
   const subscription = await coordinator.acquire("main");
+  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.request":42}');
   let failure: unknown;
   void coordinator.release(subscription).catch((error: unknown) => {
     failure = error;
   });
-  await vi.advanceTimersByTimeAsync(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
+  await vi.advanceTimersByTimeAsync(41);
+  expect(failure).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
   expect(failure).toBeInstanceOf(GatewayProtocolRequestTimeoutError);
   await expect(coordinator.release(subscription)).resolves.toBeUndefined();
   expect(request).toHaveBeenCalledTimes(3);

@@ -1,3 +1,4 @@
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 export type LinkFaviconFetcher = (hostname: string, signal: AbortSignal) => Promise<string | null>;
 
 type Favicon = {
@@ -81,7 +82,10 @@ export function createLinkFaviconReader(onSettled: () => void) {
           value: undefined,
           subscribers: new Set(),
           controller,
-          timeout: window.setTimeout(() => controller.abort(), 15_000),
+          timeout: window.setTimeout(
+            () => controller.abort(),
+            resolveUiTimeoutMs("ui.chat.link-favicon", 15_000),
+          ),
         };
         const pending = entry;
         cache.entries.set(hostname, entry);

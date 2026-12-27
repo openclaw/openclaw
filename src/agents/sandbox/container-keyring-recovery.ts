@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { listExecSessionsForCancellation } from "../bash-process-registry.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
@@ -81,7 +82,9 @@ export async function reclaimIdleSandboxContainer(options: {
           return false;
         }
         await execContainer(engine, ["stop", "--time", "10", state.id], {
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(
+            resolveTimeoutMs("agents.container-keyring-recovery", 30_000),
+          ),
           assertCurrent,
           prepareCurrent: owner.prepareCurrent,
         });

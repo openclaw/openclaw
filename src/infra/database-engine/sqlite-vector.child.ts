@@ -1,4 +1,8 @@
 import { deserialize } from "node:v8";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { ensureSqliteLibrarySelected } from "../bun-sqlite-library.js";
 import { openNodeSqliteDatabase, supportsNodeSqliteExtensionLoading } from "../node-sqlite.js";
 import { configureSqliteMaintenanceCache } from "../sqlite-maintenance-cache.js";
@@ -21,6 +25,9 @@ function isChildInput(value: unknown): value is VectorKnnChildInput {
   const input = value as Partial<VectorKnnChildInput>;
   return (
     typeof input.databasePath === "string" &&
+    (input.busyTimeoutMs === undefined ||
+      asSafeIntegerInRange(input.busyTimeoutMs, { min: 1, max: MAX_TIMER_TIMEOUT_MS }) !==
+        undefined) &&
     input.databasePath.length > 0 &&
     (input.sqliteLibraryPath === undefined ||
       (typeof input.sqliteLibraryPath === "string" && input.sqliteLibraryPath.trim().length > 0)) &&
@@ -33,10 +40,11 @@ async function run(input: VectorKnnChildInput): Promise<VectorKnnResponse> {
   const extensionLoadingSupported = supportsNodeSqliteExtensionLoading();
   const db = openNodeSqliteDatabase(input.databasePath, {
     allowExtension: extensionLoadingSupported,
+    timeout: input.busyTimeoutMs ?? 5_000,
     readOnly: true,
   });
   try {
-    db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000");
+    db.exec("PRAGMA query_only = ON");
     configureSqliteMaintenanceCache(db);
     if (extensionLoadingSupported) {
       const loaded = await loadSqliteVecExtension({ db, extensionPath: input.extensionPath });

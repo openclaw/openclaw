@@ -6,6 +6,18 @@ import { parseVaultSecretId } from "./vault-secret-id.js";
 
 const KUBERNETES_SERVICE_ACCOUNT_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 const VAULT_FETCH_TIMEOUT_MS = 5000;
+function vaultFetchTimeoutMs() {
+  const raw = process.env.OPENCLAW_TIMEOUTS;
+  if (raw) {
+    try {
+      const value = JSON.parse(raw)?.["plugin.vault.fetch"];
+      if (Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000) {
+        return value;
+      }
+    } catch {}
+  }
+  return VAULT_FETCH_TIMEOUT_MS;
+}
 const VAULT_ERROR_BODY_MAX_BYTES = 64 * 1024;
 
 class VaultProviderError extends Error {}
@@ -174,7 +186,7 @@ async function readVaultErrorPayload(response) {
 async function fetchVault(baseUrl, url, init) {
   assertVaultRequestUrl(baseUrl, url);
   const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), VAULT_FETCH_TIMEOUT_MS);
+  const timeout = setTimeout(() => abortController.abort(), vaultFetchTimeoutMs());
   try {
     const response = await fetch(url, {
       ...init,

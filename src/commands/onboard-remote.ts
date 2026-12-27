@@ -4,6 +4,7 @@ import {
   gatewayOriginScope,
 } from "../../packages/gateway-client/src/gateway-origin-scope.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { preserveGatewaySshRemotePort } from "../gateway/connection-details.js";
@@ -73,7 +74,10 @@ export async function promptRemoteGatewayConfig(
       configDomain: cfg.discovery?.wideArea?.domain,
     });
     const spin = prompter.progress(t("wizard.remote.searchProgress"));
-    const beacons = await discoverGatewayBeacons({ timeoutMs: 2000, wideAreaDomain });
+    const beacons = await discoverGatewayBeacons({
+      timeoutMs: resolveTimeoutMs("commands.onboard-remote.prompt-remote-gateway-config", 2000),
+      wideAreaDomain,
+    });
     spin.stop(
       beacons.length > 0
         ? t("wizard.remote.foundGateways", { count: beacons.length })

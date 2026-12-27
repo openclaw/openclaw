@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import type { CodexThread } from "./app-server/protocol.js";
 import { CodexCatalogResponseTooLargeError } from "./app-server/rpc-error.js";
@@ -558,6 +559,7 @@ export class CodexCatalogIndex {
     }
     this.assertCurrent();
     this.observedFiles = await reconcileCodexCatalogFiles(root, {
+      config: this.options.config,
       rows: this.rows,
       observedFiles: this.observedFiles,
       scanner: this.rolloutScanner,
@@ -672,7 +674,9 @@ export class CodexCatalogIndex {
 
   async list(
     params: CodexSessionCatalogPageParams,
-    deadline = performance.now() + (this.options.requestTimeoutMs ?? 60_000),
+    deadline = performance.now() +
+      (this.options.requestTimeoutMs ??
+        resolveTimeoutMs("plugin.codex.catalog.index-request", 60_000, this.options.config)),
   ): Promise<CodexSessionCatalogPage> {
     return await withCodexCatalogListRequest(async (request) => {
       const expiresAt = request.constrainDeadline(deadline);

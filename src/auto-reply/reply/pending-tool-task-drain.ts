@@ -1,6 +1,8 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { logVerbose } from "../../globals.js";
 
-const DEFAULT_PENDING_TOOL_DRAIN_IDLE_TIMEOUT_MS = 30_000;
+const getDefaultPendingToolDrainIdleTimeoutMs = () =>
+  resolveTimeoutMs("auto-reply.pending-tool-drain-idle", 30_000);
 
 type DrainOptions = {
   tasks: Set<Promise<void>>;
@@ -26,7 +28,7 @@ export async function drainPendingToolTasks({ tasks }: DrainOptions): Promise<vo
       clearTimeout(timeout);
       resolve(result);
     };
-    const timeout = setTimeout(() => finish("timeout"), DEFAULT_PENDING_TOOL_DRAIN_IDLE_TIMEOUT_MS);
+    const timeout = setTimeout(() => finish("timeout"), getDefaultPendingToolDrainIdleTimeoutMs());
     timeout.unref?.();
     const observeNewTasks = () => {
       for (const task of tasks) {
@@ -51,7 +53,7 @@ export async function drainPendingToolTasks({ tasks }: DrainOptions): Promise<vo
   if (outcome === "timeout") {
     const remaining = tasks.size;
     logVerbose(
-      `pending tool tasks made no progress within ${DEFAULT_PENDING_TOOL_DRAIN_IDLE_TIMEOUT_MS}ms; proceeding with ${remaining} task(s) still pending to avoid session deadlock`,
+      `pending tool tasks made no progress within ${getDefaultPendingToolDrainIdleTimeoutMs()}ms; proceeding with ${remaining} task(s) still pending to avoid session deadlock`,
     );
   }
 }

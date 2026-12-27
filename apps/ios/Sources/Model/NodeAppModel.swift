@@ -427,7 +427,6 @@ final class NodeAppModel {
     }
 
     private let deepLinkLogger = Logger(subsystem: "ai.openclawfoundation.app", category: "DeepLink")
-    private nonisolated static let agentRequestNodeEventTimeoutSeconds = 8
     private nonisolated static let execApprovalNotificationGuidanceSuppressedKey =
         "notifications.execApprovalGuidance.suppressed"
     private let pushWakeLogger = Logger(subsystem: "ai.openclawfoundation.app", category: "PushWake")
@@ -1607,9 +1606,9 @@ final class NodeAppModel {
     /// Apple allows a background wake about 30 s; silent pushes have no expiration handler.
     private static let backgroundWakeBudgetMs = 25000
     /// Upper bound for holding a wake open for queued chat sends; a slow reconnect leaves less.
-    private static let backgroundWakeChatOutboxDrainTimeoutMs = 8000
+    private static var backgroundWakeChatOutboxDrainTimeoutMs: Int { NativeTimeouts.milliseconds("ios.background.outboxDrain", default: 8000) }
     private static let preferredCameraFacingKey = "camera.preferredFacing"
-    private static let foregroundResumeHealthTimeoutSeconds = 1
+    private static var foregroundResumeHealthTimeoutMs: Int { NativeTimeouts.milliseconds("ios.gateway.foregroundHealth", default: 1000) }
 
     var cameraFlashNonce: Int = 0
     var screenRecordActive: Bool = false
@@ -1904,7 +1903,7 @@ final class NodeAppModel {
                 let response = try? await self.operatorGateway.request(
                     method: "health",
                     paramsJSON: nil,
-                    timeoutSeconds: Self.foregroundResumeHealthTimeoutSeconds,
+                    timeoutMilliseconds: Self.foregroundResumeHealthTimeoutMs,
                     ifCurrentRoute: probeRoute)
                 if let response {
                     if Self.gatewayHealthPayloadIsOK(response) { healthyRoute = probeRoute }
@@ -1921,7 +1920,7 @@ final class NodeAppModel {
     }
 
     private func beginBackgroundConnectionGracePeriod() {
-        let seconds: TimeInterval = 25
+        let seconds: TimeInterval = NativeTimeouts.seconds("ios.background.reconnectGrace", default: 25)
         self.grantBackgroundReconnectLease(seconds: seconds, reason: "scene_background_grace")
         self.endBackgroundConnectionGracePeriod(reason: "restart")
         let taskID = UIApplication.shared.beginBackgroundTask(withName: "gateway-background-grace") { [weak self] in
@@ -1939,7 +1938,7 @@ final class NodeAppModel {
         self.backgroundGraceTaskTimer = Task { [weak self] in
             guard let self else { return }
             do {
-                try await Task.sleep(nanoseconds: UInt64(max(1, seconds) * 1_000_000_000))
+                try await Task.sleep(for: .seconds(seconds))
             } catch {
                 return
             }
@@ -2263,7 +2262,7 @@ final class NodeAppModel {
             let res = try await operatorGateway.request(
                 method: "config.get",
                 paramsJSON: "{}",
-                timeoutSeconds: 8,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.gateway.branding", default: 8000),
                 ifCurrentRoute: sourceRoute)
             guard let json = try JSONSerialization.jsonObject(with: res) as? [String: Any] else { return }
             guard let config = json["config"] as? [String: Any] else { return }
@@ -2293,7 +2292,7 @@ final class NodeAppModel {
             let res = try await operatorGateway.request(
                 method: "users.prefs.get",
                 paramsJSON: #"{"keys":["ui.accent"]}"#,
-                timeoutSeconds: 8,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.gateway.branding", default: 8000),
                 ifCurrentRoute: sourceRoute)
             return try GatewayUserPreferences.decodeProfileAccentHex(res)
         } catch {
@@ -2308,7 +2307,7 @@ final class NodeAppModel {
                   GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID),
                   let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
             else { return }
-            let request = OpenClawChatGatewayRequests.agentsList(timeoutMs: 8000)
+            let request = OpenClawChatGatewayRequests.agentsList(timeoutMs: Double(NativeTimeouts.milliseconds("ios.gateway.agentsList", default: 8000)))
             let res = try await operatorGateway.request(
                 request,
                 ifCurrentRoute: sourceRoute)
@@ -2345,7 +2344,7 @@ final class NodeAppModel {
         if let check = self.foregroundGatewayResumeCheckTask {
             GatewayDiagnostics.log("gateway overview refresh deferred reason=foreground_resume_check")
             let ready = try? await AsyncTimeout.withTimeout(
-                seconds: Double(Self.foregroundResumeHealthTimeoutSeconds),
+                seconds: Double(Self.foregroundResumeHealthTimeoutMs) / 1000,
                 onTimeout: { CancellationError() },
                 operation: {
                     await check.value
@@ -2889,7 +2888,7 @@ final class NodeAppModel {
         _ = try? await self.operatorGateway.request(
             method: "talk.mode",
             paramsJSON: json,
-            timeoutSeconds: 8)
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.talk.mode", default: 8000))
     }
 
     private nonisolated static func gatewayHealthPayloadIsOK(_ data: Data) -> Bool {
@@ -2914,7 +2913,7 @@ final class NodeAppModel {
                     let data = try await self.operatorGateway.request(
                         method: "health",
                         paramsJSON: nil,
-                        timeoutSeconds: 6)
+                        timeoutMilliseconds: NativeTimeouts.milliseconds("ios.gateway.health", default: 6000))
                     return Self.gatewayHealthPayloadIsOK(data)
                 } catch {
                     if let gatewayError = error as? GatewayResponseError,
@@ -3224,7 +3223,7 @@ final class NodeAppModel {
             return Self.failedInvokeResponse(req, code: .unavailable, message: "NOT_AUTHORIZED: notifications")
         }
 
-        let addResult = await NotificationOperationRunner.run(timeoutSeconds: 2.0) { [notificationCenter] in
+        let addResult = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds("ios.notifications.post", default: 2)) { [notificationCenter] in
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
@@ -3266,7 +3265,7 @@ final class NodeAppModel {
 
         let messageId = UUID().uuidString
         if notificationsAllowed {
-            let addResult = await NotificationOperationRunner.run(timeoutSeconds: 2.0) { [notificationCenter] in
+            let addResult = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds("ios.notifications.post", default: 2)) { [notificationCenter] in
                 let content = UNMutableNotificationContent()
                 content.title = "OpenClaw"
                 content.body = text
@@ -3301,7 +3300,7 @@ final class NodeAppModel {
     }
 
     private func notificationAuthorizationStatus() async -> NotificationAuthorizationStatus {
-        let result = await NotificationOperationRunner.run(timeoutSeconds: 1.5) { [notificationCenter] in
+        let result = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds("ios.notifications.status", default: 1.5)) { [notificationCenter] in
             await notificationCenter.authorizationStatus()
         }
         switch result {
@@ -3446,7 +3445,7 @@ final class NodeAppModel {
                 },
                 operation: { canStartCapture, onCaptureReserved in
                     try await self.talkMode.beginPushToTalkOnce(
-                        maxDurationSeconds: 30,
+                        maxDurationSeconds: NativeTimeouts.seconds("ios.chat.dictationCapture", default: 30),
                         transcriptionOnly: true,
                         canStartCapture: canStartCapture,
                         onCaptureReserved: onCaptureReserved)
@@ -3790,7 +3789,7 @@ extension NodeAppModel {
         let response = try await operatorGateway.request(
             method: "device.pair.setupCode",
             paramsJSON: #"{"includeQr":false,"bootstrapProfile":"voice-node"}"#,
-            timeoutSeconds: 20,
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.device.setupCode", default: 20000),
             ifCurrentRoute: route)
         let setup = try JSONDecoder().decode(SetupCodeResponse.self, from: response)
         guard let setupLink = GatewayConnectDeepLink.fromSetupCode(setup.setupCode),
@@ -5004,7 +5003,7 @@ extension NodeAppModel {
                       let data = try? await self.operatorGateway.request(
                           method: "system.info",
                           paramsJSON: "{}",
-                          timeoutSeconds: 5,
+                          timeoutMilliseconds: NativeTimeouts.milliseconds("ios.gateway.systemInfo", default: 5000),
                           ifCurrentRoute: route),
                       let info = try? JSONDecoder().decode(HostInfo.self, from: data), shouldContinue()
                 else { return }
@@ -5948,7 +5947,7 @@ extension NodeAppModel {
                 search: nil,
                 archived: false,
                 agentID: sourceAgentID,
-                timeoutMs: 10000)
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.share.sessionsList", default: 10000)))
             let response = try await operatorGateway.request(request, ifCurrentRoute: sourceRoute)
             let decoded = try JSONDecoder().decode(SessionsListResult.self, from: response)
             let sorted = decoded.sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
@@ -6194,7 +6193,7 @@ extension NodeAppModel {
             let payload = try await nodeGateway.request(
                 method: "node.pending.pull",
                 paramsJSON: "{}",
-                timeoutSeconds: 6,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.node.pending", default: 6000),
                 ifCurrentRoute: nodeRoute)
             let decoded = try JSONDecoder().decode(
                 PendingForegroundNodeActionsResponse.self,
@@ -6331,7 +6330,7 @@ extension NodeAppModel {
             _ = try await self.nodeGateway.request(
                 method: "node.pending.ack",
                 paramsJSON: paramsJSON,
-                timeoutSeconds: 6,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.node.pending", default: 6000),
                 ifCurrentRoute: currentRoute)
             return true
         } catch {
@@ -6558,7 +6557,7 @@ extension NodeAppModel {
         return try await self.operatorGateway.request(
             method: method,
             paramsJSON: "{}",
-            timeoutSeconds: 12,
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.approvals.request", default: 12000),
             ifCurrentRoute: route)
     }
 
@@ -7420,7 +7419,7 @@ extension NodeAppModel {
         Task { [weak self] in
             guard let self else { return }
             let connected = await self.ensureOperatorConnectionForWatchInteraction(
-                timeoutMs: 12000,
+                timeoutMs: NativeTimeouts.milliseconds("ios.watch.operatorConnect", default: 12000),
                 reason: "watch_message",
                 routeGeneration: generation,
                 gatewayStableID: command.context.gatewayStableID)
@@ -8568,7 +8567,7 @@ extension NodeAppModel {
         self.locationWakeLogger.info("\(triggerMessage, privacy: .public)")
 
         guard result.applied else { return }
-        let connected = await waitForGatewayConnection(timeoutMs: 5000, pollMs: 250)
+        let connected = await waitForGatewayConnection(timeoutMs: NativeTimeouts.milliseconds("ios.background.locationConnect", default: 5000), pollMs: 250)
         self.locationWakeLogger.info(
             "Location wake post-check wakeId=\(wakeId, privacy: .public) connected=\(connected, privacy: .public)")
     }
@@ -8614,7 +8613,7 @@ extension NodeAppModel {
             let data = try await self.operatorGateway.request(
                 method: "sessions.resolve",
                 paramsJSON: completion.lookupJSON,
-                timeoutSeconds: 8,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.notifications.sessionResolve", default: 8000),
                 ifCurrentRoute: route)
             guard let key = AgentFinishedNotification.resolvedKey(data),
                   await self.operatorGateway.currentRoute() == route,
@@ -8907,7 +8906,7 @@ extension NodeAppModel {
         let response = try await operatorGateway.request(
             method: "gateway.identity.get",
             paramsJSON: "{}",
-            timeoutSeconds: 8,
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.push.gatewayIdentity", default: 8000),
             ifCurrentRoute: expectedRoute)
         if let expectedRoute,
            await self.operatorGateway.currentRoute() != expectedRoute
@@ -9462,12 +9461,12 @@ extension NodeAppModel {
             isBackgrounded: self.isBackgrounded)
         {
             await self.ensureOperatorConnectionForWatchInteraction(
-                timeoutMs: 12000,
+                timeoutMs: NativeTimeouts.milliseconds("ios.watch.operatorConnect", default: 12000),
                 reason: sourceReason,
                 routeGeneration: routeGeneration,
                 gatewayStableID: gatewayStableID)
         } else {
-            await self.ensureOperatorApprovalConnection(timeoutMs: 12000)
+            await self.ensureOperatorApprovalConnection(timeoutMs: NativeTimeouts.milliseconds("ios.watch.operatorConnect", default: 12000))
         }
         guard shouldContinue(), connected,
               self.isCurrentGatewayRoute(generation: routeGeneration, stableID: gatewayStableID)
@@ -9578,7 +9577,7 @@ extension NodeAppModel {
             let response = try await operatorGateway.request(
                 method: rpcFamily == .legacy ? "exec.approval.get" : "approval.get",
                 paramsJSON: payloadJSON,
-                timeoutSeconds: 12,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.approvals.request", default: 12000),
                 ifCurrentRoute: context.route)
             guard await self.isCurrentGatewaySessionRoute(
                 context,
@@ -9848,7 +9847,7 @@ extension NodeAppModel {
             response = try await .success(self.operatorGateway.request(
                 method: rpcFamily == .legacy ? "exec.approval.resolve" : "approval.resolve",
                 paramsJSON: payloadJSON,
-                timeoutSeconds: 12,
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.approvals.request", default: 12000),
                 ifCurrentRoute: context.route,
                 distinguishPreDispatchRouteChange: true))
         } catch {
@@ -10222,13 +10221,13 @@ extension NodeAppModel {
         owner: GatewaySessionRole = .node) async -> Bool
     {
         let clampedTimeoutMs = max(0, timeoutMs)
-        let pollIntervalNs = UInt64(max(50, pollMs)) * 1_000_000
+        let pollSeconds = Double(max(50, pollMs)) / 1000
         let deadline = Date().addingTimeInterval(Double(clampedTimeoutMs) / 1000.0)
         while Date() < deadline {
             if Task.isCancelled { return false }
             if self.isGatewayConnected(owner) { return true }
             do {
-                try await Task.sleep(nanoseconds: pollIntervalNs)
+                try await Task.sleep(for: .seconds(max(0, min(pollSeconds, deadline.timeIntervalSinceNow))))
             } catch {
                 return false
             }
@@ -10290,7 +10289,7 @@ extension NodeAppModel {
             return false
         }
 
-        let leaseSeconds = min(45.0, max(15.0, Double(max(timeoutMs, 1000)) / 1000.0 + 8.0))
+        let leaseSeconds = max(15.0, Double(max(timeoutMs, 1000)) / 1000.0 + 8.0)
         self.grantBackgroundReconnectLease(seconds: leaseSeconds, reason: "watch_review_\(reconnectReason)")
 
         let hadReconnectLoop = self.operatorGatewayTask != nil
@@ -10313,7 +10312,8 @@ extension NodeAppModel {
 
         self.ensureOperatorReconnectLoopIfNeeded()
 
-        let initialWaitMs = min(2500, max(750, timeoutMs / 4))
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
+        let initialWaitMs = min(timeoutMs, 2500, max(750, timeoutMs / 4))
         if await self.waitForGatewayConnection(
             timeoutMs: initialWaitMs,
             pollMs: 200,
@@ -10330,6 +10330,7 @@ extension NodeAppModel {
             generation: routeGeneration,
             stableID: gatewayStableID)
         else { return false }
+        guard deadline.timeIntervalSinceNow > 0 else { return false }
         self.operatorGatewayTask?.cancel()
         self.operatorGatewayTask = nil
         await self.operatorGateway.disconnect()
@@ -10346,7 +10347,7 @@ extension NodeAppModel {
             config: cfg,
             sessionBox: sessionBox)
 
-        let remainingWaitMs = max(250, timeoutMs - initialWaitMs)
+        let remainingWaitMs = max(0, Int(ceil(deadline.timeIntervalSinceNow * 1000)))
         let connected = await self.waitForGatewayConnection(
             timeoutMs: remainingWaitMs,
             pollMs: 200,
@@ -10409,7 +10410,8 @@ extension NodeAppModel {
             let generation = self.gatewayConnectGeneration
             self.pushWakeLogger.info(
                 "Wake reconnect begin wakeId=\(wakeId, privacy: .public) stableID=\(cfg.stableID, privacy: .public)")
-            self.grantBackgroundReconnectLease(seconds: 30, reason: "wake_\(wakeId)")
+            let connectMs = NativeTimeouts.milliseconds("ios.background.beaconConnect", default: 12000)
+            self.grantBackgroundReconnectLease(seconds: max(30, Double(connectMs) / 1000), reason: "wake_\(wakeId)")
             await self.resetGatewaySessionsForForcedReconnect()
             guard !Task.isCancelled,
                   generation == self.gatewayConnectGeneration,
@@ -10423,7 +10425,7 @@ extension NodeAppModel {
             appliedReconnect = true
             self.pushWakeLogger.info("Wake reconnect trigger applied wakeId=\(wakeId, privacy: .public)")
 
-            let connected = await waitForGatewayConnection(timeoutMs: 12000, pollMs: 250)
+            let connected = await waitForGatewayConnection(timeoutMs: connectMs, pollMs: 250)
             guard !Task.isCancelled, connected else {
                 return makeResult(appliedReconnect, .unhandled, "connect_timeout")
             }
@@ -10468,7 +10470,7 @@ extension NodeAppModel {
             let response = try await nodeGateway.request(
                 method: "node.event",
                 paramsJSON: paramsJSON,
-                timeoutSeconds: 8)
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.background.beaconPublish", default: 8000))
             guard let decoded = BackgroundAliveBeacon.decodeResponse(response) else {
                 return (false, "invalid_response")
             }
@@ -10491,7 +10493,7 @@ extension NodeAppModel {
             let data = try await operatorGateway.request(
                 method: "voicewake.get",
                 paramsJSON: "{}",
-                timeoutSeconds: 8)
+                timeoutMilliseconds: NativeTimeouts.milliseconds("ios.voiceWake.read", default: 8000))
             guard let triggers = VoiceWakePreferences.decodeGatewayTriggers(from: data) else { return }
             guard shouldApply() else { return }
             VoiceWakePreferences.saveTriggerWords(triggers)
@@ -10637,7 +10639,7 @@ extension NodeAppModel {
         _ = try await self.nodeGateway.request(
             method: "node.event",
             paramsJSON: requestJSON,
-            timeoutSeconds: Self.agentRequestNodeEventTimeoutSeconds)
+            timeoutMilliseconds: NativeTimeouts.milliseconds("ios.node.agentRequest", default: 8000))
     }
 
     func applyMainSessionKey(_ key: String?) {

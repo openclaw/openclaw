@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { safeParseJsonWithSchema, safeParseWithSchema } from "openclaw/plugin-sdk/extension-shared";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   captureWsEventAsync,
   createDebugProxyWebSocketAgent,
@@ -10,16 +11,13 @@ import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { type RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { z } from "zod";
 import { MattermostPostSchema, type MattermostPost } from "./client.js";
-import type { ChannelAccountSnapshot, RuntimeEnv } from "./runtime-api.js";
+import type { ChannelAccountSnapshot, OpenClawConfig, RuntimeEnv } from "./runtime-api.js";
 
 export type MattermostEventPayload = z.infer<typeof MattermostEventPayloadSchema>;
 
 const MATTERMOST_WEBSOCKET_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
-const MATTERMOST_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
-const MATTERMOST_WEBSOCKET_AUTH_TIMEOUT_MS = 30_000;
 const MATTERMOST_WEBSOCKET_HEALTH_CHECK_INTERVAL_MS = 30_000;
 const MATTERMOST_WEBSOCKET_PING_INTERVAL_MS = 30_000;
-const MATTERMOST_WEBSOCKET_PONG_TIMEOUT_MS = 10_000;
 const MattermostEventPayloadSchema = z.object({
   event: z.string().optional(),
   status: z.string().optional(),
@@ -57,6 +55,7 @@ export function parseMattermostPost(value: unknown): MattermostPost | null {
 }
 
 type CreateMattermostConnectOnceOpts = {
+  cfg?: OpenClawConfig;
   wsUrl: string;
   botToken: string;
   abortSignal?: AbortSignal;
@@ -85,11 +84,13 @@ export function createMattermostConnectOnce(
       }).catch(() => {});
     };
     const agent = createDebugProxyWebSocketAgent(resolveDebugProxySettings());
-    const ws = new WebSocket(opts.wsUrl, {
+    const socketOptions = {
       maxPayload: MATTERMOST_WEBSOCKET_MAX_PAYLOAD_BYTES,
-      handshakeTimeout: MATTERMOST_WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
+      handshakeTimeout: resolveTimeoutMs("plugin.mattermost.websocket-handshake", 30_000, opts.cfg),
+      closeTimeout: resolveTimeoutMs("plugin.mattermost.websocket-close", 30_000, opts.cfg),
       ...(agent ? { agent } : {}),
-    });
+    };
+    const ws = new WebSocket(opts.wsUrl, socketOptions);
     const onAbort = () => ws.terminate();
     opts.abortSignal?.addEventListener("abort", onAbort, { once: true });
 
@@ -118,12 +119,15 @@ export function createMattermostConnectOnce(
             return;
           }
           clearTimeout(protocolPongTimer);
-          protocolPongTimer = setTimeout(() => {
-            protocolPongTimer = undefined;
-            opts.runtime.error?.("mattermost websocket pong timeout — reconnecting");
-            stopHealthChecks();
-            ws.terminate();
-          }, MATTERMOST_WEBSOCKET_PONG_TIMEOUT_MS);
+          protocolPongTimer = setTimeout(
+            () => {
+              protocolPongTimer = undefined;
+              opts.runtime.error?.("mattermost websocket pong timeout — reconnecting");
+              stopHealthChecks();
+              ws.terminate();
+            },
+            resolveTimeoutMs("plugin.mattermost.websocket-pong", 10_000, opts.cfg),
+          );
           try {
             ws.ping();
           } catch (err) {
@@ -210,12 +214,15 @@ export function createMattermostConnectOnce(
             meta: { eventType: "authentication_challenge" },
           });
           ws.send(authPayload);
-          authTimer = setTimeout(() => {
-            authTimer = undefined;
-            opts.runtime.error?.("mattermost websocket authentication timed out — reconnecting");
-            stopHealthChecks();
-            ws.terminate();
-          }, MATTERMOST_WEBSOCKET_AUTH_TIMEOUT_MS);
+          authTimer = setTimeout(
+            () => {
+              authTimer = undefined;
+              opts.runtime.error?.("mattermost websocket authentication timed out — reconnecting");
+              stopHealthChecks();
+              ws.terminate();
+            },
+            resolveTimeoutMs("plugin.mattermost.websocket-auth", 30_000, opts.cfg),
+          );
           scheduleProtocolPing();
 
           void runHealthCheck();

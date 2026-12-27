@@ -1,11 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   floorPositiveFiniteNumber,
+  resolveTimeoutMs,
   resolveIntegerOption,
+  addTimerTimeoutGraceMs,
   timestampMsToIsoString,
 } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -94,6 +97,7 @@ type ResolveCatalogSource = (
 
 export function createCodexCliSessionNodeHostCommands(
   resolveCatalogSource: ResolveCatalogSource,
+  getConfig?: () => OpenClawConfig,
 ): OpenClawPluginNodeHostCommand[] {
   return [
     {
@@ -108,7 +112,7 @@ export function createCodexCliSessionNodeHostCommands(
       dangerous: true,
       hasActiveWork: () => activeResumeSessions.size > 0,
       handle: (paramsJSON, _io, context) =>
-        resumeLocalCodexCliSession(paramsJSON, resolveCatalogSource, context),
+        resumeLocalCodexCliSession(paramsJSON, resolveCatalogSource, context, getConfig?.()),
     },
   ];
 }
@@ -150,6 +154,7 @@ export function createCodexCliSessionNodeInvokePolicies(): OpenClawPluginNodeInv
 }
 
 export async function listCodexCliSessionsOnNode(params: {
+  config?: OpenClawConfig;
   runtime: PluginRuntime;
   requestedNode?: string;
   filter?: string;
@@ -186,18 +191,20 @@ export async function listCodexCliSessionsOnNode(params: {
       limit: params.limit,
       filter: params.filter,
     },
-    timeoutMs: 15_000,
+    timeoutMs: resolveTimeoutMs("plugin.codex.node.cli-list", 15_000, params.config),
     scopes: ["operator.write"],
   });
   return { node, result: parseCodexCliSessionsListResult(raw) };
 }
 
 export async function resolveCodexCliSessionForBindingOnNode(params: {
+  config?: OpenClawConfig;
   runtime: PluginRuntime;
   requestedNode: string;
   sessionId: string;
 }): Promise<{ node: CodexCliSessionNodeInfo; session?: CodexCliSessionSummary }> {
   const listing = await listCodexCliSessionsOnNode({
+    config: params.config,
     runtime: params.runtime,
     requestedNode: params.requestedNode,
     filter: params.sessionId,
@@ -215,6 +222,7 @@ export async function resolveCodexCliSessionForBindingOnNode(params: {
 }
 
 export async function resumeCodexCliSessionOnNode(params: {
+  config?: OpenClawConfig;
   runtime: PluginRuntime;
   nodeId: string;
   sessionId: string;
@@ -268,6 +276,9 @@ export async function resumeCodexCliSessionOnNode(params: {
       catalogHomeId = marker.sourceHomeId;
     }
   }
+  const timeoutMs =
+    params.timeoutMs ??
+    resolveTimeoutMs("plugin.codex.node.cli-resume", DEFAULT_RESUME_TIMEOUT_MS, params.config);
   const raw = await params.runtime.nodes.invoke({
     nodeId: params.nodeId,
     command: CODEX_CLI_SESSION_RESUME_COMMAND,
@@ -277,9 +288,12 @@ export async function resumeCodexCliSessionOnNode(params: {
       ...(catalogHomeId ? { sourceHomeId: catalogHomeId } : {}),
       prompt: params.prompt,
       cwd: params.cwd,
-      timeoutMs: params.timeoutMs,
+      timeoutMs,
     },
-    timeoutMs: (params.timeoutMs ?? DEFAULT_RESUME_TIMEOUT_MS) + 5_000,
+    timeoutMs: addTimerTimeoutGraceMs(
+      timeoutMs,
+      resolveTimeoutMs("plugin.codex.node.cli-resume-response-grace", 5_000, params.config),
+    ),
     sessionKey: params.sessionKey,
     scopes: ["operator.write"],
   });
@@ -347,6 +361,7 @@ async function resumeLocalCodexCliSession(
   paramsJSON: string | null | undefined,
   resolveCatalogSource: ResolveCatalogSource,
   context?: Parameters<OpenClawPluginNodeHostCommand["handle"]>[2],
+  config?: OpenClawConfig,
 ): Promise<string> {
   context?.signal?.throwIfAborted();
   const params = parseJsonRecord(paramsJSON);
@@ -402,7 +417,8 @@ async function resumeLocalCodexCliSession(
       sessionId,
       prompt,
       cwd: typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : undefined,
-      timeoutMs: normalizeTimeoutMs(params.timeoutMs),
+      timeoutMs: normalizeTimeoutMs(params.timeoutMs, config),
+      config,
       codexHome,
       assertCurrent,
       assertExecAuthorized,
@@ -423,6 +439,7 @@ async function runCodexExecResume(params: {
   prompt: string;
   cwd?: string;
   timeoutMs: number;
+  config?: OpenClawConfig;
   codexHome: string;
   assertCurrent?: () => void;
   assertExecAuthorized: () => void;
@@ -460,7 +477,11 @@ async function runCodexExecResume(params: {
         cwd: params.cwd || process.cwd(),
         input: params.prompt,
         env: { ...process.env, CODEX_HOME: params.codexHome },
-        killGraceMs: 2_000,
+        killGraceMs: resolveTimeoutMs(
+          "plugin.codex.node.cli-resume-termination-grace",
+          2_000,
+          params.config,
+        ),
         signal: params.signal,
         terminateOnOutputError: true,
         timeoutMs: params.timeoutMs,
@@ -679,9 +700,13 @@ async function readFileMtimeIso(file: string): Promise<string | undefined> {
   }
 }
 
-function normalizeTimeoutMs(value: unknown): number {
+function normalizeTimeoutMs(value: unknown, config?: OpenClawConfig): number {
   const timeoutMs = floorPositiveFiniteNumber(value);
-  return timeoutMs === undefined ? DEFAULT_RESUME_TIMEOUT_MS : Math.min(60 * 60_000, timeoutMs);
+  return Math.min(
+    timeoutMs ??
+      resolveTimeoutMs("plugin.codex.node.cli-resume", DEFAULT_RESUME_TIMEOUT_MS, config),
+    resolveTimeoutMs("plugin.codex.node.cli-resume-max", 60 * 60_000, config),
+  );
 }
 
 function truncateText(value: string, max: number): string {

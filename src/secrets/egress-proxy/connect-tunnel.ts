@@ -1,5 +1,6 @@
 import net from "node:net";
 import type { Duplex } from "node:stream";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 
 export function connectTargetOrigin(
   scheme: "http" | "https",
@@ -25,10 +26,13 @@ export function startsWithTlsHandshake(socket: Duplex): Promise<boolean | null> 
       }
       resolve(chunk ? chunk[0] === 0x16 : null);
     };
-    const deadline = setTimeout(() => {
-      socket.destroy();
-      settle();
-    }, 30_000);
+    const deadline = setTimeout(
+      () => {
+        socket.destroy();
+        settle();
+      },
+      resolveTimeoutMs("secrets.connect-tunnel", 30_000),
+    );
     deadline.unref();
     socket.once("readable", settle);
     socket.once("close", settle);

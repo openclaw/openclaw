@@ -23,6 +23,7 @@ import {
 } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { resolveStateDir } from "../paths.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import { hasPendingSqliteArchiveWork } from "./session-accessor.sqlite-archive-queue.js";
 import type {
   SqliteArchiveOperation,
@@ -204,15 +205,18 @@ class ArchiveSession {
       createWorker,
       (connection) =>
         new Promise<SqliteArchiveSessionResponse>((resolve, reject) => {
-          const deadline = setTimeout(() => {
-            connection.failure ??= new WorkerTaskError(
-              "Session archiving took longer than 3 minutes. Wait for it to stop, then retry; if it remains stuck, restart the Gateway.",
-              "timeout",
-            );
-            createSubsystemLogger("session-sqlite").warn(connection.failure.message);
-            watchSqliteWorkerSettlement(connection.exited);
-            void connection.worker.terminate().catch(() => {});
-          }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
+          const deadline = setTimeout(
+            () => {
+              connection.failure ??= new WorkerTaskError(
+                "Session archiving took longer than 3 minutes. Wait for it to stop, then retry; if it remains stuck, restart the Gateway.",
+                "timeout",
+              );
+              createSubsystemLogger("session-sqlite").warn(connection.failure.message);
+              watchSqliteWorkerSettlement(connection.exited);
+              void connection.worker.terminate().catch(() => {});
+            },
+            resolveTimeoutMs("config.sqlite-archive-task", SQLITE_ARCHIVE_TASK_TIMEOUT_MS),
+          );
           const cleanup = () => {
             clearTimeout(deadline);
             connection.worker.off("message", receive);

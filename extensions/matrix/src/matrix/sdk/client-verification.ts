@@ -1,9 +1,9 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeNullableString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { loadMatrixCryptoRuntime } from "./client-base.js";
 import { MatrixClientCore } from "./client-core.js";
 import {
-  MATRIX_STATUS_DIAGNOSTIC_TIMEOUT_MS,
   isMatrixAccessTokenInvalidatedError,
   resolveMatrixDiagnostic,
   resolveMatrixDiagnosticResult,
@@ -115,7 +115,10 @@ export abstract class MatrixClientVerification extends MatrixClientCore {
     const recoveryKey = await this.recoveryKeyStore.getRecoveryKeySummary();
     const userId = this.client.getUserId() ?? this.selfUserId ?? null;
     const deviceId = this.client.getDeviceId()?.trim() || null;
-    const diagnosticTimeoutMs = Math.min(this.localTimeoutMs, MATRIX_STATUS_DIAGNOSTIC_TIMEOUT_MS);
+    const diagnosticTimeoutMs = Math.min(
+      this.localTimeoutMs,
+      resolveTimeoutMs("plugin.matrix.status-diagnostic", 10_000, this.cfg),
+    );
     const [backup, deviceVerification, ownDevices] = await Promise.all([
       resolveMatrixDiagnostic(this.getRoomKeyBackupStatus(), diagnosticTimeoutMs),
       resolveMatrixDiagnostic(

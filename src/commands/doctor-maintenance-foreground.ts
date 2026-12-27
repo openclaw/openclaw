@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { TICK_INTERVAL_MS } from "../gateway/server-constants.js";
 import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { acquireGatewayLock, GatewayLockError } from "../infra/gateway-lock.js";
@@ -31,7 +32,10 @@ export async function resolveDoctorMaintenanceWaitDeadlineMs(
       throw error;
     }
   }
-  return DEFAULT_UPDATE_STEP_TIMEOUT_MS - Math.max(DOCTOR_WORK_RESERVE_FLOOR_MS, 2 * rehearsalMs);
+  return (
+    resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS) -
+    Math.max(DOCTOR_WORK_RESERVE_FLOOR_MS, 2 * rehearsalMs)
+  );
 }
 
 export function formatDoctorWaitSeconds(ms: number) {
@@ -81,7 +85,7 @@ export async function acquireDoctorGatewayMaintenanceOwner(
     startedAt +
       TICK_INTERVAL_MS +
       resolveGatewayRestartDeferralTimeoutMs() +
-      GATEWAY_SERVICE_STOP_TIMEOUT_MS,
+      resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS),
   );
   let transientDeadlineMs: number | undefined;
   let waiting: "gateway" | "transient" | undefined;

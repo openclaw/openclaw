@@ -1,9 +1,10 @@
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
@@ -68,11 +69,6 @@ import {
   type CodexThreadRouteReservation,
 } from "./turn-router.js";
 
-const CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS = {
-  exitTimeoutMs: 6_000,
-  forceKillDelayMs: 5_000,
-} as const;
-
 export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
   const { context } = prompt;
   const { runtime, attemptTools } = context;
@@ -89,6 +85,14 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     options,
     nativeHookRelayEvents,
   } = connection;
+  const oneShotClientCloseOptions = {
+    exitTimeoutMs: resolveTimeoutMs("plugin.codex.one-shot.exit-wait", 6_000, params.config),
+    forceKillDelayMs: resolveTimeoutMs(
+      "plugin.codex.one-shot.force-kill-grace",
+      5_000,
+      params.config,
+    ),
+  };
   const modelAdmissionSource = runtime.nativeToolSurfaceEnabled
     ? params.hostCapabilities.retainSourceAuthority?.()
     : undefined;
@@ -181,12 +185,10 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     const client = state.client;
     const retired = clearSharedCodexAppServerClientIfCurrentAndUnclaimed(
       client,
-      CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS,
+      oneShotClientCloseOptions,
     );
     const result =
-      client && retired.closed
-        ? await client.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS)
-        : undefined;
+      client && retired.closed ? await client.closeAndWait(oneShotClientCloseOptions) : undefined;
     if (!result || result.cleanup === "uncertain") {
       throw new Error("Codex one-shot client cleanup could not be confirmed");
     }
@@ -203,12 +205,11 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       await releaseSandboxExecEnvironment();
       const ownedClient = state.releaseSharedClientLease ? state.client : undefined;
       const oneShotClose = params.oneShotCliRun
-        ? ownedClient?.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS)
+        ? ownedClient?.closeAndWait(oneShotClientCloseOptions)
         : undefined;
       releaseSharedClientLeaseOnce();
       if (ownedClient) {
-        const result = await (oneShotClose ??
-          ownedClient.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS));
+        const result = await (oneShotClose ?? ownedClient.closeAndWait(oneShotClientCloseOptions));
         if (params.oneShotCliRun && result.cleanup === "uncertain") {
           throw new Error("Codex isolated client cleanup could not be confirmed");
         }
@@ -542,7 +543,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     }
     const released = await unsubscribeCodexThreadBestEffort(client, {
       threadId: thread.threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+      timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.config),
       assertCurrent,
       withCurrent: cleanupAuthority.withCurrent,
     });
@@ -601,6 +602,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     );
   };
   const startupTimeoutMs = resolveCodexStartupTimeoutMs({
+    config: params.config,
     timeoutMs: params.timeoutMs,
     requestTimeoutMs: appServer.requestTimeoutMs,
     timeoutFloorMs: options.startupTimeoutFloorMs,

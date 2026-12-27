@@ -90,19 +90,29 @@ describe("discord directory live lookups", () => {
     expect(await find(id.slice(1, 4))).toEqual([]);
   });
 
-  it("aborts hanging group directory response bodies after the lookup timeout", async () => {
-    vi.useFakeTimers();
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async (_input, init) => hangingBodyResponse(init?.signal ?? undefined));
+  it.each([undefined, 99, 20_000])(
+    "aborts hanging directory reads at the configured budget (%s)",
+    async (configured) => {
+      vi.useFakeTimers();
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (_input, init) => hangingBodyResponse(init?.signal ?? undefined));
 
-    const rows = listDiscordDirectoryGroupsLive(makeParams({ query: "general" }));
-    const rejection = expect(rows).rejects.toThrow(/abort/i);
+      const params = makeParams({ query: "general" });
+      if (configured !== undefined) {
+        params.cfg.timeouts = { "plugin.discord.directory-lookup": configured };
+      }
+      const rows = listDiscordDirectoryGroupsLive(params);
+      const rejection = expect(rows).rejects.toThrow(/abort/i);
 
-    await vi.advanceTimersByTimeAsync(DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS);
-    await rejection;
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-  });
+      const timeoutMs = configured ?? DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS;
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(fetchSpy.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejection;
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("filters group channels by query and respects limit", async () => {
     mockDirectoryResponses({

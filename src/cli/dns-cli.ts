@@ -9,6 +9,7 @@ import {
 } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pickPrimaryTailnetIPv4, pickPrimaryTailnetIPv6 } from "../infra/tailnet.js";
 import {
@@ -196,7 +197,7 @@ export function registerDnsCli(program: Command) {
         );
       }
 
-      const out = run("brew", ["--prefix"], { timeoutMs: 15_000 });
+      const out = run("brew", ["--prefix"], { timeoutMs: resolveTimeoutMs("cli.dns-cli", 15_000) });
       const prefix = out.trim();
       if (!prefix) {
         throw new Error("failed to resolve Homebrew prefix");

@@ -29,12 +29,12 @@ services:
           IFS= read -r response <&3;
           [[ "$$response" == *" 101 "* ]]
       interval: 30s
-      timeout: 5s
+      timeout: ${OPENCLAW_LIGHTPANDA_HEALTHCHECK_TIMEOUT:-5s}
       start_period: 10s
       retries: 3
     # Override the upstream image's SIGKILL so Tini can forward graceful stop.
     stop_signal: SIGTERM
-    stop_grace_period: 10s
+    stop_grace_period: ${OPENCLAW_LIGHTPANDA_STOP_TIMEOUT:-10s}
     # The official image already runs as its lightpanda user under tini.
     # Docker restarts exited processes, not a still-running unhealthy process.
     restart: unless-stopped

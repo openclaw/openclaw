@@ -32,10 +32,6 @@ use crate::{
     TlsPeerCertificate, TlsTrust,
 };
 
-const DEFAULT_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(15);
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_EVENT_BUFFER_BYTES: usize = 64 * 1024 * 1024;
@@ -71,10 +67,10 @@ impl GatewayClientConfig {
             request,
             tls_trust: TlsTrust::SystemRoots,
             tls_certificate_policy: None,
-            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            challenge_timeout: DEFAULT_CHALLENGE_TIMEOUT,
-            request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            write_timeout: DEFAULT_WRITE_TIMEOUT,
+            connect_timeout: crate::operation_timeout("native.gateway.connect", 10_000),
+            challenge_timeout: crate::operation_timeout("native.gateway.challenge", 15_000),
+            request_timeout: crate::operation_timeout("native.gateway.request", 30_000),
+            write_timeout: crate::operation_timeout("native.gateway.write", 10_000),
             max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_event_buffer_bytes: DEFAULT_MAX_EVENT_BUFFER_BYTES,
@@ -1683,6 +1679,43 @@ mod tests {
             receiver.try_recv(),
             Ok(SessionCommand::CancelRequest { id }) if id == "queue-filler"
         ));
+    }
+
+    #[test]
+    fn transport_timeout_precedence() {
+        const CASE: &str = "OPENCLAW_TEST_NATIVE_TIMEOUT_CASE";
+        if let Ok(case) = std::env::var(CASE) {
+            let cfg = GatewayClientConfig::new("ws://127.0.0.1:18789").unwrap();
+            let defaults = [
+                cfg.connect_timeout, cfg.challenge_timeout, cfg.request_timeout, cfg.write_timeout,
+            ];
+            let expected = match case.as_str() {
+                "short" => [1, 2, 3, 4],
+                "long" => [60_000, 90_000, 120_000, 180_000],
+                "omitted" | "invalid" => [10_000, 15_000, 30_000, 10_000],
+                _ => unreachable!(),
+            };
+            assert_eq!(defaults, expected.map(Duration::from_millis));
+            assert_eq!(cfg.request_timeout(Duration::ZERO).request_timeout, Duration::ZERO);
+            return;
+        }
+        for (case, raw) in [
+            ("omitted", None),
+            ("invalid", Some(r#"{"native.gateway.connect":0,"native.gateway.challenge":-1,"native.gateway.request":"200","native.gateway.write":2147000001}"#)),
+            ("short", Some(r#"{"native.gateway.connect":1,"native.gateway.challenge":2,"native.gateway.request":3,"native.gateway.write":4}"#)),
+            ("long", Some(r#"{"native.gateway.connect":60000,"native.gateway.challenge":90000,"native.gateway.request":120000,"native.gateway.write":180000}"#)),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "session::tests::transport_timeout_precedence"])
+                .env_remove("OPENCLAW_TIMEOUTS")
+                .env(CASE, case);
+            if let Some(raw) = raw {
+                child.env("OPENCLAW_TIMEOUTS", raw);
+            }
+            let result = child.output().unwrap();
+            assert!(result.status.success(), "{case}: {result:?}");
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        }
     }
 
     #[test]

@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vitest";
+import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
+
+describe("operation timeout catalog", () => {
+  it("follows resolver bindings, local key maps and forwarding helpers without conflating equal durations", () => {
+    const text = [
+      'import {resolveTimeoutMs as budget, resolveTimeoutSeconds} from "../config/timeout-defaults.js";',
+      'const ms = budget, keys = { request: "rpc.request" } as const;',
+      "function read(key: string, fallback: number) { return ms(key, fallback); }",
+      "read(keys.request, 2 * 500);",
+      'budget("rpc.reply", 1000);',
+      'resolveTimeoutSeconds("rpc.reply", costly ? 3 : 10);',
+      'function unrelated(budget) { return budget("not.real", 1); }',
+      '// budget("comment.only", 2);',
+      'const message = \x27budget("string.only", 3)\x27;',
+    ].join("\n");
+    const files = [
+      { file: "src/rpc/lifecycle.ts", text },
+      {
+        file: "src/rpc/another.ts",
+        text: 'import {resolveTimeoutMs as budget} from "../config/timeout-defaults.js"; budget("rpc.reply", 1000);',
+      },
+      { file: "src/rpc/lifecycle.test.ts", text: text + '\nbudget("test.only", 9);' },
+    ];
+    const result = buildTimeoutCatalog(files);
+    expect(result).toEqual([
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "ms",
+        fallback: 1000,
+        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:5"],
+      },
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "s",
+        fallback: "conditional",
+        locations: ["src/rpc/lifecycle.ts:6"],
+      },
+      {
+        surface: "operation",
+        key: "rpc.request",
+        unit: "ms",
+        fallback: 1000,
+        locations: ["src/rpc/lifecycle.ts:4"],
+      },
+    ]);
+    expect(buildTimeoutCatalog(files.toReversed())).toEqual(result);
+  });
+  it("resolves numeric imports and re-exports from the selected sources without running them", () => {
+    const files = [
+      { file: "src/rpc/constants.ts", text: "export const WAIT_MS = 3 * 1000;" },
+      { file: "src/rpc/policy.ts", text: 'export {WAIT_MS as REQUEST_MS} from "./constants.js";' },
+      {
+        file: "src/rpc/owner.ts",
+        text: 'import {resolveTimeoutSeconds} from "../config/timeout-defaults.js"; import {REQUEST_MS as ms} from "./policy.js"; resolveTimeoutSeconds("rpc.wait", ms / 1000);',
+      },
+    ];
+    expect(buildTimeoutCatalog(files.toReversed())).toEqual([
+      {
+        surface: "operation",
+        key: "rpc.wait",
+        unit: "s",
+        fallback: 3,
+        locations: ["src/rpc/owner.ts:1"],
+      },
+    ]);
+  });
+  it("distinguishes native, UI, CLI, environment and schema controls", () => {
+    const entries = buildTimeoutCatalog([
+      {
+        file: "src/cli/probe.ts",
+        text: 'import {resolveTimeoutMs} from "../config/timeout-defaults.js";\ncmd.command("probe").option("--timeout <ms>", "Timeout", String(resolveTimeoutMs("gateway.probe", 2000)));',
+      },
+      {
+        file: "extensions/search/openclaw.plugin.json",
+        text: JSON.stringify({
+          id: "search",
+          configSchema: { properties: { requestTimeoutSeconds: { type: "number", default: 3 } } },
+        }),
+      },
+      {
+        file: "apps/ios/Sources/Transfer.swift",
+        text: 'NativeTimeouts.seconds(\n "share.http", default: 2.5)\nNativeTimeouts.overrideMilliseconds("share.wait")',
+      },
+      {
+        file: "apps/android/wear-shared/OperationTimeout.kt",
+        text: "enum class OperationTimeout {\n  GatewayRead(20_000),\n  WatchRpc(null),\n}\nprivate val watchKeys = setOf(OperationTimeout.WatchRpc)",
+      },
+      { file: "apps/linux/omarchy/bridge.py", text: 'TIMEOUTS.get("bridge.call", 4_000)' },
+      {
+        file: "crates/socket/src/lib.rs",
+        text: '#[cfg(test)]\nmod tests { crate::operation_timeout("fake.socket", 1); }\nopenclaw_gateway_client::operation_timeout("socket.write", 4_500);',
+      },
+      { file: "deploy/gateway/compose.yaml", text: "timeout: ${OPENCLAW_HEALTH_TIMEOUT:-5s}" },
+      {
+        file: "scripts/install.sh",
+        text: 'if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then wait="$(openclaw_timeout_seconds install.stop 6)"; fi',
+      },
+      {
+        file: "ui/src/pages/probe.ts",
+        text: 'import {PageRetryWindow} from "./page-retry-window.ts"; new PageRetryWindow("ui.probe", [200]);',
+      },
+      {
+        file: "src/cli/negative.ts",
+        text: 'import {resolveTimeoutMs} from "./unrelated.js"; resolveTimeoutMs("unrelated.api", 4);',
+      },
+    ]);
+    expect(
+      entries.map(({ surface, key, unit, fallback }) => [surface, key, unit, fallback]),
+    ).toEqual([
+      ["android", "gatewayRead", "ms", 20_000],
+      ["config", "plugins.entries.search.config.requestTimeoutSeconds", "s", 3],
+      ["env", "OPENCLAW_HEALTH_TIMEOUT", "s", 5],
+      ["env", "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS", "s", "set by caller or enclosing policy"],
+      ["environment operation", "install.stop", "s", 6],
+      ["flag", "probe --timeout", "ms", "operation: gateway.probe"],
+      ["ios", "share.http", "s", 2.5],
+      ["ios", "share.wait", "ms", "set by caller or enclosing policy"],
+      ["omarchy", "bridge.call", "ms", 4000],
+      ["operation", "gateway.probe", "ms", 2000],
+      ["rust-native", "socket.write", "ms", 4500],
+      ["ui", "ui.probe", "ms", "retry policy (no fixed elapsed deadline)"],
+      ["wear", "watchRpc", "ms", "set by caller or enclosing policy"],
+    ]);
+  });
+  it("includes schema-only settings and shipped QA suite controls but not counters or test cases", () => {
+    const suite =
+      'import {resolveTimeoutMs} from "openclaw/plugin-sdk/number-runtime"; resolveTimeoutMs("qa.fetch", 2000);';
+    const entries = buildTimeoutCatalog(
+      [
+        { file: "extensions/qa-lab/src/suite-runtime-probe.ts", text: suite },
+        {
+          file: "extensions/qa-lab/src/suite-runtime-probe.test.ts",
+          text: suite.replace("qa.fetch", "qa.test-only"),
+        },
+        { file: "scripts/install.sh", text: 'need="${OPENCLAW_DOCKER_BUILD_REQUIRE_TIMEOUT:-1}"' },
+      ],
+      {
+        properties: {
+          tools: {
+            properties: {
+              readTimeoutMs: { default: 5000 },
+              circuitBreakerMaxTimeouts: { default: 3 },
+            },
+          },
+        },
+      },
+    );
+    expect(entries.map(({ surface, key, fallback }) => [surface, key, fallback])).toEqual([
+      ["config", "tools.readTimeoutMs", 5000],
+      ["operation", "qa.fetch", 2000],
+    ]);
+  });
+  it("separates explicit config and schema defaults from override-only lookups and test environments", () => {
+    const schema = {
+      channelId: "sample",
+      schema: {
+        properties: {
+          accounts: {
+            additionalProperties: {
+              properties: { readTimeoutMs: { type: "number", default: 4000 } },
+            },
+          },
+        },
+      },
+    };
+    const result = buildTimeoutCatalog([
+      {
+        file: "src/config/bundled-channel-config-metadata.generated.ts",
+        text:
+          "const loadPackedChannelRows = () => [[" + JSON.stringify(JSON.stringify(schema)) + "]];",
+      },
+      {
+        file: "src/rpc/probe.ts",
+        text: [
+          'import {resolveTimeoutMs} from "../config/timeout-defaults.js";',
+          'const waitMs = cfg.gateway.probeTimeoutMs ?? resolveTimeoutMs("gateway.probe", 1500);',
+          'const overrideOnly = resolveTimeoutMs("gateway.retire", 0);',
+          "const harnessOnly = process.env.OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS ?? 1;",
+        ].join("\n"),
+      },
+    ]).map(({ surface, key, unit, fallback }) => [surface, key, unit, fallback]);
+    expect(result).toEqual([
+      ["config", "channels.sample.accounts.*.readTimeoutMs", "ms", 4000],
+      ["config", "gateway.probeTimeoutMs", "ms", "operation: gateway.probe"],
+      ["operation", "gateway.probe", "ms", 1500],
+      ["operation", "gateway.retire", "ms", "sentinel: 0 (caller-defined behavior)"],
+    ]);
+  });
+});

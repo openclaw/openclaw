@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isEmbeddedRunHandleCompacting } from "../agents/embedded-agent-runner/runs.probes.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { diagnosticLogger as diag, logSessionStateChange } from "../logging/diagnostic-runtime.js";
@@ -673,8 +674,11 @@ export function expireVisibleStaleOperation(operation: ReplyOperation | undefine
 export function resolveVisibleActiveWaitMs(operation: ReplyOperation | undefined): number {
   const deadline = operation?.watchdog.decide().deadlineAtMs;
   return deadline === undefined
-    ? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS
-    : Math.min(REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS, Math.max(1, deadline - Date.now()));
+    ? resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS)
+    : Math.min(
+        resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
+        Math.max(1, deadline - Date.now()),
+      );
 }
 
 export {

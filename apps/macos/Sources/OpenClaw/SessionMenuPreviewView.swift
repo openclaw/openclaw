@@ -202,7 +202,6 @@ struct SessionMenuPreviewView: View {
 
 enum SessionMenuPreviewLoader {
     private static let logger = Logger(subsystem: "ai.openclaw", category: "SessionPreview")
-    private static let previewTimeoutSeconds: Double = 4
     static let cacheMaxAgeSeconds: TimeInterval = 30
     private static let previewMaxChars = 240
 
@@ -287,10 +286,10 @@ enum SessionMenuPreviewLoader {
         gateway: GatewayConnection) async throws -> (OpenClawSessionsPreviewPayload, GatewayConnection.ServerLease)
     {
         let boundedItems = self.normalizeMaxItems(maxItems)
-        let timeoutMs = Int(self.previewTimeoutSeconds * 1000)
+        let timeoutMs = AppTimeouts.milliseconds("macos.gateway.sessionPreview", default: 4000)
         return try await SessionPreviewLimiter.shared.withPermit {
             try await AsyncTimeout.withTimeout(
-                seconds: self.previewTimeoutSeconds,
+                seconds: Double(timeoutMs) / 1000,
                 onTimeout: { PreviewTimeoutError() },
                 operation: {
                     let lease: GatewayConnection.ServerLease = if let connected = await gateway.captureServerLease() {

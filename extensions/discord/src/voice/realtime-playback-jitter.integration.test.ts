@@ -6,10 +6,13 @@ import { createRealtimePlaybackFixture } from "./realtime-playback.integration.t
 
 const tone = () => Buffer.alloc(960, Buffer.from([0xa0, 0x0f, 0xa0, 0x0f, 0x60, 0xf0, 0x60, 0xf0]));
 
-async function createJitterFixture() {
+async function createJitterFixture(timeouts?: Record<string, number>) {
   await loadLibopus();
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  const fixture = createRealtimePlaybackFixture(undefined, { outputAudioMode: "continuous" });
+  const fixture = createRealtimePlaybackFixture(undefined, {
+    outputAudioMode: "continuous",
+    timeouts,
+  });
   onTestFinished(() => {
     fixture.close();
     vi.restoreAllMocks();
@@ -63,6 +66,27 @@ it("absorbs an 80 ms delivery reorder gap without inserting playback silence", a
   expect([complete, consumedMs, missingFrames, resources.size]).toEqual([true, 2_000, 0, 1]);
   expect(fixture.onTerminalError).not.toHaveBeenCalled();
 });
+
+it.each([
+  [undefined, 120],
+  [40, 40],
+  [250, 250],
+] as const)(
+  "plays a short continuous reply at its preroll deadline (%s)",
+  async (configured, deadline) => {
+    const fixture = await createJitterFixture(
+      configured === undefined
+        ? undefined
+        : { "plugin.discord.voice-continuous-preroll": configured },
+    );
+    const play = vi.spyOn(fixture.player, "play");
+    fixture.callbacks.onAudio(tone());
+    await vi.advanceTimersByTimeAsync(deadline - 1);
+    expect(play).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(play).toHaveBeenCalledOnce();
+  },
+);
 
 it("retires a short continuous reply before its startup deadline without late playback", async () => {
   const fixture = await createJitterFixture();

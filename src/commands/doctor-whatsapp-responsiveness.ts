@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import type { StatusSummary } from "../status/summary.js";
@@ -43,7 +44,10 @@ function listLocalTuiProcesses(): LocalTuiProcess[] {
   const ps = spawnSync("ps", ["-axo", "pid=,command="], {
     encoding: "utf8",
     killSignal: "SIGKILL",
-    timeout: LOCAL_TUI_PROCESS_PROBE_TIMEOUT_MS,
+    timeout: resolveTimeoutMs(
+      "commands.local-tui-process-probe",
+      LOCAL_TUI_PROCESS_PROBE_TIMEOUT_MS,
+    ),
   });
   if (ps.error || ps.status !== 0 || typeof ps.stdout !== "string") {
     return [];

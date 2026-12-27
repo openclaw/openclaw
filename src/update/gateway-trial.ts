@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
 import { resolveIsNixMode } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -87,7 +88,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
             installKind: status.installKind,
             git: status.git,
           }).channel,
-          timeoutMs: 10 * 60_000,
+          timeoutMs: resolveTimeoutMs("update.gateway-trial", 10 * 60_000),
         });
         step = result.step;
         const targets = result.plugins?.reloadTargets ?? [];

@@ -39,6 +39,7 @@ import {
 } from "./message-activity.js";
 import { setPendingUploadActivityIdFs } from "./pending-uploads-fs.js";
 import { buildMSTeamsPresentationCard } from "./presentation.js";
+import type { MSTeamsTimeoutSettings } from "./request-timeout.js";
 import { sendMSTeamsActivityWithReference } from "./sdk-proactive.js";
 import type { MSTeamsActivityLike } from "./sdk-types.js";
 import type { MSTeamsApp } from "./sdk.js";
@@ -132,6 +133,7 @@ export function renderReplyPayloadsToMessages(
 
 export async function sendMSTeamsMessages(
   params: {
+    cfg?: MSTeamsTimeoutSettings;
     replyStyle: MSTeamsReplyStyle;
     accountId?: string | null;
     app: MSTeamsApp;
@@ -232,6 +234,7 @@ export async function sendMSTeamsMessages(
               throw new Error("MS Teams Graph token provider unavailable for SharePoint file send");
             }
             const siteId = await resolveMSTeamsSharePointSiteId({
+              cfg: params.cfg,
               ...options,
               siteId: sharePointSiteId,
               accountId: params.accountId,
@@ -243,6 +246,7 @@ export async function sendMSTeamsMessages(
             const chatId = conversationRef.conversation?.id;
 
             const uploaded = await uploadAndShareSharePoint({
+              cfg: params.cfg,
               assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff,
               buffer: media.buffer,
               filename: fileName,
@@ -254,6 +258,7 @@ export async function sendMSTeamsMessages(
             });
 
             const driveItem = await getDriveItemProperties({
+              cfg: params.cfg,
               assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff,
               siteId,
               itemId: uploaded.itemId,

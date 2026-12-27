@@ -3,6 +3,7 @@ import path from "node:path";
 import process from "node:process";
 import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import type {
   SessionCatalogSession,
@@ -109,7 +110,10 @@ const OPENCODE_PARAMETER_MESSAGES = {
   invalidThreadId: "threadId is invalid",
 };
 
-async function runOpenCode(args: string[], timeoutMs = CLI_TIMEOUT_MS): Promise<string> {
+async function runOpenCode(
+  args: string[],
+  timeoutMs = resolveTimeoutMs("plugin.opencode.session-catalog-cli", CLI_TIMEOUT_MS),
+): Promise<string> {
   const configDirectory = args.includes("--standalone")
     ? await mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "opencode-config-"))
     : undefined;
@@ -191,7 +195,7 @@ export async function queryOpenCodeDatabase(query: string): Promise<unknown> {
 export async function runOpenCodeApi(
   operation: string,
   params: string[],
-  timeoutMs = CLI_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.opencode.session-catalog-cli", CLI_TIMEOUT_MS),
 ): Promise<string> {
   return runOpenCode(
     ["api", "--standalone", operation, ...params.flatMap((param) => ["--param", param])],
@@ -205,7 +209,8 @@ async function queryOpenCodeSessions(query: string, count: number): Promise<unkn
   }
   const sessions: unknown[] = [];
   let cursor: string | undefined;
-  const deadline = performance.now() + CLI_TIMEOUT_MS;
+  const deadline =
+    performance.now() + resolveTimeoutMs("plugin.opencode.session-catalog-cli", CLI_TIMEOUT_MS);
   while (sessions.length < count) {
     const limit = Math.max(OPENCODE_SESSION_CATALOG_MAX_PAGE_LIMIT, count - sessions.length);
     const parsed: unknown = JSON.parse(

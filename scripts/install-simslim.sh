@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/host-timeout.sh"
+
 if [[ "$#" -ne 1 || -z "$1" ]]; then
   echo "usage: $0 <install-directory>" >&2
   exit 2
@@ -24,8 +26,8 @@ extract_dir="$temp_dir/extract"
 
 
 curl --fail --location --silent --show-error \
-  --connect-timeout 10 --max-time 120 \
-  --retry 3 --retry-all-errors --retry-max-time 120 \
+  --connect-timeout "$(openclaw_timeout_seconds install.native-tool-connect 10)" --max-time "$(openclaw_timeout_seconds install.native-tool-download 120)" \
+  --retry 3 --retry-all-errors --retry-max-time "$(openclaw_timeout_seconds install.native-tool-download-retry 120)" \
   --output "$archive" \
   "https://github.com/MobAI-App/simslim/releases/download/v$simslim_version/simslim-v$simslim_version-macos-arm64.tar.gz"
 archive_checksum="$(shasum -a 256 "$archive" | awk '{print $1}')"

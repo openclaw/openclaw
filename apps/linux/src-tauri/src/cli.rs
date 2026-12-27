@@ -225,6 +225,7 @@ impl OpenClawCli {
         &self,
         args: &[&str],
         spawn: &SpawnCommand<'_>,
+        timeout: Duration,
     ) -> Result<T, CliError> {
         let mut command = self.command(args)?;
         let mut output = ChromeSetupOutput::new().map_err(|error| {
@@ -239,7 +240,7 @@ impl OpenClawCli {
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::null());
         let mut child = spawn(&mut command).map_err(CliError::Spawn)?;
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + timeout;
         let result = loop {
             if output
                 .file
@@ -258,7 +259,9 @@ impl OpenClawCli {
                         "Could not wait for Chrome setup: {error}"
                     )))
                 }
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                Ok(None) if Instant::now() < deadline => thread::sleep(
+                    Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+                ),
                 Ok(None) => {
                     break Err(CliError::CommandFailed(
                         "Chrome setup timed out; retry with openclaw browser extension install."

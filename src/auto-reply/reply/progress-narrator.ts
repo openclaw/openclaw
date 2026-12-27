@@ -9,6 +9,7 @@ import { resolveUtilityModelSelectionForAgent } from "../../agents/utility-model
 import { PROGRESS_STATUS_PREAMBLE_FRESH_MS } from "../../channels/progress-draft-compositor.js";
 import { sanitizeProgressStatusText } from "../../channels/progress-draft-status-text.js";
 import { isChannelProgressDraftWorkToolName } from "../../channels/streaming.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import type { AgentEventPayload, AgentEventStream } from "../../infra/agent-events.js";
@@ -24,7 +25,8 @@ import {
 const narratorLog = createSubsystemLogger("auto-reply/progress-narrator");
 
 const MIN_INTERVAL_MS = 12_000;
-const NARRATION_TIMEOUT_MS = 10_000;
+const getNarrationTimeoutMs = () =>
+  resolveTimeoutMs("auto-reply.progress-narrator.narration", 10_000);
 const NARRATION_MAX_CHARS = 280;
 const NARRATION_NOTE_MAX_CHARS = 160;
 const VISIBILITY_RETRY_MS = 1_000;
@@ -133,10 +135,10 @@ export function attachProgressNarratorToReplyOptions(params: {
   }
 
   const generate = async (input: ProgressNarrationInput, turnSignal: AbortSignal) => {
-    const deadline = performance.now() + NARRATION_TIMEOUT_MS;
+    const deadline = performance.now() + getNarrationTimeoutMs();
     const controller = new AbortController();
     const signal = AbortSignal.any([turnSignal, controller.signal]);
-    const timeout = setTimeout(() => controller.abort(), NARRATION_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), getNarrationTimeoutMs());
     try {
       const prepared = await (preparedPromise ??= prepareNarrationModel({
         cfg,

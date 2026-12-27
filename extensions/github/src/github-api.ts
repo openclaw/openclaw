@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
 import {
@@ -284,7 +285,9 @@ export async function fetchGitHubApi(
   const cooldowns = transportCooldowns.get(fetchImpl) ?? new Map<string, ControlUiGitHubError>();
   transportCooldowns.set(fetchImpl, cooldowns);
 
-  const timeout = AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(
+    resolveTimeoutMs("plugin.github.api-request", GITHUB_REQUEST_TIMEOUT_MS),
+  );
   const signal = AbortSignal.any(
     [timeout, callerSignal, identity?.signal].filter(
       (candidate): candidate is AbortSignal => candidate !== undefined,

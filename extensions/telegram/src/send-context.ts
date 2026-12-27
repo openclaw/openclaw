@@ -27,7 +27,8 @@ import {
   findTelegramRequestAuthorityError,
 } from "./request-authority.js";
 import {
-  TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
+  resolveTelegramClientBackstopSeconds,
+  type TelegramTimeoutConfig,
   telegramUploadTimeoutTransformer,
 } from "./request-timeouts.js";
 import type { TelegramRichMessageContextParams } from "./rich-message.js";
@@ -129,6 +130,7 @@ function closeCachedTelegramClientOptions(entry: CachedTelegramClientOptions): v
 
 function resolveTelegramClientOptions(
   account: ResolvedTelegramAccount,
+  cfg: TelegramTimeoutConfig,
 ): CachedTelegramClientOptions {
   const proxyKey = account.config.proxy?.trim() ?? "";
   const autoSelectFamily = account.config.network?.autoSelectFamily;
@@ -136,22 +138,23 @@ function resolveTelegramClientOptions(
     typeof autoSelectFamily === "boolean" ? String(autoSelectFamily) : "default";
   const dnsResultOrderKey = account.config.network?.dnsResultOrder ?? "default";
   const apiRootKey = account.config.apiRoot?.trim() ?? "";
-  const cacheKey = `${account.accountId}::${proxyKey}::${autoSelectFamilyKey}::${dnsResultOrderKey}::${apiRootKey}`;
+  const cacheKey = `${account.accountId}::${proxyKey}::${autoSelectFamilyKey}::${dnsResultOrderKey}::${apiRootKey}::${JSON.stringify(cfg.timeouts ?? {})}`;
   const cached = telegramClientOptionsCache.get(cacheKey);
   if (cached) {
     return cached;
   }
   const normalizedApiRoot = apiRootKey ? normalizeTelegramApiRoot(apiRootKey) : undefined;
   const proxyFetch = proxyKey ? makeProxyFetch(proxyKey) : undefined;
-  const transport = resolveTelegramTransport(proxyFetch, { network: account.config.network });
+  const transport = resolveTelegramTransport(proxyFetch, { network: account.config.network, cfg });
   const fetchImpl = createTelegramClientFetch({
     fetchImpl: asTelegramClientFetch(transport.fetch),
+    cfg,
     transport,
   });
   const entry: CachedTelegramClientOptions = {
     clientOptions: {
       fetch: asTelegramClientFetch(fetchImpl),
-      timeoutSeconds: TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
+      timeoutSeconds: resolveTelegramClientBackstopSeconds(cfg),
       ...(normalizedApiRoot ? { apiRoot: normalizedApiRoot } : {}),
     },
     transport,
@@ -292,7 +295,7 @@ export async function withTelegramApiContext<T>(
   if (opts.api) {
     api = opts.api as TelegramApi;
   } else {
-    const client = resolveTelegramClientOptions(account);
+    const client = resolveTelegramClientOptions(account, { timeouts: cfg.timeouts });
     const fetch = client.clientOptions.fetch;
     const clientOptions = opts.assertPlatformSendAuthorized
       ? {

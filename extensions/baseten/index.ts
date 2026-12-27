@@ -1,4 +1,5 @@
 import { streamSimple } from "openclaw/plugin-sdk/llm";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
@@ -150,7 +151,7 @@ export default defineSingleProviderPluginEntry({
           profileId,
           signal: ctx.signal,
           modelDiscovery: {
-            timeoutMs: 10_000,
+            timeoutMs: resolveTimeoutMs("plugin.baseten.model-discovery", 10_000, ctx.config),
             ttlMs: 5 * 60 * 1000,
             projectRows: projectBasetenLiveModels,
           },

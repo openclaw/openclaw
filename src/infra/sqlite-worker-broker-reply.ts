@@ -1,6 +1,7 @@
 import { deserialize, serialize } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { sleepWithAbort } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
@@ -119,7 +120,9 @@ export async function dispatchSqliteWorkerJob(
         assertStateAccess = await acquireWithWait({
           acquire: prepareAccess,
           shouldRetry: isPending,
-          deadlineMs: performance.now() + OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          deadlineMs:
+            performance.now() +
+            resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
           pollIntervalMs: 10,
           sleep: (ms) => sleepWithAbort(ms, job.signal),
         });

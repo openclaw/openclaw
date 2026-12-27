@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { resolveNpmJsonString } from "./npm-json-output.mts";
 import { isRecord } from "./record-shared.mjs";
 import { buildReleasePublishDispatchCommand } from "./release-publish-preflight-interface.mts";
@@ -462,7 +463,7 @@ export async function publish(ctx: ReleaseContext): Promise<void> {
   const reportedChildren = new Set<string>();
   await pollRelease(ctx, {
     label: `npm visibility of openclaw@${state.release}`,
-    timeoutMs: 2 * HOUR,
+    timeoutMs: resolveTimeoutMs("release.npm.visibility", 2 * HOUR),
     next,
     probe: async () => {
       await approveReleaseGates(ctx, state.repo, id, "npm-release");

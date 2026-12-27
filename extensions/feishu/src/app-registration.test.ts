@@ -17,7 +17,6 @@ vi.mock("openclaw/plugin-sdk/media-runtime", () => ({
 
 type RegistrationFetchOptions = {
   fetchImpl: typeof fetch;
-  timeoutMs?: number;
 };
 
 const fetchWithSsrFGuard = ssrfRuntime.fetchWithSsrFGuard;
@@ -108,13 +107,20 @@ describe("Feishu app registration", () => {
     vi.useFakeTimers();
     mockRegistrationFetch({ fetchImpl: pendingFetch() });
     const settled = vi.fn();
-    const poll = pollAppRegistration({ ...pollParams, interval: 5, expireIn: 30 }).then(
-      settled,
-      () => settled("rejected"),
-    );
+    const poll = pollAppRegistration({
+      ...pollParams,
+      interval: 90,
+      expireIn: 30,
+      cfg: { timeouts: { "plugin.feishu.app-registration": 60_000 } },
+    }).then(settled, () => settled("rejected"));
     await vi.advanceTimersByTimeAsync(0);
+    expect(ssrfRuntime.fetchWithSsrFGuard).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: 30_000 }),
+    );
     vi.setSystemTime(Date.now() - 10 * 60_000);
-    await vi.advanceTimersByTimeAsync(35_000);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "timeout" });
     await poll;
   });
@@ -177,10 +183,11 @@ describe("Feishu app registration", () => {
   it("times out registration POSTs when accounts never return headers", async () => {
     await withRegistrationServer(
       (_req, _res) => {},
-      async (options) => {
+      async () => {
         const started = Date.now();
-        mockRegistrationFetch({ ...options, timeoutMs: 80 });
-        await expect(beginAppRegistration("feishu")).rejects.toMatchObject({
+        await expect(
+          beginAppRegistration("feishu", { timeouts: { "plugin.feishu.app-registration": 80 } }),
+        ).rejects.toMatchObject({
           name: "TimeoutError",
           message: "request timed out",
         });

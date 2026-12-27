@@ -28,7 +28,7 @@ async function runObserverBotNoReplyScenario(params: {
     ...(withMention ? { mentionUserIds: [params.context.sutUserId] } : {}),
     roomId: params.context.roomId,
     sutUserId: params.context.sutUserId,
-    timeoutMs: resolveMatrixQaNoReplyWindowMs(params.context.timeoutMs),
+    timeoutMs: resolveMatrixQaNoReplyWindowMs(params.context.timeoutMs, params.context),
     token,
   });
 }
@@ -117,7 +117,7 @@ export async function runAllowBotsSelfSenderIgnoredScenario(
     roomId: context.roomId,
     sendClient: sutSender,
     sutUserId: context.sutUserId,
-    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs),
+    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context),
     token,
   });
 }

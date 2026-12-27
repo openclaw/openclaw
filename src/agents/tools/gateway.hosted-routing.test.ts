@@ -349,10 +349,9 @@ describe("Gateway tool identity and hosted routing", () => {
     "rejects a retired Gateway binding %s",
     async (closure) => {
       const wireRetry = closure === "before wire retry";
-      let boundContext: GatewayRequestContext | undefined = {
-        ...(wireRetry ? { localEmbedded: true } : {}),
-        trackExecution: (run: () => Promise<void>) => run(),
-      } as GatewayRequestContext;
+      let boundContext: GatewayRequestContext | undefined = wireRetry
+        ? { ...context, localEmbedded: true }
+        : context;
       await withCaller({ gatewayContextResolver: () => boundContext }, async () => {
         if (wireRetry) {
           mocks.callGateway.mockImplementationOnce(async () => {

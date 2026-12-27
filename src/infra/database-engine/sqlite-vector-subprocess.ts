@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { serialize } from "node:v8";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { BrokerChild } from "../../process/spawn-broker/child.js";
 import { getSpawnBroker } from "../../process/spawn-broker/context.js";
 import { spawnProcess } from "../../process/spawn-utils.js";
@@ -173,6 +174,7 @@ async function runAdmittedVectorKnn<Row>(
   const sqliteLibrary = ensureSqliteLibrarySelected();
   const input: VectorKnnChildInput = {
     databasePath: params.databasePath,
+    busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", 5_000),
     extensionPath: params.extensionPath,
     ...(sqliteLibrary.source !== "runtime" ? { sqliteLibraryPath: sqliteLibrary.path } : {}),
     request: serialize(params.request).toString("base64"),
@@ -307,22 +309,25 @@ async function runAdmittedVectorKnn<Row>(
       }
       terminationReason = reason;
       ownedWorker.retire();
-      killExitTimer = setTimeout(() => {
-        if (!closed) {
-          stdin.destroy();
-          stdout.destroy();
-          stderr.destroy();
-          child.unref();
-          settleCaller(() =>
-            reject(
-              new VectorKnnSubprocessError(
-                "memory vector KNN child did not exit after SIGKILL",
-                "termination-timeout",
+      killExitTimer = setTimeout(
+        () => {
+          if (!closed) {
+            stdin.destroy();
+            stdout.destroy();
+            stderr.destroy();
+            child.unref();
+            settleCaller(() =>
+              reject(
+                new VectorKnnSubprocessError(
+                  "memory vector KNN child did not exit after SIGKILL",
+                  "termination-timeout",
+                ),
               ),
-            ),
-          );
-        }
-      }, KILL_EXIT_TIMEOUT_MS);
+            );
+          }
+        },
+        resolveTimeoutMs("infra.sqlite-vector-subprocess.kill-exit", KILL_EXIT_TIMEOUT_MS),
+      );
     };
     const abort = () => {
       requestTermination(toAbortError(params.signal!));

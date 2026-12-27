@@ -17,6 +17,7 @@ import {
   reserveExternalWindowForDeferredNavigation,
   resolveSafeExternalUrl,
 } from "../../lib/open-external-url.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   MODEL_SETUP_AUTH_START_TIMEOUT_MS,
@@ -259,7 +260,7 @@ export class ModelSetupWizardRunner {
             ...params,
             ...(agentId ? { agentId } : {}),
           },
-          { timeoutMs: null },
+          { timeoutMs: null, background: true },
         )
         .catch((error: unknown): ModelSetupWizardResult => {
           if (!isSetupAdmissionBusyError(error)) {
@@ -444,10 +445,14 @@ export class ModelSetupWizardRunner {
       }
       return result;
     });
-    return await raceWithTimeout(retainedRequest, MODEL_SETUP_AUTH_START_TIMEOUT_MS, () => {
-      timedOut = true;
-      throw new Error(this.options.gatewayNotRespondingMessage());
-    });
+    return await raceWithTimeout(
+      retainedRequest,
+      resolveUiTimeoutMs("ui.model-setup.wizard-start", MODEL_SETUP_AUTH_START_TIMEOUT_MS),
+      () => {
+        timedOut = true;
+        throw new Error(this.options.gatewayNotRespondingMessage());
+      },
+    );
   }
 
   private async requestNext(
@@ -677,7 +682,12 @@ export class ModelSetupWizardRunner {
         .request<WizardStatusResult>(
           "wizard.cancel",
           { sessionId: session.sessionId, ...(closeInput ? { closeInput: true } : {}) },
-          { timeoutMs: MODEL_SETUP_AUTH_START_TIMEOUT_MS },
+          {
+            timeoutMs: resolveUiTimeoutMs(
+              "ui.model-setup.wizard-cancel",
+              MODEL_SETUP_AUTH_START_TIMEOUT_MS,
+            ),
+          },
         )
         .then((result) => {
           if (result.status === "cancelled" || result.status === "error") {

@@ -8,6 +8,7 @@ import { resolveConfiguredGitHubHost } from "../agents/github-host.js";
 import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import type { GitOperationStarter } from "../infra/git-network-retry.js";
@@ -92,7 +93,9 @@ export async function materializeProjectClone(
       scope: "projects.clone",
       key: fingerprint,
       leaseMs: PROJECT_CLONE_LEASE_MS,
-      waitMs: options.leaseWaitMs ?? PROJECT_CLONE_WAIT_MS,
+      waitMs:
+        options.leaseWaitMs ??
+        resolveTimeoutMs("projects.project-clone-wait", PROJECT_CLONE_WAIT_MS),
       ...(signal ? { signal } : {}),
       leaseLabel: "project clone lease",
       operationLabel: "projects.clone.lease",

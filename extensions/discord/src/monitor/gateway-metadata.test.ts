@@ -51,6 +51,44 @@ describe("Discord gateway metadata", () => {
     ).toEqual([90_000, 30_000, 30_000]);
   });
 
+  it.each([
+    { cfgMs: 150_000, envMs: undefined, callMs: undefined, expectedMs: 150_000 },
+    { cfgMs: 150_000, envMs: "17", callMs: undefined, expectedMs: 17 },
+    { cfgMs: 150_000, envMs: "17", callMs: 9, expectedMs: 9 },
+  ])(
+    "aborts the metadata request after $expectedMs ms",
+    async ({ cfgMs, envMs, callMs, expectedMs }) => {
+      vi.useFakeTimers();
+      try {
+        const onAbort = vi.fn();
+        const pending = fetchDiscordGatewayInfoWithTimeout({
+          token: "test",
+          cfg: { timeouts: { "plugin.discord.gateway-metadata": cfgMs } },
+          env: { OPENCLAW_DISCORD_GATEWAY_INFO_TIMEOUT_MS: envMs },
+          timeoutMs: callMs,
+          fetchImpl: async (_input, init) => {
+            if (init?.signal instanceof AbortSignal) {
+              init.signal.addEventListener("abort", onAbort);
+            }
+            return await new Promise<never>(() => {});
+          },
+        });
+        const rejection = expect(pending).rejects.toMatchObject({
+          message: "Failed to get gateway information from Discord: fetch failed",
+          transient: true,
+          cause: { message: "gateway metadata timeout" },
+        });
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(onAbort).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(onAbort).toHaveBeenCalledOnce();
+        await rejection;
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("falls back on Cloudflare HTML rate limits without logging raw HTML", async () => {
     const error = await fetchDiscordGatewayInfoWithTimeout({
       token: "test",

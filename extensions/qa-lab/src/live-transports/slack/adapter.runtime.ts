@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import * as proxyCapture from "openclaw/plugin-sdk/proxy-capture";
 import type { AsyncDebugProxyCaptureReader } from "openclaw/plugin-sdk/proxy-capture";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
@@ -23,11 +25,10 @@ import {
   parseSlackQaCredentialPayload,
   resolveSlackQaRuntimeEnv,
 } from "./slack-live.config.js";
-import {
-  SLACK_QA_WEB_API_TIMEOUT_MS,
-  type SlackMessage,
-  type SlackQaFetchFunction,
-  type SlackQaRuntimeEnv,
+import type {
+  SlackMessage,
+  SlackQaFetchFunction,
+  SlackQaRuntimeEnv,
 } from "./slack-live.contracts.js";
 import { waitForSlackChannelStable } from "./slack-live.message-observations.js";
 import {
@@ -47,7 +48,6 @@ type FactoryContext = Parameters<AdapterFactory["create"]>[0];
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 const SLACK_POLL_INTERVAL_MS = 500;
-const SLACK_POLL_REQUEST_TIMEOUT_MS = 10_000;
 
 function resolveSlackRateLimitDelayMs(error: unknown): number | undefined {
   if (!error || typeof error !== "object" || !("retryAfter" in error)) {
@@ -143,11 +143,12 @@ export async function createSlackQaTransportAdapter(
   let captureReader: AsyncDebugProxyCaptureReader | undefined;
   const captureFinalWrites: Array<() => Promise<void>> = [];
   const captureSessionId = `qa-slack-${randomUUID()}`;
+  const webApiTimeoutMs = resolveTimeoutMs("plugin.qa-lab.slack.web-api", 45_000);
   try {
     heartbeat.throwIfFailed();
     [driverIdentity, sutIdentity] = await Promise.all([
-      getSlackIdentity(runtimeEnv.driverBotToken),
-      getSlackIdentity(runtimeEnv.sutBotToken),
+      getSlackIdentity(runtimeEnv.driverBotToken, webApiTimeoutMs),
+      getSlackIdentity(runtimeEnv.sutBotToken, webApiTimeoutMs),
     ]);
     heartbeat.throwIfFailed();
     if (driverIdentity.userId === sutIdentity.userId) {
@@ -171,7 +172,7 @@ export async function createSlackQaTransportAdapter(
     ? {
         rejectRateLimitedCalls: true,
         retryConfig: { retries: 0 },
-        timeout: SLACK_QA_WEB_API_TIMEOUT_MS,
+        timeout: webApiTimeoutMs,
       }
     : {};
   const driverClient = createSlackWriteClient(
@@ -189,7 +190,7 @@ export async function createSlackQaTransportAdapter(
   const pollingOptions = resolveSlackWebClientOptions({
     rejectRateLimitedCalls: true,
     retryConfig: { retries: 0 },
-    timeout: SLACK_POLL_REQUEST_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("plugin.qa-lab.slack.poll-request", 10_000),
   });
   pollingOptions.fetch = withSlackLifecycleSignal(
     pollingOptions.fetch ?? globalThis.fetch,
@@ -197,8 +198,8 @@ export async function createSlackQaTransportAdapter(
   );
   const pollingClient = createSlackWebClient(runtimeEnv.sutBotToken, pollingOptions);
   const accountId = options.sutAccountId?.trim() || "sut";
-  const waitReady: AdapterDefinition["waitReady"] = async ({ gateway }) =>
-    await waitForSlackChannelStable(gateway as never, accountId, "connected");
+  const waitReady: AdapterDefinition["waitReady"] = async ({ gateway, timeoutMs }) =>
+    await waitForSlackChannelStable(gateway as never, accountId, "connected", { timeoutMs });
   let oldestTs = `${Math.floor(Date.now() / 1_000)}.000000`;
   const pollingError = createQaPollingErrorState(() => stopped);
   let logicalConversationId = runtimeEnv.channelId;
@@ -285,10 +286,11 @@ export async function createSlackQaTransportAdapter(
             store: captureReader,
           })
         : 0,
-    readMessageWrites: async (afterRequestEventId) =>
+    readMessageWrites: async (afterRequestEventId, cfg) =>
       captureReader
         ? await readSlackQaMessageWrites({
             afterRequestEventId,
+            cfg,
             sessionId: captureSessionId,
             store: captureReader,
           })
@@ -357,7 +359,7 @@ export async function createSlackQaTransportAdapter(
       OPENCLAW_DEBUG_PROXY_SESSION_ID: captureSessionId,
     }),
     prepareFlow: async (input) => {
-      const gateway = input.gateway as typeof input.gateway & { runtimeEnv: NodeJS.ProcessEnv };
+      const gateway: typeof input.gateway & { cfg?: OpenClawConfig } = input.gateway;
       const captureEnv = gateway.runtimeEnv;
       captureReader = {
         getSessionEvents: (sessionId, limit) =>
@@ -391,6 +393,7 @@ export async function createSlackQaTransportAdapter(
           }
         });
         const e2e = createSlackChannelE2e({
+          cfg: gateway.cfg,
           channelId: runtimeEnv.channelId,
           driverIdentity,
           sutIdentity,

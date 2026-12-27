@@ -35,11 +35,11 @@ const egress: ConfiguredModelEgress = {
   hostEnv: { HTTPS_PROXY: "http://openclaw:proxy-password-fixture@127.0.0.1:43210" },
   caBundle: "public-ca-fixture\n",
 };
-async function run(timeout = "60") {
+async function run(timeout: string | null = "60", timeouts?: Record<string, number>) {
   const program = new Command().exitOverride();
-  registerCrabboxModelRunCommand({ program, config: {} });
+  registerCrabboxModelRunCommand({ program, config: { timeouts } });
   await program.parseAsync(
-    `crabbox run --binary crabbox-fixture --id cbx_owned --model example/example-model --timeout ${timeout} -- node test-app.js`.split(
+    `crabbox run --binary crabbox-fixture --id cbx_owned --model example/example-model${timeout == null ? "" : ` --timeout ${timeout}`} -- node test-app.js`.split(
       " ",
     ),
     { from: "user" },
@@ -61,6 +61,26 @@ it.each(["0x10", "1e3", "0b101", "0o17"])(
     expect(mocks.version).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
     expect(mocks.withEgress).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [null, undefined, 600_000],
+  [null, 12_500, 13_000],
+  [null, 900_000, 900_000],
+  ["10", 900_000, 10_000],
+] as const)(
+  "passes the resolved run budget to the command (%s, %s)",
+  async (option, configured, expected) => {
+    mocks.run.mockResolvedValue(commandResult());
+    await run(
+      option,
+      configured === undefined ? undefined : { "plugin.crabbox.model-run": configured },
+    );
+    expect(mocks.run).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ timeoutMs: expected }),
+    );
   },
 );
 

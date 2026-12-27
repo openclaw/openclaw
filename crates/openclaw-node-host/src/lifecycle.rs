@@ -8,7 +8,6 @@ use crate::{
     RuntimeError,
 };
 
-const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 const DEFAULT_RUNTIME_RESTART_DELAY: Duration = Duration::from_secs(1);
 const RETIRED_SESSION_RETRY_DELAY: Duration = Duration::from_secs(1);
 
@@ -161,7 +160,7 @@ impl Default for NodeLifecycle {
     fn default() -> Self {
         Self {
             reconnect: ReconnectPolicy::default(),
-            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+            shutdown_grace: openclaw_gateway_client::operation_timeout("native.node.shutdown", 5_000),
             runtime_restart_delay: DEFAULT_RUNTIME_RESTART_DELAY,
         }
     }

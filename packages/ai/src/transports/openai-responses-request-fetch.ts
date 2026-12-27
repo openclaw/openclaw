@@ -14,8 +14,17 @@ export function formatResponsesJsonSseData(data: string): string {
     : data;
 }
 
-export function buildManagedResponsesFetch(model: Model, host: AiTransportHost) {
-  return buildManagedModelFetch(model, host, { formatJsonSseData: formatResponsesJsonSseData });
+export function buildManagedResponsesFetch(
+  model: Model,
+  host: AiTransportHost,
+  timeoutMs?: number,
+) {
+  return buildManagedModelFetch(
+    model,
+    host,
+    { formatJsonSseData: formatResponsesJsonSseData },
+    timeoutMs,
+  );
 }
 
 function withDefaultResponsesStreamEncoding(
@@ -37,12 +46,13 @@ export function createResponsesRequestFetch(
   model: Model,
   options: {
     stream?: boolean;
+    timeoutMs?: number;
     lifecycle?: ResponsesRequestLifecycle;
     onSseComment?: () => void;
   },
 ): typeof globalThis.fetch {
   const lifecycle = options.lifecycle;
-  const fetch = buildGuardedModelFetch(model, undefined, {
+  const fetch = buildGuardedModelFetch(model, options.timeoutMs, {
     formatJsonSseData: formatResponsesJsonSseData,
     onSseComment: options.stream ? options.onSseComment : undefined,
   });

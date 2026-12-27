@@ -46,7 +46,7 @@ export function registerConsole(api: OpenClawPluginApi) {
   if (settings === undefined) {
     return;
   }
-  const config = consoleSettings(settings);
+  const config = consoleSettings(settings, api.config);
   const requiredScope = config.access === "owner" ? "operator.admin" : "operator.write";
   const assertConsoleScope = () => {
     const scopes = readGatewayToolOperatorScopes();
@@ -71,7 +71,11 @@ export function registerConsole(api: OpenClawPluginApi) {
     id: "crabbox-console",
     apiVersion: 3,
     start(context) {
-      service = makeConsole(config, { scheduler: context.scheduler, work: context.sessionWork });
+      service = makeConsole(config, {
+        cfg: context.config,
+        scheduler: context.scheduler,
+        work: context.sessionWork,
+      });
     },
     stop() {
       service?.close();

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveClientIp } from "openclaw/plugin-sdk/core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import {
   createFixedWindowRateLimiter,
@@ -152,7 +153,7 @@ async function handleZaloWebhookRequest(
         req,
         res,
         maxBytes: 1024 * 1024,
-        timeoutMs: 30_000,
+        timeoutMs: Math.min(30_000, resolveTimeoutMs("plugin.zalo.webhook-read", 30_000)),
         invalidBodyMessage: "Bad Request",
       });
       if (!body.ok) {

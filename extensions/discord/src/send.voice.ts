@@ -15,7 +15,7 @@ import {
   MEDIA_FFMPEG_MAX_AUDIO_DURATION_SECS,
   unlinkIfExists,
 } from "openclaw/plugin-sdk/media-runtime";
-import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictFiniteNumber, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   readProviderJsonResponse,
@@ -329,18 +329,22 @@ export async function sendVoiceMessageDiscord(
                 files: [{ filename, file_size: audioBuffer.byteLength, id: "0" }],
               }),
             };
+            const negotiationTimeoutMs = rest.options.timeout;
             const endpointResponse = endpointRuntime
               ? {
                   response: await endpointRuntime.fetch(url, {
                     ...uploadUrlInit,
-                    signal: AbortSignal.timeout(rest.options.timeout),
+                    signal: opts.signal
+                      ? AbortSignal.any([opts.signal, AbortSignal.timeout(negotiationTimeoutMs)])
+                      : AbortSignal.timeout(negotiationTimeoutMs),
                   }),
                   release: async () => {},
                 }
               : await fetchWithSsrFGuard({
                   url,
                   init: uploadUrlInit,
-                  timeoutMs: rest.options.timeout,
+                  timeoutMs: negotiationTimeoutMs,
+                  signal: opts.signal,
                   policy: DISCORD_VOICE_UPLOAD_SSRF_POLICY,
                   auditContext: "discord.voice.upload-url",
                 });
@@ -352,6 +356,7 @@ export async function sendVoiceMessageDiscord(
               uploadUrlResponse = await readProviderJsonResponse<UploadUrlResponse>(
                 res,
                 "discord.voice.upload-url",
+                { chunkTimeoutMs: negotiationTimeoutMs, signal: opts.signal },
               );
             } finally {
               await releaseNegotiation();
@@ -375,7 +380,12 @@ export async function sendVoiceMessageDiscord(
                 },
                 body: new Uint8Array(audioBuffer),
               },
-              timeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
+              signal: opts.signal,
+              timeoutMs: resolveTimeoutMs(
+                "plugin.discord.voice-attachment-upload",
+                DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
+                cfg,
+              ),
               policy: endpointGuard?.policy ?? DISCORD_VOICE_UPLOAD_SSRF_POLICY,
               ...(endpointGuard
                 ? {

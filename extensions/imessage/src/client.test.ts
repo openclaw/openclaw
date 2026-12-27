@@ -347,9 +347,16 @@ describe("IMessageRpcClient child stream error handling", () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it("escalates EOF to SIGTERM and SIGKILL, then waits for close", async () => {
+  it.each([
+    [undefined, 500],
+    [35, 35],
+    [850, 850],
+  ] as const)("escalates EOF using the close grace (%s)", async (setting, grace) => {
     vi.useFakeTimers();
-    const client = await startClient({ cliPath: "imsg" });
+    const client = await startClient({
+      cliPath: "imsg",
+      timeouts: setting === undefined ? undefined : { "plugin.imessage.rpc-close-grace": setting },
+    });
     child.stdin.end = vi.fn();
     child.kill = vi.fn((signal?: NodeJS.Signals | number) => {
       if (signal === "SIGKILL") {
@@ -359,9 +366,11 @@ describe("IMessageRpcClient child stream error handling", () => {
     });
 
     const stopping = client.stop();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(grace - 1);
+    expect(child.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(grace);
     await stopping;
 
     expect(child.kill.mock.calls.map((call) => call[0])).toEqual(["SIGTERM", "SIGKILL"]);
@@ -572,6 +581,29 @@ describe("IMessageRpcClient bridge-stall cache invalidation", () => {
       expect(error).toHaveProperty("message", expect.not.stringContaining("Automation"));
     }
   });
+
+  it.each([
+    [15, undefined, 15],
+    [12_000, undefined, 12_000],
+    [15, 30, 30],
+  ] as const)(
+    "uses the effective deadline for a pending RPC (setting=%s override=%s)",
+    async (setting, override, expected) => {
+      vi.useFakeTimers();
+      const client = await startClient({ timeouts: { "plugin.imessage.rpc": setting } });
+      let result: unknown;
+      const response = client
+        .request("ping", {}, { timeoutMs: override })
+        .catch((error: unknown) => {
+          result = error;
+        });
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await response;
+      expect(result).toEqual(new Error("imsg rpc timeout (ping)"));
+    },
+  );
 
   it("leaves a client-side timeout undecorated without disturbing another pending request", async () => {
     vi.useFakeTimers();

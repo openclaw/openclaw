@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { createArmableStallWatchdog } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -21,6 +23,7 @@ type UrbitSseLogger = {
 };
 
 type UrbitSseOptions = {
+  cfg?: OpenClawConfig;
   ship?: string;
   ssrfPolicy?: SsrFPolicy;
   onReconnect?: (client: UrbitSSEClient) => Promise<void> | void;
@@ -29,7 +32,6 @@ type UrbitSseOptions = {
 
 const MAX_SSE_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const MAX_RECONNECT_ATTEMPTS = 10;
-const SSE_STALL_TIMEOUT_MS = 60_000;
 
 function parseUrbitSsePayload(data: string): {
   id?: number;
@@ -82,6 +84,7 @@ export class UrbitSSEClient {
   ssrfPolicy?: SsrFPolicy;
   streamRelease: (() => Promise<void>) | null = null;
 
+  private readonly cfg?: OpenClawConfig;
   private lastHeardEventId = -1;
   private lastAcknowledgedEventId = -1;
   private readonly ackThreshold = 20;
@@ -90,6 +93,7 @@ export class UrbitSSEClient {
 
   constructor(url: string, cookie: string, options: UrbitSseOptions = {}) {
     const ctx = getUrbitContext(url, options.ship);
+    this.cfg = options.cfg;
     this.url = ctx.baseUrl;
     this.cookie = normalizeUrbitCookie(cookie);
     this.ship = ctx.ship;
@@ -102,6 +106,7 @@ export class UrbitSSEClient {
   private channelRequestContext() {
     return {
       baseUrl: this.url,
+      cfg: this.cfg,
       cookie: this.cookie,
       ship: this.ship,
       channelId: this.channelId,
@@ -156,7 +161,7 @@ export class UrbitSSEClient {
   private async sendSubscription(subscription: UrbitSSEClient["subscriptions"][number]) {
     const { response, release } = await putUrbitChannel(this.channelRequestContext(), {
       body: [subscription],
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("plugin.tlon.subscribe", 30_000, this.cfg),
       auditContext: "tlon-urbit-subscribe",
     });
 
@@ -183,7 +188,10 @@ export class UrbitSSEClient {
 
   async openStream() {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 60_000);
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      resolveTimeoutMs("plugin.tlon.sse-connect", 60_000, this.cfg),
+    );
 
     this.streamController = controller;
 
@@ -245,7 +253,7 @@ export class UrbitSSEClient {
     const streamController = this.streamController;
     const watchdog = createArmableStallWatchdog({
       label: "tlon-sse",
-      timeoutMs: SSE_STALL_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.tlon.sse-idle", 60_000, this.cfg),
       onTimeout: ({ idleMs }) => {
         const error = new Error(
           `Tlon Urbit SSE stream stalled: no data for ${Math.round(idleMs / 1000)}s`,
@@ -428,6 +436,7 @@ export class UrbitSSEClient {
       ship: this.ship,
       ssrfPolicy: this.ssrfPolicy,
       logger: this.logger,
+      cfg: this.cfg,
     });
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let dispatched = false;
@@ -439,13 +448,13 @@ export class UrbitSSEClient {
           dispatched = true;
         },
         auditContext: "tlon-urbit-poke",
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("plugin.tlon.poke-request", 30_000, this.cfg),
       });
       const result = new Promise<void>((resolve, reject) => {
         action.pendingPoke = { id, resolve, reject };
         timeout = setTimeout(
           () => reject(new Error("Tlon poke timed out waiting for confirmation")),
-          30_000,
+          resolveTimeoutMs("plugin.tlon.poke-confirmation", 30_000, this.cfg),
         );
       });
       await Promise.all([result, action.openStream()]);
@@ -481,7 +490,7 @@ export class UrbitSSEClient {
 
     const { response, release } = await putUrbitChannel(this.channelRequestContext(), {
       body: [ackData],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("plugin.tlon.event-ack", 10_000, this.cfg),
       auditContext: "tlon-urbit-ack",
     });
 
@@ -564,7 +573,7 @@ export class UrbitSSEClient {
     try {
       const { response, release } = await putUrbitChannel(this.channelRequestContext(), {
         body: [{ action: "delete" }],
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("plugin.tlon.channel-close", 30_000, this.cfg),
         auditContext: "tlon-urbit-channel-close",
       });
       try {

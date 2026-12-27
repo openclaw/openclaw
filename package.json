@@ -1892,6 +1892,8 @@
     "check:changelog-attributions": "node --import ./scripts/tsx.mjs scripts/check-changelog-attributions.mts",
     "check:coercion-helpers": "node --import ./scripts/tsx.mjs scripts/check-coercion-helper-declarations.mts",
     "check:configurable-timeouts": "node --import ./scripts/tsx.mjs scripts/check-configurable-timeouts.mts",
+    "timeouts:catalog:gen": "node scripts/generate-operation-timeout-catalog.mts",
+    "timeouts:catalog:check": "node scripts/generate-operation-timeout-catalog.mts --check",
     "check:control-ui-controllers": "node --import ./scripts/tsx.mjs scripts/check-control-ui-controllers.mts",
     "check:control-ui-setting-ids": "node --import ./scripts/tsx.mjs scripts/check-control-ui-setting-ids.mts",
     "check:control-ui-test-selectors": "node --import ./scripts/tsx.mjs scripts/check-control-ui-test-selectors.mts",

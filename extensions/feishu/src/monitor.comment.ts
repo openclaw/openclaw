@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asBoolean as readBoolean,
   isRecord,
@@ -21,7 +22,6 @@ import {
 } from "./comment-shared.js";
 import { normalizeCommentFileType, type CommentFileType } from "./comment-target.js";
 
-const FEISHU_COMMENT_VERIFY_TIMEOUT_MS = 3_000;
 const FEISHU_COMMENT_PAGE_SIZE = 100;
 const FEISHU_COMMENT_PAGE_LIMIT = 5;
 const FEISHU_COMMENT_REPLY_MISS_RETRY_DELAY_MS = 1_000;
@@ -404,15 +404,17 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
     return null;
   }
 
+  const timeoutMs = resolveTimeoutMs("plugin.feishu.comment-verify", 3_000, cfg);
   const client = createFeishuClient(
     (await import("./accounts.js")).resolveFeishuAccount({ cfg, accountId }),
+    timeoutMs,
   );
   const botOpenIds = [effectiveBotOpenId, event.notice_meta?.to_user_id?.open_id];
   const pageRequest: DriveCommentPageRequest = {
     client,
     fileToken,
     fileType,
-    timeoutMs: FEISHU_COMMENT_VERIFY_TIMEOUT_MS,
+    timeoutMs,
     logger,
     accountId,
   };

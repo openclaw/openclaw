@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { StagedPackageSwapParams } from "./package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromGlobalRoot } from "./update-npm-prefix.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
@@ -9,7 +10,9 @@ export async function assertSwapTargetUnowned(
   launchers: readonly { destination: string }[],
   timeoutMs?: number,
 ): Promise<void> {
-  const inspection = createSystemPackageOwnershipInspection(timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS);
+  const inspection = createSystemPackageOwnershipInspection(
+    timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
+  );
   await inspection.assertUnowned(root);
   for (const launcher of launchers) {
     await inspection.assertEntryUnowned(launcher.destination);

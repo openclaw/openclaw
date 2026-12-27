@@ -21,6 +21,7 @@ import {
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { ModelProviderRequestTransportOverrides } from "../agents/provider-request-config.types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GuardedFetchMode, GuardedFetchResult } from "../infra/net/fetch-guard.js";
@@ -50,7 +51,8 @@ export { fetchWithTimeout };
 export { normalizeBaseUrl } from "../agents/provider-request-config.js";
 export { sanitizeConfiguredModelProviderRequest } from "../agents/provider-request-config.js";
 
-const DEFAULT_GUARDED_HTTP_TIMEOUT_MS = 60_000;
+const getDefaultGuardedHttpTimeoutMs = () =>
+  resolveTimeoutMs("media-understanding.guarded-http", 60_000);
 const MAX_AUDIT_CONTEXT_CHARS = 80;
 
 export function buildOpenAiCompatibleAuthHeaders(
@@ -184,9 +186,9 @@ function resolveProviderRequestTimeoutMs(
 ): number {
   const resolved = typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
   if (typeof resolved !== "number" || !Number.isFinite(resolved) || resolved <= 0) {
-    return DEFAULT_GUARDED_HTTP_TIMEOUT_MS;
+    return getDefaultGuardedHttpTimeoutMs();
   }
-  return resolveTimerTimeoutMs(resolved, DEFAULT_GUARDED_HTTP_TIMEOUT_MS);
+  return resolveTimerTimeoutMs(resolved, getDefaultGuardedHttpTimeoutMs());
 }
 
 export function createProviderOperationTimeoutResolver(
@@ -224,7 +226,7 @@ export async function pollProviderOperation<TPayload>(params: {
     if (deadline) {
       resolveProviderOperationTimeoutMs({
         deadline,
-        defaultTimeoutMs: DEFAULT_GUARDED_HTTP_TIMEOUT_MS,
+        defaultTimeoutMs: getDefaultGuardedHttpTimeoutMs(),
       });
     }
     const payload = await params.read().catch((error: unknown) => {
@@ -354,7 +356,7 @@ export async function fetchProviderDownloadResponse(
     init: params.init,
     timeoutMs: createProviderOperationTimeoutResolver({
       deadline,
-      defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_GUARDED_HTTP_TIMEOUT_MS,
+      defaultTimeoutMs: deadline.timeoutMs ?? getDefaultGuardedHttpTimeoutMs(),
     }),
     fetchFn: params.fetchFn,
     provider: params.provider,
@@ -366,7 +368,7 @@ export async function fetchProviderDownloadResponse(
 
 function resolveGuardedHttpTimeoutMs(timeoutMs: number | undefined): number {
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return DEFAULT_GUARDED_HTTP_TIMEOUT_MS;
+    return getDefaultGuardedHttpTimeoutMs();
   }
   return timeoutMs;
 }

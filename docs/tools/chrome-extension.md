@@ -288,6 +288,8 @@ suspected compromise, follow
 
 ## Native bootstrap security
 
+The extension waits 30 seconds for a native host reply. To change this before the Gateway is connected, open the extension service worker console and run `await chrome.storage.local.set({ nativeBootstrapTimeoutMs: 60000 })`. The next connection uses the new value in milliseconds. Run `await chrome.storage.local.remove("nativeBootstrapTimeoutMs")` to restore the default.
+
 Chrome starts the OpenClaw helper `ai.openclaw.browser_bootstrap` to pair the extension or wake
 its relay. The helper answers one request, then exits.
 

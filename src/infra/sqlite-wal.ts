@@ -3,6 +3,7 @@ import os from "node:os";
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { hasErrnoCode } from "./errno.js";
@@ -190,7 +191,7 @@ export function configureSqliteReadOnlyPragmas(db: DatabaseSync): void {
 }
 
 export function configureSqliteSnapshotPragmas(db: DatabaseSync): void {
-  setSqliteBusyTimeout(db, 30_000);
+  setSqliteBusyTimeout(db, resolveTimeoutMs("infra.sqlite-wal.set-sqlite-busy", 30_000));
   db.exec("PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;");
 }
 

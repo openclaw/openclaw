@@ -27,12 +27,16 @@ vi.mock("node:worker_threads", async (importOriginal) => ({
 
 import { createTelegramIngressWorker } from "./telegram-ingress-worker.js";
 
-function createWorker() {
+function createWorker(stopMs?: number) {
   vi.useFakeTimers();
   const handle = createTelegramIngressWorker({
     token: "123456:test",
     accountId: "default",
     initialUpdateId: null,
+    timeoutConfig:
+      stopMs === undefined
+        ? undefined
+        : { timeouts: { "plugin.telegram.ingress-worker-stop": stopMs } },
   });
   return { handle, worker: workerHarness.instances.at(-1)! };
 }
@@ -73,20 +77,28 @@ describe("stopTelegramIngressWorker", () => {
     worker.emit("exit", 0);
   });
 
-  it.each([true, false])("stops within budget (cooperative=%s)", async (cooperative) => {
-    const { handle, worker } = createWorker();
-    const stopping = handle.stop();
-    if (cooperative) {
-      worker.emit("exit", 0);
-      await stopping;
-      await vi.advanceTimersByTimeAsync(2_000);
-    } else {
-      await vi.advanceTimersByTimeAsync(1_999);
-      expect(worker.terminate).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await stopping;
-    }
-    expect(worker.postMessage).toHaveBeenCalledWith({ type: "stop" }, []);
-    expect(worker.terminate).toHaveBeenCalledTimes(cooperative ? 0 : 1);
-  });
+  it.each([
+    { cooperative: true, configured: undefined, expected: 2_000 },
+    { cooperative: false, configured: undefined, expected: 2_000 },
+    { cooperative: false, configured: 300, expected: 300 },
+    { cooperative: false, configured: 5_000, expected: 5_000 },
+  ])(
+    "stops within $expected ms (cooperative=$cooperative)",
+    async ({ cooperative, configured, expected }) => {
+      const { handle, worker } = createWorker(configured);
+      const stopping = handle.stop();
+      if (cooperative) {
+        worker.emit("exit", 0);
+        await stopping;
+        await vi.advanceTimersByTimeAsync(expected);
+      } else {
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(worker.terminate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await stopping;
+      }
+      expect(worker.postMessage).toHaveBeenCalledWith({ type: "stop" }, []);
+      expect(worker.terminate).toHaveBeenCalledTimes(cooperative ? 0 : 1);
+    },
+  );
 });

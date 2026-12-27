@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+stage_timeout_seconds() {
+  if [[ -z "${OPENCLAW_TIMEOUTS:-}" ]]; then printf '%s\n' "$2"; return; fi
+  node -e 'let value; try { value = JSON.parse(process.env.OPENCLAW_TIMEOUTS)[process.argv[1]]; } catch {}
+    console.log(Number.isSafeInteger(value) && value > 0 && value <= 2147000000 ? Math.ceil(value / 1000) : process.argv[2])' "$1" "$2"
+}
+
 usage() {
   echo "usage: $0 architecture | runtime-path | prepare | verify {pre-build|post-build}" >&2
   exit 2
@@ -287,6 +293,11 @@ prepare() {
   [[ ! -e "$tools_dir" && ! -L "$tools_dir" ]] ||
     fail "refusing existing Tauri tool cache: $tools_dir"
 
+  local -a timeouts=(--connect-timeout 10 --max-time 120)
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+    timeouts[1]=$(stage_timeout_seconds build.linux.appimage-connect 10)
+    timeouts[3]=$(stage_timeout_seconds build.linux.appimage-download 120)
+  fi
   staging_dir=$(mktemp -d "$cache_root/.tauri-tools.XXXXXX")
   trap cleanup_staging EXIT
   while IFS=$'\t' read -r filename url pre_build_sha256 post_build_sha256 mode extra; do
@@ -296,7 +307,7 @@ prepare() {
     # The AppImage plugin's continuous release URL is mutable; exact bytes are
     # trusted only because every download is digest-pinned before execution.
     curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-      --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+      "${timeouts[@]}" --retry 3 --retry-all-errors \
       --output "$output" "$url"
     [[ -f "$output" && ! -L "$output" ]] || fail "download was not a regular file: $filename"
     actual_sha256=$(sha256sum -- "$output")

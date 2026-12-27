@@ -44,6 +44,7 @@ export type ReportDocument = z.infer<typeof reportDocumentSchema>;
 export type SummaryDocument = z.infer<typeof summaryDocumentSchema>;
 
 export type SourceRuntime = {
+  requestTimeoutMs?: number;
   logger: RuntimeLogger;
 };
 

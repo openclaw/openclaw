@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { isWSL2Sync } from "./wsl.js";
 
@@ -38,7 +39,7 @@ export async function copyToClipboard(value: string): Promise<boolean> {
   for (const attempt of attempts) {
     try {
       const result = await runCommandWithTimeout(attempt.argv, {
-        timeoutMs: 3_000,
+        timeoutMs: resolveTimeoutMs("infra.clipboard", 3_000),
         input: attempt.input,
       });
       if (result.code === 0 && !result.killed) {

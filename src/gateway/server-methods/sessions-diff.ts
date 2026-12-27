@@ -9,6 +9,7 @@ import {
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { startDiffReadTiming, type DiffReadTiming } from "../../infra/diff-read-timing.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -338,7 +339,11 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
     try {
       const preparation = Promise.all([metadata.pending, scopedRead]);
       const ready = params.poll
-        ? await raceWithTimeout(preparation, 2_000, () => undefined)
+        ? await raceWithTimeout(
+            preparation,
+            resolveTimeoutMs("gateway.sessions-diff", 2_000),
+            () => undefined,
+          )
         : await preparation;
       authority.assertCurrent();
       if (!ready) {

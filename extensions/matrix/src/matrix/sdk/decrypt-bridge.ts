@@ -2,7 +2,9 @@ import { CryptoEvent } from "matrix-js-sdk/lib/crypto-api/CryptoEvent.js";
 import { DecryptionFailureCode } from "matrix-js-sdk/lib/crypto-api/index.js";
 import { MatrixEventEvent, type MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import { LogService, noop } from "./logger.js";
 
 type MatrixDecryptIfNeededClient = {
@@ -48,7 +50,6 @@ type MatrixCryptoRetrySignalSource = {
 const MATRIX_DECRYPT_RETRY_BASE_DELAY_MS = 1_500;
 const MATRIX_DECRYPT_RETRY_MAX_DELAY_MS = 30_000;
 const MATRIX_DECRYPT_RETRY_MAX_ATTEMPTS = 8;
-const MATRIX_DECRYPT_DRAIN_TIMEOUT_MS = 5_000;
 const MATRIX_DECRYPT_EXHAUSTED_RETRY_TTL_MS = 60 * 60_000;
 const MATRIX_DECRYPT_EXHAUSTED_RETRY_MAX_ENTRIES = 512;
 
@@ -84,6 +85,7 @@ export class MatrixDecryptBridge<TRawEvent extends DecryptBridgeRawEvent> {
 
   constructor(
     private readonly deps: {
+      cfg?: MatrixTimeoutConfig;
       client: MatrixDecryptIfNeededClient;
       toRaw: (event: MatrixEvent) => TRawEvent;
       emitDecryptedEvent: (roomId: string, event: TRawEvent) => void;
@@ -216,13 +218,12 @@ export class MatrixDecryptBridge<TRawEvent extends DecryptBridgeRawEvent> {
   async drainPendingDecryptions(_reason: string): Promise<void> {
     this.quiescing = true;
     this.startPendingRetries(Array.from(this.decryptRetries.entries()));
+    const timeoutMs = resolveTimeoutMs("plugin.matrix.shutdown", 5_000, this.deps.cfg);
     await raceWithTimeout(
       Promise.allSettled(this.pendingDecryptions),
-      MATRIX_DECRYPT_DRAIN_TIMEOUT_MS,
+      timeoutMs,
       () => {
-        throw new Error(
-          `Matrix decryption drain did not finish within ${MATRIX_DECRYPT_DRAIN_TIMEOUT_MS}ms`,
-        );
+        throw new Error(`Matrix decryption drain did not finish within ${timeoutMs}ms`);
       },
       { ref: false },
     );

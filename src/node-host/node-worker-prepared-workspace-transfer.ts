@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   withWorkerWorkspaceHashMemo,
   type WorkspaceHashMemo,
@@ -121,7 +122,10 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
                 GIT_TERMINAL_PROMPT: "0",
               },
               signal: params.signal,
-              timeoutMs: TRANSFER_TIMEOUT_MS,
+              timeoutMs: resolveTimeoutMs(
+                "node-host.node-worker-workspace-commands.transfer",
+                TRANSFER_TIMEOUT_MS,
+              ),
               killProcessTree: true,
               maxOutputBytes: { stdout: entry.size + 1, stderr: 16 * 1024 },
               maxCombinedOutputBytes: entry.size + 1 + 16 * 1024,

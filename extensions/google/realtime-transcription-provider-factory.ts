@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { addSafeTimeoutDelayGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeTranscriptionProviderConfig,
@@ -153,6 +154,11 @@ export function buildGoogleRealtimeTranscriptionProvider({
         }
       };
 
+      const finalizeTimeoutMs = resolveTimeoutMs(
+        "plugin.google.transcription-finalize",
+        GOOGLE_REALTIME_TRANSCRIPTION_FINALIZE_MS,
+        req.cfg,
+      );
       return createRealtimeTranscriptionWebSocketSession<GoogleLiveTranscriptionEvent>({
         providerId: "google",
         callbacks: {
@@ -187,7 +193,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
           }
           return { "x-goog-api-key": apiKey };
         },
-        closeTimeoutMs: GOOGLE_REALTIME_TRANSCRIPTION_FINALIZE_MS + 500,
+        closeTimeoutMs: addSafeTimeoutDelayGraceMs(finalizeTimeoutMs, 500),
         connectTimeoutMessage: "Gemini Live transcription connection timeout",
         connectClosedBeforeReadyMessage: "Gemini Live transcription connection closed before ready",
         reconnectLimitMessage: "Gemini Live transcription reconnect limit reached",
@@ -215,7 +221,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
             } finally {
               finish(transport);
             }
-          }, GOOGLE_REALTIME_TRANSCRIPTION_FINALIZE_MS);
+          }, finalizeTimeoutMs);
         },
         onMessage: handleEvent,
       });

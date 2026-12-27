@@ -250,7 +250,7 @@ actor IOSSourceResourceLoader {
             let file = try await Task.detached { try ChatDownloadedFile(data: video.data, fileName: "video") }.value
             var request = URLRequest(url: url)
             request.httpMethod = "PUT"
-            request.timeoutInterval = 90
+            request.timeoutInterval = NativeTimeouts.seconds("ios.media.upload", default: 90)
             request.setValue(String(video.data.count), forHTTPHeaderField: "Content-Length")
             let ingress = connection.config.ingressAuthorization
             let headers: [String: String] = if let ingress {
@@ -364,7 +364,7 @@ actor IOSSourceResourceLoader {
         else { throw CancellationError() }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 15
+        request.timeoutInterval = NativeTimeouts.seconds("ios.media.read", default: 15)
         if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         request.setValue(accept, forHTTPHeaderField: "Accept")
         let ingress = connection.config.ingressAuthorization

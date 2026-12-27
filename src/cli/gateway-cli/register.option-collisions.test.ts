@@ -130,15 +130,18 @@ describe("gateway register option collisions", () => {
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
   });
 
-  it("leaves the Gateway deadline unset when no timeout flag is supplied", async () => {
-    await parse("call", "health", "--json");
-    expect(callGatewayCli).toHaveBeenCalledExactlyOnceWith(
-      "health",
-      expect.not.objectContaining({ timeout: expect.anything() }),
-      {},
-      { defaultTimeoutMs: "gateway", sharedStateMode: "read-only" },
-    );
-  });
+  it.each(["health", "openclaw.setup.detect"])(
+    "leaves the Gateway deadline unset for %s when no timeout flag is supplied",
+    async (method) => {
+      await parse("call", method, "--json");
+      expect(callGatewayCli).toHaveBeenCalledExactlyOnceWith(
+        method,
+        expect.not.objectContaining({ timeout: expect.anything() }),
+        {},
+        { defaultTimeoutMs: "gateway", sharedStateMode: "read-only" },
+      );
+    },
+  );
 
   it.each([
     {
@@ -148,8 +151,8 @@ describe("gateway register option collisions", () => {
       opts: { timeout: "10000" },
     },
     {
-      name: "gives setup detection enough transport grace",
-      argv: ["call", "openclaw.setup.detect", "--json"],
+      name: "keeps an explicit deadline for setup detection",
+      argv: ["call", "openclaw.setup.detect", "--timeout", "40000", "--json"],
       method: "openclaw.setup.detect",
       opts: { timeout: "40000" },
     },

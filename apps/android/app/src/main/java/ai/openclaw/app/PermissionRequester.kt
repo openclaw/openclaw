@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.wear.shared.OperationTimeout
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -113,7 +114,7 @@ class PermissionRequester internal constructor(
    */
   suspend fun requestIfMissing(
     permissions: List<String>,
-    timeoutMs: Long = 20_000,
+    timeoutMs: Long = OperationTimeout.PermissionPrompt.millis,
     showSettingsOnDenial: Boolean = true,
   ): Map<String, Boolean> =
     mutex.withLock {
@@ -237,7 +238,7 @@ class PermissionRequester internal constructor(
 
   internal suspend fun showSettingsForPermanentDenials(
     grants: Map<String, Boolean>,
-    timeoutMs: Long = 20_000,
+    timeoutMs: Long = OperationTimeout.PermissionPrompt.millis,
   ) {
     if (grants.values.none { granted -> !granted }) return
     withActiveActivityHost(timeoutMs) { active ->

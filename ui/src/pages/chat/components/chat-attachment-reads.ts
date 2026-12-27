@@ -5,6 +5,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
 import {
   generateAttachmentId,
@@ -321,7 +322,12 @@ export function readChatAttachmentFile(
   const setProcessing = (processing: boolean) => {
     clearTimeout(timer);
     timer =
-      processing && !settled ? setTimeout(onTimeout, CHAT_ATTACHMENT_READ_TIMEOUT_MS) : undefined;
+      processing && !settled
+        ? setTimeout(
+            onTimeout,
+            resolveUiTimeoutMs("ui.chat.attachment-read-idle", CHAT_ATTACHMENT_READ_TIMEOUT_MS),
+          )
+        : undefined;
   };
   entry.cancel = abort;
   const listenerOptions = { signal: preparation.signal };

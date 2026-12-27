@@ -1,6 +1,7 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatGatewayServiceInstallationDrift } from "../cli/daemon-cli/shared.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
@@ -153,7 +154,7 @@ async function resolveStatusLastHeartbeat(
   return result.ok ? result.value : null;
 }
 
-const DEFAULT_SERVICE_PROBE_TIMEOUT_MS = 5000;
+const getDefaultServiceProbeTimeoutMs = () => resolveTimeoutMs("commands.service-probe", 5000);
 
 type ServiceStatusSummary = {
   label: string;
@@ -265,7 +266,7 @@ export async function reportStatusScanFailureUnlessInterrupted(
       return undefined;
     }
     const timeoutMs = Math.min(
-      budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
+      budget.timeoutMs ?? getDefaultServiceProbeTimeoutMs(),
       checkDeadline(),
     );
     const serviceDeadline = Math.min(deadline, performance.now() + timeoutMs);
@@ -311,7 +312,7 @@ export async function reportStatusScanFailureUnlessInterrupted(
 }
 
 export async function resolveStatusServiceSummaries(timeoutMs?: number) {
-  const probeTimeoutMs = timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS;
+  const probeTimeoutMs = timeoutMs ?? getDefaultServiceProbeTimeoutMs();
   return await Promise.all([
     buildDaemonStatusSummary("gateway", probeTimeoutMs),
     buildDaemonStatusSummary("node", probeTimeoutMs),

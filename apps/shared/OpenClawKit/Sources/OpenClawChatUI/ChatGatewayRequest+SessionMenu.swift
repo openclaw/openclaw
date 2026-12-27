@@ -11,11 +11,12 @@ extension OpenClawChatGatewayRequests {
     }
 
     static func sessionMenu(
-        _ method: String, session: OpenClawChatSessionEntry, fields: [String: AnyCodable]) -> OpenClawChatGatewayRequest
+        _ method: String, session: OpenClawChatSessionEntry, fields: [String: AnyCodable], defaultTimeoutMs: Int = 15000)
+        -> OpenClawChatGatewayRequest
     {
         var params = self.sessionMenuTarget(session).merging(fields) { _, value in value }
         if method == "sessions.patch", let id = session.sessionId { params["expectedSessionId"] = .init(id) }
-        return .init(method: method, params: params, timeoutMs: 15000)
+        return .init(method: method, params: params, defaultTimeoutMs: defaultTimeoutMs)
     }
 }
 #endif

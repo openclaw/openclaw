@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindUiTimeouts } from "../../../lib/ui-timeouts.ts";
 import { appendChatMediaPlaybackParam, waitForChatMediaPlayback } from "./chat-media-playback.ts";
 
 const EXPECTED_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 20_000];
@@ -86,6 +87,23 @@ describe("chat media playback renditions", () => {
     expect(Date.now()).toBe(110_000);
   });
 
+  it("keeps polling beyond the default backoff schedule when the wait is extended", async () => {
+    const unbind = bindUiTimeouts((key) =>
+      key === "ui.chat.media-playback-wait" ? 150_000 : undefined,
+    );
+    try {
+      const fetchMock = vi.fn<typeof fetch>(
+        async () => new Response(null, { status: Date.now() >= 130_000 ? 200 : 202 }),
+      );
+      const pending = startPlayback(fetchMock);
+      await vi.advanceTimersByTimeAsync(130_000);
+      await expect(pending).resolves.toBe("ready");
+      expect(fetchMock).toHaveBeenCalledTimes(9);
+    } finally {
+      unbind();
+    }
+  });
+
   it("performs a definitive final HEAD after the last backoff", async () => {
     const fetchMock = vi.fn<typeof fetch>();
     for (let attempt = 0; attempt < 7; attempt += 1) {
@@ -99,13 +117,33 @@ describe("chat media playback renditions", () => {
     expect(fetchMock).toHaveBeenCalledTimes(8);
   });
 
-  it("fails a stalled readiness request at its request deadline", async () => {
-    const fetchMock = vi.fn<typeof fetch>(async () => await new Promise<Response>(() => {}));
-    const pending = startPlayback(fetchMock);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await expect(pending).resolves.toBe("unavailable");
-    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-  });
+  it.each([
+    [undefined, undefined, 30_000],
+    [42_000, undefined, 42_000],
+    [42_000, 100, 100],
+  ])(
+    "bounds a stalled request by its own and the remaining overall budget",
+    async (requestMs, waitMs, deadline) => {
+      const unbind = bindUiTimeouts((key) =>
+        key === "ui.chat.media-playback-request"
+          ? requestMs
+          : key === "ui.chat.media-playback-wait"
+            ? waitMs
+            : undefined,
+      );
+      try {
+        const fetchMock = vi.fn<typeof fetch>(async () => await new Promise<Response>(() => {}));
+        const pending = startPlayback(fetchMock);
+        await vi.advanceTimersByTimeAsync(deadline - 1);
+        expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toBe("unavailable");
+        expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      } finally {
+        unbind();
+      }
+    },
+  );
 
   it("clamps a retry sleep to the remaining overall deadline", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => {

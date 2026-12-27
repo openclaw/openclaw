@@ -1,4 +1,5 @@
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { GatewaySessionCreatorAccess } from "../session-access-authority.js";
@@ -153,7 +154,12 @@ export function createGuestWorkerQueue({
       await cancel(ticket);
       return;
     }
-    const deadline = AbortSignal.timeout(Math.min(providerCallTimeoutMs ?? 300_000, remainingMs));
+    const deadline = AbortSignal.timeout(
+      Math.min(
+        providerCallTimeoutMs ?? resolveTimeoutMs("gateway.guest-queue.launch", 300_000),
+        remainingMs,
+      ),
+    );
     const launchSignal = AbortSignal.any([signal, controller.signal, deadline]);
     try {
       await racePromiseWithAbortSignal(() => route.launch(ticket, launchSignal), launchSignal);
@@ -198,7 +204,12 @@ export function createGuestWorkerQueue({
     const lookupSignal = AbortSignal.any([
       signal,
       controller.signal,
-      AbortSignal.timeout(Math.min(providerCallTimeoutMs ?? 10_000, 10_000)),
+      AbortSignal.timeout(
+        Math.min(
+          providerCallTimeoutMs ?? resolveTimeoutMs("gateway.guest-queue.inspect", 10_000),
+          10_000,
+        ),
+      ),
     ]);
     try {
       const receipt = await racePromiseWithAbortSignal(

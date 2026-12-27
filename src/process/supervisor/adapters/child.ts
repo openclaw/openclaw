@@ -6,6 +6,7 @@ import {
   type ManagedWindowsJob,
   type WindowsJobExtinction,
 } from "../../../../scripts/lib/managed-windows-job.mts";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import {
   resolveWindowsExecutablePath,
@@ -512,13 +513,16 @@ export async function createChildAdapter(
     if (forceKillWaitFallbackTimer || waitSettled) {
       return;
     }
-    forceKillWaitFallbackTimer = setTimeout(() => {
-      cleanup.reject(new Error("child cleanup could not be confirmed before the kill deadline"));
-      if (stdoutRelay.consume) {
-        stdoutRelay.clear();
-      }
-      settleWait({ code: null, signal });
-    }, FORCE_KILL_WAIT_FALLBACK_MS);
+    forceKillWaitFallbackTimer = setTimeout(
+      () => {
+        cleanup.reject(new Error("child cleanup could not be confirmed before the kill deadline"));
+        if (stdoutRelay.consume) {
+          stdoutRelay.clear();
+        }
+        settleWait({ code: null, signal });
+      },
+      resolveTimeoutMs("process.force-kill-wait-fallback", FORCE_KILL_WAIT_FALLBACK_MS),
+    );
     forceKillWaitFallbackTimer.unref?.();
   };
 

@@ -20,11 +20,13 @@ import {
 } from "../config/gateway-dispatch-config.js";
 import { resolveConfigPath, resolveGatewayPort, resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
 import { operatorScopeSatisfied, roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { VERSION } from "../version.js";
 import {
   GatewayCredentialsRequiredError,
@@ -275,7 +277,9 @@ async function loadGatewayConfig(): Promise<OpenClawConfig> {
 
 async function stopGatewayClient(client: GatewayClient): Promise<void> {
   try {
-    await client.stopAndWait({ timeoutMs: 1_000 });
+    await client.stopAndWait({
+      timeoutMs: resolveTimeoutMs("gateway.call.stop-gateway-client", 1_000),
+    });
   } catch {
     client.stop();
   }
@@ -474,9 +478,19 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     throw new Error("A bound session mutation target requires in-process Gateway dispatch.");
   }
   const context = await resolveGatewayCallContext(input);
+  let preferences = context.config;
+  if (context.configSkipped && input.timeoutMs === undefined) {
+    try {
+      preferences =
+        getRuntimeConfigSnapshot() ?? readGatewayDispatchConfig({ configPath: context.configPath });
+    } catch {}
+  }
   const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
     input.timeoutMs,
-    context.config.gateway?.callTimeoutMs,
+    preferences.gateway?.callTimeoutMs,
+    input.method === "openclaw.setup.detect"
+      ? resolveTimeoutMs("cli.gateway.setup-detect", 40_000, preferences)
+      : undefined,
   );
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,
@@ -726,9 +740,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       maxProtocol: opts.maxProtocol ?? PROTOCOL_VERSION,
       onHelloOk: (hello) => {
         const dispatchGeneration = ++connectionGeneration;
-        if (timeoutMs === null && timer) {
+        if (timer && timeoutMs !== startupTimeoutMs && dispatchGeneration === 1) {
           clearTimeout(timer);
-          timer = undefined;
+          timer = timeoutMs === null ? undefined : armDeadline(timeoutMs);
         }
         try {
           opts.onHelloOk?.(hello);
@@ -836,19 +850,21 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       },
     });
 
-    const wrapperTimeoutMs = timeoutMs ?? startupTimeoutMs;
-    timer = setTimeout(() => {
-      stop(
-        createGatewayTimeoutTransportError({
-          timeoutMs: wrapperTimeoutMs,
-          connectionDetails,
-          requestDispatched: primaryRequestStarted,
-        }),
-      );
-    }, safeTimerTimeoutMs);
+    function armDeadline(budgetMs: number) {
+      return setTimeout(() => {
+        stop(
+          createGatewayTimeoutTransportError({
+            timeoutMs: budgetMs,
+            connectionDetails,
+            requestDispatched: primaryRequestStarted,
+          }),
+        );
+      }, resolveSafeTimeoutDelayMs(budgetMs));
+    }
+    timer = armDeadline(startupTimeoutMs);
 
     void startGatewayClientWhenEventLoopReady(client, {
-      timeoutMs: safeTimerTimeoutMs,
+      timeoutMs: resolveSafeTimeoutDelayMs(startupTimeoutMs),
       signal: startAbort.signal,
     })
       .then((readiness) => {

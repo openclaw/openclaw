@@ -1,18 +1,17 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { addSafeTimeoutDelayGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractGatewayMessageText } from "../../gateway-log-sentinel.js";
 import { formatApprovalResultValue } from "../shared/live-approval-result.js";
-import {
-  SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS,
-  SLACK_QA_REACTION_VERIFY_TIMEOUT_MS,
-  type SlackQaCodexApprovalMethod,
-  type SlackQaCodexApprovalScenarioRun,
-  type SlackQaApprovalContext,
-  type SlackQaScenarioMetadata,
-  type SlackQaWebClient as WebClient,
+import type {
+  SlackQaCodexApprovalMethod,
+  SlackQaCodexApprovalScenarioRun,
+  SlackQaApprovalContext,
+  SlackQaScenarioMetadata,
+  SlackQaWebClient as WebClient,
 } from "./slack-live.contracts.js";
 import { loadSlackQaRuntime } from "./slack-plugin.runtime.js";
 
@@ -71,13 +70,15 @@ function readAgentWaitStatus(result: unknown) {
 }
 
 export async function waitForSlackReaction(params: {
+  cfg?: SlackQaApprovalContext["cfg"];
   channelId: string;
   client: WebClient;
   messageId: string;
   sutUserId: string;
 }) {
   const { listSlackReactions } = loadSlackQaRuntime();
-  const deadline = Date.now() + SLACK_QA_REACTION_VERIFY_TIMEOUT_MS;
+  const deadline =
+    Date.now() + resolveTimeoutMs("plugin.qa-lab.slack.reaction-readback", 15_000, params.cfg);
   while (true) {
     const reactions = await listSlackReactions(params.channelId, params.messageId, {
       client: params.client,
@@ -91,7 +92,7 @@ export async function waitForSlackReaction(params: {
     if (Date.now() >= deadline) {
       break;
     }
-    await sleep(1_000);
+    await sleep(Math.min(1_000, deadline - Date.now()));
   }
   throw new Error(
     `Slack message ${params.messageId} did not receive white_check_mark from ${params.sutUserId}`,
@@ -134,7 +135,9 @@ export async function assertCodexApprovalOperationSucceeded(params: {
     await params.context.gateway.call(
       "chat.history",
       { sessionKey: params.sessionKey, limit: 24 },
-      { timeoutMs: 10_000 },
+      {
+        timeoutMs: resolveTimeoutMs("plugin.qa-lab.slack.history-rpc", 10_000, params.context.cfg),
+      },
     ),
   );
   assertCodexApprovalTranscriptSucceeded(history.messages, params.run);
@@ -198,7 +201,11 @@ export async function assertPendingCodexPluginApproval(params: {
     "plugin.approval.list",
     {},
     {
-      timeoutMs: SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.qa-lab.slack.approval-list-rpc",
+        30_000,
+        params.context.cfg,
+      ),
     },
   );
   const record = findPendingCodexPluginApprovalRecord({
@@ -246,7 +253,11 @@ export async function startCodexApprovalAgentRun(params: {
       to: `channel:${params.channelId}`,
     },
     {
-      timeoutMs: SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.qa-lab.slack.agent-start-rpc",
+        35_000,
+        params.context.cfg,
+      ),
     },
   );
   const acceptedRunId = readAcceptedAgentRunId(result);
@@ -274,7 +285,7 @@ export async function waitForCodexApprovalAgentRun(params: {
       timeoutMs: params.timeoutMs,
     },
     {
-      timeoutMs: params.timeoutMs + 5_000,
+      timeoutMs: addSafeTimeoutDelayGraceMs(params.timeoutMs, 5_000),
     },
   );
   return readAgentWaitStatus(result);
@@ -291,15 +302,21 @@ export async function quiesceCodexApprovalAgentRun(params: {
     await params.context.gateway.call(
       "chat.abort",
       { runId: params.runId, sessionKey: params.sessionKey },
-      { timeoutMs: 10_000 },
+      {
+        timeoutMs: resolveTimeoutMs(
+          "plugin.qa-lab.slack.agent-abort-rpc",
+          10_000,
+          params.context.cfg,
+        ),
+      },
     );
   } catch {}
   try {
-    await params.context.gateway.call(
-      "agent.wait",
-      { runId: params.runId, timeoutMs: 10_000 },
-      { timeoutMs: 15_000 },
-    );
+    await waitForCodexApprovalAgentRun({
+      context: params.context,
+      runId: params.runId,
+      timeoutMs: resolveTimeoutMs("plugin.qa-lab.slack.agent-quiesce", 10_000, params.context.cfg),
+    });
   } catch {}
   await params.stopGateway(params.preserveDebugArtifacts);
 }

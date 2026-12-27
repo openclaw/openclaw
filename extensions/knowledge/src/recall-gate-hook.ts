@@ -30,7 +30,7 @@ type GateRecord = {
 export function registerRecallGateHook(
   api: OpenClawPluginApi,
   stores: Stores,
-  policy: RecallGatePolicy,
+  settings: RecallGatePolicy,
 ): void {
   const log = (record: GateRecord) =>
     api.logger?.info?.(`knowledge recall gate: ${JSON.stringify(record)}`);
@@ -42,6 +42,7 @@ export function registerRecallGateHook(
         return undefined;
       }
       const started = performance.now();
+      const policy = { ...settings };
       const ms = () => Math.round(performance.now() - started);
       const controller = new AbortController();
       const timer = setTimeout(
@@ -88,6 +89,7 @@ export function registerRecallGateHook(
           decisions: api.runtime.decisions,
           agentId,
           signal,
+          startedAt: started,
           assertCurrent: access.assertCurrent,
         });
         if (result.status === "unavailable") {
@@ -157,6 +159,6 @@ export function registerRecallGateHook(
         controller.abort();
       }
     },
-    { timeoutMs: policy.timeoutMs + 1_000, registrationId: "recall-gate" },
+    { timeoutMs: settings.timeoutMs + 1_000, registrationId: "recall-gate" },
   );
 }

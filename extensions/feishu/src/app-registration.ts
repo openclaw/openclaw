@@ -1,16 +1,18 @@
 import { renderQrTerminal } from "openclaw/plugin-sdk/media-runtime";
-import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
+import {
+  finiteSecondsToTimerSafeMilliseconds,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-import type { FeishuDomain } from "./types.js";
+import type { FeishuDomain, FeishuTimeoutConfig } from "./types.js";
 
 const FEISHU_ACCOUNTS_URL = "https://accounts.feishu.cn";
 const LARK_ACCOUNTS_URL = "https://accounts.larksuite.com";
 
 const REGISTRATION_PATH = "/oauth/v1/app/registration";
 
-const APP_REGISTRATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_REGISTRATION_POLL_INTERVAL_SECONDS = 5;
 const DEFAULT_REGISTRATION_EXPIRE_SECONDS = 600;
 
@@ -43,8 +45,15 @@ function accountsBaseUrl(domain: FeishuDomain): string {
   return domain === "lark" ? LARK_ACCOUNTS_URL : FEISHU_ACCOUNTS_URL;
 }
 
-async function postRegistration<T>(baseUrl: string, body: Record<string, string>): Promise<T> {
+async function postRegistration<T>(
+  baseUrl: string,
+  body: Record<string, string>,
+  cfg?: FeishuTimeoutConfig,
+  limits?: { deadline: number; signal?: AbortSignal },
+): Promise<T> {
   return fetchFeishuJson<T>({
+    cfg,
+    limits,
     url: `${baseUrl}${REGISTRATION_PATH}`,
     init: {
       method: "POST",
@@ -59,11 +68,17 @@ async function fetchFeishuJson<T>(params: {
   url: string;
   init: RequestInit;
   auditContext: string;
+  cfg?: FeishuTimeoutConfig;
+  limits?: { deadline: number; signal?: AbortSignal };
 }): Promise<T> {
+  const budgetMs = resolveTimeoutMs("plugin.feishu.app-registration", 10_000, params.cfg);
   const { response, release } = await fetchWithSsrFGuard({
     url: params.url,
     init: params.init,
-    timeoutMs: APP_REGISTRATION_REQUEST_TIMEOUT_MS,
+    timeoutMs: params.limits
+      ? Math.min(budgetMs, Math.max(1, Math.ceil(params.limits.deadline - performance.now())))
+      : budgetMs,
+    signal: params.limits?.signal,
     policy: { allowedHostnames: [new URL(params.url).hostname] },
     auditContext: params.auditContext,
   });
@@ -74,30 +89,40 @@ async function fetchFeishuJson<T>(params: {
   }
 }
 
-export async function initAppRegistration(domain: FeishuDomain = "feishu"): Promise<void> {
+export async function initAppRegistration(
+  domain: FeishuDomain = "feishu",
+  cfg?: FeishuTimeoutConfig,
+): Promise<void> {
   const baseUrl = accountsBaseUrl(domain);
   const res = await postRegistration<{
     supported_auth_methods: string[];
-  }>(baseUrl, { action: "init" });
+  }>(baseUrl, { action: "init" }, cfg);
 
   if (!res.supported_auth_methods?.includes("client_secret")) {
     throw new Error("Current environment does not support client_secret auth method");
   }
 }
 
-export async function beginAppRegistration(domain: FeishuDomain = "feishu") {
+export async function beginAppRegistration(
+  domain: FeishuDomain = "feishu",
+  cfg?: FeishuTimeoutConfig,
+) {
   const baseUrl = accountsBaseUrl(domain);
   const res = await postRegistration<{
     device_code: string;
     verification_uri_complete: string;
     interval: number;
     expire_in: number;
-  }>(baseUrl, {
-    action: "begin",
-    archetype: "PersonalAgent",
-    auth_method: "client_secret",
-    request_user_info: "open_id",
-  });
+  }>(
+    baseUrl,
+    {
+      action: "begin",
+      archetype: "PersonalAgent",
+      auth_method: "client_secret",
+      request_user_info: "open_id",
+    },
+    cfg,
+  );
 
   const qrUrl = new URL(res.verification_uri_complete);
   qrUrl.searchParams.set("from", "oc_onboard");
@@ -118,6 +143,7 @@ export async function beginAppRegistration(domain: FeishuDomain = "feishu") {
 }
 
 export async function pollAppRegistration(params: {
+  cfg?: FeishuTimeoutConfig;
   deviceCode: string;
   interval: number;
   expireIn: number;
@@ -143,13 +169,21 @@ export async function pollAppRegistration(params: {
 
     let pollRes: PollResponse;
     try {
-      pollRes = await postRegistration<PollResponse>(baseUrl, {
-        action: "poll",
-        device_code: deviceCode,
-        ...(tp ? { tp } : {}),
-      });
+      pollRes = await postRegistration<PollResponse>(
+        baseUrl,
+        {
+          action: "poll",
+          device_code: deviceCode,
+          ...(tp ? { tp } : {}),
+        },
+        params.cfg,
+        { deadline, signal: abortSignal },
+      );
+      if (abortSignal?.aborted || performance.now() >= deadline) {
+        return { status: "timeout" };
+      }
     } catch {
-      await sleepRegistrationPollInterval(currentInterval, abortSignal);
+      await sleepRegistrationPollInterval(currentInterval, deadline, abortSignal);
       continue;
     }
 
@@ -186,7 +220,7 @@ export async function pollAppRegistration(params: {
       }
     }
 
-    await sleepRegistrationPollInterval(currentInterval, abortSignal);
+    await sleepRegistrationPollInterval(currentInterval, deadline, abortSignal);
   }
 
   return { status: "timeout" };
@@ -198,6 +232,7 @@ export async function printQrCode(url: string): Promise<void> {
 }
 
 export async function getAppOwnerOpenId(params: {
+  cfg?: FeishuTimeoutConfig;
   appId: string;
   appSecret: string;
   domain?: FeishuDomain;
@@ -210,6 +245,7 @@ export async function getAppOwnerOpenId(params: {
       code?: number;
       tenant_access_token?: string;
     }>({
+      cfg: params.cfg,
       url: `${baseUrl}/open-apis/auth/v3/tenant_access_token/internal`,
       init: {
         method: "POST",
@@ -231,6 +267,7 @@ export async function getAppOwnerOpenId(params: {
         };
       };
     }>({
+      cfg: params.cfg,
       url: `${baseUrl}/open-apis/application/v6/applications/${params.appId}?user_id_type=open_id`,
       init: {
         method: "GET",
@@ -258,10 +295,14 @@ export async function getAppOwnerOpenId(params: {
 
 async function sleepRegistrationPollInterval(
   intervalSeconds: number,
+  deadline: number,
   abortSignal?: AbortSignal,
 ): Promise<void> {
   const intervalMs =
     finiteSecondsToTimerSafeMilliseconds(intervalSeconds) ??
     DEFAULT_REGISTRATION_POLL_INTERVAL_SECONDS * 1_000;
-  await sleepWithAbort(intervalMs, abortSignal).catch(() => {});
+  const remainingMs = Math.ceil(deadline - performance.now());
+  if (remainingMs > 0) {
+    await sleepWithAbort(Math.min(intervalMs, remainingMs), abortSignal).catch(() => {});
+  }
 }

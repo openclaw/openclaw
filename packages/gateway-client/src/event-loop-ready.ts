@@ -1,3 +1,4 @@
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveFiniteTimeoutDelayMs } from "./timeouts.js";
 
 export type EventLoopReadyResult = {
@@ -28,9 +29,11 @@ function resolvePositiveInteger(value: number | undefined, fallback: number): nu
 export async function waitForEventLoopReady(
   options: EventLoopReadyOptions = {},
 ): Promise<EventLoopReadyResult> {
-  const maxWaitMs = resolveFiniteTimeoutDelayMs(options.maxWaitMs, DEFAULT_MAX_WAIT_MS, {
-    minMs: 0,
-  });
+  const maxWaitMs = resolveFiniteTimeoutDelayMs(
+    options.maxWaitMs,
+    resolvePackageTimeoutMs("gateway-client.event-loop-ready", DEFAULT_MAX_WAIT_MS),
+    { minMs: 0 },
+  );
   const intervalMs = resolveFiniteTimeoutDelayMs(options.intervalMs, DEFAULT_INTERVAL_MS);
   const driftThresholdMs = resolvePositiveInteger(
     options.driftThresholdMs,

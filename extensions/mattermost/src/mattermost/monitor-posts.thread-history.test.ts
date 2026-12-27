@@ -339,12 +339,15 @@ it("uses shared ingress and allowlist_quote visibility without pairing", async (
 
 it("keeps directory lookup opt-in, bounded to one request, and failure-deny", async () => {
   const f = await setup("channel");
+  f.monitor.cfg.timeouts = { "plugin.mattermost.thread-backfill": 12_000 };
+  const request = vi.spyOn(f.monitor.client, "request");
   f.monitor.account.config.dangerouslyAllowNameMatching = true;
   f.monitor.account.config.groupAllowFrom = ["trusted-name"];
   f.monitor.groupPolicy = "allowlist";
   f.monitor.cfg.channels!.mattermost!.contextVisibility = "allowlist";
   await f.recover(f.turn);
   expect(requests.filter((url) => url === "/api/v4/users/ids")).toHaveLength(1);
+  expect(request.mock.calls.map(([, init]) => init?.timeoutMs)).toEqual([12_000, 12_000]);
   expect(f.histories.get(f.sessionKey)).toHaveLength(2);
   await f.rotate();
   f.histories.clear();
@@ -371,6 +374,7 @@ it("does not retry permanent provider failure on an absent history key", async (
 
 it("bounds the full authorization deadline and retains capacity across marker eviction", async () => {
   const f = await setup("direct");
+  f.monitor.cfg.timeouts = { "plugin.mattermost.thread-backfill": 7_500 };
   f.monitor.account.config.dmPolicy = "pairing";
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const entered = createDeferred<void>();
@@ -389,7 +393,7 @@ it("bounds the full authorization deadline and retains capacity across marker ev
   );
   try {
     await entered.promise;
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(7_499);
     expect(completed).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(completed).toHaveBeenCalledTimes(8);

@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
+  resolveTimeoutSeconds,
   parseDateStringTimestampMs,
   resolveIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -29,8 +30,6 @@ import {
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com";
-const DEFAULT_TAVILY_SEARCH_TIMEOUT_SECONDS = 30;
-const DEFAULT_TAVILY_EXTRACT_TIMEOUT_SECONDS = 60;
 const TAVILY_API_KEY_ENV_VAR = "TAVILY_API_KEY";
 const TAVILY_API_KEY_CONFIG_PATH = "plugins.entries.tavily.config.webSearch.apiKey";
 
@@ -173,7 +172,7 @@ export async function runTavilySearch(params: {
   const count = resolveIntegerOption(params.maxResults, DEFAULT_SEARCH_COUNT, { min: 1, max: 20 });
   const timeoutSeconds = resolvePositiveTimeoutSeconds(
     params.timeoutSeconds,
-    DEFAULT_TAVILY_SEARCH_TIMEOUT_SECONDS,
+    resolveTimeoutSeconds("plugin.tavily.search", 30, params.cfg),
   );
   const baseUrl = resolveTavilyBaseUrl(params.cfg);
 
@@ -284,7 +283,7 @@ export async function runTavilyExtract(params: {
   const baseUrl = resolveTavilyBaseUrl(params.cfg);
   const timeoutSeconds = resolvePositiveTimeoutSeconds(
     params.timeoutSeconds,
-    DEFAULT_TAVILY_EXTRACT_TIMEOUT_SECONDS,
+    resolveTimeoutSeconds("plugin.tavily.extract", 60, params.cfg),
   );
 
   const cacheKey = normalizeCacheKey(

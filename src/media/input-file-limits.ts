@@ -1,4 +1,5 @@
 import { normalizeMimeType } from "@openclaw/media-core/mime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 type InputPdfLimits = {
   maxPages: number;
@@ -63,7 +64,7 @@ export function resolveInputFileLimits(config?: InputFileLimitsConfig): InputFil
     maxBytes: config?.maxBytes ?? DEFAULT_INPUT_FILE_MAX_BYTES,
     maxChars: config?.maxChars ?? DEFAULT_INPUT_FILE_MAX_CHARS,
     maxRedirects: config?.maxRedirects ?? DEFAULT_INPUT_MAX_REDIRECTS,
-    timeoutMs: config?.timeoutMs ?? DEFAULT_INPUT_TIMEOUT_MS,
+    timeoutMs: config?.timeoutMs ?? resolveTimeoutMs("media.input", DEFAULT_INPUT_TIMEOUT_MS),
     pdf: {
       maxPages: config?.pdf?.maxPages ?? DEFAULT_INPUT_PDF_MAX_PAGES,
       maxPixels: config?.pdf?.maxPixels ?? DEFAULT_INPUT_PDF_MAX_PIXELS,

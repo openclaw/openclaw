@@ -4,6 +4,7 @@ import path from "node:path";
 import JSON5 from "json5";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { AgentEntryConfig } from "../config/types.agents.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -276,7 +277,9 @@ export async function prepareUpdateCandidateRehearsal(params: {
       port: 0,
       host: "127.0.0.1",
       signal: AbortSignal.any([
-        AbortSignal.timeout(params.timeoutMs ?? 300_000),
+        AbortSignal.timeout(
+          params.timeoutMs ?? resolveTimeoutMs("infra.update-candidate-rehearsal", 300_000),
+        ),
         ...(params.signal ? [params.signal] : []),
       ]),
     });

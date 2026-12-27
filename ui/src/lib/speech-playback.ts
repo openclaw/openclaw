@@ -3,6 +3,7 @@ import { DEFAULT_MAX_TEXT_LENGTH } from "../../../src/tts/tts-limits.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { listen } from "./reactive/listener.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
 
@@ -66,13 +67,16 @@ export class GatewaySpeechPlayback {
     const priming = audio.play();
     this.ready = new Promise<void>((resolve) => {
       let expired = false;
-      const timeout = setTimeout(() => {
-        expired = true;
-        audio.pause();
-        audio.removeAttribute("src");
-        audio.load();
-        resolve();
-      }, AUDIO_PRIMER_TIMEOUT_MS);
+      const timeout = setTimeout(
+        () => {
+          expired = true;
+          audio.pause();
+          audio.removeAttribute("src");
+          audio.load();
+          resolve();
+        },
+        resolveUiTimeoutMs("ui.speech.audio-primer", AUDIO_PRIMER_TIMEOUT_MS),
+      );
       void priming.then(
         () => {
           clearTimeout(timeout);

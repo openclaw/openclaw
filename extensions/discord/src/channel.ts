@@ -1,7 +1,6 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import {
   buildLegacyDmAccountAllowlistAdapter,
-  createAccountScopedAllowlistNameResolver,
   createNestedAllowlistOverrideResolver,
 } from "openclaw/plugin-sdk/allowlist-config-edit";
 import { createChatChannelPlugin, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
@@ -146,13 +145,6 @@ const resolveDiscordAllowlistGroupOverrides = createNestedAllowlistOverrideResol
   resolveInnerEntries: (channelCfg) => channelCfg?.users,
 });
 
-const resolveDiscordAllowlistNames = createAccountScopedAllowlistNameResolver({
-  resolveAccount: resolveDiscordAccount,
-  resolveToken: (account: ResolvedDiscordAccount) => account.token,
-  resolveNames: async ({ token, entries }) =>
-    (await loadDiscordResolveUsersModule()).resolveDiscordUserAllowlist({ token, entries }),
-});
-
 const discordPluginBase = createDiscordPluginBase({ setupContract: discordSetupContract });
 
 export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, unknown, 2> =
@@ -174,7 +166,16 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           resolveGroupPolicy: (account) => account.config.groupPolicy,
           resolveGroupOverrides: resolveDiscordAllowlistGroupOverrides,
         }),
-        resolveNames: resolveDiscordAllowlistNames,
+        resolveNames: async ({ cfg, accountId, entries }) => {
+          const token = resolveDiscordAccount({ cfg, accountId }).token?.trim();
+          return token
+            ? (await loadDiscordResolveUsersModule()).resolveDiscordUserAllowlist({
+                cfg,
+                token,
+                entries,
+              })
+            : [];
+        },
       },
       groups: {
         resolveRequireMention: resolveDiscordGroupRequireMention,
@@ -277,6 +278,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
               missingTokenNote: "missing Discord token",
               resolveWithToken: async ({ token, inputs: inputsValue }) =>
                 (await loadDiscordResolveChannelsModule()).resolveDiscordChannelAllowlist({
+                  cfg,
                   token,
                   entries: inputsValue,
                 }),
@@ -298,6 +300,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             missingTokenNote: "missing Discord token",
             resolveWithToken: async ({ token, inputs: inputsLocal }) =>
               (await loadDiscordResolveUsersModule()).resolveDiscordUserAllowlist({
+                cfg,
                 token,
                 entries: inputsLocal,
               }),

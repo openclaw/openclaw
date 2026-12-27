@@ -72,6 +72,15 @@ final class OnboardingAISetupModel {
     var onPendingActivationDeadline: ((Date, String) -> Void)?
 
     private let gateway: GatewayConnection
+    private var detectTimeoutMs: Int {
+        NativeTimeouts.milliseconds(
+            "macos.onboarding.detect", default: Self.setupDetectionRequestTimeoutMs, defaults: self.defaults)
+    }
+
+    private var leaseTimeoutMs: Int {
+        NativeTimeouts.milliseconds("macos.gateway.lease", default: 5000, defaults: self.defaults)
+    }
+
     private let defaults: UserDefaults
     private let routeIdentityProvider: @MainActor () -> String?
     private let connectionModeProvider: @MainActor () -> AppState.ConnectionMode
@@ -334,7 +343,8 @@ final class OnboardingAISetupModel {
             let data = try await gateway.request(
                 method: "openclaw.setup.verify",
                 params: modelTarget == .utility ? ["modelTarget": AnyCodable("utility")] : [:],
-                timeoutMs: 150_000,
+                timeoutMs: Double(NativeTimeouts.milliseconds(
+                    "macos.onboarding.verify", default: 150_000, defaults: self.defaults)),
                 ifCurrentServerLease: lease)
             guard await self.gateway.isCurrentServerLease(lease),
                   isCurrentAttempt(context),
@@ -660,7 +670,7 @@ extension OnboardingAISetupModel {
             let data = try await gateway.request(
                 method: "openclaw.setup.detect",
                 params: [:],
-                timeoutMs: Double(Self.setupDetectionRequestTimeoutMs),
+                timeoutMs: Double(self.detectTimeoutMs),
                 ifCurrentServerLease: lease)
             let result = try JSONDecoder().decode(DetectResult.self, from: data)
             let prepareAvailable = await self.gateway.supportsServerMethod(
@@ -740,7 +750,7 @@ extension OnboardingAISetupModel {
         guard let data = try? await self.gateway.request(
             method: "openclaw.setup.options",
             params: [:],
-            timeoutMs: Double(Self.setupDetectionRequestTimeoutMs),
+            timeoutMs: Double(self.detectTimeoutMs),
             ifCurrentServerLease: lease),
             let result = try? JSONDecoder().decode(DetectResult.self, from: data)
         else { return }
@@ -1136,11 +1146,12 @@ extension OnboardingAISetupModel {
         before: PersistedActivationState?,
         originalServerLease: GatewayConnection.ServerLease) async -> Bool
     {
-        let deadline = ReconciliationDeadline(timeout: .seconds(45))
+        let seconds = NativeTimeouts.seconds("macos.onboarding.reconcile", default: 45, defaults: self.defaults)
+        let deadline = ReconciliationDeadline(timeout: .seconds(seconds))
         @MainActor
         func verifyPersistedActivation(serverLease: GatewayConnection.ServerLease) async -> Bool {
             let detectTimeoutMs = deadline.remainingMilliseconds(
-                cappedAt: Self.setupDetectionRequestTimeoutMs)
+                cappedAt: self.detectTimeoutMs)
             guard detectTimeoutMs > 0,
                   self.isCurrentAttempt(context),
                   !Task.isCancelled,
@@ -1167,7 +1178,7 @@ extension OnboardingAISetupModel {
                     after: detection.persistedActivationState)
             else { return false }
             let verifyTimeoutMs = deadline.remainingMilliseconds(
-                cappedAt: Self.setupDetectionRequestTimeoutMs)
+                cappedAt: self.detectTimeoutMs)
             guard verifyTimeoutMs > 0 else { return false }
             guard let verifyData = try? await self.gateway.request(
                 method: "openclaw.setup.verify",
@@ -1189,7 +1200,8 @@ extension OnboardingAISetupModel {
         var delayMs = 250
         while deadline.hasTimeRemaining {
             guard self.isCurrentAttempt(context), !Task.isCancelled else { return false }
-            let leaseTimeoutMs = deadline.remainingMilliseconds(cappedAt: 3000)
+            let leaseTimeoutMs = deadline.remainingMilliseconds(
+                cappedAt: NativeTimeouts.milliseconds("macos.gateway.lease", default: 3000, defaults: self.defaults))
             guard leaseTimeoutMs > 0 else { return false }
             // A successful activation reply can precede its deferred restart.
             // Never verify or hand off on the physical socket that scheduled it.
@@ -1328,7 +1340,7 @@ extension OnboardingAISetupModel {
                 let data = try await self.gateway.request(
                     method: kind.startMethod,
                     params: requestParams,
-                    timeoutMs: 600_000,
+                    timeoutMs: AppTimeouts.rpc("macos.wizard.start", default: 600000),
                     ifCurrentServerLease: serverLease)
                 let result = try JSONDecoder().decode(WizardStartResult.self, from: data)
                 guard token == self.attemptToken, authAttemptID == self.authAttemptID else {
@@ -1438,7 +1450,7 @@ extension OnboardingAISetupModel {
         self.authBusy = true
         self.authError = nil
         return Task {
-            let lease = try? await self.gateway.acquireServerLease(ifSameRouteAs: previous, timeoutMs: 5000)
+            let lease = try? await self.gateway.acquireServerLease(ifSameRouteAs: previous, timeoutMs: Double(self.leaseTimeoutMs))
             guard self.authAttemptID == attempt else { return }
             self.authBusy = false
             self.authError = failure
@@ -1557,7 +1569,7 @@ extension OnboardingAISetupModel {
                     // Keep the wizard identity and retry once on the same route.
                     let replacementLease = try await self.gateway.acquireServerLease(
                         ifSameRouteAs: requestLease,
-                        timeoutMs: 5000)
+                        timeoutMs: Double(self.leaseTimeoutMs))
                     guard token == self.attemptToken, authAttemptID == self.authAttemptID else { return }
                     requestLease = replacementLease
                     self.serverLease = requestLease
@@ -1787,14 +1799,14 @@ extension OnboardingAISetupModel {
         } else {
             guard let replacement = try? await gateway.acquireServerLease(
                 ifSameRouteAs: originalServerLease,
-                timeoutMs: 5000)
+                timeoutMs: Double(self.leaseTimeoutMs))
             else { return false }
             lease = replacement
         }
         guard let data = try? await gateway.request(
             method: "openclaw.setup.detect",
             params: [:],
-            timeoutMs: Double(Self.setupDetectionRequestTimeoutMs),
+            timeoutMs: Double(self.detectTimeoutMs),
             ifCurrentServerLease: lease),
             token == attemptToken,
             authAttemptID == self.authAttemptID,

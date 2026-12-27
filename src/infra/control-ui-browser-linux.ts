@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 import type {
   ControlUiBrowserDiscovery,
@@ -23,9 +24,16 @@ export async function discoverLinuxControlUiBrowsers(): Promise<ControlUiBrowser
   if (process.env.BROWSER) {
     return { alternatives: [] };
   }
-  const signal = AbortSignal.timeout(3_000);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs("infra.control-ui-browser-linux.discover-linux-control-ui-browsers", 3_000),
+  );
   const run = (command: string, args: string[]) =>
-    runExec(command, args, { timeoutMs: 1_000, signal, maxBuffer: 8192, logOutput: false });
+    runExec(command, args, {
+      timeoutMs: resolveTimeoutMs("infra.control-ui-browser-linux", 1_000),
+      signal,
+      maxBuffer: 8192,
+      logOutput: false,
+    });
   const defaultDesktop = await run("xdg-mime", ["query", "default", "text/html"])
     .then((result) => result.stdout.trim())
     .catch(() => "");

@@ -3,6 +3,7 @@ import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { DesktopSizingMode } from "./desktop-panel-state.ts";
 import { openDesktopSocket } from "./desktop-socket.ts";
 import { observeNoVncFirstImage, type NoVncFirstImageHost } from "./novnc-first-image.ts";
@@ -400,12 +401,15 @@ export class DesktopClient {
     ];
     // Bound both authentication and the first primary image; metadata alone
     // must neither enable control nor leave an unbounded blank viewer.
-    const connectionTimer = setTimeout(() => {
-      disconnect();
-      if (options.isCurrent()) {
-        options.onDisconnect?.({ clean: false });
-      }
-    }, 30_000);
+    const connectionTimer = setTimeout(
+      () => {
+        disconnect();
+        if (options.isCurrent()) {
+          options.onDisconnect?.({ clean: false });
+        }
+      },
+      resolveUiTimeoutMs("ui.desktop.first-image", 30_000),
+    );
     try {
       stopFirstImage = observeNoVncFirstImage(rfb, options.isCurrent, () => {
         firstImage = true;

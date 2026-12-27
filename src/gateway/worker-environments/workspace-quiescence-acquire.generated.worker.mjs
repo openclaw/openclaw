@@ -5,6 +5,16 @@ const require = createRequire(import.meta.url);
 // Match node -e indexing after the file launcher supplies its entry path.
 process.argv.splice(1, 1);
 (() => {
+  const probeSettingsArg = process.argv.at(-1);
+  const probeSettings = probeSettingsArg?.startsWith("--probe-ms=")
+    ? probeSettingsArg.slice(11).split(",").map(Number)
+    : [30000, 2000, 5000];
+  if (
+    probeSettings.length !== 3 ||
+    !probeSettings.every((n) => Number.isSafeInteger(n) && n > 0 && n <= 2147000000)
+  )
+    throw Error("Invalid workspace probe timeouts");
+  const [processProbeBudgetMs, processProbeAttemptMs, workspaceLockWaitMs] = probeSettings;
   const crypto = require("node:crypto");
   const fs = require("node:fs");
   const os = require("node:os");
@@ -86,9 +96,9 @@ process.argv.splice(1, 1);
   }
   function withWindowsWorkspaceLease(databasePath, workspaceKey, run) {
     const { DatabaseSync } = require("node:sqlite");
-    const database = new DatabaseSync(databasePath);
+    const database = new DatabaseSync(databasePath, { timeout: workspaceLockWaitMs });
     try {
-      database.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+      database.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
       if (
         !database
           .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_leases'")
@@ -152,17 +162,17 @@ process.argv.splice(1, 1);
     );
   }
   function createProcessProbe() {
-    // Share 30s across probes: tolerate multi-second stalls on slow hosts while leaving
-    // the node transport's 60s command deadline room to deliver the failure and cleanup.
-    const deadline = performance.now() + 30000;
+    const deadline = performance.now() + processProbeBudgetMs;
     let warned = false;
     return (args, maxBuffer) => {
-      let timeout = 2000;
+      let timeout = processProbeAttemptMs;
       for (;;) {
         const remaining = Math.ceil(deadline - performance.now());
         if (remaining <= 0) {
           const message =
-            "workspace quiescence process check budget exhausted after 30000 ms; check host load and ps availability";
+            "workspace quiescence process check budget exhausted after " +
+            processProbeBudgetMs +
+            " ms; check host load and ps availability";
           process.stderr.write(message + "\n");
           throw Object.assign(new Error(message), { code: "WORKSPACE_PROBE_BUDGET_EXHAUSTED" });
         }
@@ -178,7 +188,9 @@ process.argv.splice(1, 1);
           if (!error || error.code !== "ETIMEDOUT") throw error;
           if (!warned) {
             process.stderr.write(
-              "workspace quiescence: slow ps check; retrying within the shared 30000 ms budget\n",
+              "workspace quiescence: slow ps check; retrying within the shared " +
+                processProbeBudgetMs +
+                " ms budget\n",
             );
             warned = true;
           }

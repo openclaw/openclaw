@@ -110,7 +110,9 @@ Users must be able to change how long OpenClaw waits without editing code or reb
 
 This rule covers deadlines that stop work or stop waiting for it. Test harness limits, animation delays, and polling intervals are not operation timeouts. Do not turn a platform timer maximum or an external protocol constraint into a user preference.
 
-Run `pnpm check:configurable-timeouts` to catch new fixed timeout options, abort signals, and cancellation timers in JavaScript and TypeScript. Review the entire call path too: the check cannot tell whether a setting reaches the user or a downstream client ignores it.
+For a new operation, use a stable name in the [timeout map](docs/gateway/configuration-reference.md#operation-timeouts). Resolve it when the operation starts, not when its module loads. For example, pass `explicitMs ?? resolveTimeoutMs("session-title", 15_000, cfg)` to the title generator. Reuse the name for callers that share the same budget. Give independent work its own name, even if the defaults match.
+
+Run `pnpm timeouts:catalog:gen` when adding or moving a deadline and `pnpm timeouts:catalog:check` to verify the [reference](docs/reference/operation-timeouts.json). Run `pnpm check:configurable-timeouts` to catch new fixed timeout options, abort signals, and cancellation timers in JavaScript and TypeScript, plus common literal waits in Swift, Kotlin, Rust, Python and shell scripts. Review the entire call path too: the check cannot tell whether a setting reaches the user or a downstream client ignores it.
 
 ## Before You PR
 

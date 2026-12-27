@@ -61,6 +61,22 @@ describe("guardedJsonApiRequest", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [2_000, undefined, 2_000],
+    [75_000, undefined, 75_000],
+    [0, undefined, 30_000],
+    [75_000, 1_500, 1_500],
+  ] as const)(
+    "passes carrier budget %s with request override %s to the guarded transport",
+    async (configured, timeoutMs, expected) => {
+      await request(new Response(""), {
+        cfg: { timeouts: { "plugin.voice-call.carrier-api": configured } },
+        timeoutMs,
+      });
+      expect(fetchWithSsrFGuardMock.mock.lastCall?.[0].timeoutMs).toBe(expected);
+    },
+  );
+
   it("rejects malformed UTF-8 provider JSON instead of returning corrupted identifiers", async () => {
     await expect(
       request(new Response(Buffer.from('{"call_control_id":"call-\xff"}', "latin1"))),

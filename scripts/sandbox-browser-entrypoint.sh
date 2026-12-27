@@ -21,7 +21,14 @@ NOVNC_PASSWORD="${OPENCLAW_BROWSER_NOVNC_PASSWORD:-}"
 DISABLE_GRAPHICS_FLAGS="${OPENCLAW_BROWSER_DISABLE_GRAPHICS_FLAGS:-1}"
 DISABLE_EXTENSIONS="${OPENCLAW_BROWSER_DISABLE_EXTENSIONS:-1}"
 RENDERER_PROCESS_LIMIT="${OPENCLAW_BROWSER_RENDERER_PROCESS_LIMIT:-2}"
-AUTO_START_TIMEOUT_MS="${OPENCLAW_BROWSER_AUTO_START_TIMEOUT_MS:-12000}"
+timeout_ms() {
+  local value=""
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+    value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000)' 2>/dev/null)" || value=""
+  fi
+  printf '%s\n' "${value:-$2}"
+}
+AUTO_START_TIMEOUT_MS="${OPENCLAW_BROWSER_AUTO_START_TIMEOUT_MS:-$(timeout_ms sandbox-browser.cdp-ready 12000)}"
 
 validate_uint() {
   local name="$1"
@@ -63,7 +70,9 @@ cleanup() {
   if ((${#pids[@]} > 0)); then
     kill -TERM "${pids[@]}" 2>/dev/null || true
 
-    for _ in {1..10}; do
+    local attempt wait_ms
+    wait_ms="$(timeout_ms sandbox-browser.process-stop 2000)"
+    for ((attempt=0; attempt * 200 < wait_ms; attempt++)); do
       local alive=0
       for pid in "${pids[@]}"; do
         if kill -0 "$pid" 2>/dev/null; then
@@ -158,13 +167,16 @@ probe_url="http://127.0.0.1:${CHROME_CDP_PORT}/json/version"
 
 echo "[sandbox] Waiting up to ${AUTO_START_TIMEOUT_MS}ms for CDP on port ${CHROME_CDP_PORT}..."
 
-while (( $(date +%s%3N) < deadline_ms )); do
+probe_timeout_ms="$(timeout_ms sandbox-browser.cdp-probe 500)"
+while (( (remaining_ms = deadline_ms - $(date +%s%3N)) > 0 )); do
+  request_ms=$((remaining_ms < probe_timeout_ms ? remaining_ms : probe_timeout_ms))
+  printf -v probe_seconds '%d.%03d' "$((request_ms / 1000))" "$((request_ms % 1000))"
   if ! kill -0 "${CHROME_PID}" 2>/dev/null; then
     echo "[sandbox] ERROR: Chromium exited before CDP became ready."
     exit 1
   fi
 
-  if curl -fsS --max-time 0.5 "${probe_url}" >/dev/null; then
+  if curl -fsS --max-time "$probe_seconds" "${probe_url}" >/dev/null; then
     CDP_READY=1
     break
   fi
@@ -182,7 +194,7 @@ echo "[sandbox] CDP ready. Starting relay..."
 if [[ -z "${CDP_AUTH_TOKEN}" ]]; then
   echo "[sandbox-browser] WARNING: CDP auth token unset; CDP relay will not start." >&2
 else
-  OPENCLAW_BROWSER_CHROME_CDP_PORT="${CHROME_CDP_PORT}" python3 - <<'PY' &
+  OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS="$(timeout_ms sandbox-browser.upstream-connect 5000)" OPENCLAW_BROWSER_CHROME_CDP_PORT="${CHROME_CDP_PORT}" python3 - <<'PY' &
 import base64
 import hmac
 import ipaddress
@@ -293,7 +305,7 @@ class Handler(socketserver.BaseRequestHandler):
                 b"Content-Length: 0\r\n\r\n"
             )
             return
-        upstream = socket.create_connection(("127.0.0.1", UPSTREAM_PORT), timeout=5)
+        upstream = socket.create_connection(("127.0.0.1", UPSTREAM_PORT), timeout=int(os.environ["OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS"]) / 1000)
         upstream.settimeout(None)
         self.request.settimeout(None)
         upstream.sendall(header_bytes)

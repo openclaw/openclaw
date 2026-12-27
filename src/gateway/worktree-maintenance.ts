@@ -27,6 +27,7 @@ import {
 } from "../config/sessions/session-store-target-routing.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -203,7 +204,10 @@ export function startWorktreeMaintenance(params: {
       }
       // Pressure may clear on the first probe after the hour.
       const elapsed = scheduler.now() - pressure.waitingSince;
-      if (!reported && elapsed >= PRESSURE_WAIT_REPORT_MS) {
+      if (
+        !reported &&
+        elapsed >= resolveTimeoutMs("gateway.pressure-wait-report", PRESSURE_WAIT_REPORT_MS)
+      ) {
         reported = true;
         (params.onPressureWait ?? params.onError)(
           `Managed worktree removal has waited ${Math.round(elapsed / 60_000)} min for host IO pressure to clear: removed ${progress.removed.length} so far, pressure waits ${pressure.waits}`,

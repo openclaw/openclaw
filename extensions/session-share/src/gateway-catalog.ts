@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { GatewayClient, loadGatewayReaderIdentityV1 } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { coerceSecretRef, resolveSecretRefValues } from "openclaw/plugin-sdk/secret-ref-runtime";
 import {
@@ -153,7 +154,11 @@ export function createSessionShareGatewayCatalog(api: OpenClawPluginApi): Sessio
               scopes: ["operator.session-share.read"],
               clientDisplayName: "Session Share",
               mode: "backend",
-              requestTimeoutMs: 30_000,
+              requestTimeoutMs: resolveTimeoutMs(
+                "plugin.session-share.gateway-request",
+                30_000,
+                config,
+              ),
               assertConnectionCurrent: () => {
                 assertConfigured();
                 if (sources.get(hostId) !== source) {

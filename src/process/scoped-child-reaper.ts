@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { inspectChildWaitState, isSupported, reapChild } from "@openclaw/proc-safe/reaper";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 
 type TrackedChild = Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "once">;
@@ -9,7 +10,8 @@ const scheduledChildren = new WeakSet<TrackedChild>();
 const groups = new Map<number, number>();
 const EXIT_DELAY_MS = 25;
 const POLL_INTERVAL_MS = 1_000;
-const CLEANUP_DEADLINE_MS = 30_000;
+const getCleanupDeadlineMs = () =>
+  resolveTimeoutMs("process.scoped-child-reaper.cleanup-deadline", 30_000);
 let timer: NodeJS.Timeout | undefined;
 let nextScanAt = 0;
 let scanning = false;
@@ -103,7 +105,7 @@ async function tick(): Promise<void> {
 export function scheduleAdoptedChildZombieReapAfterExit(
   child: TrackedChild,
   usedProcessGroup: boolean,
-  cleanupTimeoutMs = CLEANUP_DEADLINE_MS,
+  cleanupTimeoutMs = getCleanupDeadlineMs(),
 ): void {
   if (
     process.platform !== "linux" ||
@@ -119,7 +121,7 @@ export function scheduleAdoptedChildZombieReapAfterExit(
     if (groups.size === 0) {
       process.on("SIGCHLD", onExit);
     }
-    groups.set(rootPid, performance.now() + Math.max(CLEANUP_DEADLINE_MS, cleanupTimeoutMs));
+    groups.set(rootPid, performance.now() + Math.max(getCleanupDeadlineMs(), cleanupTimeoutMs));
     onExit();
   };
   if (child.exitCode !== null || child.signalCode !== null) {

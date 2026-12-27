@@ -8,8 +8,10 @@ import {
   createRuntimeProcessScriptFile,
   createRuntimeProcessScriptFileAsync,
 } from "../../runtime-process-scripts.generated.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
-const NODE_RUNTIME_PROBE_TIMEOUT_MS = 5_000;
+const getNodeRuntimeProbeTimeoutMs = () =>
+  resolveTimeoutMs("infra.node-runtime-executable.node-runtime-probe", 5_000);
 const NODE_RUNTIME_CACHE_MAX_ENTRIES = 16;
 
 const resolvedNodeRuntimeExecutables = new Map<string, string | null>();
@@ -125,7 +127,7 @@ export function resolveNodeRuntimeExecutable(options?: NodeRuntimeOptions): stri
           encoding: "utf8",
           env,
           stdio: ["ignore", "pipe", "ignore"],
-          timeout: NODE_RUNTIME_PROBE_TIMEOUT_MS,
+          timeout: getNodeRuntimeProbeTimeoutMs(),
         }).trim();
         if (nodePath) {
           resolved = nodePath;
@@ -146,11 +148,11 @@ export async function resolveNodeRuntimeExecutableAsync(
   const deadline = options?.deadline;
   const probeBudget = () => {
     const remaining =
-      deadline === undefined ? NODE_RUNTIME_PROBE_TIMEOUT_MS : deadline - Date.now();
+      deadline === undefined ? getNodeRuntimeProbeTimeoutMs() : deadline - Date.now();
     if (remaining <= 0) {
       throw new Error("Node runtime discovery exceeded its deadline.");
     }
-    return Math.min(remaining, NODE_RUNTIME_PROBE_TIMEOUT_MS);
+    return Math.min(remaining, getNodeRuntimeProbeTimeoutMs());
   };
   probeBudget();
   const resolution = prepareNodeRuntimeResolution(options, options?.pathCommand);

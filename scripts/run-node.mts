@@ -12,6 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { isForegroundGatewayRunArgv } from "../gateway-run-argv.mjs";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../gateway-shutdown-budget.mjs";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../src/cli/profile.ts";
 import {
   getCommandArgsWithRootOptions,
@@ -122,7 +123,6 @@ type RunNodeExit = number | NodeJS.Signals;
 
 export { runNodeWatchedPaths };
 
-const RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
 const RUN_NODE_MAX_SHUTDOWN_GRACE_MS = 5 * 60_000;
 const RUN_NODE_SHUTDOWN_GRACE_MESSAGE_TYPE = "openclaw:shutdown-grace";
 
@@ -140,7 +140,7 @@ function resolveRunNodeShutdownGraceMessage(message: unknown): number | undefine
   ) {
     return undefined;
   }
-  return Math.max(RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS, message.graceMs);
+  return Math.max(resolveTimeoutMs("dev.child.shutdown", 5_000), message.graceMs);
 }
 
 const statMtime = (filePath: string, fsImpl: typeof fs = fs) => {
@@ -1024,7 +1024,7 @@ const waitForSpawnedProcess = async (
   childProcess: ChildProcess,
   deps: RunNodeDeps,
   acceptShutdownGrace = false,
-  initialShutdownGraceMs = RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS,
+  initialShutdownGraceMs = resolveTimeoutMs("dev.child.shutdown", 5_000),
 ) => {
   let forwardedSignal: NodeJS.Signals | null = null;
   let forceKillTimer: NodeJS.Timeout | null = null;
@@ -1114,7 +1114,7 @@ const runNodeChild = async (deps: RunNodeDeps, args: string[], execPath = deps.e
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
   const shutdownGraceMs = isForegroundGatewayRunArgv([deps.execPath, "openclaw.mjs", ...deps.args])
     ? GATEWAY_SERVICE_STOP_TIMEOUT_MS
-    : RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS;
+    : resolveTimeoutMs("dev.child.shutdown", 5_000);
   const acceptShutdownGrace =
     getCommandArgsWithRootOptions([deps.execPath, "openclaw.mjs", ...deps.args], {
       commandPath: ["qa", "mantis", "run"],
@@ -1404,7 +1404,7 @@ const withRunNodeRuntimePublication = async <T,>(deps: RunNodeDeps, publish: () 
     {
       root: deps.cwd,
       env,
-      timeoutMs: 60_000,
+      timeoutMs: resolveTimeoutMs("dev.runtime-publication.lock", 60_000, env),
       outputPaths: listTsdownOutputRoots(),
       assertCurrent() {},
     },

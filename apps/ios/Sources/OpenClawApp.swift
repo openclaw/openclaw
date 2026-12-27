@@ -723,7 +723,8 @@ struct OpenClawApp: App {
                 startDiscovery: !Self.screenshotModeEnabled,
                 deferDiscoveryUntilLocalNetworkRequest: true))
         if let launchRestore {
-            appModel.finishChatLaunchRestore(launchRestore, within: .milliseconds(250))
+            appModel.finishChatLaunchRestore(
+                launchRestore, within: .milliseconds(NativeTimeouts.milliseconds("ios.chat.launchRestore", default: 250)))
         }
     }
 

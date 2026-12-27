@@ -91,6 +91,7 @@ function mapVoiceCallConsultTranscript(
 
 async function resolveProvider(
   config: VoiceCallConfig,
+  cfg: OpenClawConfig,
   log: PluginLogger,
 ): Promise<VoiceCallProvider> {
   const allowNgrokFreeTierLoopbackBypass =
@@ -113,6 +114,7 @@ async function resolveProvider(
     case "telnyx": {
       const { TelnyxProvider } = await import("./providers/telnyx.js");
       return new TelnyxProvider(config.telnyx ?? {}, {
+        cfg,
         ringTimeoutSec,
         skipVerification: config.skipSignatureVerification,
       });
@@ -127,6 +129,7 @@ async function resolveProvider(
           record: config.twilio?.record,
         },
         {
+          cfg,
           ringTimeoutSec,
           allowNgrokFreeTierLoopbackBypass,
           publicUrl: config.publicUrl,
@@ -146,6 +149,7 @@ async function resolveProvider(
         {
           publicUrl: config.publicUrl,
           skipVerification: config.skipSignatureVerification,
+          cfg,
           ringTimeoutSec: Math.max(1, seconds),
           webhookSecurity: config.webhookSecurity,
         },
@@ -248,7 +252,7 @@ export async function createVoiceCallRuntime(params: {
     );
   }
 
-  const provider = await resolveProvider(config, log);
+  const provider = await resolveProvider(config, cfg, log);
   if (stateRuntime) {
     setVoiceCallStateRuntime({ state: stateRuntime });
   }
@@ -515,7 +519,7 @@ export async function createVoiceCallRuntime(params: {
       let failure: { error: unknown } | undefined;
       for (const step of [
         () => tunnelResult?.stop(),
-        () => cleanupTailscaleExposure(config),
+        () => cleanupTailscaleExposure(config, cfg),
         () => webhookServer.stop(),
         () => delivery?.stop(),
         () => manager.stop(),
@@ -541,6 +545,7 @@ export async function createVoiceCallRuntime(params: {
     if (!publicUrl && config.tunnel?.provider && config.tunnel.provider !== "none") {
       try {
         tunnelResult = await startTunnel({
+          cfg,
           provider: config.tunnel.provider,
           port: config.serve.port,
           tailscalePort: config.tailscale.port,
@@ -559,7 +564,7 @@ export async function createVoiceCallRuntime(params: {
     }
 
     if (!publicUrl && config.tailscale?.mode !== "off") {
-      publicUrl = await setupTailscaleExposure(config);
+      publicUrl = await setupTailscaleExposure(config, cfg);
     }
 
     const webhookUrl = publicUrl ?? localUrl;

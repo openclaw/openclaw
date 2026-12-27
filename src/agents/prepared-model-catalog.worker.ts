@@ -10,6 +10,7 @@ import {
   restoreConfigResolutionFacts,
 } from "../config/resolution-facts.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
@@ -404,7 +405,10 @@ async function runCatalogRequest(
         authStore,
         refresh: request.refresh,
         providerDiscoveryProviderIds: request.providerIds,
-        providerDiscoveryTimeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+        providerDiscoveryTimeoutMs: resolveTimeoutMs(
+          "agents.prepared-model-catalog-worker",
+          PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+        ),
       },
     );
     const facts = await prepareFullCatalogFacts(

@@ -801,8 +801,8 @@ describe("handleLineWebhookEvents", () => {
     expect(groupHistories.get("grp-fail")).toHaveLength(1);
   });
 
-  it("forwards LINE file names to media downloads and to the message context", async () => {
-    const { receive, processMessage } = createHarness({ dmPolicy: "open" });
+  it("forwards the download configuration and keeps LINE file names in the message context", async () => {
+    const { receive, processMessage, context } = createHarness({ dmPolicy: "open" });
     downloadLineMediaMock.mockResolvedValueOnce({
       path: "/tmp/line-media/voice-note.m4a",
       contentType: "audio/x-m4a",
@@ -822,6 +822,7 @@ describe("handleLineWebhookEvents", () => {
     await receive(event);
 
     expect(downloadLineMediaMock).toHaveBeenCalledWith("file-audio-1", "token", 1, {
+      cfg: context.cfg,
       originalFilename: "voice-note.m4a",
     });
     expect(buildLineMessageContextMock).toHaveBeenCalledWith(

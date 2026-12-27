@@ -211,6 +211,24 @@ describe("startNostrBus inbound guards", () => {
     },
   );
 
+  it.each([500, 20_000])(
+    "keeps the library's synthetic EOSE after the %i ms confirmation deadline",
+    async (ms) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const onEose = vi.fn();
+      const bus = await startBus({
+        ...ACCOUNT,
+        onEose,
+        cfg: { timeouts: { "plugin.nostr.backfill-confirm": ms } },
+      });
+      expect(mocks.handlers[0]).toMatchObject({ maxWait: ms + 1_000 });
+      await vi.advanceTimersByTimeAsync(ms);
+      mocks.handlers[0]?.oneose?.();
+      await bus.close();
+      expect(onEose).not.toHaveBeenCalled();
+    },
+  );
+
   it("delivers recovered old claims while fencing old live relay events", async () => {
     const recoveredId = "recovered-old";
     const recoveredPubkey = "a".repeat(64);

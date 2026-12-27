@@ -1,4 +1,5 @@
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { AUTHENTICATED_REF_REFRESH_JS } from "../../worker/workspace-git-policy.js";
@@ -23,7 +24,12 @@ export async function refreshRepositoryRefs(params: {
   if (selected?.state !== "active") {
     return;
   }
-  const signal = AbortSignal.any([getGatewayRestartDrainSignal(), AbortSignal.timeout(60_000)]);
+  const signal = AbortSignal.any([
+    getGatewayRestartDrainSignal(),
+    AbortSignal.timeout(
+      resolveTimeoutMs("gateway.repository-ref-refresh.refresh-repository-refs", 60_000),
+    ),
+  ]);
   const assertCurrent = () => {
     signal.throwIfAborted();
     const current = params.placements.get(params.identity.sessionId);

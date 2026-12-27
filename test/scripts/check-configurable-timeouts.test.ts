@@ -29,6 +29,14 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   write("packages/example/src/request.ts", "setTimeout(() => controller.abort(), 9000);");
   write("ui/src/request.ts", "request({ requestTimeoutMs: 3000 });");
   write("src/client.test.ts", "AbortSignal.timeout(1000);");
+  write(
+    "src/preference.ts",
+    "const timeoutMs = 1000; function requestFromUser(timeoutMs: number) { request({ timeoutMs }); }",
+  );
+  write(
+    "src/destructured.ts",
+    "const deadline = 1000; function send({deadline}) { return AbortSignal.timeout(deadline); }",
+  );
   git("add", ".");
   write("src/client.ts", old + "request({ timeoutMs: cfg.timeoutMs ?? 20 });");
   write(
@@ -47,12 +55,25 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "ui/src/request.ts:1 fixed requestTimeoutMs: 3000",
   ]);
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write("apps/ios/Client.swift", "request.timeoutInterval = 42");
+  write("apps/android/Client.kt", "withTimeout(2_000L) { fetch() }");
+  write("apps/linux/worker.py", "request(url, timeout=3)");
+  write("crates/client/src/request.rs", "client.timeout(Duration::from_secs(8))");
+  write("scripts/download.sh", "curl --max-time 60 example.test");
+  write("apps/android/Other.kt", "withTimeout(settings.timeoutMs ?: 5000) { fetch() }");
   write(
     "src/extra.ts",
-    "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);",
+    "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
   );
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    "apps/android/Client.kt:1 fixed withTimeout(2_000L",
+    "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
+    "apps/linux/worker.py:1 fixed timeout=3",
+    "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
+    "scripts/download.sh:1 fixed --max-time 60",
     "src/extra.ts:1 fixed timeoutSeconds: 30",
     "src/extra.ts:2 fixed raceWithTimeout: 200",
+    "src/extra.ts:3 fixed withTimeout: 5000",
+    "src/extra.ts:3 fixed socket.setTimeout: 8000",
   ]);
 });

@@ -2,8 +2,9 @@
 /* eslint-disable no-underscore-dangle -- This external RFB mock reproduces the pinned noVNC 1.7.0 private instance contract. */
 
 import { createRoot, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { DesktopClient } from "./desktop-client.ts";
 import { createDesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
 import type { NoVncFirstImageHost } from "./novnc-first-image.ts";
@@ -194,9 +195,16 @@ describe("DesktopClient", () => {
     expect(onSecurityFailure).not.toHaveBeenCalled();
   });
 
-  it.each(["handshake", "first image"])(
-    "expires stalled %s once and leaves a ready replacement connected",
-    async (stage) => {
+  it.each([
+    ["handshake", undefined, 30_000],
+    ["first image", 60, 60],
+    ["first image", 60_000, 60_000],
+  ] as const)(
+    "expires stalled %s at its %s budget and leaves a ready replacement connected",
+    async (stage, configured, deadline) => {
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.desktop.first-image" ? configured : undefined)),
+      );
       vi.useFakeTimers();
       const { instances, connect } = setupClient();
       const onConnect = vi.fn();
@@ -207,7 +215,9 @@ describe("DesktopClient", () => {
         if (stage === "first image") {
           instances[0]!.dispatchEvent(new Event("connect"));
         }
-        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.advanceTimersByTimeAsync(deadline - 1);
+        expect(onDisconnect).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
         expect(onDisconnect).toHaveBeenCalledExactlyOnceWith({ clean: false });
         expect(instances[0]!.disconnect).toHaveBeenCalledOnce();
         instances[0]!.dispatchEvent(new Event("connect"));

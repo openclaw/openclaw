@@ -453,12 +453,13 @@ export async function resolveMessageActionAgentRuntimeIdentity(
 
 export async function callGatewayTool<T = Record<string, unknown>>(
   method: string,
-  opts: Pick<CallGatewayOptions, "timeoutMs">,
+  opts: GatewayCallOptions,
   params?: unknown,
   extra?: {
     expectFinal?: boolean;
     scopes?: OperatorScope[];
     requireAgentRuntimeIdentity?: boolean;
+    noRequestTimeout?: true;
     nodeInvokeToolCallId?: string;
     signal?: AbortSignal;
     onHelloOk?: CallGatewayOptions["onHelloOk"];
@@ -476,8 +477,8 @@ export async function callGatewayTool<T = Record<string, unknown>>(
   if (!inProcess && readOperatorToolGatewayAuthority()) {
     throw new Error(`The Gateway that admitted this tool call is unavailable for ${method}.`);
   }
-  const gateway = resolveGatewayOptions({ timeoutMs: opts.timeoutMs ?? undefined });
-  const timeoutMs = opts.timeoutMs === null ? null : gateway.timeoutMs;
+  const gateway = resolveGatewayOptions(opts);
+  const timeoutMs = extra?.noRequestTimeout ? null : gateway.timeoutMs;
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const callParams = attachNodeInvokeTurnSource(method, params);
   const nodeInvoke = method === "node.invoke" ? asNullableRecord(callParams) : null;

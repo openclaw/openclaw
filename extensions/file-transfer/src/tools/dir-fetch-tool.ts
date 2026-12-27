@@ -9,6 +9,7 @@ import {
   extractArchive,
 } from "openclaw/plugin-sdk/archive";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { DIR_FETCH_ARCHIVE_POLICY } from "../shared/dir-fetch-archive.js";
 import {
@@ -23,8 +24,6 @@ import { decodeFetchPayload } from "./fetch-payload.js";
 import { invokeNodeToolPayload, readRequiredNodePath } from "./node-tool-invoke.js";
 
 const MEDIA_URL_CAP = 25;
-
-const TAR_UNPACK_TIMEOUT_MS = 60_000;
 
 type UnpackedFileEntry = {
   relPath: string;
@@ -84,7 +83,7 @@ export function createDirFetchTool(): AnyAgentTool {
           destDir: rootDir,
           kind: "tar",
           tarGzip: true,
-          timeoutMs: TAR_UNPACK_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("plugin.file-transfer.archive-extraction", 60_000),
           entryModes: "clamp",
           ...DIR_FETCH_ARCHIVE_POLICY,
         });

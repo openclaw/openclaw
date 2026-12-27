@@ -4,6 +4,7 @@ import {
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
 import type { MemoryEmbeddingProviderAdapter } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   definePluginEntry,
   type OpenClawPluginApi,
@@ -50,7 +51,13 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
       provider,
       runtime: {
         id: "lmstudio",
-        inlineBatchTimeoutMs: 10 * 60_000,
+        get inlineBatchTimeoutMs() {
+          return resolveTimeoutMs(
+            "plugin.lmstudio.embedding-inline-batch",
+            10 * 60_000,
+            options.config,
+          );
+        },
         cacheKeyData,
         // Older indexes used a mutable instance name. It can be reassigned,
         // so rebuild from source instead of reusing its vectors as an alias.

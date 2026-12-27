@@ -20,6 +20,7 @@ import type { SessionGitHubOptionsResult } from "../../../packages/gateway-proto
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { GitHubIdentityError } from "../../agents/github-read-identity.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { githubAccountAvatarUrl } from "../../shared/github-account-avatar.js";
@@ -90,7 +91,7 @@ const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github
         Value.Check(GitHubToolRebaseParamsSchema, params)))
   );
 };
-const GITHUB_OPTIONS_TIMEOUT_MS = 5_000;
+const getGithubOptionsTimeoutMs = () => resolveTimeoutMs("gateway.github-options", 5_000);
 const PUBLICATION_SOURCE_WITHOUT_ADMIN =
   "Without it, workspacePath must be this conversation's own checkout, a folder inside an agent workspace, or a managed worktree of a registered project that is not owned by a session. Nothing was published.";
 type OptionsReadPhase =
@@ -497,7 +498,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
       const deadline = new AbortController();
       const result = await raceWithTimeout(
         () => readGitHubPublicationReadiness(options, options.params, deadline.signal),
-        GITHUB_OPTIONS_TIMEOUT_MS,
+        getGithubOptionsTimeoutMs(),
         () => {
           const error = new GitHubOptionsTimeoutError();
           deadline.abort(error);
@@ -605,7 +606,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
             latestShared,
           });
         },
-        GITHUB_OPTIONS_TIMEOUT_MS,
+        getGithubOptionsTimeoutMs(),
         () => {
           const error = new GitHubOptionsTimeoutError(reads.snapshot());
           deadline.abort(error);

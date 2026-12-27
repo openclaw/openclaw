@@ -123,7 +123,7 @@ struct ChatPluginCatalogConnection {
         let data = try await self.connection.request(.init(
             method: "plugins.install",
             params: params,
-            timeoutMs: 120_000))
+            timeoutMs: Double(NativeTimeouts.milliseconds("ios.plugins.install", default: 120_000))))
         return try JSONDecoder().decode(NativePluginUpdateResult.self, from: data)
     }
 }

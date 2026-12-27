@@ -17,6 +17,7 @@ import {
   normalizeTalkSection,
   resolveActiveTalkProviderConfig,
 } from "../../../config/talk.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type {
   TalkConfigResponse,
   TalkProviderConfig,
@@ -198,7 +199,10 @@ async function resolveTalkResponseFromConfig(params: {
     cfg: params.runtimeConfig,
     baseTtsConfig: selectedBaseTts,
     talkProviderConfig: providerInputConfig,
-    timeoutMs: typeof selectedBaseTts.timeoutMs === "number" ? selectedBaseTts.timeoutMs : 30_000,
+    timeoutMs:
+      typeof selectedBaseTts.timeoutMs === "number"
+        ? selectedBaseTts.timeoutMs
+        : resolveTimeoutMs("gateway.handlers.talk-response-from-config", 30_000),
   });
   const responseConfig = projectTalkResolvedProviderConfig({
     includeSecrets: params.includeSecrets,

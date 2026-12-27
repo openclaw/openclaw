@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolveVoiceCallStreamExposurePaths, type VoiceCallConfig } from "../config.js";
 
@@ -19,14 +21,17 @@ function buildTailscaleExposureArgs(opts: {
   return [opts.mode, "--bg", "--yes", ...portArgs, "--set-path", opts.path, opts.localUrl ?? "off"];
 }
 
-async function runTailscaleCommand(args: string[]): Promise<{ code: number; stdout: string }> {
+async function runTailscaleCommand(
+  args: string[],
+  cfg?: OpenClawConfig,
+): Promise<{ code: number; stdout: string }> {
   try {
     const result = await runCommandWithTimeout(["tailscale", ...args], {
       killProcessTree: true,
       maxOutputBytes: { stdout: TAILSCALE_COMMAND_STDOUT_MAX_BYTES, stderr: 1 },
       outputCapture: "head",
       terminateOnOutputLimit: { stdout: true },
-      timeoutMs: 2500,
+      timeoutMs: resolveTimeoutMs("plugin.voice-call.tailscale.command", 2_500, cfg),
     });
     if (result.termination !== "exit" || result.outputLimitExceeded) {
       return { code: -1, stdout: "" };
@@ -37,8 +42,10 @@ async function runTailscaleCommand(args: string[]): Promise<{ code: number; stdo
   }
 }
 
-export async function getTailscaleSelfInfo(): Promise<TailscaleSelfInfo | null> {
-  const { code, stdout } = await runTailscaleCommand(["status", "--json", "--peers=false"]);
+export async function getTailscaleSelfInfo(
+  cfg?: OpenClawConfig,
+): Promise<TailscaleSelfInfo | null> {
+  const { code, stdout } = await runTailscaleCommand(["status", "--json", "--peers=false"], cfg);
   if (code !== 0) {
     return null;
   }
@@ -55,19 +62,21 @@ export async function getTailscaleSelfInfo(): Promise<TailscaleSelfInfo | null> 
 }
 
 export async function cleanupTailscaleExposureRoute(opts: {
+  cfg?: OpenClawConfig;
   mode: "serve" | "funnel";
   port: number;
   path: string;
 }): Promise<void> {
-  await runTailscaleCommand(buildTailscaleExposureArgs(opts));
+  await runTailscaleCommand(buildTailscaleExposureArgs(opts), opts.cfg);
 }
 
 export async function setupTailscaleExposureRoutes(opts: {
+  cfg?: OpenClawConfig;
   mode: "serve" | "funnel";
   port: number;
   routes: Array<{ path: string; localUrl: string }>;
 }): Promise<string | null> {
-  const dnsName = (await getTailscaleSelfInfo())?.dnsName;
+  const dnsName = (await getTailscaleSelfInfo(opts.cfg))?.dnsName;
   if (!dnsName) {
     console.warn("[voice-call] Could not get Tailscale DNS name");
     return null;
@@ -78,10 +87,16 @@ export async function setupTailscaleExposureRoutes(opts: {
   for (const route of opts.routes) {
     const { code } = await runTailscaleCommand(
       buildTailscaleExposureArgs({ mode: opts.mode, port: opts.port, ...route }),
+      opts.cfg,
     );
     if (code !== 0) {
       for (const path of mountedPaths.toReversed()) {
-        await cleanupTailscaleExposureRoute({ mode: opts.mode, port: opts.port, path });
+        await cleanupTailscaleExposureRoute({
+          cfg: opts.cfg,
+          mode: opts.mode,
+          port: opts.port,
+          path,
+        });
       }
       console.warn(
         `[voice-call] Tailscale ${opts.mode} exposure failed for ${route.path}; rolled back ${mountedPaths.length} mounted route(s)`,
@@ -97,12 +112,16 @@ export async function setupTailscaleExposureRoutes(opts: {
   return publicUrl;
 }
 
-export async function setupTailscaleExposure(config: VoiceCallConfig): Promise<string | null> {
+export async function setupTailscaleExposure(
+  config: VoiceCallConfig,
+  cfg?: OpenClawConfig,
+): Promise<string | null> {
   if (config.tailscale.mode === "off") {
     return null;
   }
 
   return setupTailscaleExposureRoutes({
+    cfg,
     mode: config.tailscale.mode,
     port: config.tailscale.port,
     routes: [
@@ -115,18 +134,27 @@ export async function setupTailscaleExposure(config: VoiceCallConfig): Promise<s
   });
 }
 
-export async function cleanupTailscaleExposure(config: VoiceCallConfig): Promise<void> {
+export async function cleanupTailscaleExposure(
+  config: VoiceCallConfig,
+  cfg?: OpenClawConfig,
+): Promise<void> {
   if (config.tailscale.mode === "off") {
     return;
   }
 
   const mode = config.tailscale.mode;
   await cleanupTailscaleExposureRoute({
+    cfg,
     mode,
     port: config.tailscale.port,
     path: config.tailscale.path,
   });
   for (const { publicPath } of resolveVoiceCallStreamExposurePaths(config)) {
-    await cleanupTailscaleExposureRoute({ mode, port: config.tailscale.port, path: publicPath });
+    await cleanupTailscaleExposureRoute({
+      cfg,
+      mode,
+      port: config.tailscale.port,
+      path: publicPath,
+    });
   }
 }

@@ -17,32 +17,35 @@ struct WideAreaGatewayBeacon: Equatable {
 
 enum WideAreaGatewayDiscovery {
     private static let digPath = "/usr/bin/dig"
-    private static let defaultTimeoutSeconds: TimeInterval = 0.2
     // Security: wide-area discovery must trust only the Tailscale MagicDNS resolver.
     // Probing arbitrary tailnet peers lets the fastest responder become DNS-SD authority.
     private static let tailscaleDNSResolver = "100.100.100.100"
 
     struct DiscoveryContext {
-        var tailscaleStatus: @Sendable () async -> String?
+        var tailscaleStatus: @Sendable (Date, TimeInterval) async -> String?
         var dig: @Sendable (_ args: [String], _ timeout: TimeInterval) async -> String?
 
         static let live = DiscoveryContext(
-            tailscaleStatus: { await readTailscaleStatus() },
+            tailscaleStatus: { await readTailscaleStatus(deadline: $0, timeout: $1) },
             dig: { args, timeout in
                 await BoundedCommand.run(path: digPath, arguments: args, timeout: timeout)
             })
     }
 
     static func discover(
-        timeoutSeconds: TimeInterval = 2.0,
+        timeoutSeconds: TimeInterval? = nil,
+        timeouts: DiscoveryTimeouts = .init(),
         context: DiscoveryContext = .live) async -> [WideAreaGatewayBeacon]
     {
-        let startedAt = Date()
-        let remaining = {
-            timeoutSeconds - Date().timeIntervalSince(startedAt)
-        }
+        let timeout = timeoutSeconds ?? timeouts.seconds("macos.discovery.wideArea", default: 2)
+        guard timeout > 0 else { return [] }
+        let deadline = Date().addingTimeInterval(timeout)
+        let queryTimeout = timeouts.seconds("macos.discovery.dnsQuery", default: 0.2)
+        let digTime = "+time=\(Int(ceil(queryTimeout)))"
+        let remaining = { deadline.timeIntervalSinceNow }
 
-        guard let statusJson = await context.tailscaleStatus(),
+        guard let statusJson = await context.tailscaleStatus(
+            deadline, timeouts.seconds("macos.discovery.status", default: 0.7)),
               hasTailnetIPv4(statusJson: statusJson),
               let domain = OpenClawBonjour.wideAreaGatewayServiceDomain
         else { return [] }
@@ -52,8 +55,8 @@ enum WideAreaGatewayDiscovery {
         let budget = max(0, remaining())
         guard budget > 0,
               let ptrRecords = await context.dig(
-                  ["+short", "+time=1", "+tries=1", "@\(nameserver)", "_openclaw-gw._tcp.\(domainTrimmed)", "PTR"],
-                  min(defaultTimeoutSeconds, budget))
+                  ["+short", digTime, "+tries=1", "@\(nameserver)", "_openclaw-gw._tcp.\(domainTrimmed)", "PTR"],
+                  min(queryTimeout, budget))
         else { return [] }
 
         var beacons: [WideAreaGatewayBeacon] = []
@@ -68,14 +71,14 @@ enum WideAreaGatewayDiscovery {
             let instanceName = self.decodeDnsSdEscapes(rawInstanceName)
 
             guard let srv = await context.dig(
-                ["+short", "+time=1", "+tries=1", "@\(nameserver)", ptrName, "SRV"],
-                min(defaultTimeoutSeconds, remaining()))
+                ["+short", digTime, "+tries=1", "@\(nameserver)", ptrName, "SRV"],
+                min(queryTimeout, remaining()))
             else { continue }
             guard let (host, port) = parseSrv(srv) else { continue }
 
             let txtRaw = await context.dig(
-                ["+short", "+time=1", "+tries=1", "@\(nameserver)", ptrName, "TXT"],
-                min(self.defaultTimeoutSeconds, remaining()))
+                ["+short", digTime, "+tries=1", "@\(nameserver)", ptrName, "TXT"],
+                min(queryTimeout, remaining()))
             let txt = txtRaw.map(self.parseTxt) ?? [:]
 
             let displayName = txt["displayName"] ?? instanceName
@@ -106,12 +109,12 @@ enum WideAreaGatewayDiscovery {
             .contains { $0.tailscaleIPs?.contains(where: TailscaleNetwork.isTailnetIPv4) == true } == true
     }
 
-    private static func readTailscaleStatus() async -> String? {
+    private static func readTailscaleStatus(deadline: Date, timeout: TimeInterval) async -> String? {
         await BoundedCommand.tailscaleStatus { candidate in
             await BoundedCommand.run(
                 path: candidate,
                 arguments: ["status", "--json"],
-                timeout: 0.7)
+                timeout: min(deadline.timeIntervalSinceNow, timeout))
         }
     }
 

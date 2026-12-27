@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import {
   fetchWithSsrFGuard,
@@ -63,16 +64,18 @@ function createMSTeamsQaBotToken() {
 
 async function waitForMSTeamsChannelReady(
   gateway: Parameters<AdapterDefinition["waitReady"]>[0]["gateway"],
-  timeoutMs = 60_000,
+  timeoutMs = resolveTimeoutMs("plugin.msteams.qa-ready", 60_000),
   pollIntervalMs = 500,
 ) {
   const deadline = Date.now() + timeoutMs;
+  const statusTimeoutMs = resolveTimeoutMs("plugin.msteams.qa-status", 2_000);
+  const rpcTimeoutMs = resolveTimeoutMs("plugin.msteams.qa-status-rpc", 5_000);
   let lastAccounts: unknown;
-  while (Date.now() < deadline) {
+  for (let remaining = deadline - Date.now(); remaining > 0; remaining = deadline - Date.now()) {
     const payload = (await gateway.call(
       "channels.status",
-      { probe: false, timeoutMs: 2_000 },
-      { timeoutMs: 5_000 },
+      { probe: false, timeoutMs: Math.min(remaining, statusTimeoutMs, rpcTimeoutMs) },
+      { timeoutMs: Math.min(remaining, rpcTimeoutMs) },
     )) as {
       channelAccounts?: Record<string, Array<Record<string, unknown>>>;
     };
@@ -87,7 +90,7 @@ async function waitForMSTeamsChannelReady(
     ) {
       return;
     }
-    await sleep(pollIntervalMs);
+    await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
   }
   throw new Error(`msteams did not become ready; last accounts: ${JSON.stringify(lastAccounts)}`);
 }

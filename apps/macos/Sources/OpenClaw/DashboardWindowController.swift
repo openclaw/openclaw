@@ -1610,7 +1610,7 @@ extension DashboardWindowController {
             self.refreshNativeCommandReadiness()
         }
         try await AsyncTimeout.withTimeout(
-            seconds: 120,
+            seconds: AppTimeouts.seconds("macos.dashboard.documentLoad", default: 120),
             onTimeout: { URLError(.timedOut) },
             operation: { try await request.wait() })
     }

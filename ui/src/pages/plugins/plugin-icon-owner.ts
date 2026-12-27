@@ -1,5 +1,6 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import type { PluginDiscoveryEntry, PluginListResult } from "../../lib/plugins/index.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import {
   fetchCatalogIconBlobUrl,
   fetchPluginIconBlobUrl,
@@ -185,7 +186,7 @@ export class PluginIconOwner {
                 this.host.timeoutError?.() ??
                   new DOMException("plugin icon fetch timed out", "TimeoutError"),
               ),
-            10_000,
+            resolveUiTimeoutMs("ui.plugins.icon-fetch", 10_000),
           );
     const request = { controller, timeout };
     this.requests.set(pluginId, request);

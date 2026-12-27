@@ -3,6 +3,7 @@ import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveExecutablePathAsync } from "../infra/executable-path.js";
@@ -15,7 +16,8 @@ import type { GitHubCredentialReader } from "./github-credential-reader.js";
 import { resolveGitHubHost } from "./github-host-runtime.js";
 import { resolveGitHubHeadlessBusEnv } from "./github-session-bus.js";
 
-const GITHUB_IDENTITY_COMMAND_TIMEOUT_MS = 15_000;
+const getGithubIdentityCommandTimeoutMs = () =>
+  resolveTimeoutMs("agents.github-identity-command", 15_000);
 export const GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES = 32 * 1024;
 
 const NATIVE_GITHUB_TOKEN_TTL_MS = 60_000;
@@ -155,7 +157,7 @@ async function runGitHubIdentityCommand(
   argv: string[],
   env?: NodeJS.ProcessEnv,
   cwd?: string,
-  timeoutMs = GITHUB_IDENTITY_COMMAND_TIMEOUT_MS,
+  timeoutMs = getGithubIdentityCommandTimeoutMs(),
 ) {
   const commandEnv = {
     ...env,
@@ -310,7 +312,8 @@ async function readNativeGitHubTokenOutcome(
   if (result.termination !== "exit") {
     throw new GitHubIdentityError("unverified");
   }
-  const remainingMs = GITHUB_IDENTITY_COMMAND_TIMEOUT_MS - Math.ceil(performance.now() - startedAt);
+  const remainingMs =
+    getGithubIdentityCommandTimeoutMs() - Math.ceil(performance.now() - startedAt);
   if (remainingMs <= 0) {
     throw new GitHubIdentityError("unverified");
   }

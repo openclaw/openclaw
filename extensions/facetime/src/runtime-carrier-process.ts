@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { FaceTimeHelperPeer } from "./helper-rpc.js";
 
@@ -20,7 +21,7 @@ export async function terminateExactCarrierProcesses(params: {
     const inspectExactProcess = async (): Promise<boolean> => {
       const inspected = await params.runtime.system.runCommandWithTimeout(
         ["/bin/ps", "-p", String(peer.processId), "-o", "comm="],
-        { timeoutMs: 500 },
+        { timeoutMs: resolveTimeoutMs("plugin.facetime.carrier-process", 500) },
       );
       params.assertCurrent();
       if (inspected.code === 1 && !inspected.stdout.trim() && !inspected.stderr.trim()) {
@@ -36,7 +37,7 @@ export async function terminateExactCarrierProcesses(params: {
       }
       const started = await params.runtime.system.runCommandWithTimeout(
         ["/bin/ps", "-p", String(peer.processId), "-o", "lstart="],
-        { timeoutMs: 500 },
+        { timeoutMs: resolveTimeoutMs("plugin.facetime.carrier-process", 500) },
       );
       params.assertCurrent();
       if (started.code === 1 && !started.stdout.trim() && !started.stderr.trim()) {
@@ -60,7 +61,7 @@ export async function terminateExactCarrierProcesses(params: {
       }
       await params.runtime.system.runCommandWithTimeout(
         ["/bin/kill", signal, String(peer.processId)],
-        { timeoutMs: 500 },
+        { timeoutMs: resolveTimeoutMs("plugin.facetime.carrier-process", 500) },
       );
       params.assertCurrent();
       alive = await inspectExactProcess();

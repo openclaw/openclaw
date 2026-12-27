@@ -12,6 +12,7 @@ import {
   mergeAgentRunTerminalReplySnapshot,
   normalizeAgentRunTerminalReplySnapshot,
 } from "../../agents/agent-run-terminal-reply.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
   getAgentRunContext,
@@ -301,23 +302,26 @@ function schedulePendingAgentRunTerminal(
   }
   const replacesPendingTimeout = pendingAgentRunTerminals.get(snapshot.runId)?.phase === "end";
   clearPendingAgentRunTerminals(snapshot.runId);
-  const timer = setSafeTimeout(() => {
-    const pending = pendingAgentRunTerminals.get(snapshot.runId);
-    if (!pending || pending.timer !== timer) {
-      return;
-    }
-    if (
-      pending.phase === "error" &&
-      !replacesPendingTimeout &&
-      buildAgentRunTerminalOutcome(pending.snapshot).reason === "failed" &&
-      agentRunWaiters.has(snapshot.runId)
-    ) {
-      pending.timer = undefined;
-      return;
-    }
-    pendingAgentRunTerminals.delete(snapshot.runId);
-    recordAgentRunSnapshot(pending.snapshot, pending.snapshot.version);
-  }, AGENT_RUN_TERMINAL_RETRY_GRACE_MS).unref();
+  const timer = setSafeTimeout(
+    () => {
+      const pending = pendingAgentRunTerminals.get(snapshot.runId);
+      if (!pending || pending.timer !== timer) {
+        return;
+      }
+      if (
+        pending.phase === "error" &&
+        !replacesPendingTimeout &&
+        buildAgentRunTerminalOutcome(pending.snapshot).reason === "failed" &&
+        agentRunWaiters.has(snapshot.runId)
+      ) {
+        pending.timer = undefined;
+        return;
+      }
+      pendingAgentRunTerminals.delete(snapshot.runId);
+      recordAgentRunSnapshot(pending.snapshot, pending.snapshot.version);
+    },
+    resolveTimeoutMs("agents.terminal-retry-grace", AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
+  ).unref();
   pendingAgentRunTerminals.set(snapshot.runId, { phase, snapshot, timer });
 }
 

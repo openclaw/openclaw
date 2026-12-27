@@ -57,7 +57,7 @@ serveWorkerTasks(async (value, channel, control) => {
     return await generateReportPeriods({
       ...input,
       store,
-      runtime: { logger },
+      runtime: { logger, requestTimeoutMs: input.requestTimeoutMs },
       llm: {
         complete: async ({ signal: _signal, ...params }) => {
           // SAFETY: The service-owned host returns the configured completion result for this request.

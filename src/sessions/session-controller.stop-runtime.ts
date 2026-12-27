@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -61,7 +62,10 @@ export function captureCurrentSessionRunInterruptTarget(
 
 export async function interruptReplyRunTarget(
   target: ReplyRunInterruptTarget,
-  timeoutMs: number | null = REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  timeoutMs: number | null = resolveTimeoutMs(
+    "sessions.reply-run-idle-settle",
+    REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  ),
 ): Promise<{ aborted: boolean; settled: boolean }> {
   const operation = target[replyRunInterruptTargetOperation];
   const stopped = stopSession({

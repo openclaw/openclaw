@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import {
   openExistingOpenClawStateWriter,
@@ -50,7 +51,14 @@ export function withUpdateRunWriteAdmission<T>(
     requestSqliteWorkerOperationAdmission({
       stage,
       facts: undefined,
-      ...(stage === "commit" ? { deadlineMs: SQLITE_WORKER_ADMISSION_DEADLINE_MS } : {}),
+      ...(stage === "commit"
+        ? {
+            deadlineMs: resolveTimeoutMs(
+              "infra.sqlite-worker-admission-deadline",
+              SQLITE_WORKER_ADMISSION_DEADLINE_MS,
+            ),
+          }
+        : {}),
     });
   return retrySqliteWorkerAdmission(() => operation(assertCurrent), { maxAttempts: 3 });
 }
@@ -67,8 +75,11 @@ export function recordUpdateRunMutationInWorker(
     !input.requireNoRecovery &&
     !isRequiredUpdateRunStep(command.input.step);
   const busyTimeoutMs = Math.min(
-    input.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-    bookkeeping ? UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS : Infinity,
+    input.busyTimeoutMs ??
+      resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+    bookkeeping
+      ? resolveTimeoutMs("infra.update-run-bookkeeping", UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS)
+      : Infinity,
   );
   const options = {
     ...stateOptions,
@@ -90,8 +101,14 @@ export function recordUpdateRunMutationInWorker(
     assertCurrent("transaction");
     return writer().run(({ db }) => {
       entered = true;
-      if (!isPostgresSqlConnection(db) && busyTimeoutMs > OPENCLAW_SQLITE_BUSY_TIMEOUT_MS) {
-        setSqliteBusyTimeout(db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+      if (
+        !isPostgresSqlConnection(db) &&
+        busyTimeoutMs > resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)
+      ) {
+        setSqliteBusyTimeout(
+          db,
+          resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+        );
       }
       if (input.requireNoRecovery) {
         const binding = input.pluginCohort;

@@ -14,6 +14,7 @@ import {
 } from "@openclaw/net-policy/ip";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { parseHostForAddressChecks } from "../../packages/gateway-client/src/client-address-utils.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayBindMode } from "../config/types.gateway.js";
 import { isContainerEnvironment } from "../infra/container-environment.js";
 import {
@@ -262,7 +263,7 @@ export function defaultGatewayBindMode(tailscaleMode?: string): GatewayBindMode 
 async function canBindToHost(host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const testServer = net.createServer();
-    const timeout = setTimeout(() => finish(false), 3000);
+    const timeout = setTimeout(() => finish(false), resolveTimeoutMs("gateway.net", 3000));
     const finish = (canBind: boolean) => {
       clearTimeout(timeout);
       testServer.close();

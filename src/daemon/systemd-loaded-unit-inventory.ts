@@ -1,5 +1,6 @@
 import path from "node:path";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { pathEntryExists } from "../infra/path-existence.js";
 import { getProcessStartTime } from "../shared/pid-alive.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
@@ -31,7 +32,8 @@ import {
 } from "./systemd-peer-native.js";
 import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 
-const INSPECTION_TIMEOUT_MS = 15_000;
+const getInspectionTimeoutMs = () =>
+  resolveTimeoutMs("daemon.systemd-loaded-unit-inventory.inspection", 15_000);
 
 export type LoadedSystemdUnit = {
   name: string;
@@ -67,7 +69,7 @@ export async function listLoadedSystemdUnits(
     return [];
   }
   return await withServiceInspectionBudget(async (budget) => {
-    let deadline = budget.now() + INSPECTION_TIMEOUT_MS;
+    let deadline = budget.now() + getInspectionTimeoutMs();
     const transport =
       scope === "user"
         ? await resolveSystemdUserTransport(env, deadline, undefined, "inspection")
@@ -190,7 +192,7 @@ export async function listLoadedSystemdUnits(
         parsedNames.push(name);
       }
       const names = [...new Set(parsedNames)];
-      deadline = budget.now() + INSPECTION_TIMEOUT_MS;
+      deadline = budget.now() + getInspectionTimeoutMs();
       phaseQuery = createQuery(names.length * 3 + (connection ? 1 : 2));
       for (const name of names) {
         const unit = await query(systemdUnitCallArgs(destination, name, "GetUnit"), ["o"]);

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 
 type ResumeRunRecord = Partial<
@@ -42,7 +43,6 @@ export interface OpenClawNpmResumeValidationInput {
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const RELEASE_PUBLISH_REF_PATTERN = /^release-publish\/([a-f0-9]{12})-([1-9][0-9]*)$/u;
 const WORKFLOW_PATH = ".github/workflows/openclaw-npm-release.yml";
-const GH_COMMAND_TIMEOUT_MS = 60_000;
 const publicationDocumentSchema = z.object({
   attestations: z.array(
     z.object({
@@ -293,7 +293,7 @@ export function runOpenClawNpmResumeGh(
     encoding: "utf8",
     killSignal: "SIGKILL",
     maxBuffer: 32 * 1024 * 1024,
-    timeout: GH_COMMAND_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("release.npm.resume.gh", 60_000),
   });
 }
 

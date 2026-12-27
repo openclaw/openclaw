@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import Sodium
 
 /// Matches cloudflared's encrypted token transfer without persisting its ephemeral key pair.
@@ -30,13 +31,17 @@ struct CloudflareAccessTransfer: Sendable {
         try Task.checkCancellation()
         try await openBrowser(Self.browserURL(application: application, publicKey: publicKey))
 
-        let deadline = ContinuousClock.now.advanced(by: .seconds(300))
+        let budgetMs = NativeTimeouts.overrideMilliseconds("ios.gateway.accessSignIn")
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(min(budgetMs ?? 300000, 300000)))
         var request = URLRequest(url: Self.transferURL(publicKey: publicKey))
-        request.timeoutInterval = 60
         request.setValue(CloudflareAccessClient.userAgent, forHTTPHeaderField: "User-Agent")
         for _ in 0..<10 {
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw CloudflareAccessError.timedOut }
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { throw CloudflareAccessError.timedOut }
+            let parts = remaining.components
+            let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+            request.timeoutInterval = min(budgetMs.map { Double($0) / 1000 } ?? 60, seconds)
             let (data, response) = try await self.client.request(request, 131_072)
             if response.statusCode == 200, !data.isEmpty {
                 guard let peer = response.value(forHTTPHeaderField: "service-public-key") else {
@@ -51,7 +56,7 @@ struct CloudflareAccessTransfer: Sendable {
             guard response.statusCode < 300 || (400..<500).contains(response.statusCode) else {
                 throw CloudflareAccessError.loginFailed
             }
-            try await self.sleep(.seconds(1))
+            try await self.sleep(max(.zero, min(.seconds(1), ContinuousClock.now.duration(to: deadline))))
         }
         throw CloudflareAccessError.timedOut
     }

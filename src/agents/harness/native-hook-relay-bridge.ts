@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { readRequestBodyWithLimit } from "../../infra/http-body.js";
 import { createHttpRequestAbortSignal } from "../../infra/http-request-lifecycle.js";
@@ -295,7 +296,7 @@ export async function handleNativeHookRelayBridgeRequest(
     const body = auth.remote
       ? await readRequestBodyWithLimit(req, {
           maxBytes: MAX_NATIVE_HOOK_BRIDGE_BODY_BYTES,
-          timeoutMs: 5_000,
+          timeoutMs: resolveTimeoutMs("agents.native-hook-relay-bridge.request", 5_000),
         })
       : (
           await readByteStreamWithLimit(req[Symbol.asyncIterator](), {

@@ -7,7 +7,8 @@ import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { parse as parseToml } from "smol-toml";
 import {
-  CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+  resolveCodexInterruptTimeoutMs,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   interruptCodexTurnAndWaitBestEffort,
   unsubscribeCodexThreadBestEffort,
@@ -147,6 +148,7 @@ export async function runBoundedCodexAppServerTurn(
   params.assertCurrent?.();
   const appServer = resolveCodexAppServerRuntimeOptions({
     pluginConfig: params.options.pluginConfig,
+    config: params.config,
     managedCommandOrder: params.isolation === "private-stdio" ? "package-first" : undefined,
   });
   if (params.isolation === "configured-transport") {
@@ -202,6 +204,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   privateWorkspaceScope?: readonly (string | undefined)[],
 ): Promise<CodexBoundedTurnResult> {
   const totalTimeoutMs = timing?.timeoutMs ?? resolveTimerTimeoutMs(params.timeoutMs, 100, 100);
+  const interruptTimeoutMs = resolveCodexInterruptTimeoutMs(params.config);
   const timeoutError = new CodexBoundedTurnTimeoutError(params.taskLabel, totalTimeoutMs);
   const deadline = timing?.deadline ?? performance.now() + totalTimeoutMs;
   const timeoutMs = deadline - performance.now();
@@ -281,7 +284,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     interruptPromise = interruptCodexTurnAndWaitBestEffort(client, {
       threadId: activeThreadId,
       turnId: activeTurnId,
-      timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+      timeoutMs: interruptTimeoutMs,
     });
   };
   const abortRun = (reason: unknown) => {
@@ -320,15 +323,14 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     const stopWaitingAfterGrace = () => {
       abortTimer = setTimeout(
         () => startupWait.abort(abortController.signal.reason),
-        CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+        interruptTimeoutMs,
       );
       abortTimer.unref?.();
     };
     abortController.signal.addEventListener("abort", stopWaitingAfterGrace, { once: true });
     try {
       const response = await client.request<unknown>(method, payload, {
-        timeoutMs:
-          Math.max(1, deadline - performance.now()) + CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+        timeoutMs: Math.max(1, deadline - performance.now()) + interruptTimeoutMs,
         signal: startupWait.signal,
         assertCurrent: () => {
           abortController.signal.throwIfAborted();
@@ -614,7 +616,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         const unsubscribed = activeThreadId
           ? await unsubscribeCodexThreadBestEffort(client, {
               threadId: activeThreadId,
-              timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+              timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.config),
             })
           : true;
         if (retireClient || interrupted === false || !unsubscribed) {

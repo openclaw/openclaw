@@ -3,6 +3,7 @@ import {
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
@@ -742,7 +743,10 @@ export async function resolveImplicitProviders(
               },
               timeoutMs: resolveProviderCatalogDiscoveryTimeoutMs(
                 id,
-                MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS,
+                resolveTimeoutMs(
+                  "agents.model-catalog.model-runtime-provider-discovery",
+                  MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS,
+                ),
               ),
               env: ctx.env,
               signal: ctx.signal,

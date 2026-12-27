@@ -1,5 +1,6 @@
 import { finalizeEvent, type Event, type Relay } from "nostr-tools";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isNewerBuzzRevision } from "../event-order.js";
 import {
   BUZZ_NORMAL_MESSAGE_KIND,
@@ -16,8 +17,6 @@ import {
 } from "../room-membership.js";
 import { decodeBuzzPrivateKey } from "../types.js";
 import type { BuzzQaCredentials } from "./credentials.js";
-
-const OBSERVER_READY_TIMEOUT_MS = 10_000;
 
 function assertBuzzQaMembership(membership: BuzzRoomMembership, credentials: BuzzQaCredentials) {
   if (!membership.members.has(credentials.driverPublicKey)) {
@@ -88,9 +87,12 @@ export async function createBuzzQaRelayDriver(params: {
 
   let observerReady = false;
   const readiness = createDeferred();
-  const observerReadyTimeout = setTimeout(() => {
-    readiness.reject(new Error("Timed out waiting for the Buzz QA message observer."));
-  }, OBSERVER_READY_TIMEOUT_MS);
+  const observerReadyTimeout = setTimeout(
+    () => {
+      readiness.reject(new Error("Timed out waiting for the Buzz QA message observer."));
+    },
+    resolveTimeoutMs("plugin.buzz.qa.observer-ready", 10_000),
+  );
   let subscription: ReturnType<Relay["prepareSubscription"]>;
   try {
     subscription = openBuzzRelaySubscription(

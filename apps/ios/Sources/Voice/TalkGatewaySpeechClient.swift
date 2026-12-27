@@ -56,17 +56,16 @@ protocol TalkGatewaySpeechSynthesizing {
 
 @MainActor
 final class TalkGatewaySpeechClient: TalkGatewaySpeechSynthesizing {
-    typealias Request = (_ method: String, _ paramsJSON: String?, _ timeoutSeconds: Int) async throws -> Data
-    private static let requestTimeoutSeconds = 125
+    typealias Request = (_ method: String, _ paramsJSON: String?, _ timeoutMs: Int) async throws -> Data
 
     private let request: Request
 
     init(gateway: GatewayNodeSession, route: GatewayNodeSessionRoute) {
-        self.request = { method, paramsJSON, timeoutSeconds in
+        self.request = { method, paramsJSON, timeoutMs in
             try await gateway.request(
                 method: method,
                 paramsJSON: paramsJSON,
-                timeoutSeconds: timeoutSeconds,
+                timeoutMilliseconds: timeoutMs,
                 ifCurrentRoute: route)
         }
     }
@@ -96,7 +95,7 @@ final class TalkGatewaySpeechClient: TalkGatewaySpeechSynthesizing {
         let responseData = try await request(
             "talk.speak",
             paramsJSON,
-            Self.requestTimeoutSeconds)
+            NativeTimeouts.milliseconds("ios.talk.speech", default: 125000))
         let response = try JSONDecoder().decode(TalkSpeakResult.self, from: responseData)
         guard let audioData = Data(base64Encoded: response.audiobase64), !audioData.isEmpty else {
             throw TalkGatewaySpeechError.emptyAudio

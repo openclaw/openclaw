@@ -72,7 +72,7 @@ export const prepareSlackFork: PrepareFork = async (params) => {
     }
   };
   assertCurrent();
-  const read = createSlackReadClient(readToken, {}, undefined, assertCurrent);
+  const read = createSlackReadClient(readToken, { cfg: params.cfg }, undefined, assertCurrent);
   const write = createSlackWriteClient(writeToken, { rejectRateLimitedCalls: true }, assertCurrent);
   const { postMessage: postRoot } = write.chat;
   try {

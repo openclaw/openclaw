@@ -9,6 +9,7 @@ import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
 import { readBestEffortConfig, resolveGatewayPort } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ensureExplicitGatewayAuth, resolveExplicitGatewayAuth } from "../gateway/call.js";
 import {
   resolveGatewayDeviceAuthRoute,
@@ -85,7 +86,7 @@ export async function gatewayStatusCommand(
   const startedAt = monotonicNow();
   const cfg = await readBestEffortConfig();
   const rich = isRich() && opts.json !== true;
-  const defaultTimeoutMs = 3000;
+  const defaultTimeoutMs = resolveTimeoutMs("commands.gateway-status.command", 3000);
   const overallTimeoutMs = parseTimeoutMsWithFallback(opts.timeout, defaultTimeoutMs, {
     invalidType: "error",
   });

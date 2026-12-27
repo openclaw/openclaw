@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { resolveCodexAppServerLocalHomeDir } from "./app-server/auth-start-options.js";
 import type { CodexAppServerClient, CodexAppServerRuntimeIdentity } from "./app-server/client.js";
@@ -167,7 +168,10 @@ export function observeCodexCatalogClient(
         await client.request(
           "thread/read",
           { threadId, includeTurns: false },
-          { timeoutMs: 60_000, catalogPreview: true },
+          {
+            timeoutMs: resolveTimeoutMs("plugin.codex.catalog.event-thread-read", 60_000),
+            catalogPreview: true,
+          },
         )
       ).thread;
     const stopNotifications = client.addNotificationHandler((event) => {

@@ -1,4 +1,6 @@
 import type { ChildProcess } from "node:child_process";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { spawnOomScoreAdjusted as spawn } from "openclaw/plugin-sdk/process-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { VoiceCallStreamExposurePath } from "./config.js";
@@ -11,12 +13,11 @@ const NGROK_LOG_BUFFER_MAX_CHARS = 16_384;
 const NGROK_ERROR_OUTPUT_MAX_CHARS = 16_384;
 const NGROK_ERROR_MARKER = "ERR_NGROK";
 const NGROK_STDERR_TAIL_MAX_CHARS = NGROK_ERROR_MARKER.length - 1;
-const NGROK_STOP_GRACE_MS = 2_000;
-const NGROK_FORCE_KILL_WAIT_MS = 1_000;
 
 async function terminateNgrokProcess(
   proc: Pick<ChildProcess, "kill" | "once" | "off">,
   isClosed: () => boolean,
+  cfg?: OpenClawConfig,
 ): Promise<void> {
   if (isClosed()) {
     return;
@@ -39,12 +40,18 @@ async function terminateNgrokProcess(
       resolve();
     };
     proc.once("close", finish);
-    const forceKillTimer = setTimeout(() => {
-      forceKillWaitTimer = setTimeout(finish, NGROK_FORCE_KILL_WAIT_MS);
-      if (!isClosed()) {
-        proc.kill("SIGKILL");
-      }
-    }, NGROK_STOP_GRACE_MS);
+    const forceKillTimer = setTimeout(
+      () => {
+        forceKillWaitTimer = setTimeout(
+          finish,
+          resolveTimeoutMs("plugin.voice-call.ngrok.force-kill", 1_000, cfg),
+        );
+        if (!isClosed()) {
+          proc.kill("SIGKILL");
+        }
+      },
+      resolveTimeoutMs("plugin.voice-call.ngrok.stop", 2_000, cfg),
+    );
     proc.kill("SIGTERM");
     if (isClosed()) {
       finish();
@@ -53,6 +60,7 @@ async function terminateNgrokProcess(
 }
 
 interface TunnelConfig {
+  cfg?: OpenClawConfig;
   provider: "ngrok" | "tailscale-serve" | "tailscale-funnel" | "none";
   port: number;
   tailscalePort?: number;
@@ -87,14 +95,15 @@ async function startNgrokTunnel(config: TunnelConfig): Promise<TunnelResult> {
     let outputBuffer = "";
     let stderrTail = "";
 
+    const startupMs = resolveTimeoutMs("plugin.voice-call.ngrok.start", 30_000, config.cfg);
     const timeout = setTimeout(() => {
       if (!startupSettled) {
         startupSettled = true;
-        void terminateNgrokProcess(proc, () => childClosed).then(() => {
-          reject(new Error("ngrok startup timed out (30s)"));
+        void terminateNgrokProcess(proc, () => childClosed, config.cfg).then(() => {
+          reject(new Error(`ngrok startup timed out (${startupMs / 1000}s)`));
         });
       }
-    }, 30000);
+    }, startupMs);
     timeout.unref();
 
     const rejectIfPending = (message: string, kill = false) => {
@@ -121,7 +130,7 @@ async function startNgrokTunnel(config: TunnelConfig): Promise<TunnelResult> {
         console.log(`[voice-call] ngrok tunnel active: ${publicUrl}`);
         resolve({
           publicUrl,
-          stop: () => terminateNgrokProcess(proc, () => childClosed),
+          stop: () => terminateNgrokProcess(proc, () => childClosed, config.cfg),
         });
       } catch {}
     };
@@ -190,6 +199,7 @@ export async function startTunnel(config: TunnelConfig): Promise<TunnelResult | 
         };
       });
       const publicUrl = await setupTailscaleExposureRoutes({
+        cfg: config.cfg,
         mode,
         port: tailscalePort,
         routes,
@@ -203,6 +213,7 @@ export async function startTunnel(config: TunnelConfig): Promise<TunnelResult | 
         stop: async () => {
           for (const route of routes) {
             await cleanupTailscaleExposureRoute({
+              cfg: config.cfg,
               mode,
               port: tailscalePort,
               path: route.path,

@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { startGooglePlanServer } from "@openclaw/crabline";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -55,7 +56,7 @@ export async function seedGooglePlanGrant({
     init: { mode: "same-origin" },
     policy,
     maxRedirects: 1,
-    timeoutMs: 5000,
+    timeoutMs: resolveTimeoutMs("plugin.qa-lab.google-plan-grant-request", 5_000),
     capture: false,
   });
   const callback = new URL(authorized.finalUrl);
@@ -91,7 +92,7 @@ export async function seedGooglePlanGrant({
     url: tokenUrl,
     policy,
     maxRedirects: 0,
-    timeoutMs: 5000,
+    timeoutMs: resolveTimeoutMs("plugin.qa-lab.google-plan-grant-request", 5_000),
     capture: false,
     init: {
       method: "POST",

@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildApiKeyCredential,
@@ -64,7 +65,11 @@ async function requestRequestyJson(
       init: {
         ...params.init,
         signal: buildOAuthRequestSignal({
-          timeoutMs: REQUESTY_OAUTH_FETCH_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "plugin.requesty.oauth-request",
+            REQUESTY_OAUTH_FETCH_TIMEOUT_MS,
+            ctx.config,
+          ),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         }),
       },
@@ -231,7 +236,11 @@ async function authorizeRequesty(
   const server = await startProviderOAuthLoopbackCallbackServer({
     redirectUrl: REQUESTY_OAUTH_LOOPBACK_REDIRECT,
     expectedState: params.state,
-    timeoutMs: REQUESTY_OAUTH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.requesty.oauth-callback",
+      REQUESTY_OAUTH_TIMEOUT_MS,
+      ctx.config,
+    ),
     onRefusal: (error) => {
       const failure = providerAuthFailureFromOAuthError(error);
       progress.update(failure.message, failure.reason);

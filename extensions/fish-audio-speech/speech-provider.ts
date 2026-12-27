@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
   SpeechProviderConfig,
@@ -324,7 +325,9 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
     id: "fish-audio",
     label: "Fish Audio",
     autoSelectOrder: 28,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.fish-audio-speech.synthesis", DEFAULT_TIMEOUT_MS);
+    },
     defaultModel: DEFAULT_MODEL,
     models: FISH_AUDIO_MODELS,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
@@ -376,7 +379,9 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         throw new Error("Fish Audio API key missing");
       }
       const baseUrl = normalizeFishAudioBaseUrl(trimToUndefined(req.baseUrl) ?? config.baseUrl);
-      const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      const timeoutMs =
+        req.timeoutMs ??
+        resolveTimeoutMs("plugin.fish-audio-speech.voice-list", DEFAULT_TIMEOUT_MS, req.cfg);
       const requestVoicePage = async (self: boolean, pageNumber: number) => {
         const url = new URL(`${baseUrl}/model`);
         url.searchParams.set("type", "tts");

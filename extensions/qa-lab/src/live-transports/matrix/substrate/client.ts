@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -190,6 +191,7 @@ export function createMatrixQaClient(params: {
         password: opts.password,
         username: opts.localpart,
       };
+      const timeoutMs = resolveTimeoutMs("plugin.qa-lab.matrix.account.register", 30_000);
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const response = await request<MatrixQaRegisterResponse | MatrixQaUiaaResponse>({
           accessToken: undefined,
@@ -200,7 +202,7 @@ export function createMatrixQaClient(params: {
           endpoint: "/_matrix/client/v3/register",
           method: "POST",
           okStatuses: [200, 401],
-          timeoutMs: 30_000,
+          timeoutMs,
         });
         if (response.status === 200) {
           return buildRegisteredAccount({
@@ -237,7 +239,7 @@ export function createMatrixQaClient(params: {
         },
         endpoint: "/_matrix/client/v3/login",
         method: "POST",
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("plugin.qa-lab.matrix.account.login", 30_000),
       });
       return buildRegisteredAccount({
         localpart: opts.localpart ?? opts.userId ?? "",
@@ -295,7 +297,9 @@ export function createMatrixQaClient(params: {
               ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
             },
             body: uploadBody,
-            signal: AbortSignal.timeout(20_000),
+            signal: AbortSignal.timeout(
+              resolveTimeoutMs("plugin.qa-lab.matrix.media.upload", 20_000),
+            ),
           },
         });
         try {

@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   CommandProcessCleanupError,
@@ -77,7 +78,9 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
     const started = performance.now();
     const remainingBudget = () => {
       assertCurrent();
-      const remaining = REPAIR_TIMEOUT_MS - (performance.now() - started);
+      const remaining =
+        resolveTimeoutMs("infra.git-repository-repair", REPAIR_TIMEOUT_MS) -
+        (performance.now() - started);
       if (remaining <= 0) {
         throw new Error("repair exceeded its five-minute budget");
       }

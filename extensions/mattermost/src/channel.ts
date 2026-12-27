@@ -616,7 +616,7 @@ export const mattermostPlugin: ChannelPlugin<ResolvedMattermostAccount> = create
           connected: snapshot.connected ?? false,
           baseUrl: snapshot.baseUrl ?? null,
         }),
-      probeAccount: async ({ account, timeoutMs }) => {
+      probeAccount: async ({ account, timeoutMs, cfg }) => {
         const token = account.botToken?.trim();
         const baseUrl = account.baseUrl?.trim();
         if (!token || !baseUrl) {
@@ -624,7 +624,13 @@ export const mattermostPlugin: ChannelPlugin<ResolvedMattermostAccount> = create
         }
         const channelRuntime = await loadMattermostChannelRuntime();
         const allowPrivateNetwork = account.config.network?.dangerouslyAllowPrivateNetwork === true;
-        return await channelRuntime.probeMattermost(baseUrl, token, timeoutMs, allowPrivateNetwork);
+        return await channelRuntime.probeMattermost(
+          baseUrl,
+          token,
+          timeoutMs,
+          allowPrivateNetwork,
+          cfg,
+        );
       },
       resolveAccountSnapshot: ({ account, runtime }) => ({
         accountId: account.accountId,

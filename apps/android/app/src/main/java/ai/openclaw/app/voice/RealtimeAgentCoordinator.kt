@@ -2,6 +2,7 @@ package ai.openclaw.app.voice
 
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.node.parseJsonParamsObject
+import ai.openclaw.wear.shared.OperationTimeout
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -560,7 +561,7 @@ internal class RealtimeAgentCoordinator(
     const val TAG = "RealtimeAgent"
     const val AGENT_CONSULT_TOOL = "openclaw_agent_consult"
     const val AGENT_CONTROL_TOOL = "openclaw_agent_control"
-    const val TOOL_CALL_TIMEOUT_MILLIS = 15_000L
+    val TOOL_CALL_TIMEOUT_MILLIS get() = OperationTimeout.VoiceAgentTool.millis
     const val MAX_CACHED_COMPLETIONS = 128
     val TERMINAL_STATES = setOf("final", "aborted", "error")
   }

@@ -5,6 +5,7 @@ import { retainPreparedSessionGenerationFacts } from "../config/sessions/session
 import { assertCapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import { runExclusiveSessionStoreWrite } from "../config/sessions/store-writer.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import {
   closeSessionControllerAdmission,
@@ -175,7 +176,10 @@ export function createGatewayWorkerPlacementReclaimBarriers(
         assertCurrent();
         await withTimeout(
           released!,
-          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          resolveTimeoutMs(
+            "sessions.session-controller-contracts.session-controller-drain",
+            SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          ),
           "session work admission drain",
         );
       } catch (error) {
@@ -185,7 +189,10 @@ export function createGatewayWorkerPlacementReclaimBarriers(
         throw error;
       }
       await params.placements.waitForTurnClaimRelease(sessionId, {
-        timeoutMs: SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "sessions.session-controller-contracts.session-controller-drain",
+          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        ),
       });
       await runExclusiveSessionStoreWrite(target.storePath, async () => {}, { reentrant: true });
     };

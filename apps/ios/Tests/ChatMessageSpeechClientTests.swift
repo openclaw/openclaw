@@ -6,18 +6,23 @@ import Testing
 
 @Suite("Chat message speech client")
 struct ChatMessageSpeechClientTests {
-    @Test func `requests tts speak and preserves playback metadata`() async throws {
+    @Test(arguments: [nil, -1, 57, 120001] as [Int?])
+    func `requests tts speak and preserves playback metadata`(_ configured: Int?) async throws {
+        let suite = "ChatMessageSpeechClientTests-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        if let configured { defaults.set(["ios.chat.speech": configured], forKey: "timeouts") }
         let expectedAudio = Data([1, 2, 3])
         var requestedMethod: String?
         var requestedParams: TtsSpeakParams?
         var requestedTimeout: Int?
 
-        let clip = try await ChatMessageSpeechClient.synthesize(text: "Read this") {
+        let clip = try await ChatMessageSpeechClient.synthesize(text: "Read this", defaults: defaults) {
             method,
             paramsJSON,
-            timeoutSeconds in
+            timeoutMs in
             requestedMethod = method
-            requestedTimeout = timeoutSeconds
+            requestedTimeout = timeoutMs
             requestedParams = try JSONDecoder().decode(
                 TtsSpeakParams.self,
                 from: Data((paramsJSON ?? "").utf8))
@@ -31,7 +36,7 @@ struct ChatMessageSpeechClientTests {
 
         #expect(requestedMethod == "tts.speak")
         #expect(requestedParams?.text == "Read this")
-        #expect(requestedTimeout == 60)
+        #expect(requestedTimeout == (configured.flatMap { $0 > 0 ? $0 : nil } ?? 60000))
         #expect(clip == OpenClawChatSpeechClip(
             data: expectedAudio,
             outputFormat: "mp3",

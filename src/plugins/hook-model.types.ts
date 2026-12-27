@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { PluginHookAgentContext } from "./hook-agent-context.types.js";
 import type { AsyncPluginHook } from "./hook-handler.types.js";
 
@@ -27,7 +28,9 @@ export const MODEL_HOOK_METADATA = {
   before_model_request: {
     conversationAccess: true,
     promptInjection: true,
-    modifyingTimeoutMs: 10_000,
+    get modifyingTimeoutMs() {
+      return resolveTimeoutMs("plugins.hook-model-types.modifying", 10_000);
+    },
   },
   model_call_started: {},
   model_call_ended: {},

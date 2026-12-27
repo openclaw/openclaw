@@ -10,6 +10,7 @@ import {
   validateNodeRenameParams,
   validateNodeUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   approveNodePairing,
   getPendingNodePairing,
@@ -408,7 +409,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         nodeId,
         expectedConnId: session.connId,
         params: { targetVersion: VERSION },
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("gateway.nodes-pairing", 30_000),
       });
       if (!result.ok) {
         respond(

@@ -8,7 +8,7 @@ import {
   resolveConfiguredModulesDir,
   resolveTsxImport,
 } from "./local-check-runtime.mts";
-import { hasManagedCleanupParent } from "./managed-cleanup-handoff.mts";
+import { hasManagedCleanupParent, resolveTimeoutMs } from "./managed-cleanup-handoff.mts";
 
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 const DEFAULT_FORCE_KILL_DELAY_MS = 5_000;
@@ -132,7 +132,9 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     return { interrupted };
   }
   const detached = options.detached ?? (process.platform !== "win32" && !process.stdin.isTTY);
-  const forceKillDelayMs = options.forceKillDelayMs ?? DEFAULT_FORCE_KILL_DELAY_MS;
+  const forceKillDelayMs =
+    options.forceKillDelayMs ??
+    resolveTimeoutMs("process.managed-kill-grace", DEFAULT_FORCE_KILL_DELAY_MS);
   let child = null;
   let forceKillTimer = null;
   let interrupted = false;

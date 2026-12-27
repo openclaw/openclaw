@@ -95,10 +95,10 @@ final class DashboardManager {
                 _ = try? await GatewayConnection.shared.request(
                     method: "health",
                     params: nil,
-                    timeoutMs: 3000,
+                    timeoutMs: AppTimeouts.rpc("macos.gateway.health", default: 3000),
                     retryTransportFailures: false)
             case .presentation:
-                _ = try? await ControlChannel.shared.health(timeout: 3)
+                _ = try? await ControlChannel.shared.health(timeout: AppTimeouts.seconds("macos.gateway.health", default: 3))
             }
         },
         endpointStateProvider: @escaping @Sendable () async -> GatewayEndpointState = {

@@ -411,34 +411,53 @@ describe("deliverSlackSlashReplies chunking", () => {
     );
     expect(fallback.mrkdwn).toBe(false);
   });
-  it("does not repeat a response_url mutation when body inspection stalls", async () => {
-    vi.useFakeTimers();
-    try {
-      const cancel = vi.fn(async () => undefined);
-      const response = {
-        status: 200,
-        body: {
-          getReader: () => ({
-            read: async () => await new Promise<never>(() => {}),
-            cancel,
-            releaseLock: () => {},
-          }),
-        },
-      };
-      respond.mockResolvedValue(response);
-      const delivery = deliverSlash([
-        blockReply([
-          { ...nativeRevenueChart, chart: { type: "pie", segments: [revenueSegments[0]] } },
-        ]),
-      ]);
-      await vi.advanceTimersByTimeAsync(30_000);
-      await expect(delivery).resolves.toBeUndefined();
-      expect(respond).toHaveBeenCalledTimes(1);
-      expect(cancel).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    [undefined, undefined, 10_000],
+    [250, 1000, 250],
+    [90_000, 45_000, 45_000],
+  ] as const)(
+    "does not repeat a response_url mutation when body inspection stalls (total %s, idle %s)",
+    async (total, idle, expectedMs) => {
+      vi.useFakeTimers();
+      try {
+        const cancel = vi.fn(async () => undefined);
+        const response = {
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: async () => await new Promise<never>(() => {}),
+              cancel,
+              releaseLock: () => {},
+            }),
+          },
+        };
+        respond.mockResolvedValue(response);
+        const delivery = deliverSlash(
+          [
+            blockReply([
+              { ...nativeRevenueChart, chart: { type: "pie", segments: [revenueSegments[0]] } },
+            ]),
+          ],
+          {
+            cfg: {
+              timeouts: {
+                ...(total && { "plugin.slack.response-url.body": total }),
+                ...(idle && { "plugin.slack.response-url.body-idle": idle }),
+              },
+            },
+          },
+        );
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(cancel).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(delivery).resolves.toBeUndefined();
+        expect(respond).toHaveBeenCalledTimes(1);
+        expect(cancel).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
   it("uses complete 40k blockless chunks for oversized native-only fallback", async () => {
     const caption = "c".repeat(41_000);
     const blocks = [nativeTable(caption)] as never;

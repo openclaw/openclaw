@@ -4,6 +4,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { shouldLogVerbose } from "../../globals.js";
 import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -434,7 +435,12 @@ export async function executeCliProcess(params: {
   let result: RunExit;
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
   runParams.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
-    Date.now() + runParams.timeoutMs + EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+    Date.now() +
+      runParams.timeoutMs +
+      resolveTimeoutMs(
+        "agents.embedded-run-lane-timeout-grace",
+        EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+      ),
   );
   const backendActivity = runParams.diagnosticOwner
     ? beginDiagnosticBackendActivity({

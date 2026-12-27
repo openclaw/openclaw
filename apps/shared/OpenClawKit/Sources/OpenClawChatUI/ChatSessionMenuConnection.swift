@@ -88,7 +88,7 @@ public struct OpenClawSessionMenuConnection {
     {
         try await JSONDecoder().decode(
             T.self,
-            from: self.request(.init(method: method, params: params, timeoutMs: 15000)))
+            from: self.request(.init(method: method, params: params)))
     }
 
     @discardableResult

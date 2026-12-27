@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
@@ -105,7 +106,7 @@ function checkoutGitOptions(options: CheckoutOptions, cloneBytes?: number): GitC
       assertOwned(options);
       return await run();
     },
-    timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
     ...options.checkoutBudget,
   };
 }

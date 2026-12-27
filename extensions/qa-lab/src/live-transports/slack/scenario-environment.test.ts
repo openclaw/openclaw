@@ -44,7 +44,10 @@ describe("Slack scenario environment", () => {
   it("authorizes the exact Slack account and channel array replacement paths", async () => {
     const gatewayCall = vi.fn(async (method: string, _params?: unknown) => {
       if (method === "config.get") {
-        return { config: {}, hash: "config-hash" };
+        return {
+          config: { timeouts: { "plugin.qa-lab.slack.no-reply-observation": 9_500 } },
+          hash: "config-hash",
+        };
       }
       if (method === "config.patch") {
         return { noop: true };
@@ -78,7 +81,10 @@ describe("Slack scenario environment", () => {
       waitForConfigRestartSettle: vi.fn(),
     });
 
-    await prepared.slackScenarioContext.configureScenario(slackQaAllowlistBlockScenario);
+    const { run } = await prepared.slackScenarioContext.configureScenario(
+      slackQaAllowlistBlockScenario,
+    );
+    expect(run).toMatchObject({ noReplyObservationMs: 9_500 });
 
     const patchCall = gatewayCall.mock.calls.find(([method]) => method === "config.patch");
     if (!patchCall) {

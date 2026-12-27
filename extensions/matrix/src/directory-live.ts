@@ -1,4 +1,5 @@
 import type { ChannelDirectoryEntry } from "openclaw/plugin-sdk/channel-contract";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
@@ -29,7 +30,7 @@ type MatrixDirectoryLiveParams = {
   limit?: number | null;
 };
 
-const MATRIX_DIRECTORY_TIMEOUT_MS = 10_000;
+type DirectoryClient = { http: MatrixAuthedHttpClient; cfg: CoreConfig };
 
 function resolveMatrixDirectoryLimit(limit?: number | null): number {
   return typeof limit === "number" && Number.isFinite(limit) && limit > 0
@@ -39,32 +40,36 @@ function resolveMatrixDirectoryLimit(limit?: number | null): number {
 
 async function createMatrixDirectoryClient(
   params: MatrixDirectoryLiveParams,
-): Promise<MatrixAuthedHttpClient> {
+): Promise<DirectoryClient> {
+  const cfg = params.cfg as CoreConfig;
   const auth = await resolveMatrixAuth({
-    cfg: params.cfg as CoreConfig,
+    cfg,
     accountId: params.accountId,
   });
-  return new MatrixAuthedHttpClient({
-    homeserver: auth.homeserver,
-    accessToken: auth.accessToken,
-    ssrfPolicy: auth.ssrfPolicy,
-    dispatcherPolicy: auth.dispatcherPolicy,
-  });
+  return {
+    cfg,
+    http: new MatrixAuthedHttpClient({
+      homeserver: auth.homeserver,
+      accessToken: auth.accessToken,
+      ssrfPolicy: auth.ssrfPolicy,
+      dispatcherPolicy: auth.dispatcherPolicy,
+    }),
+  };
 }
 
 async function requestMatrixJson<T>(
-  client: MatrixAuthedHttpClient,
+  client: DirectoryClient,
   params: {
     method: "GET" | "POST";
     endpoint: string;
     body?: unknown;
   },
 ): Promise<T> {
-  const result = await client.requestJson({
+  const result = await client.http.requestJson({
     method: params.method,
     endpoint: params.endpoint,
     body: params.body,
-    timeoutMs: MATRIX_DIRECTORY_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.matrix.directory-request", 10_000, client.cfg),
   });
   if (!isRecord(result)) {
     throw new Error(`Matrix homeserver returned a non-object JSON response for ${params.endpoint}`);
@@ -113,7 +118,7 @@ export async function listMatrixDirectoryPeersLive(
 }
 
 async function readOptionalMatrixDirectoryString(
-  client: MatrixAuthedHttpClient,
+  client: DirectoryClient,
   endpoint: string,
   field: string,
 ): Promise<string | null> {

@@ -22,6 +22,7 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
@@ -253,7 +254,13 @@ export async function executeGatewayAction(
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
     const timeoutMs =
       actionParams.action === "send"
-        ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
+        ? Math.min(
+            gateway.timeoutMs,
+            resolveTimeoutMs(
+              "infra.message-action-initial-send-timeout-max",
+              MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS,
+            ),
+          )
         : gateway.timeoutMs;
     const call = {
       ...gateway,
@@ -285,13 +292,27 @@ export async function executeGatewayAction(
       throwIfAborted(abortSignal);
 
       const reconciliationSignal = abortSignal
-        ? AbortSignal.any([abortSignal, AbortSignal.timeout(MESSAGE_ACTION_RECONCILIATION_MAX_MS)])
+        ? AbortSignal.any([
+            abortSignal,
+            AbortSignal.timeout(
+              resolveTimeoutMs(
+                "infra.message-action.reconcile",
+                MESSAGE_ACTION_RECONCILIATION_MAX_MS,
+              ),
+            ),
+          ])
         : undefined;
       const reconciliationCall = {
         ...call,
         timeoutMs: abortSignal
           ? null
-          : Math.max(call.timeoutMs, GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS),
+          : Math.max(
+              call.timeoutMs,
+              resolveTimeoutMs(
+                "infra.message-gateway-options.gateway-send-reconciliation",
+                GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
+              ),
+            ),
         signal: reconciliationSignal,
       };
       payload = await request<unknown>(reconciliationCall);

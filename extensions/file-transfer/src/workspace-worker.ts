@@ -1,4 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -27,7 +28,10 @@ export async function runNodeWorkspaceWorker(
     params: { ...params, workspaceDir: options.remoteRoot },
     signal,
     assertCurrent: options.assertCurrent,
-    timeoutMs: onLine || params.operation === "installDependencies" ? 0 : 60_000,
+    timeoutMs:
+      onLine || params.operation === "installDependencies"
+        ? 0
+        : resolveTimeoutMs("plugin.file-transfer.workspace-worker", 60_000),
   });
   void channel.closed.catch(() => {});
   const decoder = new StringDecoder("utf8");

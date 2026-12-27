@@ -5,6 +5,7 @@ import {
   meetsIdentifierAuthentication,
   type IdentifierAuthentication,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ImapAccountConfig } from "./config.js";
@@ -268,7 +269,10 @@ export async function evaluateImapSender(params: {
   }
   let result: AuthenticateResult | undefined;
   try {
-    const resolver = new Resolver({ timeout: DNS_TIMEOUT_MS, tries: 1 });
+    const resolver = new Resolver({
+      timeout: resolveTimeoutMs("plugin.imap.dns", DNS_TIMEOUT_MS),
+      tries: 1,
+    });
     result = await authenticate(params.raw, {
       resolver: async (domain, type) =>
         type === "TXT" ? await resolver.resolveTxt(domain) : await resolver.resolve(domain),

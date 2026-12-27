@@ -360,7 +360,9 @@ function Resolve-NodePackageEngine {
             $global:LASTEXITCODE = 0
         } else {
             $target = Resolve-NpmOpenClawInstallSpec -PackageName 'openclaw' -RequestedTag $Tag
-            $output = @(Invoke-NpmCommand -Arguments @('view', $target, 'engines.node', '--fetch-timeout=5000', '--fetch-retries=0') 2>$null)
+            $probeMs = 5000
+            if ($env:OPENCLAW_TIMEOUTS) { $probeMs = Get-InstallerTimeoutMs 'installer.probe' $probeMs }
+            $output = @(Invoke-NpmCommand -Arguments @('view', $target, 'engines.node', "--fetch-timeout=$probeMs", '--fetch-retries=0') 2>$null)
         }
         if ($LASTEXITCODE -eq 0 -and $output.Count -eq 1) {
             $engine = $output[0].ToString().Trim()
@@ -561,6 +563,22 @@ function Ensure-PortableNodeOnUserPath {
     }
 }
 
+function Get-InstallerTimeoutMs([string]$Key, [int]$Fallback) {
+    if ($env:OPENCLAW_TIMEOUTS) {
+        try {
+            $settings = ConvertFrom-Json -InputObject $env:OPENCLAW_TIMEOUTS -ErrorAction Stop
+            if ($settings -is [pscustomobject]) {
+                $value = $settings.PSObject.Properties | Where-Object { $_.Name -ceq $Key } | Select-Object -ExpandProperty Value
+                if (($value -is [long] -or $value -is [int] -or $value -is [double]) -and
+                    $value -gt 0 -and $value -le 2147000000 -and [Math]::Floor($value) -eq $value) {
+                    return [int]$value
+                }
+            }
+        } catch {}
+    }
+    return $Fallback
+}
+
 function Get-WebRequestTimeoutParameters {
     param(
         [Parameter(Mandatory = $true)]
@@ -568,15 +586,17 @@ function Get-WebRequestTimeoutParameters {
     )
 
     $command = Get-Command $CommandName -ErrorAction Stop
+    $seconds = $script:UpdateNetworkTimeoutSeconds
+    if ($env:OPENCLAW_TIMEOUTS) { $seconds = [int][Math]::Ceiling((Get-InstallerTimeoutMs 'update.network' ($seconds * 1000)) / 1000) }
     if ($command.Parameters.ContainsKey("OperationTimeoutSeconds")) {
-        $timeouts = @{ OperationTimeoutSeconds = $script:UpdateNetworkTimeoutSeconds }
+        $timeouts = @{ OperationTimeoutSeconds = $seconds }
         if ($command.Parameters.ContainsKey("ConnectionTimeoutSeconds")) {
-            $timeouts.ConnectionTimeoutSeconds = $script:UpdateNetworkTimeoutSeconds
+            $timeouts.ConnectionTimeoutSeconds = $seconds
         }
         return $timeouts
     }
 
-    return @{ TimeoutSec = $script:UpdateNetworkTimeoutSeconds }
+    return @{ TimeoutSec = $seconds }
 }
 
 function Save-InstallerDownload {
@@ -598,6 +618,7 @@ function Save-InstallerDownload {
     # ReadWriteTimeout, preserving slow downloads with the system TLS/proxy defaults.
     $request = [System.Net.WebRequest]::CreateHttp($Uri)
     $request.Timeout = $script:UpdateNetworkTimeoutSeconds * 1000
+    if ($env:OPENCLAW_TIMEOUTS) { $request.Timeout = Get-InstallerTimeoutMs 'update.network' $request.Timeout }
     $request.ReadWriteTimeout = $request.Timeout
     $response = $null
     $responseStream = $null

@@ -24,6 +24,7 @@ import {
   resolveUiConfiguredMainKey,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { updatePersonActivityCard, type PersonCardInput } from "../person-activity-card.tsx";
 import { observePersonActivityData } from "../person-activity-data.ts";
 import { personActivityRouting } from "../person-activity-link.ts";
@@ -59,7 +60,7 @@ function readMentionablePeople(
     expiresAt: Number.POSITIVE_INFINITY,
     read: client
       .request<UsersMentionableResult>("users.mentionable", params, {
-        timeoutMs: SESSION_PEOPLE_TIMEOUT_MS,
+        timeoutMs: resolveUiTimeoutMs("ui.people.mentionable", SESSION_PEOPLE_TIMEOUT_MS),
       })
       .then(
         (result) => {

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { closeOpenClawStateDatabaseWorkersByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabaseForDoctor } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -32,7 +33,7 @@ export async function withLegacyMigrationStateLock(
       env,
       pollIntervalMs: 25,
       role: "sqlite-maintenance",
-      timeoutMs: 250,
+      timeoutMs: resolveTimeoutMs("infra.state-migrations-lock.legacy-migration-state-lock", 250),
     });
   } catch (error) {
     const detail = options.formatAcquireError?.(error) ?? formatGatewayLockFailure(error);

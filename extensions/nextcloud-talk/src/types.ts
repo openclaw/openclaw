@@ -30,6 +30,7 @@ export type CoreConfig = {
     "nextcloud-talk"?: NextcloudTalkConfig;
   };
   gateway?: OpenClawConfig["gateway"];
+  timeouts?: OpenClawConfig["timeouts"];
   [key: string]: unknown;
 };
 

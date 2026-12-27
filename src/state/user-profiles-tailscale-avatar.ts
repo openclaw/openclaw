@@ -1,10 +1,12 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   MAX_USER_PROFILE_AVATAR_BYTES,
   USER_PROFILE_AVATAR_MIME_TYPES,
 } from "../shared/avatar-limits.js";
 import type { UserProfileAvatarMime } from "./user-profiles.types.js";
 
-const TAILSCALE_AVATAR_FETCH_TIMEOUT_MS = 5_000;
+const getTailscaleAvatarFetchTimeoutMs = () =>
+  resolveTimeoutMs("state.tailscale-avatar-fetch", 5_000);
 const TAILSCALE_AVATAR_MAX_REDIRECTS = 3;
 
 export async function fetchTailscaleAvatar(
@@ -19,9 +21,9 @@ export async function fetchTailscaleAvatar(
       url,
       maxBytes: MAX_USER_PROFILE_AVATAR_BYTES,
       maxRedirects: TAILSCALE_AVATAR_MAX_REDIRECTS,
-      timeoutMs: TAILSCALE_AVATAR_FETCH_TIMEOUT_MS,
-      responseHeaderTimeoutMs: TAILSCALE_AVATAR_FETCH_TIMEOUT_MS,
-      readIdleTimeoutMs: TAILSCALE_AVATAR_FETCH_TIMEOUT_MS,
+      timeoutMs: getTailscaleAvatarFetchTimeoutMs(),
+      responseHeaderTimeoutMs: getTailscaleAvatarFetchTimeoutMs(),
+      readIdleTimeoutMs: getTailscaleAvatarFetchTimeoutMs(),
       requestInit: { headers: { Accept: USER_PROFILE_AVATAR_MIME_TYPES.join(",") } },
     });
     const mime = USER_PROFILE_AVATAR_MIME_TYPES.find(

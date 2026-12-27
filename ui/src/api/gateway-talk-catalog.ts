@@ -9,13 +9,11 @@ import { sleepWithAbort } from "@openclaw/retry";
 export async function requestTalkCatalog<T>(
   request: (options: GatewayProtocolRequestOptions) => Promise<T>,
   connectionSignal: AbortSignal,
-  options?: GatewayProtocolRequestOptions,
+  options: GatewayProtocolRequestOptions & { timeoutMs: number | null },
 ): Promise<T> {
-  const timeoutMs = Math.min(
-    resolveSafeTimeoutDelayMs(options?.timeoutMs ?? 10_000, { minMs: 0 }),
-    10_000,
-  );
-  const deadline = performance.now() + timeoutMs;
+  const requested = options.timeoutMs;
+  const timeoutMs = requested === null ? null : resolveSafeTimeoutDelayMs(requested, { minMs: 0 });
+  const deadline = timeoutMs === null ? Infinity : performance.now() + timeoutMs;
   const signal = options?.signal
     ? AbortSignal.any([options.signal, connectionSignal])
     : connectionSignal;
@@ -42,7 +40,7 @@ export async function requestTalkCatalog<T>(
       if (remaining <= 0) {
         throw error;
       }
-      requestOpts = { ...options, signal, timeoutMs: remaining };
+      requestOpts = { ...options, signal, timeoutMs: timeoutMs === null ? null : remaining };
     }
   }
 }

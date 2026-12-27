@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -42,7 +43,7 @@ function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): bool
       entry.backendId === "podman") &&
     (entry.runtimeState === undefined || entry.runtimeState === "ready") &&
     entry.idleStoppedAtLastUsedMs !== entry.lastUsedAtMs &&
-    now - entry.lastUsedAtMs > IDLE_STOP_MS
+    now - entry.lastUsedAtMs > resolveTimeoutMs("agents.prune.idle-stop", IDLE_STOP_MS)
   );
 }
 

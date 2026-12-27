@@ -18,6 +18,7 @@ import {
 } from "@google/genai";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-onboard";
 import type {
   RealtimeVoiceAudioFormat,
@@ -1207,7 +1208,7 @@ async function createGoogleRealtimeBrowserSession(
     apiKey,
     httpOptions: {
       apiVersion,
-      timeout: 30_000,
+      timeout: resolveTimeoutMs("plugin.google.realtime-token-request", 30_000, req.cfg),
     },
   });
   const token = await ai.authTokens.create({

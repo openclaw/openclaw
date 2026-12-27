@@ -17,9 +17,17 @@ function primaryProfile(snapshot: ControlUiChannelSettingsSnapshot) {
   const account = snapshot.accounts[0];
   // SAFETY: The plugin owns the status payload and copies its schema-validated profile to account metadata.
   const status = snapshot.status as NostrStatus | undefined;
-  const accountProfile = asNullableRecord(account)?.profile;
+  const metadata = asNullableRecord(account);
+  const accountProfile = metadata?.profile;
+  const requestTimeoutMs = metadata?.profileRequestTimeoutMs;
   return {
     status,
+    requestTimeoutMs:
+      typeof requestTimeoutMs === "number" &&
+      Number.isSafeInteger(requestTimeoutMs) &&
+      requestTimeoutMs > 0
+        ? requestTimeoutMs
+        : NOSTR_PROFILE_REQUEST_TIMEOUT_MS,
     accountId: account?.accountId ?? "default",
     configured: status?.configured ?? account?.configured ?? false,
     profile: isNostrProfile(accountProfile) ? accountProfile : (status?.profile ?? undefined),
@@ -148,10 +156,8 @@ export function createProfileController(
         const controller = new AbortController();
         const timeout = setTimeout(
           () =>
-            controller.abort(
-              new DOMException("Nostr profile request timed out after 30 seconds", "TimeoutError"),
-            ),
-          NOSTR_PROFILE_REQUEST_TIMEOUT_MS,
+            controller.abort(new DOMException("Nostr profile request timed out", "TimeoutError")),
+          primary.requestTimeoutMs,
         );
         try {
           return await context.request({

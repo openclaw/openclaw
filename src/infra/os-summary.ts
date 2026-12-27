@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 type OsSummary = {
   platform: NodeJS.Platform;
@@ -32,7 +33,7 @@ function readDarwinProductVersion(facts: OsFacts): string {
   }
   const res = spawnSync("sw_vers", ["-productVersion"], {
     encoding: "utf-8",
-    timeout: DARWIN_SYSTEM_PROBE_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("infra.darwin-system-probe", DARWIN_SYSTEM_PROBE_TIMEOUT_MS),
     killSignal: "SIGKILL",
   });
   const out = normalizeOptionalString(res.stdout) ?? "";

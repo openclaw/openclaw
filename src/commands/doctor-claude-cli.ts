@@ -15,6 +15,7 @@ import {
 import { resolveCliBackendConfig } from "../agents/cli-backends.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../agents/command/claude-cli-project-dir.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
@@ -40,7 +41,7 @@ function readClaudeCliAuthentication(
     encoding: "utf8",
     env,
     maxBuffer: 64 * 1024,
-    timeout: 3_000,
+    timeout: resolveTimeoutMs("commands.doctor-claude-cli.claude-cli-authentication", 3_000),
     windowsHide: true,
   });
   if (result.error || result.status === null) {

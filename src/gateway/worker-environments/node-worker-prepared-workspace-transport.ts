@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { NODE_WORKER_WORKSPACE_PREPARE_COMMAND } from "../../infra/node-commands.js";
 import { pathEntryExists } from "../../infra/path-existence.js";
@@ -59,7 +60,10 @@ export function createNodeWorkerPreparedWorkspaceTransport(options: {
     if (!node || !transport.isCurrent(node)) {
       throw new Error("Prepared workspace node protocol is unavailable");
     }
-    const timeoutMs = input.action === "register" ? 10 * 60_000 + 5_000 : 30_000;
+    const timeoutMs =
+      input.action === "register"
+        ? resolveTimeoutMs("gateway.workspace.register", 10 * 60_000 + 5_000)
+        : resolveTimeoutMs("gateway.workspace.inspect", 30_000);
     const result = await withNodeWorkerProvisioningReconnect({
       node,
       transport,

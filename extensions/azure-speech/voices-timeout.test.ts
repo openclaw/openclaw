@@ -15,7 +15,26 @@ describe("listAzureSpeechVoices timeout", () => {
   });
 
   it.each([
-    { name: "configured", options: { timeoutMs: 100 }, deadlineMs: 100 },
+    {
+      name: "per call",
+      options: { timeoutMs: 100, cfg: { timeouts: { "plugin.azure-speech.voice-list": 200 } } },
+      deadlineMs: 100,
+    },
+    {
+      name: "shorter",
+      options: { cfg: { timeouts: { "plugin.azure-speech.voice-list": 75 } } },
+      deadlineMs: 75,
+    },
+    {
+      name: "longer",
+      options: { cfg: { timeouts: { "plugin.azure-speech.voice-list": 42_000 } } },
+      deadlineMs: 42_000,
+    },
+    {
+      name: "invalid",
+      options: { cfg: { timeouts: { "plugin.azure-speech.voice-list": -1 } } },
+      deadlineMs: 30_000,
+    },
     { name: "default", options: {}, deadlineMs: 30_000 },
   ])(
     "aborts a hanging voice list request within the $name timeout",

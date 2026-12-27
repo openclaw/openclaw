@@ -8,6 +8,7 @@ import type {
   MatrixVerificationSummary,
   MessageEventContent,
 } from "@openclaw/matrix/test-api.js";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenAsyncKeyedStoreOptions,
   PluginStateActionAuthority,
@@ -132,7 +133,10 @@ async function createMatrixQaE2eeMatrixClient(params: MatrixQaE2eeClientParams) 
       deviceId: params.deviceId,
       encryption: true,
       idbSnapshotPath: storage.idbSnapshotPath,
-      localTimeoutMs: Math.max(10_000, params.timeoutMs),
+      localTimeoutMs:
+        params.timeoutMs > 0
+          ? params.timeoutMs
+          : resolveTimeoutMs("plugin.qa-lab.matrix.sdk.request", 10_000),
       password: params.password,
       recoveryKeyPath: storage.recoveryKeyPath,
       ssrfPolicy: { allowPrivateNetwork: true },
@@ -176,7 +180,6 @@ export async function createMatrixQaE2eeScenarioClient(
   };
   client.on("verification.summary", recordVerificationSummary);
 
-  const shutdownTimeoutMs = Math.max(1, Math.min(10_000, params.timeoutMs));
   const activeOperations = new Set<Promise<unknown>>();
   let shutdownStarted = false;
   let stopPromise: Promise<void> | undefined;
@@ -196,11 +199,18 @@ export async function createMatrixQaE2eeScenarioClient(
     }
     shutdownStarted = true;
     stopPromise = (async () => {
+      const shutdownTimeoutMs = Math.max(
+        1,
+        Math.min(resolveTimeoutMs("plugin.qa-lab.matrix.sdk.shutdown", 10_000), params.timeoutMs),
+      );
       const deadline = Date.now() + shutdownTimeoutMs;
       client.off("room.message", recordEvent);
       client.off("verification.summary", recordVerificationSummary);
       if (activeOperations.size > 0) {
-        const graceMs = Math.min(1_000, Math.max(0, deadline - Date.now()));
+        const graceMs = Math.min(
+          resolveTimeoutMs("plugin.qa-lab.matrix.sdk.shutdown-grace", 1_000),
+          Math.max(0, deadline - Date.now()),
+        );
         await withMatrixQaE2eeTimeout(
           Promise.allSettled(activeOperations),
           graceMs,
@@ -222,7 +232,14 @@ export async function createMatrixQaE2eeScenarioClient(
   };
 
   try {
-    await client.start({ readyTimeoutMs: Math.min(45_000, Math.max(15_000, params.timeoutMs)) });
+    await client.start({
+      readyTimeoutMs: Math.min(
+        resolveTimeoutMs("plugin.qa-lab.matrix.sdk.ready", 45_000),
+        params.timeoutMs > 0
+          ? params.timeoutMs
+          : resolveTimeoutMs("plugin.qa-lab.matrix.sdk.ready-minimum", 15_000),
+      ),
+    });
   } catch (error) {
     await stop().catch(() => undefined);
     throw error;

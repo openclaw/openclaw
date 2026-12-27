@@ -9,6 +9,7 @@ import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.verbatimText
+import ai.openclaw.wear.shared.OperationTimeout
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -353,7 +354,7 @@ internal class ProviderAuthController(
     cleanup: Boolean = false,
   ): JsonObject {
     // Native auth sessions expire after 25 minutes; leave time for terminal teardown.
-    val timeoutMs = if (method == "models.authStatus") 15_000L else 26 * 60_000L
+    val timeoutMs = if (method == "models.authStatus") OperationTimeout.ProviderStatus.millis else OperationTimeout.ProviderAuth.millis
     val response =
       lease.request(method, params.toString(), timeoutMs) { enqueue ->
         if ((!cleanup && (closed || !isCurrent())) || !lease.isCurrent()) throw GatewayRequestNotEnqueued("Provider sign-in scope changed")

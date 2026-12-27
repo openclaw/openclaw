@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import { resolveServiceEntrypoint } from "../daemon/service-layout.js";
 import { withGatewayServiceOperationLock } from "../daemon/service-operation-lock.js";
@@ -426,7 +427,9 @@ export async function controlImmutableService(
         }
         assertCurrent();
         if (action === "stop") {
-          const deadline = performance.now() + (params.timeoutMs ?? 360_000);
+          const deadline =
+            performance.now() +
+            (params.timeoutMs ?? resolveTimeoutMs("infra.update-immutable-service", 360_000));
           while (true) {
             const result = await showImmutableService(
               descriptor.service.unit,

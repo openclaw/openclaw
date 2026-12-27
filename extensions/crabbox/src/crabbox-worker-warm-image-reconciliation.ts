@@ -3,9 +3,9 @@ import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseCrabboxJson } from "./crabbox-worker-command.js";
 import { inspectWithContext } from "./crabbox-worker-provision-commands.js";
-import { WARM_IMAGE_COMMAND_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 import {
   checkpointCommand,
+  resolveWarmImageCommandTimeoutMs,
   CHECKPOINT_ID_PATTERN,
   CrabboxCheckpointDeletePendingError,
   deleteCheckpoint,
@@ -91,7 +91,7 @@ export function createCrabboxWarmImageRetirement(dependencies: {
     context: RetirementContext,
     key: string,
     record: WarmProfileRecord,
-    remainingMs: () => number = () => WARM_IMAGE_COMMAND_TIMEOUT_MS,
+    remainingMs: () => number = resolveWarmImageCommandTimeoutMs,
   ): Promise<void> => {
     const operation = record.operation;
     const pinned = (current: WarmProfileRecord) =>

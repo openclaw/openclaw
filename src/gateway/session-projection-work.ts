@@ -2,6 +2,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
 import { gatewayStartupUnavailableDetails } from "../../packages/gateway-protocol/src/startup-unavailable.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 
 const SESSION_PROJECTION_COLD_READ_MS = 10_000;
@@ -28,13 +29,16 @@ export async function awaitSessionProjectionPreparation(
     await Promise.race([
       pending,
       new Promise<void>((resolve, reject) => {
-        timer = setTimeout(() => {
-          if (cold()) {
-            reject(sessionProjectionNotReady());
-          } else {
-            pending.then(resolve, reject);
-          }
-        }, SESSION_PROJECTION_COLD_READ_MS);
+        timer = setTimeout(
+          () => {
+            if (cold()) {
+              reject(sessionProjectionNotReady());
+            } else {
+              pending.then(resolve, reject);
+            }
+          },
+          resolveTimeoutMs("gateway.session-projection.cold-read", SESSION_PROJECTION_COLD_READ_MS),
+        );
       }),
     ]);
   } finally {

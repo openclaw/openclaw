@@ -1,5 +1,6 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sleep } from "../utils/sleep.js";
 import { evaluateMeetingBrowser } from "./browser-act-lock.js";
 import { isMeetingBrowserTransientNavigationError } from "./browser-navigation-errors.js";
@@ -87,9 +88,9 @@ async function prepareMeetingBrowserTab(params: {
         permissions: plan.permissions,
         optionalPermissions: plan.optionalPermissions,
         targetId: params.targetId,
-        timeoutMs: Math.min(params.timeoutMs, 5_000),
+        timeoutMs: Math.min(params.timeoutMs, resolveTimeoutMs("meeting-bot.browser.tab", 5_000)),
       },
-      timeoutMs: Math.min(params.timeoutMs, 5_000),
+      timeoutMs: Math.min(params.timeoutMs, resolveTimeoutMs("meeting-bot.browser.tab", 5_000)),
     });
     return params.adapter.browser.permissionNotes({
       allowMicrophone: params.allowMicrophone,
@@ -132,7 +133,7 @@ export async function openMeetingWithBrowser<
       await params.callBrowser({
         method: "GET",
         path: "/tabs",
-        timeoutMs: Math.min(timeoutMs, 5_000),
+        timeoutMs: Math.min(timeoutMs, resolveTimeoutMs("meeting-bot.browser.tab", 5_000)),
       }),
     );
     const matches = tabs.filter((candidate) =>
@@ -156,7 +157,7 @@ export async function openMeetingWithBrowser<
         method: "POST",
         path: "/tabs/focus",
         body: { targetId },
-        timeoutMs: Math.min(timeoutMs, 5_000),
+        timeoutMs: Math.min(timeoutMs, resolveTimeoutMs("meeting-bot.browser.tab", 5_000)),
       });
     }
   }
@@ -208,7 +209,10 @@ export async function openMeetingWithBrowser<
     try {
       const adoptSession = allowSessionAdoption;
       allowSessionAdoption = false;
-      const actionTimeoutMs = Math.min(timeoutMs, 10_000);
+      const actionTimeoutMs = Math.min(
+        timeoutMs,
+        resolveTimeoutMs("meeting-bot.browser.action", 10_000),
+      );
       const evaluated = await evaluateMeetingBrowser({
         callBrowser: params.callBrowser,
         deadline: performance.now() + actionTimeoutMs,
@@ -345,8 +349,11 @@ export async function recoverMeetingBrowserTab<
       path: "/tabs",
       timeoutMs:
         deadline === undefined
-          ? Math.min(timeoutMs, 5_000)
-          : Math.min(Math.max(1, Math.floor(deadline - performance.now())), 5_000),
+          ? Math.min(timeoutMs, resolveTimeoutMs("meeting-bot.browser.tab", 5_000))
+          : Math.min(
+              Math.max(1, Math.floor(deadline - performance.now())),
+              resolveTimeoutMs("meeting-bot.browser.tab", 5_000),
+            ),
     }),
   );
   const trackedCandidate = params.trackedTargetId
@@ -396,7 +403,7 @@ export async function recoverMeetingBrowserTab<
     method: "POST",
     path: "/tabs/focus",
     body: { targetId },
-    timeoutMs: Math.min(focusTimeoutMs, 5_000),
+    timeoutMs: Math.min(focusTimeoutMs, resolveTimeoutMs("meeting-bot.browser.tab", 5_000)),
   });
   const localeAction = params.adapter.urls.localeAction(tab);
   if (localeAction) {
@@ -427,7 +434,9 @@ export async function recoverMeetingBrowserTab<
             : Math.max(1, Math.floor(deadline - performance.now())),
       });
   const navigationNotes: string[] = [];
-  const inspectionDeadline = deadline ?? performance.now() + Math.min(timeoutMs, 10_000);
+  const inspectionDeadline =
+    deadline ??
+    performance.now() + Math.min(timeoutMs, resolveTimeoutMs("meeting-bot.browser.action", 10_000));
   let allowSessionAdoption = params.allowSessionAdoption ?? false;
   let evaluated: unknown;
   for (;;) {

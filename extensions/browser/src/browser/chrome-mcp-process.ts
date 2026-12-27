@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { setTimeout as sleepTimeout } from "node:timers/promises";
 import type { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -99,7 +100,7 @@ async function listChromeMcpPlatformProcesses(): Promise<ChromeMcpProcessSnapsho
         env: windows ? undefined : { ...process.env, LC_ALL: "C", TZ: "UTC" },
         logOutput: false,
         maxBuffer: 4 * 1024 * 1024,
-        timeoutMs: 2_000,
+        timeoutMs: resolveTimeoutMs("plugin.browser.mcp.process-inspect", 2_000),
       },
     );
     if (windows) {
@@ -210,7 +211,7 @@ async function taskkillChromeMcpProcessTree(rootPid: number): Promise<void> {
   await runExec("taskkill", ["/pid", String(rootPid), "/t", "/f"], {
     logOutput: false,
     maxBuffer: 64 * 1024,
-    timeoutMs: 2_000,
+    timeoutMs: resolveTimeoutMs("plugin.browser.mcp.process-inspect", 2_000),
   });
 }
 
@@ -258,7 +259,9 @@ async function terminateChromeMcpProcessTree(
         } catch {}
       }
     }
-    await sleepTimeout(CHROME_MCP_PROCESS_EXIT_GRACE_MS);
+    await sleepTimeout(
+      resolveTimeoutMs("plugin.browser.mcp.process-exit", CHROME_MCP_PROCESS_EXIT_GRACE_MS),
+    );
     surviving = await currentChromeMcpProcesses(targets);
     if (surviving.length === 0) {
       return;

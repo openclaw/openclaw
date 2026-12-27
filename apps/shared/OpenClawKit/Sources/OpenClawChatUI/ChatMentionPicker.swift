@@ -89,7 +89,7 @@ extension OpenClawChatViewModel {
             var params = ["sessionKey": AnyCodable(session.key), "query": AnyCodable(query)]
             if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
             struct Result: Decodable { let users: [OpenClawChatMentionCandidate] }
-            let request = OpenClawChatGatewayRequest(method: "users.mentionable", params: params, timeoutMs: 10000)
+            let request = OpenClawChatGatewayRequest(method: "users.mentionable", params: params, defaultTimeoutMs: 10000)
             guard let result = try? await lease.request(request, as: Result.self), !Task.isCancelled else { return }
             presence?.mentionCandidates = result.users.filter { $0.profileId != presence?.viewerProfileID }
         }

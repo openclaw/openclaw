@@ -283,12 +283,23 @@ describe("openrouter music generation provider", () => {
     );
   });
 
-  it("caps oversized OpenRouter music stream timeouts", async () => {
-    mockStream(sseResponse(["data: [DONE]\n"]));
-
-    await rejectMusic("response missing audio data", { timeoutMs: Number.MAX_SAFE_INTEGER });
-
-    expect(postRequest().timeoutMs).toBe(MAX_TIMER_TIMEOUT_MS);
+  it.each([
+    [undefined, undefined, 180_000],
+    [30_000, undefined, 30_000],
+    [360_000, undefined, 360_000],
+    [-1, undefined, 180_000],
+    [360_000, 45_000, 45_000],
+    [undefined, Number.MAX_SAFE_INTEGER, MAX_TIMER_TIMEOUT_MS],
+  ])("uses music timeout setting %s and call override %s", async (setting, timeoutMs, expected) => {
+    mockStream(audioStream("audio"));
+    await generateMusic({
+      cfg:
+        setting === undefined
+          ? {}
+          : { timeouts: { "plugin.openrouter.music-generation": setting } },
+      timeoutMs,
+    });
+    expect(postRequest().timeoutMs).toBe(expected);
   });
 
   it.each(["\n", ""])(

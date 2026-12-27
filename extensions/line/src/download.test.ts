@@ -21,8 +21,10 @@ vi.mock("openclaw/plugin-sdk/media-store", () => ({ saveMediaStream: saveMediaSt
 let downloadLineMedia: typeof import("./download.js").downloadLineMedia;
 let isRetryable: typeof import("./download.js").isRetryableLineInboundMediaError;
 
-async function downloadError(id: string) {
-  const err = await downloadLineMedia(id, "token").catch((e: unknown) => e);
+async function downloadError(id: string, timeoutMs?: number) {
+  const cfg =
+    timeoutMs === undefined ? undefined : { timeouts: { "plugin.line.media-download": timeoutMs } };
+  const err = await downloadLineMedia(id, "token", undefined, { cfg }).catch((e: unknown) => e);
   if (!(err instanceof MediaFetchError)) {
     throw new Error("expected a MediaFetchError");
   }
@@ -113,7 +115,12 @@ describe("downloadLineMedia", () => {
     }
   });
 
-  it.each(["headers", "body"])("bounds stalled %s and permits retry", async (stage) => {
+  it.each([
+    ["headers", undefined],
+    ["body", undefined],
+    ["headers", 250],
+    ["body", 38_000],
+  ] as const)("bounds stalled %s at %s and permits retry", async (stage, timeoutMs) => {
     let stalledBody: ReadableStreamDefaultController<Uint8Array> | undefined;
     let stalledResponse: Response | undefined;
     let requestSignal: AbortSignal | undefined;
@@ -138,13 +145,17 @@ describe("downloadLineMedia", () => {
 
     vi.useFakeTimers();
     let atDeadline: MediaFetchError | undefined;
-    const pending = downloadError("mid-body-stall").then((err) => {
+    const pending = downloadError("mid-body-stall", timeoutMs).then((err) => {
       atDeadline = err;
       return err;
     });
     const started = stage === "body" ? saveMediaStreamMock : fetchMock;
-    await vi.waitFor(() => expect(started).toHaveBeenCalledTimes(1));
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toHaveBeenCalledTimes(1);
+    const expectedMs = timeoutMs ?? 15_000;
+    await vi.advanceTimersByTimeAsync(expectedMs - 1);
+    expect(requestSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     await Promise.resolve();
     const observedAtDeadline = atDeadline;
     if (!atDeadline) {
@@ -154,7 +165,7 @@ describe("downloadLineMedia", () => {
 
     expect(observedAtDeadline).toBe(err);
     expect(err.code).toBe("fetch_failed");
-    expect(err.message).toMatch(/did not download within 15 seconds/i);
+    expect(err.message).toContain(`did not download within ${expectedMs / 1000} seconds`);
     expect(err).toBe(requestSignal?.reason);
     expect(requestSignal?.aborted).toBe(true);
     if (stage === "body") {

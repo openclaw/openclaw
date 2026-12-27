@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AcpTurnAttachment as AgentTurnAttachment } from "../../acp/control-plane/manager.types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import type { MediaAttachment } from "../../media-understanding/types.js";
@@ -85,7 +86,10 @@ export async function resolveAgentTurnAttachments(params: {
       const { buffer, mime: mediaType } = await cache.getBuffer({
         attachmentIndex: attachment.index,
         maxBytes: AGENT_TURN_ATTACHMENT_MAX_BYTES,
-        timeoutMs: AGENT_TURN_ATTACHMENT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "auto-reply.agent-turn-attachments.agent-turn-attachment",
+          AGENT_TURN_ATTACHMENT_TIMEOUT_MS,
+        ),
       });
       if (!mediaType?.startsWith("image/")) {
         return false;

@@ -41,8 +41,10 @@ export const ollamaProviderDiscovery = {
       return await resolveOllamaDiscoveryResult({
         ctx,
         pluginConfig: resolvePluginConfigObject(ctx.config, OLLAMA_PROVIDER_ID) ?? {},
-        buildProvider: async (...args) =>
-          capLocalOllamaProviderContext(await buildOllamaProvider(...args)),
+        buildProvider: async (baseUrl, opts) =>
+          capLocalOllamaProviderContext(
+            await buildOllamaProvider(baseUrl, { ...opts, config: ctx.config }),
+          ),
       });
     },
     getUnlistedConfiguredModelIds: getUnlistedOllamaConfiguredModelIds,

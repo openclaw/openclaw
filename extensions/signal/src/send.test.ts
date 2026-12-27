@@ -102,29 +102,44 @@ describe("sendMessageSignal receipts", () => {
     expectSend({ username: ["alice.42"] });
   });
 
-  it("attaches a media receipt for attachment sends", async () => {
-    signalRpcRequestMock.mockResolvedValueOnce({ timestamp: 1234567891 });
-    const cap = 12 * 1024 * 1024;
-    const result = await sendMessageSignal("group:group-1", "", {
-      cfg: SIGNAL_TEST_CFG,
-      mediaUrl: "/tmp/image.png",
-      mediaLocalRoots: ["/tmp"],
-      maxBytes: cap,
-    });
-    expect(resolveOutboundAttachmentFromUrlMock).toHaveBeenCalledWith(
-      "/tmp/image.png",
-      cap,
-      expect.objectContaining({ localRoots: ["/tmp"] }),
-    );
-    expectSend({ attachments: ["/tmp/image.png"] }, { maxAttachmentBytes: cap, timeoutMs: 78_000 });
-    expect(result).toMatchObject(receiptAt(1234567891));
-    expect(result.receipt).toMatchObject({
-      platformMessageIds: ["1234567891"],
-      parts: [{ kind: "media", platformMessageId: "1234567891" }],
-      raw: [{ chatId: "group-1", meta: { targetType: "group" } }],
-    });
-    expect(result.receipt.sentAt).toBeGreaterThan(0);
-  });
+  it.each([
+    [undefined, undefined, 78_000],
+    [2_000, undefined, 2_000],
+    [90_000, undefined, 90_000],
+    [90_000, 4_000, 4_000],
+  ] as const)(
+    "attaches a media receipt using the effective budget (%s, %s)",
+    async (setting, override, expected) => {
+      signalRpcRequestMock.mockResolvedValueOnce({ timestamp: 1234567891 });
+      const cap = 12 * 1024 * 1024;
+      const result = await sendMessageSignal("group:group-1", "", {
+        cfg: {
+          ...SIGNAL_TEST_CFG,
+          ...(setting === undefined ? {} : { timeouts: { "plugin.signal.media-send": setting } }),
+        },
+        timeoutMs: override,
+        mediaUrl: "/tmp/image.png",
+        mediaLocalRoots: ["/tmp"],
+        maxBytes: cap,
+      });
+      expect(resolveOutboundAttachmentFromUrlMock).toHaveBeenCalledWith(
+        "/tmp/image.png",
+        cap,
+        expect.objectContaining({ localRoots: ["/tmp"] }),
+      );
+      expectSend(
+        { attachments: ["/tmp/image.png"] },
+        { maxAttachmentBytes: cap, timeoutMs: expected },
+      );
+      expect(result).toMatchObject(receiptAt(1234567891));
+      expect(result.receipt).toMatchObject({
+        platformMessageIds: ["1234567891"],
+        parts: [{ kind: "media", platformMessageId: "1234567891" }],
+        raw: [{ chatId: "group-1", meta: { targetType: "group" } }],
+      });
+      expect(result.receipt.sentAt).toBeGreaterThan(0);
+    },
+  );
 
   it("does not invent platform ids when signal-cli omits a timestamp", async () => {
     signalRpcRequestMock.mockResolvedValueOnce({});

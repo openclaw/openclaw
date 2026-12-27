@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { sqliteExtendedResultCode } from "../infra/sqlite-error-diagnostics.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
@@ -106,7 +107,12 @@ export const transcriptWriteOperations = {
       "meeting-transcripts.utterance.append",
       (db) => appendMeetingTranscriptUtterance({ ...input, database: db }),
       input.retry
-        ? { busyTimeoutMs: APPEND_RETRY_BUSY_TIMEOUT_MS }
+        ? {
+            busyTimeoutMs: resolveTimeoutMs(
+              "transcripts.append-retry-busy",
+              APPEND_RETRY_BUSY_TIMEOUT_MS,
+            ),
+          }
         : { onBusyBeforeWrite: () => "busy" },
     ),
   "transcripts.writeSummary": (

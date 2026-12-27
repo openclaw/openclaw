@@ -14,11 +14,11 @@ The official Android app is available on [Google Play](https://play.google.com/s
 
 ## Support snapshot
 
-The app is a companion node. It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
+Install the Gateway on macOS, Linux, or Windows (WSL2) with [Getting Started](/start/getting-started), then connect your phone.
 
 ## Install outside Google Play
 
-Selected GitHub Releases include `OpenClaw-Android.apk` and `OpenClaw-Android-SHA256SUMS.txt`. The latest Gateway release may not have them. List releases that contain both files:
+Find GitHub Releases with both the APK and its checksum:
 
 ```bash
 gh api --paginate "repos/openclaw/openclaw/releases?per_page=50" \
@@ -29,7 +29,7 @@ gh api --paginate "repos/openclaw/openclaw/releases?per_page=50" \
   } | select(.apk and .checksum)'
 ```
 
-Pick a release, then download and verify that exact tag before sideloading:
+Download and verify the chosen tag before sideloading:
 
 ```bash
 release_tag=vYYYY.M.PATCH
@@ -52,14 +52,14 @@ Google Play and standalone APK installs use different update channels and may ha
 </Warning>
 
 <Note>
-Building a release artifact (APK or app bundle) from source or a fork requires your own Android signing identity. Debug builds use an automatically generated debug signing key. The official OpenClaw release key is not included in the repository. See [Sign your app](https://developer.android.com/studio/publish/app-signing).
+Release builds require [your own signing identity](https://developer.android.com/studio/publish/app-signing). Debug builds use a generated key.
 </Note>
 
 ## App and Gateway compatibility
 
 The app and Gateway do not need matching release versions. Chat and UI must support the Gateway's current protocol; device capabilities may use the previous one within the [compatibility window](/gateway/protocol/versioning).
 
-New features may require updates on both sides. If a connection reports `protocol mismatch`, check available updates for both the app and Gateway.
+For `protocol mismatch`, check updates for both the Android app and Gateway.
 
 ## Connection runbook
 
@@ -238,6 +238,10 @@ Choose **Deny** or **Allow once** in chat. Tap the command for details and **Alw
 ## Answer agent questions
 
 Chat shows pending Gateway questions as native cards for operator connections with `operator.questions` (or `operator.admin`). Cards support single- and multi-select options, free-text **Other** answers, and an expiry countdown. Secret answers are masked and sent without trimming.
+
+### Operation timeouts
+
+Open **Settings → Gateway → Operation timeouts** or **Manual setup → Operation timeouts** before pairing. **Keys and defaults** lists each local wait, its default, and its allowed range in milliseconds. For example, save `{"gatewayConnect":60000}` to allow one minute for connection setup. Save `{}` to reset. Restart the app to apply changes to existing clients. On the watch, use **Controls → Operation timeouts**.
 
 ## Wear OS companion
 

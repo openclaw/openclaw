@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
@@ -298,7 +299,7 @@ export function createCronExitWatchers(
                 argv: [shell.command, ...shell.argsFor(command)],
                 ...(cwd ? { cwd } : {}),
                 env: markOpenClawExecEnv({ ...process.env }),
-                timeoutMs: ON_EXIT_WATCH_TIMEOUT_MS,
+                timeoutMs: resolveTimeoutMs("gateway.on-exit-watch", ON_EXIT_WATCH_TIMEOUT_MS),
                 captureOutput: true,
               });
               slot.run = run;

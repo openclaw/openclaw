@@ -1,6 +1,7 @@
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { toImageDataUrl } from "../image-generation/image-assets.js";
 import { readGeneratedVideoAsset } from "../media-generation/provider-assets.js";
 import { resolveGeneratedMediaMaxBytes } from "../media/configured-max-bytes.js";
@@ -419,7 +420,9 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
   dispatcherPolicy?: Parameters<typeof postJsonRequest>[0]["dispatcherPolicy"];
   defaultTimeoutMs?: number;
 }): Promise<DashscopeVideoGenerationResponse> {
-  const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
+  const defaultTimeoutMs =
+    params.defaultTimeoutMs ??
+    resolveTimeoutMs("media.video.generation", DEFAULT_VIDEO_GENERATION_TIMEOUT_MS);
   const deadline =
     params.deadline ??
     createProviderOperationDeadline({
@@ -501,7 +504,9 @@ export async function runDashscopeVideoGenerationTask(params: {
     params.req.inputVideos?.length ?? 0,
   );
   const req = { ...params.req, model };
-  const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
+  const defaultTimeoutMs =
+    params.defaultTimeoutMs ??
+    resolveTimeoutMs("media.video.generation", DEFAULT_VIDEO_GENERATION_TIMEOUT_MS);
   const deadline = createProviderOperationDeadline({
     timeoutMs: params.timeoutMs ?? defaultTimeoutMs,
     label: `${params.providerLabel} video generation`,
@@ -591,7 +596,8 @@ function resolveDashscopeVideoDownloadTimeoutMs(
   const downloadTimeoutMs =
     typeof resolved === "number" && Number.isFinite(resolved)
       ? Math.max(0, Math.floor(resolved))
-      : (defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS);
+      : (defaultTimeoutMs ??
+        resolveTimeoutMs("media.video.generation", DEFAULT_VIDEO_GENERATION_TIMEOUT_MS));
   if (downloadTimeoutMs <= 0) {
     throw new Error(
       `${providerLabel} generated video download stalled: remaining budget exhausted`,
@@ -614,10 +620,12 @@ export async function downloadDashscopeGeneratedVideos(params: {
   if (params.urls.length === 0) {
     return [];
   }
-  const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
+  const defaultTimeoutMs =
+    params.defaultTimeoutMs ??
+    resolveTimeoutMs("media.video.generation", DEFAULT_VIDEO_GENERATION_TIMEOUT_MS);
   const downloadLabel = `${params.providerLabel} generated video download`;
   let deadline = params.deadline;
-  const resolveTimeoutMs = () => {
+  const resolveDownloadTimeoutMs = () => {
     const timeoutMs = resolveDashscopeVideoDownloadTimeoutMs(
       params.providerLabel,
       params.timeoutMs,
@@ -628,7 +636,7 @@ export async function downloadDashscopeGeneratedVideos(params: {
   };
   const bodyReadOptions = createDashscopeBodyReadOptions({
     label: downloadLabel,
-    timeoutMs: resolveTimeoutMs,
+    timeoutMs: resolveDownloadTimeoutMs,
     totalTimeoutMs: deadline?.timeoutMs,
   });
   const videos: GeneratedVideoAsset[] = [];

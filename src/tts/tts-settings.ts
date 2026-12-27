@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type {
   OpenClawConfig,
   ResolvedTtsPersona,
@@ -131,7 +132,7 @@ export function resolveTtsConfig(
   const cfg = selectLiveRuntimeConfig(cfgInput);
   const raw: TtsConfig = resolveEffectiveTtsConfig(cfg, contextOrAgentId);
   const providerSource = raw.provider ? "config" : "default";
-  const timeoutMs = raw.timeoutMs ?? DEFAULT_TTS_TIMEOUT_MS;
+  const timeoutMs = raw.timeoutMs ?? resolveTimeoutMs("media.tts", DEFAULT_TTS_TIMEOUT_MS);
   const timeoutMsSource = raw.timeoutMs === undefined ? "default" : "config";
   return {
     auto: normalizeTtsAutoMode(raw.auto) ?? (raw.enabled ? "always" : "off"),

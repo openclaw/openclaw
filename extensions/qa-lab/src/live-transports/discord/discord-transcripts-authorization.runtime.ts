@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { requestDiscord } from "@openclaw/discord/api.js";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { assertLiveScenarioReply as assertDiscordScenarioReply } from "../shared/live-scenario-reply.js";
 import {
   type DiscordQaScenarioImplementation,
@@ -56,6 +58,7 @@ type TranscriptAuthorizationEvidence = {
 const VISIBLE_DENIAL_RE = /\b(?:denied|not allowlisted|not authorized|unauthorized)\b/iu;
 
 async function deleteScenarioMessages(params: {
+  cfg: OpenClawConfig;
   channelId: string;
   messages: readonly CreatedDiscordMessage[];
 }) {
@@ -66,7 +69,10 @@ async function deleteScenarioMessages(params: {
       await requestDiscord<void>(
         `/channels/${params.channelId}/messages/${message.messageId}`,
         message.token,
-        { method: "DELETE", timeoutMs: 15_000 },
+        {
+          method: "DELETE",
+          timeoutMs: resolveTimeoutMs("plugin.qa-lab.discord.http", 15_000, params.cfg),
+        },
       );
       deleted += 1;
     } catch {
@@ -101,7 +107,14 @@ export async function runDiscordTranscriptsVoiceAuthorizationScenario(
     throw new Error("Discord transcript authorization scenario was not configured.");
   }
   const runtimeEnv = environment.runtimeEnv;
-  const phaseTimeoutMs = Math.max(15_000, Math.floor(environment.scenario.timeoutMs / 3));
+  const phaseTimeoutMs = Math.min(
+    environment.scenario.timeoutMs,
+    resolveTimeoutMs(
+      "plugin.qa-lab.discord.transcript-phase",
+      Math.max(15_000, Math.floor(environment.scenario.timeoutMs / 3)),
+      configured.cfg,
+    ),
+  );
   const createdMessages: CreatedDiscordMessage[] = [];
   const voice = {
     token: runtimeEnv.sutBotToken,
@@ -171,7 +184,10 @@ export async function runDiscordTranscriptsVoiceAuthorizationScenario(
     await waitForDiscordVoiceState({
       expectation: "left",
       ...voice,
-      timeoutMs: 5_000,
+      timeoutMs: Math.min(
+        resolveTimeoutMs("plugin.qa-lab.discord.voice-disconnect", 5_000, configured.cfg),
+        environment.scenario.timeoutMs,
+      ),
     });
     const deniedReply = await sendTranscriptPrompt(
       "start",
@@ -215,25 +231,27 @@ export async function runDiscordTranscriptsVoiceAuthorizationScenario(
         evidence.cleanup.voiceDisconnected = true;
       } else {
         evidence.cleanup.emergencyStopAttempted = true;
+        const cleanupTimeoutMs = Math.min(
+          resolveTimeoutMs("plugin.qa-lab.discord.transcript-cleanup", 15_000, configured.cfg),
+          phaseTimeoutMs,
+        );
         for (const sessionId of [run.allowedSessionId, run.deniedSessionId]) {
           const cleanupMarker = `${run.stopMarker}_${sessionId === run.allowedSessionId ? "A" : "D"}`;
-          await sendTranscriptPrompt(
-            "stop",
-            sessionId,
-            cleanupMarker,
-            Math.min(15_000, phaseTimeoutMs),
-          ).catch(() => undefined);
+          await sendTranscriptPrompt("stop", sessionId, cleanupMarker, cleanupTimeoutMs).catch(
+            () => undefined,
+          );
         }
         evidence.cleanup.voiceDisconnected = await waitForDiscordVoiceState({
           expectation: "left",
           ...voice,
-          timeoutMs: Math.min(15_000, phaseTimeoutMs),
+          timeoutMs: cleanupTimeoutMs,
         })
           .then(() => true)
           .catch(() => false);
       }
     }
     const deletion = await deleteScenarioMessages({
+      cfg: configured.cfg,
       channelId: runtimeEnv.channelId,
       messages: createdMessages,
     });

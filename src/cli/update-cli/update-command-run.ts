@@ -7,6 +7,7 @@ import {
   SUPPORTED_NODE_VERSION_RANGE,
 } from "../../../node-version.mjs";
 import { assertConfigWriteAllowedInCurrentMode } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveGatewayNativeServiceIdentityConflict } from "../../daemon/constants.js";
 import { disableCurrentOpenClawUpdateLaunchdJob } from "../../daemon/launchd.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
@@ -135,7 +136,10 @@ export async function resolveUpdateCommandAdmissionEnv(params: {
   expectedForeground?: true;
 }): Promise<NodeJS.ProcessEnv> {
   const pkgOwnership =
-    params.pkgOwnership ?? createSystemPackageOwnershipInspection(UPDATE_RUNNER_TIMEOUT_MS);
+    params.pkgOwnership ??
+    createSystemPackageOwnershipInspection(
+      resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
+    );
   await pkgOwnership.assertUnowned(params.root);
   let env = resolveServiceRefreshEnv(process.env, params.invocationCwd);
   if (
@@ -233,7 +237,9 @@ export async function admitUpdateCommandRun(params: {
   const driver = readUpdateRunDriver();
   const ledgerOptions = {
     env,
-    busyTimeoutMs: parseUpdateTimeoutMs(params.opts.timeout) ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+    busyTimeoutMs:
+      parseUpdateTimeoutMs(params.opts.timeout) ??
+      resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
   };
   params.assertCurrent?.();
   const created = createUpdateRun(
@@ -262,7 +268,10 @@ export async function admitUpdateCommandRun(params: {
     nodeOnlyTrial: params.nodeOnlyTrial,
     originalRecoveryCapture:
       params.initialization?.originalRecoveryCapture ?? params.opts.run?.originalRecoveryCapture,
-    defaultStepTimeoutMs: record.trigger === "campaign" ? AUTO_UPDATE_STEP_TIMEOUT_MS : undefined,
+    defaultStepTimeoutMs:
+      record.trigger === "campaign"
+        ? resolveTimeoutMs("infra.auto-update-step", AUTO_UPDATE_STEP_TIMEOUT_MS)
+        : undefined,
     ...ledgerOptions,
     ...(record.trigger !== "cli" &&
     meta?.runId === record.runId &&
@@ -590,7 +599,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
     preflightWindowsUpdateTask(opts.tag, timeoutMs);
   }
   const pkgOwnership = createSystemPackageOwnershipInspection(
-    timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
+    timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
   );
   await pkgOwnership.assertUnowned(discoveredRoot);
   const packageActivationNotes: string[] = [];

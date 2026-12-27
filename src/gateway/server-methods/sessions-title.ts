@@ -3,7 +3,10 @@ import {
   errorShape,
   validateSessionsTitlePrepareParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareDashboardSessionTitle } from "../dashboard-session-title.js";
+import {
+  prepareDashboardSessionTitle,
+  sessionTitleModelDeadline,
+} from "../dashboard-session-title.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -65,6 +68,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
         respond(true, { title: null });
         return;
       }
+      const deadline = sessionTitleModelDeadline(cfg);
       let capturedOperator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
       try {
         const personalSelection = await preparePersonalModelSelection(
@@ -117,6 +121,7 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
           agentId: agent.agentId,
           entry,
           userMessage: request.message,
+          deadline,
           abortSignal: signal,
           assertCurrent,
           operatorAuthority: capturedOperator?.authority,

@@ -8,6 +8,7 @@ import {
   createOpenAiCompatibleImageGenerationProvider,
   resolveImageSourceUrl,
 } from "openclaw/plugin-sdk/image-generation";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -67,18 +68,26 @@ function buildRequest(
 
 export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
   const metadata = createXaiImageGenerationProviderMetadata();
-  return createOpenAiCompatibleImageGenerationProvider({
-    ...metadata,
-    defaultBaseUrl: XAI_BASE_URL,
-    resolveAllowPrivateNetwork: ({ providerConfig }) =>
-      providerConfig?.request?.allowPrivateNetwork === true,
-    defaultTimeoutMs: XAI_IMAGE_DEFAULT_TIMEOUT_MS,
-    buildGenerateRequest: buildRequest,
-    buildEditRequest: buildRequest,
-    missingApiKeyError: "xAI API key missing",
-    failureLabels: {
-      generate: "xAI image generation failed",
-      edit: "xAI image edit failed",
-    },
-  });
+  const { generateImage, isConfigured, isConfiguredAsync } =
+    createOpenAiCompatibleImageGenerationProvider({
+      id: metadata.id,
+      label: metadata.label,
+      defaultModel: metadata.defaultModel,
+      models: metadata.models,
+      capabilities: metadata.capabilities,
+      defaultBaseUrl: XAI_BASE_URL,
+      resolveAllowPrivateNetwork: ({ providerConfig }) =>
+        providerConfig?.request?.allowPrivateNetwork === true,
+      get defaultTimeoutMs() {
+        return resolveTimeoutMs("plugin.xai.image-generation", XAI_IMAGE_DEFAULT_TIMEOUT_MS);
+      },
+      buildGenerateRequest: buildRequest,
+      buildEditRequest: buildRequest,
+      missingApiKeyError: "xAI API key missing",
+      failureLabels: {
+        generate: "xAI image generation failed",
+        edit: "xAI image edit failed",
+      },
+    });
+  return Object.assign(metadata, { generateImage, isConfigured, isConfiguredAsync });
 }

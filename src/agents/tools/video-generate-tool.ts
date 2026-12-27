@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseVideoGenerationModelRef } from "../../media-generation/model-ref.js";
@@ -607,7 +608,10 @@ export function createVideoGenerateTool(
                       "path" in video ? [{ filePath: video.path, kind: "video" }] : [],
                     ),
                     {
-                      budgetMs: GENERATED_VIDEO_PROBE_BUDGET_MS,
+                      budgetMs: resolveTimeoutMs(
+                        "agents.generated-video-probe-budget",
+                        GENERATED_VIDEO_PROBE_BUDGET_MS,
+                      ),
                       concurrency: GENERATED_VIDEO_PROBE_CONCURRENCY,
                       maxProbes: MAX_GENERATED_VIDEO_PROBES,
                     },

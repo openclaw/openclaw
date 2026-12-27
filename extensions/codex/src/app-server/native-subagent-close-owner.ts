@@ -1,4 +1,5 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeIdentifier, readNativeSubagentThreadIds } from "./native-subagent-assignment.js";
 import { releaseNativeDirectChild } from "./native-subagent-model-source.js";
@@ -45,7 +46,7 @@ export class CodexNativeSubagentCloseOwner {
   private readonly calls = new WeakMap<ParentState, Map<string, ChildCloseCall>>();
 
   constructor(
-    private readonly client: Pick<NativeSubagentMonitorClient, "request">,
+    private readonly client: Pick<NativeSubagentMonitorClient, "request" | "timeoutConfig">,
     private readonly callbacks: NativeSubagentCloseCallbacks,
   ) {}
 
@@ -249,7 +250,17 @@ export class CodexNativeSubagentCloseOwner {
       if (!isCurrent()) {
         return;
       }
-      const loaded = await this.client.request("thread/loaded/list", {}, { timeoutMs: 10_000 });
+      const loaded = await this.client.request(
+        "thread/loaded/list",
+        {},
+        {
+          timeoutMs: resolveTimeoutMs(
+            "plugin.codex.native-subagent.close-verification",
+            10_000,
+            this.client.timeoutConfig,
+          ),
+        },
+      );
       if (!isCurrent()) {
         return;
       }

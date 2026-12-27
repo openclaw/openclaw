@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { TelnyxConfig } from "../config.js";
 import type {
   AnswerCallInput,
@@ -27,11 +29,10 @@ import {
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface TelnyxProviderOptions {
+  cfg?: OpenClawConfig;
   ringTimeoutSec?: number;
   skipVerification?: boolean;
 }
-
-const NOISE_SUPPRESSION_START_TIMEOUT_MS = 5_000;
 
 const NOISE_SUPPRESSION_START_FIELDS = {
   direction: "outbound",
@@ -100,6 +101,7 @@ export class TelnyxProvider implements VoiceCallProvider {
     this.options = options;
     this.api = createCarrierApi("Telnyx", "https://api.telnyx.com/v2", `Bearer ${config.apiKey}`, {
       statusContentType: "application/json",
+      cfg: options.cfg,
     });
   }
 
@@ -268,22 +270,27 @@ export class TelnyxProvider implements VoiceCallProvider {
     if (!suppression) {
       return;
     }
+    const suppressionTimeoutMs = resolveTimeoutMs(
+      "plugin.voice-call.telnyx.noise-suppression-start",
+      5_000,
+      this.options.cfg,
+    );
     const suppressionRequestedAt = Date.now();
     try {
       await this.api.request(
         `/calls/${input.providerCallId}/actions/suppression_start`,
         { command_id: `openclaw-suppression-${input.callId}`, ...NOISE_SUPPRESSION_START_FIELDS },
-        { timeoutMs: NOISE_SUPPRESSION_START_TIMEOUT_MS },
+        { timeoutMs: suppressionTimeoutMs },
       );
       console.log(
         `[telnyx] Noise suppression started for call ${input.callId} (providerCallId=${input.providerCallId})`,
       );
     } catch (err) {
-      const timedOut = Date.now() - suppressionRequestedAt >= NOISE_SUPPRESSION_START_TIMEOUT_MS;
+      const timedOut = Date.now() - suppressionRequestedAt >= suppressionTimeoutMs;
       const call = `call ${input.callId} (providerCallId=${input.providerCallId})`;
       console.warn(
         timedOut
-          ? `[telnyx] Noise suppression unconfirmed for ${call}: no reply from Telnyx within ${NOISE_SUPPRESSION_START_TIMEOUT_MS / 1000}s; streaming on: ${formatErrorMessage(err)}`
+          ? `[telnyx] Noise suppression unconfirmed for ${call}: no reply from Telnyx within ${suppressionTimeoutMs / 1000}s; streaming on: ${formatErrorMessage(err)}`
           : `[telnyx] Noise suppression failed to start for ${call}; streaming without it: ${formatErrorMessage(err)}`,
       );
     }

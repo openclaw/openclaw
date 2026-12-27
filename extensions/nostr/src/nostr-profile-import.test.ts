@@ -63,21 +63,41 @@ describe("nostr-profile-import", () => {
     });
   });
 
-  it("bounds the whole query while the native relay subscription is pending", async () => {
-    vi.useFakeTimers();
-    try {
-      const resultPromise = importProfile(["wss://slow.example"]);
-      await vi.advanceTimersByTimeAsync(10_000);
-      await expect(resultPromise).resolves.toMatchObject({
-        ok: false,
-        error: "No profile found on any relay",
-      });
-      expect(mockState.closeSubscription).toHaveBeenCalledOnce();
-      expect(mockState.close).toHaveBeenCalledWith(["wss://slow.example"]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    [undefined, 10_000],
+    [350, 350],
+    [17_000, 17_000],
+    [-1, 10_000],
+  ] as const)(
+    "bounds the query and nested subscription with setting %s",
+    async (setting, expected) => {
+      vi.useFakeTimers();
+      try {
+        const resultPromise = importProfileFromRelays({
+          pubkey,
+          relays: ["wss://slow.example"],
+          cfg:
+            setting === undefined
+              ? undefined
+              : { timeouts: { "plugin.nostr.profile-import": setting } },
+        });
+        expect(mockState.subscribeMany.mock.calls[0]?.[2].maxWait).toBe(
+          setting && setting > 0 ? setting : undefined,
+        );
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(mockState.close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(resultPromise).resolves.toMatchObject({
+          ok: false,
+          error: "No profile found on any relay",
+        });
+        expect(mockState.closeSubscription).toHaveBeenCalledOnce();
+        expect(mockState.close).toHaveBeenCalledWith(["wss://slow.example"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([
     [null, "Profile event content must be a JSON object"],

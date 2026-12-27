@@ -38,7 +38,7 @@ public enum ChatModelFavorites {
                     "entries": .init([key: next.isEmpty ? AnyCodable(NSNull()) : AnyCodable(next)]),
                     "expectedEntries": .init([key: stored.map { AnyCodable($0) } ?? AnyCodable(NSNull())]),
                 ],
-                timeoutMs: 8000))
+                defaultTimeoutMs: 8000))
             switch try JSONDecoder().decode(Reply.self, from: data).status {
             case "ok": return next
             case "no_durable_identity": return nil
@@ -56,7 +56,7 @@ public enum ChatModelFavorites {
         }
         let key = self.keyPrefix + agentID
         let data = try await request(.init(
-            method: "users.prefs.get", params: ["keys": .init([key])], timeoutMs: 8000))
+            method: "users.prefs.get", params: ["keys": .init([key])], defaultTimeoutMs: 8000))
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         if reply.status == "no_durable_identity" { return .noProfile }
         guard reply.status == "ok", let entries = reply.entries else { throw CocoaError(.coderReadCorrupt) }

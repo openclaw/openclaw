@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 
 const SANDBOX_PROCESS_REAP_TIMEOUT_MS = 4_500;
@@ -47,7 +48,9 @@ export function createSandboxProcessCleanup(
         script: SANDBOX_REMOTE_TERMINATE_SCRIPT,
         args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
         allowFailure: true,
-        signal: AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS),
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("agents.sandbox-process-reap", SANDBOX_PROCESS_REAP_TIMEOUT_MS),
+        ),
       });
       if (result.code !== 0) {
         const detail =

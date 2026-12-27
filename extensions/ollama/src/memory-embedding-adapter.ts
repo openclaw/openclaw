@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   sanitizeEmbeddingCacheHeaders,
   type MemoryEmbeddingProviderAdapter,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
@@ -17,6 +19,7 @@ const OLLAMA_EMBEDDING_CACHE_EXCLUDED_HEADERS = ["authorization", "content-type"
 
 async function readOllamaEmbeddingModelDigest(
   client: OllamaEmbeddingClient,
+  config: OpenClawConfig,
 ): Promise<string | undefined> {
   const tagsUrl = `${client.baseUrl.replace(/\/$/, "")}/api/tags`;
   let failure = "request failed";
@@ -25,13 +28,14 @@ async function readOllamaEmbeddingModelDigest(
     if (client.localServiceTarget && client.acquireLocalService) {
       localServiceLease = await client.acquireLocalService(client.localServiceTarget);
     }
+    const timeoutMs = resolveTimeoutMs("plugin.ollama.embedding-model-digest", 5000, config);
     const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
       url: tagsUrl,
       policy: client.ssrfPolicy,
       configuredLocalOriginBaseUrl: client.baseUrl,
       allowPodmanHostGatewayLinkLocal: client.allowPodmanHostGatewayLinkLocal,
       auditContext: "ollama-memory-model-digest",
-      timeoutMs: 5000,
+      timeoutMs,
       init: { headers: client.headers },
     });
     try {
@@ -43,7 +47,9 @@ async function readOllamaEmbeddingModelDigest(
         failure = `HTTP ${response.status}`;
       } else {
         failure = "invalid or incomplete model list response";
-        const data = await readProviderJsonObjectResponse(response, "Ollama model tags");
+        const data = await readProviderJsonObjectResponse(response, "Ollama model tags", {
+          chunkTimeoutMs: timeoutMs,
+        });
         const models: unknown[] = Array.isArray(data.models) ? data.models : [];
         const modelKey = getOllamaLatestDedupeKey(client.model);
         for (const model of models) {
@@ -99,7 +105,7 @@ export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
     const headersHash = identityHeaders.length
       ? createHash("sha256").update(JSON.stringify(identityHeaders)).digest("hex")
       : undefined;
-    const modelDigest = await readOllamaEmbeddingModelDigest(client);
+    const modelDigest = await readOllamaEmbeddingModelDigest(client, options.config);
     const usesLegacyDefaultIdentity =
       providerId === "ollama" &&
       client.baseUrl === OLLAMA_DEFAULT_BASE_URL &&
@@ -115,7 +121,9 @@ export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
       provider,
       runtime: {
         id: "ollama",
-        inlineBatchTimeoutMs: 10 * 60_000,
+        get inlineBatchTimeoutMs() {
+          return resolveTimeoutMs("plugin.ollama.embedding-batch", 10 * 60_000, options.config);
+        },
         inlineIndexConcurrency: 1,
         cacheKeyData: {
           ...legacyCacheKeyData,

@@ -31,7 +31,6 @@ import {
 import type { DiscordVoiceAudioReceipt } from "./recording-types.js";
 import { respondToDiscordVoiceTranscript } from "./segment.js";
 import {
-  CAPTURE_FINALIZE_GRACE_MS,
   logVoiceVerbose,
   MIN_SEGMENT_SECONDS,
   type VoiceOperationResult,
@@ -82,7 +81,7 @@ export class DiscordVoiceReceive {
     scheduleVoiceCaptureFinalize({
       state: entry.capture,
       userId,
-      delayMs: this.params.discordConfig.voice?.captureSilenceGraceMs ?? CAPTURE_FINALIZE_GRACE_MS,
+      delayMs: entry.audio.captureSilenceGraceMs,
     });
   }
 

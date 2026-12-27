@@ -1,6 +1,6 @@
+import { addTimerTimeoutGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleep, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 
-const GATEWAY_RELOAD_WAIT_MS = 15_000;
 const GATEWAY_RELOAD_POLL_MS = 500;
 
 function hasSuccessfulBuzzProbe(payload: unknown, accountId: string, target: string): boolean {
@@ -41,13 +41,22 @@ export async function verifyBuzzAfterSetup(params: {
 }): Promise<void> {
   try {
     const { callGatewayFromCli } = await import("openclaw/plugin-sdk/gateway-runtime");
-    const reloadDeadline = performance.now() + GATEWAY_RELOAD_WAIT_MS;
+    const reloadMs = resolveTimeoutMs("plugin.buzz.setup.reload", 15_000);
+    const reloadDeadline = performance.now() + reloadMs;
     let reloadPending = false;
     while (true) {
       try {
         const configState = (await callGatewayFromCli(
           "config.get",
-          { timeout: "5000", json: true },
+          {
+            timeout: String(
+              Math.min(
+                resolveTimeoutMs("plugin.buzz.setup.config-status", 5_000),
+                Math.max(1, Math.ceil(reloadDeadline - performance.now())),
+              ),
+            ),
+            json: true,
+          },
           {},
           { expectFinal: false, progress: false },
         )) as {
@@ -72,15 +81,16 @@ export async function verifyBuzzAfterSetup(params: {
       const remainingMs = reloadDeadline - performance.now();
       if (remainingMs <= 0) {
         throw new Error(
-          `Gateway did not apply the saved Buzz configuration within ${GATEWAY_RELOAD_WAIT_MS / 1000} seconds`,
+          `Gateway did not apply the saved Buzz configuration within ${reloadMs / 1000} seconds`,
         );
       }
       await sleep(Math.min(GATEWAY_RELOAD_POLL_MS, remainingMs));
     }
+    const probeMs = resolveTimeoutMs("plugin.buzz.setup.probe", 10_000);
     const status = await callGatewayFromCli(
       "channels.status",
-      { timeout: "15000", json: true },
-      { channel: "buzz", probe: true, timeoutMs: 10_000 },
+      { timeout: String(addTimerTimeoutGraceMs(probeMs, 5_000) ?? probeMs), json: true },
+      { channel: "buzz", probe: true, timeoutMs: probeMs },
       { expectFinal: false, progress: false },
     );
     if (!hasSuccessfulBuzzProbe(status, params.accountId, params.target)) {

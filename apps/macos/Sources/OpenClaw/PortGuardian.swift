@@ -299,7 +299,7 @@ actor PortGuardian {
     }
 
     private static func waitForProcessExit(_ orphan: OrphanedTunnel) async -> Bool {
-        let deadline = Date().addingTimeInterval(1)
+        let deadline = Date().addingTimeInterval(AppTimeouts.seconds("macos.port.processExit", default: 1))
         while true {
             switch self.classifyTunnelRecord(
                 orphan.record,
@@ -424,7 +424,7 @@ actor PortGuardian {
         return reports
     }
 
-    func probeGatewayHealth(port: Int, timeout: TimeInterval = 2.0) async -> Bool {
+    func probeGatewayHealth(port: Int, timeout: TimeInterval = AppTimeouts.seconds("macos.port.health", default: 2)) async -> Bool {
         let url = URL(string: "http://127.0.0.1:\(port)/")!
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
@@ -456,7 +456,7 @@ actor PortGuardian {
             command: ["lsof", "-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpcn"],
             cwd: nil,
             env: nil,
-            timeout: 5)
+            timeout: AppTimeouts.seconds("macos.port.command", default: 5))
         guard res.ok, let data = res.payload, !data.isEmpty else { return [] }
         let text = String(data: data, encoding: .utf8) ?? ""
         return Self.parseListeners(from: text)

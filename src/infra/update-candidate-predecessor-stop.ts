@@ -4,6 +4,7 @@ import { UpdateCommandRecoveryPendingError } from "../cli/update-cli/update-comm
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-context-types.js";
 import { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-cli/update-command-service-maintenance.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   findServiceOwnershipRefusal,
   hasGatewayServiceStopUnsafeError,
@@ -267,8 +268,11 @@ export async function stopSupervisedPredecessorGateway(
       phase: "prepare",
       timeoutMs:
         doctorRemainingMs === undefined
-          ? GATEWAY_SERVICE_STOP_TIMEOUT_MS
-          : Math.min(GATEWAY_SERVICE_STOP_TIMEOUT_MS, doctorRemainingMs),
+          ? resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS)
+          : Math.min(
+              resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS),
+              doctorRemainingMs,
+            ),
       assertDeadline: params.serviceInspectionBudget,
       onStopped: record,
       assertCurrent: params.assertCurrent,

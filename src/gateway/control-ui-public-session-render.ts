@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import MarkdownIt from "markdown-it";
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { LOCALE_MATCH_RULES, SUPPORTED_LOCALES, RTL_LOCALES } from "../shared/control-ui-locale.js";
 import {
   CONTROL_UI_TOKEN_SESSION_KEY_PREFIX,
@@ -140,7 +141,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     pending.querySelector(".entry-status p").textContent=t("accessRetry");
   }
   /* An auth proxy in front of the Gateway (Cloudflare Access) answers signed-out probes with a login redirect. */
-  if(link)fetch(link.href+"&probe=1",{credentials:"same-origin",redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(5000)}).then(response=>{
+  if(link)fetch(link.href+"&probe=1",{credentials:"same-origin",redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(Number(document.documentElement.dataset.publicProbeTimeout) || 5000)}).then(response=>{
     if(response.status===204||(response.status===401&&hasClientCredential()))location.replace(link.href+location.hash);
     else if(response.type==="opaqueredirect"||response.status===401||response.status===403)showUnavailable(pending);
     else probeFailed();
@@ -223,7 +224,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     status("checkingUpdates");
     let delay;
     try{
-      const response=await fetch(location.href,{credentials:"same-origin",redirect:"error",cache:"no-store",headers:etag?{"If-None-Match":etag}:{},signal:AbortSignal.timeout(10000)});
+      const response=await fetch(location.href,{credentials:"same-origin",redirect:"error",cache:"no-store",headers:etag?{"If-None-Match":etag}:{},signal:AbortSignal.timeout(Number(document.documentElement.dataset.publicRefreshTimeout) || 10000)});
       if(response.status===429||response.status===503){const seconds=Number(response.headers.get("Retry-After"));if(Number.isFinite(seconds)&&seconds>0){delay=Math.max(15000,seconds*1000)+jitter();retryAt=Date.now()+delay}status("updatesDelayed");return}
       if(document.hidden)return;
       if(response.status===304){status("upToDate");return}
@@ -542,7 +543,7 @@ ${player.site ? `<meta name="twitter:site" content="${escapeHtml(player.site)}">
   const state = `<p class="reader-meta"${isLatest ? " data-live" : ""}>${isLatest ? `<span class="live">${copyMarkup("live")}</span><span class="refresh-detail" data-public-refresh-status role="status" data-public-i18n="liveUpdates">${copyText("liveUpdates")}</span><a class="reader-link" data-public-refresh-now href="${escapeHtml(params.latestUrl)}">${copyMarkup("refreshNow")}</a>` : `${copyMarkup("earlierConversation")}<a class="reader-link" href="${escapeHtml(params.latestUrl)}">${copyMarkup("backToLatest")}</a>`}</p>`;
   const badge = `<span class="reader-badge">${copyMarkup("publicSession")}</span>`;
   return `<!doctype html>
-<html lang="en"><head>
+<html lang="en" data-public-probe-timeout="${resolveTimeoutMs("gateway.public-session.link-probe", 5_000)}" data-public-refresh-timeout="${resolveTimeoutMs("gateway.public-session.refresh", 10_000)}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex, nofollow">
 ${params.entryUrl ? `<script data-cfasync="false" data-base="${escapeHtml(params.assetBasePath)}">${CONTROL_UI_THEME_BOOT}</script>` : ""}

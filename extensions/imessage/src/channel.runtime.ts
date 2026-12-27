@@ -4,6 +4,7 @@ import {
   createAccountStatusSink,
   resolveOutboundSendDep,
 } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import {
   listEnabledIMessageAccounts,
@@ -70,12 +71,14 @@ export async function sendIMessageOutbound(params: {
 }
 
 export async function probeIMessageAccount(params?: {
+  cfg?: OpenClawConfig;
   timeoutMs?: number;
   cliPath?: string;
   dbPath?: string;
   remoteHost?: string;
 }) {
   return await probeIMessage(params?.timeoutMs, {
+    cfg: params?.cfg,
     cliPath: params?.cliPath,
     dbPath: params?.dbPath,
     remoteHost: params?.remoteHost,

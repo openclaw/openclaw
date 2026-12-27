@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { requireDirectorySync, syncDirectory, syncDirectorySync } from "./directory-durability.js";
@@ -285,7 +286,10 @@ export async function verifyImmutableGeneration(
   }
   const commandOptions = {
     cwd: root,
-    timeoutMs: 60_000,
+    timeoutMs: resolveTimeoutMs(
+      "infra.update-immutable-generation.verify-immutable-generation",
+      60_000,
+    ),
     env: { ...resolveImmutableGenerationEnv(), GIT_OPTIONAL_LOCKS: "0" },
   };
   const head = await runCommand(["git", "-C", root, "rev-parse", "HEAD"], commandOptions);

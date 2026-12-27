@@ -1,5 +1,6 @@
 import process from "node:process";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 
@@ -63,7 +64,7 @@ export async function runCliDisposer(
   name: string,
   dispose: () => Promise<void>,
   runCleanup?: (dispose: () => Promise<void>) => Promise<void>,
-  timeoutMs = DISPOSER_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("cli.runtime-cleanup.disposer", DISPOSER_TIMEOUT_MS),
 ): Promise<void> {
   const token = Symbol(name);
   const operation = Promise.resolve()

@@ -8,7 +8,7 @@ import {
   captureChannelReadAuthority,
   responseWithRelease,
 } from "openclaw/plugin-sdk/fetch-runtime";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonResponse,
   redactProviderResponseErrorText,
@@ -30,9 +30,9 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import type { MattermostAccountConfig } from "../types.js";
+import type { OpenClawConfig } from "./runtime-api.js";
 
 const MATTERMOST_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
-const MATTERMOST_REQUEST_TIMEOUT_MS = 30_000;
 const MATTERMOST_TEXT_RESPONSE_LIMIT_BYTES = 64 * 1024;
 
 type MattermostRequestInit = RequestInit & {
@@ -143,10 +143,11 @@ async function readMattermostSuccessText(res: Response, path: string): Promise<s
 export async function readMattermostError(
   res: Response,
   requestHeaders: HeadersInit,
+  cfg?: OpenClawConfig,
 ): Promise<string> {
   const contentType = res.headers.get("content-type") ?? "";
   const { text, truncated } = await readResponseTextPrefix(res, MATTERMOST_ERROR_BODY_LIMIT_BYTES, {
-    chunkTimeoutMs: 10_000,
+    chunkTimeoutMs: resolveTimeoutMs("plugin.mattermost.error-body-idle", 10_000, cfg),
     onIdleTimeout: ({ chunkTimeoutMs }) =>
       new Error(`error body read stalled for ${chunkTimeoutMs}ms`),
   }).catch(() => ({ text: "error response body unavailable", truncated: false }));
@@ -170,6 +171,7 @@ export async function readMattermostError(
 export function createMattermostClient(params: {
   baseUrl: string;
   botToken: string;
+  cfg?: OpenClawConfig;
   allowPrivateNetwork?: boolean;
   assertRequestCurrent?: () => void;
 }) {
@@ -208,7 +210,10 @@ export function createMattermostClient(params: {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const { timeoutMs: initTimeoutMs, isMessagePost, ...requestInit } = init ?? {};
-    const timeoutMs = resolveTimerTimeoutMs(initTimeoutMs, MATTERMOST_REQUEST_TIMEOUT_MS);
+    const timeoutMs = resolveTimerTimeoutMs(
+      initTimeoutMs,
+      resolveTimeoutMs("plugin.mattermost.api-request", 30_000, params.cfg),
+    );
     const { response, release } = await fetchWithSsrFGuard({
       url,
       init: requestInit,
@@ -238,7 +243,7 @@ export function createMattermostClient(params: {
     const isMessagePost = path === "/posts" && init?.method?.toUpperCase() === "POST";
     const res = await fetchImpl(url, { ...requestInit, headers, isMessagePost });
     if (!res.ok) {
-      const detail = await readMattermostError(res, headers);
+      const detail = await readMattermostError(res, headers, params.cfg);
       throw new Error(
         `Mattermost API ${res.status} ${res.statusText}: ${detail || "unknown error"}`,
       );
@@ -378,6 +383,7 @@ export async function sendMattermostTyping(
 }
 
 export type CreateDmChannelRetryOptions = NonNullable<MattermostAccountConfig["dmChannelRetry"]> & {
+  cfg?: OpenClawConfig;
   onRetry?: (attempt: number, delayMs: number, error: Error) => void;
 };
 
@@ -404,10 +410,13 @@ export async function createMattermostDirectChannelWithRetry(
     maxRetries = 3,
     initialDelayMs = 1000,
     maxDelayMs = 10000,
-    timeoutMs: rawTimeoutMs = 30000,
+    timeoutMs: rawTimeoutMs,
     onRetry,
   } = options;
-  const timeoutMs = resolveTimerTimeoutMs(rawTimeoutMs, 30000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    rawTimeoutMs,
+    resolveTimeoutMs("plugin.mattermost.dm-channel-create", 30_000, options.cfg),
+  );
 
   return await retryAsync(
     () =>
@@ -549,6 +558,7 @@ export async function uploadMattermostFile(
   client: MattermostClient,
   params: {
     channelId: string;
+    cfg?: OpenClawConfig;
     buffer: Buffer;
     fileName: string;
     contentType?: string;
@@ -568,7 +578,7 @@ export async function uploadMattermostFile(
   });
 
   if (!res.ok) {
-    const detail = await readMattermostError(res, headers);
+    const detail = await readMattermostError(res, headers, params.cfg);
     throw new Error(`Mattermost API ${res.status} ${res.statusText}: ${detail || "unknown error"}`);
   }
   const data = await readProviderJsonResponse<{ file_infos?: MattermostFileInfo[] }>(

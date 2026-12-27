@@ -220,7 +220,7 @@ async function runOwnedUpdateCommand(phase, commandArgv, timeoutMs, cwd = params
         admissionDeadline = setTimeout(() => {
           appendLog("The installed update did not start diagnostics. Run openclaw triage manually.");
           stopTriageScope();
-        }, 30000);
+        }, params.diagnosticStartTimeoutMs ?? 30000);
         leaseWatch = setInterval(() => {
           try {
             assertTriageRequester();

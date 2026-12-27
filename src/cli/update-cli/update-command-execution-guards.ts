@@ -1,4 +1,5 @@
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { acquireWithWait } from "../../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isStateDatabaseMaintenanceContention } from "../../infra/gateway-state-owner-record.js";
@@ -99,7 +100,11 @@ export function createUpdateCommandExecutionGuards(
   };
   const waitForCurrent = async () => {
     const deadline = run?.deadline;
-    const deadlineMs = Math.min(performance.now() + 30_000, deadline?.deadlineMs ?? Infinity);
+    const deadlineMs = Math.min(
+      performance.now() +
+        resolveTimeoutMs("cli.update-command-execution-guards.wait-for-current", 30_000),
+      deadline?.deadlineMs ?? Infinity,
+    );
     const signal = resolveCommandProcessSignal(deadline?.signal);
     let contention: unknown;
     try {
@@ -158,7 +163,8 @@ export function createUpdateCommandExecutionGuards(
     return {
       env: capturedEnv,
       context,
-      busyTimeoutMs: run?.busyTimeoutMs ?? 120_000,
+      busyTimeoutMs:
+        run?.busyTimeoutMs ?? resolveTimeoutMs("cli.update-command-execution-guards.busy", 120_000),
       assertAccepting,
       retainSettlement: (completion: Promise<void>) =>
         retainMutableUpdateSignalWrite(run, completion),

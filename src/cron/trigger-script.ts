@@ -44,6 +44,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createAdmittedGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveTimeoutSeconds, resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { restoreCronScriptOperatorSource } from "../gateway/cron-operator-source.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
@@ -421,7 +422,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         preparation.abort(new CodeModeHeadlessTimeoutError("cron script preparation timed out"));
         retireRuntime(request.jobId, entry);
       },
-      Math.max(MIN_TRIGGER_PREPARATION_TIMEOUT_MS, preparationLimits.wallClockMs),
+      Math.max(
+        resolveTimeoutMs("cron.min-trigger-preparation", MIN_TRIGGER_PREPARATION_TIMEOUT_MS),
+        preparationLimits.wallClockMs,
+      ),
     );
     cancelSignal?.addEventListener("abort", cancelPreparation, { once: true });
     if (cancelSignal?.aborted) {
@@ -679,7 +683,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
             runId,
             sessionId: runId,
             step: "cron-script-mcp-retire",
-            timeoutMs: CRON_SCRIPT_MCP_CLEANUP_GRACE_MS,
+            timeoutMs: resolveTimeoutMs(
+              "cron.cron-script-mcp-cleanup-grace",
+              CRON_SCRIPT_MCP_CLEANUP_GRACE_MS,
+            ),
             log: { warn: logWarn },
             cleanup: mcp.dispose,
           });
@@ -712,7 +719,13 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
       }
       const timeoutSeconds = Math.min(
         MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
-        Math.max(1, Math.floor(payload.timeoutSeconds ?? DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS)),
+        Math.max(
+          1,
+          Math.floor(
+            payload.timeoutSeconds ??
+              resolveTimeoutSeconds("cron.script", DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS),
+          ),
+        ),
       );
       const toolBudget = Math.min(
         MAX_CRON_SCRIPT_TOOL_BUDGET,

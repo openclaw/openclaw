@@ -4,6 +4,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { isTalkVoiceChangeEvent } from "../../../lib/protocol-validators.generated/session-input.js";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 
 registerChatComposerEnglish();
 
@@ -13,6 +14,7 @@ type VoiceChange = {
   started?: RealtimeVoiceCall;
   ready?: RealtimeVoiceCall;
   completing: boolean;
+  timeoutMs: number;
   timer: ReturnType<typeof setTimeout>;
 };
 
@@ -90,13 +92,12 @@ export class RealtimeTalkVoiceSelection {
     ) {
       return;
     }
+    const timeoutMs = resolveUiTimeoutMs("ui.talk.voice-change", VOICE_REQUEST_TIMEOUT_MS);
     const change: VoiceChange = {
+      timeoutMs,
       request,
       completing: false,
-      timer: setTimeout(
-        () => this.fail(change, t("chat.voice.selectionTimedOut")),
-        VOICE_REQUEST_TIMEOUT_MS,
-      ),
+      timer: setTimeout(() => this.fail(change, t("chat.voice.selectionTimedOut")), timeoutMs),
     };
     this.change = change;
     void this.owner
@@ -175,7 +176,7 @@ export class RealtimeTalkVoiceSelection {
     return this.owner.client.request(
       "talk.voice.complete",
       { changeId: change.request.changeId, ...outcome },
-      { timeoutMs: VOICE_REQUEST_TIMEOUT_MS },
+      { timeoutMs: change.timeoutMs },
     );
   }
 

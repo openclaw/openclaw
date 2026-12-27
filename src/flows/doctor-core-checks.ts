@@ -26,6 +26,7 @@ import {
   collectDisabledCodexPluginRouteIssues,
 } from "../commands/doctor/shared/codex-route-warnings.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
@@ -286,7 +287,9 @@ const openAIOAuthTlsCheck: CoreHealthCheck = {
     if (!shouldRunOpenAIOAuthTlsPrerequisites({ cfg: ctx.cfg, deep: ctx.mode === "doctor" })) {
       return [];
     }
-    const result = await runOpenAIOAuthTlsPreflight({ timeoutMs: 4000 });
+    const result = await runOpenAIOAuthTlsPreflight({
+      timeoutMs: resolveTimeoutMs("flows.doctor-core-checks.detect", 4000),
+    });
     if (result.ok || result.kind !== "tls-cert") {
       return [];
     }

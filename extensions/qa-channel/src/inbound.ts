@@ -166,6 +166,7 @@ export async function handleQaInbound(params: {
     }
     if (messageId) {
       await editQaBusMessage({
+        cfg: config,
         baseUrl: account.baseUrl,
         accountId: account.accountId,
         messageId,
@@ -173,6 +174,7 @@ export async function handleQaInbound(params: {
       });
     } else {
       const response = await sendQaBusMessage({
+        cfg: config,
         baseUrl: account.baseUrl,
         accountId: account.accountId,
         to: target,
@@ -193,6 +195,7 @@ export async function handleQaInbound(params: {
       return;
     }
     await deleteQaBusMessage({
+      cfg: config,
       baseUrl: account.baseUrl,
       accountId: account.accountId,
       messageId,

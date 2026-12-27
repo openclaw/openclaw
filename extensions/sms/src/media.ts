@@ -4,10 +4,14 @@ import {
   formatInboundMediaUnavailableText,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
 import { MediaFetchError, unlinkIfExists } from "openclaw/plugin-sdk/media-runtime";
-import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  resolveExpiresAtMsFromDurationMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import {
   createHostedOutboundMediaStore,
   resolveHostedOutboundMediaRequest,
@@ -332,6 +336,7 @@ function isRetryableSmsInboundMediaError(error: unknown): boolean {
 }
 
 export async function materializeSmsInboundMedia(params: {
+  cfg?: OpenClawConfig;
   account: ResolvedSmsAccount;
   msg: SmsInboundMessage;
   mediaRuntime: { media: Pick<PluginRuntime["channel"]["media"], "saveRemoteMedia"> };
@@ -358,7 +363,9 @@ export async function materializeSmsInboundMedia(params: {
   }
   let remainingBytes = TWILIO_MMS_MAX_BYTES;
   let unavailableCount = declaredUnavailableCount;
-  const batchTimeoutSignal = AbortSignal.timeout(TWILIO_MEDIA_BATCH_TIMEOUT_MS);
+  const batchTimeoutSignal = AbortSignal.timeout(
+    resolveTimeoutMs("plugin.sms.media-batch", TWILIO_MEDIA_BATCH_TIMEOUT_MS, params.cfg),
+  );
   const credentialAbortController = new AbortController();
   const abortSignal = AbortSignal.any([
     credentialAbortController.signal,
@@ -399,9 +406,21 @@ export async function materializeSmsInboundMedia(params: {
           fallbackContentType: media.contentType,
           maxBytes: Math.min(params.account.mediaMaxBytes ?? remainingBytes, remainingBytes),
           ssrfPolicy: { hostnameAllowlist: [TWILIO_API_HOSTNAME, TWILIO_MMS_CDN_HOSTNAME] },
-          timeoutMs: TWILIO_MEDIA_TOTAL_TIMEOUT_MS,
-          responseHeaderTimeoutMs: TWILIO_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
-          readIdleTimeoutMs: TWILIO_MEDIA_READ_IDLE_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "plugin.sms.media-download",
+            TWILIO_MEDIA_TOTAL_TIMEOUT_MS,
+            params.cfg,
+          ),
+          responseHeaderTimeoutMs: resolveTimeoutMs(
+            "plugin.sms.media-headers",
+            TWILIO_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
+            params.cfg,
+          ),
+          readIdleTimeoutMs: resolveTimeoutMs(
+            "plugin.sms.media-read-idle",
+            TWILIO_MEDIA_READ_IDLE_TIMEOUT_MS,
+            params.cfg,
+          ),
           retry: TWILIO_MEDIA_RETRY,
         });
         remainingBytes -= saved.size;

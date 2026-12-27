@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export type CrabboxRuntimeInstallationIdentity = {
@@ -56,7 +57,8 @@ export function readCrabboxRuntimeInstallation(
   );
 }
 
-export const CRABBOX_RUNTIME_VERIFICATION_SOURCE = `
+export function createCrabboxRuntimeVerificationSource(): string {
+  return `
   const verifyRuntime = async (root, fresh = false) => {
     setPhase("runtime verification");
     if (!fs.lstatSync(root).isDirectory() || fs.realpathSync(root) !== root) throw new Error("Cloud worker bootstrap runtime path is unsafe");
@@ -77,7 +79,7 @@ export const CRABBOX_RUNTIME_VERIFICATION_SOURCE = `
       fs.renameSync(path.join(packageRoot, target.prefix, "node_modules"), path.join(packageRoot, "node_modules"));
     }
     }
-    const probe = spawnSync(process.execPath, [path.join(packageRoot, "openclaw.mjs"), "--version"], { env: nodeEnv, encoding: "utf8", timeout: 60000 });
+    const probe = spawnSync(process.execPath, [path.join(packageRoot, "openclaw.mjs"), "--version"], { env: nodeEnv, encoding: "utf8", timeout: ${resolveTimeoutMs("plugin.crabbox.runtime-version-probe", 60_000)} });
     const version = probe.stdout?.trim();
     const expected = "OpenClaw " + bootstrap.openclawVersion;
     if (probe.status !== 0 || (version !== expected && !version?.startsWith(expected + " "))) throw subprocessError("Cloud worker bootstrap CLI could not verify its Gateway version", probe);
@@ -134,3 +136,4 @@ export const CRABBOX_RUNTIME_VERIFICATION_SOURCE = `
   };
 
 `;
+}

@@ -119,6 +119,7 @@ export function buildAdapterWrapperScript(params: {
   packageSpec: string;
   binName: string;
   standalone: boolean;
+  orphanGraceMs: number;
   installedBinPath?: string;
   envSetup: string;
   envConfigSetup?: string;
@@ -448,7 +449,7 @@ const parentWatcher =
             childExitCode = 1;
             finishWrapper();
           }
-        }, 1_500);
+        }, ${params.orphanGraceMs});
       }, 1_000);
 parentWatcher?.unref?.();
 

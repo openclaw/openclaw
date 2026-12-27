@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
 import { EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
@@ -56,8 +57,11 @@ export async function requestExecHostViaSocket(params: {
     params.timeoutMs ??
     (request.timeoutMs !== undefined && (request.timeoutMs ?? 0) === 0
       ? 0
-      : addTimerTimeoutGraceMs(request.timeoutMs, EXEC_HOST_RESPONSE_GRACE_MS)) ??
-    EXEC_HOST_RESPONSE_GRACE_MS;
+      : addTimerTimeoutGraceMs(
+          request.timeoutMs,
+          resolveTimeoutMs("infra.exec-host-response-grace", EXEC_HOST_RESPONSE_GRACE_MS),
+        )) ??
+    resolveTimeoutMs("infra.exec-host-response-grace", EXEC_HOST_RESPONSE_GRACE_MS);
   const requestJson = JSON.stringify(request);
   const nonce = crypto.randomBytes(16).toString("hex");
   const ts = Date.now();

@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { DOMParser } from "linkedom";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
@@ -277,7 +278,11 @@ export async function installScheduledTask(
             fallbackEnv,
             installedCommand,
             "control",
-            performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+            performance.now() +
+              resolveTimeoutMs(
+                "infra.windows-powershell-cold-spawn",
+                WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+              ),
           )
         ).status === "stopped"
       ) {

@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { WORKSPACE_GIT_TIMEOUT_MS } from "../../infra/git-exec.js";
 import {
@@ -163,7 +164,7 @@ async function requireGit(
     return result.stdout;
   }
   const result = await runCommandWithTimeout(["git", "-C", cwd, ...args], {
-    timeoutMs: WORKSPACE_GIT_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("infra.workspace-git", WORKSPACE_GIT_TIMEOUT_MS),
     ...(input ? { input } : {}),
     ...(env ? { env } : {}),
     ...(assertCurrent ? { beforeInput: assertCurrent } : {}),
@@ -192,7 +193,7 @@ async function writeRawWorkspaceTree(params: {
       ? await requestWorkspaceGit({ kind: "import", cwd: root, args, file: input.stdinFile })
       : await runExec("git", ["-C", root, ...args], {
           stdinFile: input.stdinFile,
-          timeoutMs: WORKSPACE_GIT_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("infra.workspace-git", WORKSPACE_GIT_TIMEOUT_MS),
           maxBuffer: 1024 * 1024,
         });
     imported = true;
@@ -232,7 +233,7 @@ async function writeWorkspaceGitOutput(params: {
   try {
     const result = await runCommandWithTimeout(["git", "-C", params.root, ...params.args], {
       input: params.input,
-      timeoutMs: WORKSPACE_GIT_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("infra.workspace-git", WORKSPACE_GIT_TIMEOUT_MS),
       killProcessTree: true,
       outputCapture: { stdout: "discard", stderr: "head" },
       maxOutputBytes: { stdout: params.maxBytes, stderr: 1024 * 1024 },

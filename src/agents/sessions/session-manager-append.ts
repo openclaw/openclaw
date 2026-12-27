@@ -28,6 +28,7 @@ import {
   getEffectiveSessionTranscriptWriterValidation,
   SessionTranscriptWriterClaimReboundError,
 } from "../../config/sessions/transcript-write-context.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { Message } from "../../llm/types.js";
 import { readOwnNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
@@ -249,7 +250,9 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           return outcome;
         }
         try {
-          const signal = AbortSignal.timeout(3_000);
+          const signal = AbortSignal.timeout(
+            resolveTimeoutMs("agents.session-manager-append", 3_000),
+          );
           const assertRecovery = () => {
             signal.throwIfAborted();
             outcome.assertAdmission();

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { formatErrorMessage } from "./errors.js";
@@ -42,7 +43,8 @@ export async function cleanupUpdateTemporaryDirectory(params: {
   onRemoved?: (step: UpdateStepResult) => void | Promise<void>;
 }): Promise<void> {
   const started = Date.now();
-  const monotonicDeadline = performance.now() + UPDATE_CLEANUP_BUDGET_MS;
+  const monotonicDeadline =
+    performance.now() + resolveTimeoutMs("infra.update-cleanup-budget", UPDATE_CLEANUP_BUDGET_MS);
   let pendingProgress: Promise<void> | undefined;
   const recordProgress = (reason: string, completed = false) => {
     pendingProgress = Promise.resolve(
@@ -51,7 +53,7 @@ export async function cleanupUpdateTemporaryDirectory(params: {
         status: completed ? "completed" : "in_progress",
         startedAtMs: started,
         ...(completed ? { endedAtMs: Date.now(), exitCode: 0 } : {}),
-        detail: `Temporary-copy cleanup ${params.directory}; ${reason}; budget=${UPDATE_CLEANUP_BUDGET_MS}ms (5 minutes for large copies on slow disks); deadline=${new Date(started + UPDATE_CLEANUP_BUDGET_MS).toISOString()}.`,
+        detail: `Temporary-copy cleanup ${params.directory}; ${reason}; budget=${resolveTimeoutMs("infra.update-cleanup-budget", UPDATE_CLEANUP_BUDGET_MS)}ms (5 minutes for large copies on slow disks); deadline=${new Date(started + resolveTimeoutMs("infra.update-cleanup-budget", UPDATE_CLEANUP_BUDGET_MS)).toISOString()}.`,
       }),
     );
     return pendingProgress;
@@ -105,7 +107,7 @@ export async function cleanupUpdateTemporaryDirectory(params: {
   }
   const command = canRemove ? formatUpdateCleanupCommand(params.directory) : "";
   const reason = expired
-    ? `Temporary-copy cleanup budget expired after ${UPDATE_CLEANUP_BUDGET_MS}ms.`
+    ? `Temporary-copy cleanup budget expired after ${resolveTimeoutMs("infra.update-cleanup-budget", UPDATE_CLEANUP_BUDGET_MS)}ms.`
     : (failure ?? "Directory ownership could not be verified.");
   await Promise.resolve()
     .then(() =>

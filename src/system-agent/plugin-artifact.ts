@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsConfigIncludeDirective } from "../config/io.read-helpers.js";
 import { GUARDED_CONFIG_INCLUDE_WRITE_ERROR } from "../config/mutation-conflict.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { PluginAcceptedDeclaredSurface } from "../config/types.plugins.js";
 import { DEFAULT_MAX_ENTRIES, extractArchive, resolvePackedRootDir } from "../infra/archive.js";
 import { root, type Root } from "../infra/fs-safe.js";
@@ -211,7 +212,7 @@ async function withVerifiedArtifact<T>(
     await extractArchive({
       archivePath,
       destDir: extractDir,
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("system-agent.plugin-artifact", 30_000),
       limits: {
         maxArchiveBytes: MAX_ARTIFACT_BYTES,
         maxEntries: DEFAULT_MAX_ENTRIES,

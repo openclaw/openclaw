@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX,
   resolveGatewayLaunchAgentLabel,
@@ -29,7 +30,8 @@ export type ForeignLaunchdJob = {
 };
 
 const MAX_JOBS = 64;
-const INSPECTION_TIMEOUT_MS = 2_000;
+const getInspectionTimeoutMs = () =>
+  resolveTimeoutMs("daemon.launchd-foreign-jobs.inspection", 2_000);
 const MAX_FILE_BYTES = 64 * 1024;
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const SHELL_EXECUTION_ENV_NAMES = new Set([
@@ -224,7 +226,7 @@ async function inspectJob(
     return null;
   }
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
-  const result = await execLaunchctl(["print", target], INSPECTION_TIMEOUT_MS);
+  const result = await execLaunchctl(["print", target], getInspectionTimeoutMs());
   if (isLaunchctlNotLoaded(result)) {
     return null;
   }
@@ -301,7 +303,7 @@ export async function findForeignLaunchdJobs(
   if (process.platform !== "darwin") {
     return [];
   }
-  const result = await execLaunchctl(["list"], INSPECTION_TIMEOUT_MS);
+  const result = await execLaunchctl(["list"], getInspectionTimeoutMs());
   if (result.code !== 0) {
     throw new Error(`Cannot list launchd jobs: ${formatLaunchctlResultDetail(result)}`);
   }
@@ -319,7 +321,8 @@ export async function findForeignLaunchdJobs(
     );
   }
   const jobs: ForeignLaunchdJob[] = [];
-  const deadline = Date.now() + 10_000;
+  const deadline =
+    Date.now() + resolveTimeoutMs("daemon.launchd-foreign-jobs.find-foreign-launchd-jobs", 10_000);
   for (const label of labels) {
     if (Date.now() >= deadline) {
       throw new Error("OpenClaw launchd job inspection exceeded its 10-second budget.");
@@ -362,7 +365,7 @@ export async function repairForeignLaunchdJob(
   }
   const target = `${resolveLaunchAgentGuiDomain()}/${current.label}`;
   if (current.plistPath) {
-    const disabled = await execLaunchctl(["disable", target], INSPECTION_TIMEOUT_MS);
+    const disabled = await execLaunchctl(["disable", target], getInspectionTimeoutMs());
     if (disabled.code !== 0) {
       return {
         removed: false,
@@ -381,14 +384,14 @@ export async function repairForeignLaunchdJob(
       };
     }
   }
-  const removed = await execLaunchctl(["bootout", target], INSPECTION_TIMEOUT_MS);
+  const removed = await execLaunchctl(["bootout", target], getInspectionTimeoutMs());
   if (removed.code !== 0 && !isLaunchctlNotLoaded(removed)) {
     return {
       removed: false,
       detail: `Could not remove ${current.label}: ${formatLaunchctlResultDetail(removed)}`,
     };
   }
-  const probe = await execLaunchctl(["print", target], INSPECTION_TIMEOUT_MS);
+  const probe = await execLaunchctl(["print", target], getInspectionTimeoutMs());
   return isLaunchctlNotLoaded(probe)
     ? {
         removed: true,

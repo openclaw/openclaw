@@ -1,5 +1,5 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
 import type { ChannelsPairingListResult, ChannelsStatusSnapshot } from "../../api/types.ts";
@@ -8,6 +8,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { bindUiTimeouts } from "../ui-timeouts.ts";
 import { createChannelCapability } from "./index.ts";
 
 type GatewaySnapshot = Parameters<typeof createChannelCapability>[0]["snapshot"];
@@ -208,6 +209,36 @@ describe("channels controller WhatsApp linking", () => {
       expect(channels.state.whatsappLoginConnected).toBe(closed ? null : true);
     },
   );
+
+  it("uses the remaining configured QR startup budget beyond six busy admissions", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.whatsapp.login-start" ? 30_001 : undefined)),
+    );
+    const budgets: number[] = [];
+    const channels = createStaticChannelCapability(async (method, params, options) => {
+      if (method !== "web.login.start") {
+        return createChannelsSnapshot("ready");
+      }
+      expect(params).toMatchObject({ timeoutMs: options?.timeoutMs });
+      budgets.push(Number(options?.timeoutMs));
+      if (budgets.length < 7) {
+        throw Object.assign(new Error("busy"), {
+          gatewayCode: "UNAVAILABLE",
+          details: { code: "SETUP_ADMISSION_BUSY" },
+        });
+      }
+      return { connected: true };
+    });
+    const pending = channels.startWhatsApp(false);
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(budgets).toHaveLength(7);
+    expect(budgets[0]).toBe(30_001);
+    expect(budgets.at(-1)).toBeLessThan(30_001);
+    expect(channels.state.whatsappLoginConnected).toBe(true);
+  });
 
   it("watches the shown code, follows a new code and stops once linked", async () => {
     const waits = [

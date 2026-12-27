@@ -6,6 +6,7 @@ import { validRange, valid } from "semver";
 import { nodeRuntimePathEntries } from "../../../node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "../../../node-sqlite.mjs";
 import { formatNodeSecurityWarning, SUPPORTED_NODE_VERSION_RANGE } from "../../../node-version.mjs";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
 import {
   buildRuntimeProbeEnv,
@@ -407,7 +408,7 @@ async function resolvePackageRuntimeForPreflight(params: {
   const runtime = await resolveNodeRuntimeInfo(
     nodeRunner,
     process.env,
-    params.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
+    params.timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
   );
   return {
     version: runtime.status === "probe-failed" ? null : runtime.version,

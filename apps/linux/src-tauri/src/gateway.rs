@@ -2,7 +2,7 @@ use crate::cli::OpenClawCli;
 use crate::gateway_ws::{GatewayOwnership, GatewayWsConfig};
 use serde::{Deserialize, Serialize};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const START_ATTEMPTS: usize = 20;
 const START_POLL_INTERVAL: Duration = Duration::from_millis(750);
@@ -150,11 +150,24 @@ struct DashboardResponse {
 }
 
 pub fn status(cli: &OpenClawCli) -> Result<GatewaySnapshot, String> {
+    status_before(cli, None)
+}
+
+fn status_before(cli: &OpenClawCli, deadline: Option<Instant>) -> Result<GatewaySnapshot, String> {
     if crate::test_profile::enabled() {
         return crate::test_profile::status(cli);
     }
+    let mut args = vec!["gateway", "status", "--json"];
+    let remaining;
+    if let Some(deadline) = deadline {
+        let time = deadline.checked_duration_since(Instant::now())
+            .filter(|time| !time.is_zero())
+            .ok_or("Gateway did not become reachable.")?;
+        remaining = time.as_millis().max(1).to_string();
+        args.extend(["--timeout", remaining.as_str()]);
+    }
     let value = cli
-        .json::<DaemonStatus, _, _>(["gateway", "status", "--json"])
+        .json::<DaemonStatus, _, _>(args)
         .map_err(|error| error.to_string())?;
     let reachable = value.rpc.as_ref().is_some_and(|rpc| rpc.ok);
     // A failed service inspection is not evidence that installation is missing.
@@ -251,19 +264,21 @@ pub fn ensure_ready(cli: &OpenClawCli) -> Result<ReadyGateway, String> {
 }
 
 fn wait_until_reachable(cli: &OpenClawCli) -> Result<GatewaySnapshot, String> {
-    let mut snapshot = status(cli)?;
-    for attempt in 0..START_ATTEMPTS {
+    let deadline = openclaw_gateway_client::configured_timeout("desktop.gateway.start-ready")
+        .map(|timeout| Instant::now() + timeout);
+    let mut attempt = 1;
+    loop {
+        let snapshot = status_before(cli, deadline)?;
         if snapshot.reachable {
             return Ok(snapshot);
         }
-        if attempt + 1 < START_ATTEMPTS {
-            thread::sleep(START_POLL_INTERVAL);
-            snapshot = status(cli)?;
+        let remaining = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+        if remaining.map_or(attempt >= START_ATTEMPTS, |time| time.is_zero()) {
+            return Err(snapshot.detail.unwrap_or_else(|| "Gateway did not become reachable.".into()));
         }
+        thread::sleep(START_POLL_INTERVAL.min(remaining.unwrap_or(START_POLL_INTERVAL)));
+        attempt += 1;
     }
-    Err(snapshot
-        .detail
-        .unwrap_or_else(|| "Gateway did not become reachable.".to_string()))
 }
 
 pub fn act(cli: &OpenClawCli, action: GatewayAction) -> Result<GatewaySnapshot, String> {

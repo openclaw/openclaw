@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveExecutable } from "../infra/executable-path.js";
 import { canAccessSync } from "../infra/path-existence.js";
@@ -82,7 +83,7 @@ async function resolvePythonExecutablePath(): Promise<string | undefined> {
         "-c",
         "import os, sys; print(os.path.realpath(sys.executable)); print('%d.%d' % sys.version_info[:2])",
       ],
-      { timeoutMs: 2_000 },
+      { timeoutMs: resolveTimeoutMs("hooks.gmail-setup-utils.python-executable-path", 2_000) },
     );
     if (res.code !== 0) {
       continue;
@@ -138,7 +139,7 @@ export async function ensureDependency(bin: string, brewArgs: string[]) {
   }
   const brewEnv = bin === "gcloud" ? await gcloudEnv() : undefined;
   const result = await runCommandWithTimeout(["brew", "install", ...brewArgs], {
-    timeoutMs: 600_000,
+    timeoutMs: resolveTimeoutMs("hooks.gmail-setup-utils.ensure-dependency", 600_000),
     env: brewEnv,
   });
   if (result.code !== 0) {
@@ -221,7 +222,7 @@ export async function ensureTailscaleEndpoint(params: {
   const statusArgs = ["status", "--json"];
   const statusCommand = "tailscale status --json";
   const status = await runCommandWithTimeout([tailscaleBin, ...statusArgs], {
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("hooks.gmail-setup-utils.ensure-tailscale-endpoint", 30_000),
     signal: params.signal,
   });
   if (status.code !== 0) {
@@ -250,7 +251,7 @@ export async function ensureTailscaleEndpoint(params: {
   const pathArg = normalizeServePath(params.path);
   const funnelArgs = [params.mode, "--bg", "--set-path", pathArg, "--yes", target];
   const funnelResult = await runCommandWithTimeout([tailscaleBin, ...funnelArgs], {
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("hooks.gmail-setup-utils.ensure-tailscale-endpoint", 30_000),
     signal: params.signal,
   });
   if (funnelResult.code !== 0) {

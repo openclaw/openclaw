@@ -1,8 +1,9 @@
 import path from "node:path";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { readCodexSessionMeta } from "../session-catalog-provenance.js";
-import { CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS } from "./attempt-client-cleanup.js";
+import { resolveCodexUnsubscribeTimeoutMs } from "./attempt-client-cleanup.js";
 import {
   resolveCodexAppServerHomeDir,
   resolveCodexAppServerLocalHomeDir,
@@ -148,6 +149,7 @@ export async function resumePendingCodexThread(
       ? !isContextEngineBindingCompatible(binding.contextEngine, contextEngineBinding)
       : binding.contextEngine !== undefined) ||
     (await shouldRotateCodexMultiAgentBinding({
+      config: params.params.config,
       client: params.client,
       signal: params.signal,
       binding,
@@ -173,6 +175,7 @@ export async function resumePendingCodexThread(
       assertCurrent();
       if (!released || (binding.clientId && binding.clientId !== clientId)) {
         await releaseCodexConsumedLiveThread({
+          config: params.params.config,
           client: params.client,
           abandonClient: params.abandonClient,
           lifecycleTiming,
@@ -351,12 +354,18 @@ function observeCodexThreadConfiguration(
   const waitForUnload = async (requireClosed = false) => {
     assertCurrent();
     const timeoutMs =
-      CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS +
-      (remoteSystemError ? CODEX_REMOTE_THREAD_UNLOAD_DELAY_MS : 0);
-    timer ??= setTimeout(() => {
-      expired = true;
-      onUnload?.();
-    }, timeoutMs);
+      resolveTimeoutMs(
+        "plugin.codex.thread.unload-confirmation",
+        CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
+        params.params.config,
+      ) + (remoteSystemError ? CODEX_REMOTE_THREAD_UNLOAD_DELAY_MS : 0);
+    timer ??= setTimeout(
+      () => {
+        expired = true;
+        onUnload?.();
+      },
+      Math.min(2_147_483_647, timeoutMs),
+    );
     if (!(requireClosed ? closed : unloaded) && !expired) {
       await new Promise<void>((resolve) => {
         const finish = () => {
@@ -390,7 +399,7 @@ function observeCodexThreadConfiguration(
     };
     const options = {
       signal: params.signal,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+      timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.params.config),
       assertCurrent: assertReleaseCurrent,
       withCurrent: params.authority?.withCurrent,
     };
@@ -418,7 +427,7 @@ function observeCodexThreadConfiguration(
         await unsubscribeCodexAppServerLiveThread(
           params.client,
           thread.id,
-          CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+          resolveCodexUnsubscribeTimeoutMs(params.params.config),
           assertReleaseCurrent,
           (write) => withCodexThreadWriteCurrent(params, write),
         );

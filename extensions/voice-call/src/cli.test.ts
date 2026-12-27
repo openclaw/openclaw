@@ -340,17 +340,19 @@ describe("voice-call CLI status fallback", () => {
 
   it("exposes the webhook target and enabled stream paths", async () => {
     tailscaleMocks.setup.mockResolvedValue("https://bot.example.ts.net/voice/webhook");
-    const output = await capture(
+    const coreConfig = { timeouts: { "plugin.voice-call.tailscale.command": 12_000 } };
+    const output = await captureCli(
+      buildProgram(exposureConfig(), undefined, { coreConfig }),
       commandArgs("expose", {
         mode: "funnel",
         port: "4444",
         path: "/edge/custom/webhook",
         "serve-path": "/custom/webhook",
       }),
-      exposureConfig(),
     );
 
     expect(tailscaleMocks.setup).toHaveBeenCalledWith({
+      cfg: coreConfig,
       mode: "funnel",
       port: 443,
       routes: [
@@ -375,12 +377,17 @@ describe("voice-call CLI status fallback", () => {
   });
 
   it("clears webhook and stream paths for both Tailscale modes", async () => {
-    const output = await capture(["expose", "--mode", "off"], exposureConfig());
+    const coreConfig = { timeouts: { "plugin.voice-call.tailscale.command": 900 } };
+    const output = await captureCli(buildProgram(exposureConfig(), undefined, { coreConfig }), [
+      "expose",
+      "--mode",
+      "off",
+    ]);
 
     expect(tailscaleMocks.cleanup.mock.calls).toEqual(
       ["/voice/webhook", "/voice/stream/realtime", "/voice/stream"].flatMap((exposurePath) => [
-        [{ mode: "serve", port: 443, path: exposurePath }],
-        [{ mode: "funnel", port: 443, path: exposurePath }],
+        [{ cfg: coreConfig, mode: "serve", port: 443, path: exposurePath }],
+        [{ cfg: coreConfig, mode: "funnel", port: 443, path: exposurePath }],
       ]),
     );
     expect(output).toMatchObject({
@@ -497,6 +504,18 @@ describe("voice-call CLI status fallback", () => {
       { to: "+15550001111", mode: "conversation" },
       expect.anything(),
     );
+  });
+
+  it("caps a configured gateway result request by its remaining parent budget", async () => {
+    pendingContinue(25_000).mockResolvedValueOnce({ status: "completed", result: { ok: true } });
+    vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(7_000);
+    await captureCli(
+      buildProgram({ ringTimeoutMs: 100 }, undefined, {
+        coreConfig: { timeouts: { "plugin.voice-call.gateway.request": 40_000 } },
+      }),
+      continueArgs,
+    );
+    expect(callGatewayFromCliMock.mock.calls[1]?.[1].timeout).toBe("18000");
   });
 
   it("caps oversized operation timeouts through the start command", async () => {

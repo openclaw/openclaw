@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { renderDocsHeadingMap } from "./docs-list.js";
 import { parseFlagArgs, stringFlag } from "./lib/arg-utils.runtime.mjs";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
@@ -793,7 +794,7 @@ function syncSupportFiles(targetRoot) {
         "--save-exact",
         `${SLUGIFY_PACKAGE}@${version}`,
       ],
-      { cwd: targetRoot, timeout: 120_000 },
+      { cwd: targetRoot, timeout: resolveTimeoutMs("docs.publish.lockfile", 120_000) },
     );
   }
   for (const entry of SYNC_SUPPORT_FILES) {

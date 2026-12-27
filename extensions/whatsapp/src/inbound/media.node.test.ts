@@ -36,8 +36,16 @@ const mockSock = {
 const SAVED = { id: "saved-media", path: "/tmp/saved-media", size: 15 };
 const IMAGE = { imageMessage: { mimetype: "image/jpeg" } };
 
-function download(message: Record<string, unknown>, maxBytes?: number) {
-  return downloadInboundMedia({ message } as never, mockSock as never, maxBytes);
+function download(message: Record<string, unknown>, maxBytes?: number, timeoutMs?: number) {
+  return downloadInboundMedia(
+    { message } as never,
+    mockSock as never,
+    maxBytes,
+    undefined,
+    timeoutMs === undefined
+      ? undefined
+      : { timeouts: { "plugin.whatsapp.inbound-media-download": timeoutMs } },
+  );
 }
 
 function trackOutcome(promise: Promise<unknown>) {
@@ -94,27 +102,34 @@ describe("downloadInboundMedia", () => {
       return () => vi.useRealTimers();
     });
 
-    it("stops a download that is still streaming after four minutes", async () => {
-      const stream = new PassThrough();
-      stream.write(Buffer.alloc(1));
-      downloadMediaMessage.mockResolvedValueOnce(stream);
-      saveMediaStream.mockImplementationOnce(async (source: AsyncIterable<unknown>) => {
-        // Drain like the media store does.
-        for await (const chunk of source) {
-          expect(chunk).toBeInstanceOf(Buffer);
-        }
-        return SAVED;
-      });
+    it.each([
+      [undefined, 240_000],
+      [71, 71],
+      [270_000, 270_000],
+    ] as const)(
+      "stops a stalled download with setting %s after %i ms",
+      async (setting, expectedMs) => {
+        const stream = new PassThrough();
+        stream.write(Buffer.alloc(1));
+        downloadMediaMessage.mockResolvedValueOnce(stream);
+        saveMediaStream.mockImplementationOnce(async (source: AsyncIterable<unknown>) => {
+          // Drain like the media store does.
+          for await (const chunk of source) {
+            expect(chunk).toBeInstanceOf(Buffer);
+          }
+          return SAVED;
+        });
 
-      const outcome = trackOutcome(download(IMAGE));
-      await vi.advanceTimersByTimeAsync(3 * 60_000);
-      expect(outcome).toEqual({});
-      expect(stream.destroyed).toBe(false);
+        const outcome = trackOutcome(download(IMAGE, undefined, setting));
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(outcome).toEqual({});
+        expect(stream.destroyed).toBe(false);
 
-      await vi.advanceTimersByTimeAsync(2 * 60_000);
-      expect(outcome).toEqual({ error: "TimeoutError" });
-      expect(stream.destroyed).toBe(true);
-    });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(outcome).toEqual({ error: "TimeoutError" });
+        expect(stream.destroyed).toBe(true);
+      },
+    );
 
     it("discards a stream that only arrives after the deadline", async () => {
       const stream = new PassThrough();

@@ -89,6 +89,7 @@ The config file is **JSON5**: comments and trailing commas are allowed. All fiel
 | `memory`                                                      | [Memory configuration](/reference/memory-config)                  |
 | `storage.locations`                                           | [Storage locations](/concepts/storage-locations)                  |
 | `database`                                                    | [PostgreSQL operator guide](/gateway/postgresql)                  |
+| `timeouts`                                                    | [Operation timeouts](#operation-timeouts)                         |
 
 ## Session control opt-ins
 
@@ -105,6 +106,32 @@ These keys under `gateway.sessionControl` are independent of each other.
 | `steeringEnabled`         | boolean | `false` | Authenticated people to steer a run that is already active. It does not start idle sessions.                                                                    |
 
 Turning a key off refuses new requests. A request that was already accepted may finish. When you retry a steering request, keep its original message ID.
+
+## Operation timeouts
+
+Use `timeouts` to change how long OpenClaw waits for a particular operation. For example, this gives session title generation 45 seconds instead of 15 seconds without changing how long an agent can run:
+
+```json5
+{
+  timeouts: {
+    "session-title": 45000,
+  },
+}
+```
+
+| Key        | Type                                         | Default | What it changes                                                                    |
+| ---------- | -------------------------------------------- | ------- | ---------------------------------------------------------------------------------- |
+| `timeouts` | Map of operation names to whole milliseconds | Unset   | Sets a default for each named operation. Other operations keep their own defaults. |
+
+Find the key and its default in the [operation timeout catalog (JSON)](https://github.com/openclaw/openclaw/blob/main/docs/reference/operation-timeouts.json). Search by key or by the affected component. Each entry identifies the setting, its unit, and where the default comes from. Some defaults depend on the caller rather than a fixed duration.
+
+Use the exact operation name as one quoted key, including any dots. Values run from `1` to `2147000000` milliseconds. There's no wildcard. To return to the built-in default, remove the key from both the config and the environment. Don't set it to `0`.
+
+For a CLI or service that starts before it can read the config, set `OPENCLAW_TIMEOUTS` in its launch environment. Use a JSON object such as `{"session-title":45000}`. When both sources set the same key, the config value wins. For Gateway and CLI operations that take whole seconds, OpenClaw rounds the millisecond override up.
+
+The Control UI reads `ui.*` keys and `session-title` from the Gateway serving the page. A matching browser preference takes precedence. For native operations on Android, Wear OS, iOS, or watchOS, use **Operation timeouts** on the device. The Linux desktop app instead reads `OPENCLAW_TIMEOUTS` from its own launch environment. Changing Gateway config alone doesn't change those device settings.
+
+Use an existing feature setting or an explicit command timeout when available. For example, [`agents.defaults.timeoutSeconds`](/gateway/config-agents/models#defaults-for-each-run) controls each model attempt and accepts `0` for no limit. That setting is in seconds, not milliseconds. A longer operation timeout doesn't extend a shorter caller deadline, a permission or protocol limit, or an external service's timeout. Ending a wait doesn't necessarily cancel work already dispatched. For unauthenticated webhook reads and restricted sandbox commands, you can shorten the default wait but cannot raise the safety limit.
 
 ## Related
 

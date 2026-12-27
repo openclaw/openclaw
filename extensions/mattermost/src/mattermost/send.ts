@@ -165,6 +165,7 @@ export async function sendMessageMattermost(
         cacheOutboundEntry(botUserCache, botKey, botUser, MATTERMOST_BOT_USER_CACHE_MAX_ENTRIES);
       }
       const channel = await createMattermostDirectChannelWithRetry(client, [botUser.id, userId], {
+        cfg,
         ...dmRetryOptions,
         onRetry: (attempt, delayMs, error) => {
           targetLogger?.warn?.(
@@ -216,6 +217,7 @@ export async function sendMessageMattermost(
         workspaceDir: opts.workspaceDir,
       });
       const fileInfo = await uploadMattermostFile(client, {
+        cfg,
         channelId,
         buffer: media.buffer,
         fileName: media.fileName ?? `upload${extensionForMime(media.contentType) ?? ""}`,

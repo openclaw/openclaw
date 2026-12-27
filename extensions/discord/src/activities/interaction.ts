@@ -1,5 +1,6 @@
 import { ComponentType } from "discord-api-types/v10";
 import { logError } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   buildDiscordActivityCustomId,
@@ -58,18 +59,16 @@ function createActivityButton(ctx: AgentComponentContext) {
             logPendingLaunchFailure(error);
             return "failed" as const;
           });
-        const result = await raceWithTimeout(
-          write,
+        const timeoutMs = resolveTimeoutMs(
+          "plugin.discord.activity-pending-launch-write",
           PENDING_LAUNCH_WRITE_BUDGET_MS,
-          () => "timeout",
-          {
-            ref: false,
-          },
+          ctx.cfg,
         );
+        const result = await raceWithTimeout(write, timeoutMs, () => "timeout", {
+          ref: false,
+        });
         if (result === "timeout") {
-          logPendingLaunchFailure(
-            new Error(`pending launch write exceeded ${PENDING_LAUNCH_WRITE_BUDGET_MS}ms`),
-          );
+          logPendingLaunchFailure(new Error(`pending launch write exceeded ${timeoutMs}ms`));
         }
       }
       await interaction.launchActivity();

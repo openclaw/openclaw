@@ -7,6 +7,7 @@ import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
 } from "../../agents/run-termination.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -327,7 +328,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       !watchdog?.observedLaneWait()
         ? {
             error,
-            timeoutMs: watchdog?.setupTimeoutMs() ?? CRON_AGENT_SETUP_WATCHDOG_MS,
+            timeoutMs:
+              watchdog?.setupTimeoutMs() ??
+              resolveTimeoutMs("cron.agent-setup-watchdog", CRON_AGENT_SETUP_WATCHDOG_MS),
             otherCronJobsActiveAtTimeout: false,
           }
         : undefined;
@@ -548,11 +551,14 @@ async function executeJobCoreWithTimeoutUnfinalized(
         result.deliveryState?.status === "not-delivered" &&
         !progress.webhookDelivery?.rejected
       ) {
-        const reportDeadline = setTimeout(() => {
-          const error = new Error("cron timeout webhook delivery deadline exceeded");
-          error.name = "TimeoutError";
-          timeoutReportController.abort(error);
-        }, 10_000);
+        const reportDeadline = setTimeout(
+          () => {
+            const error = new Error("cron timeout webhook delivery deadline exceeded");
+            error.name = "TimeoutError";
+            timeoutReportController.abort(error);
+          },
+          resolveTimeoutMs("cron.timer-job-runner.job-core-with-timeout-unfinalized", 10_000),
+        );
         try {
           result = await deliverPrimaryWebhook(
             state,
@@ -648,11 +654,14 @@ export async function executeJobCoreWithTimeout(
     result.deliveryState?.status === "not-delivered"
   ) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => {
-      const error = new Error("cron restart webhook delivery deadline exceeded");
-      error.name = "TimeoutError";
-      controller.abort(error);
-    }, 5_000);
+    const timeout = setTimeout(
+      () => {
+        const error = new Error("cron restart webhook delivery deadline exceeded");
+        error.name = "TimeoutError";
+        controller.abort(error);
+      },
+      resolveTimeoutMs("cron.timer-job-runner.job-core-with-timeout", 5_000),
+    );
     timeout.unref?.();
     try {
       const fence = opts?.runReceipt

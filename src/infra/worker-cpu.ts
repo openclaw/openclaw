@@ -1,9 +1,10 @@
-import "../../worker-heap-flag.mjs";
 import { channel } from "node:diagnostics_channel";
+import "../../worker-heap-flag.mjs";
 import { isMainThread, MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerRetirementReason } from "@openclaw/worker-runtime";
 import { createRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { DiagnosticMemoryUsage, WorkerMemorySample } from "./diagnostic-process-types.js";
 import { freezeOwnedDiagnosticSnapshot } from "./diagnostic-value-snapshot.js";
@@ -313,7 +314,8 @@ export function flushWorkerDiagnostics(worker: WorkerCpuHandle, reason: WorkerRe
   ) {
     return undefined;
   }
-  const deadline = performance.now() + 100;
+  const deadline =
+    performance.now() + resolveTimeoutMs("infra.worker-cpu.flush-worker-diagnostics", 100);
   const completion = createRetainedOperation<void>(() => {
     drainWorkerMemoryPort(source);
     if (performance.now() >= deadline) {
@@ -321,7 +323,10 @@ export function flushWorkerDiagnostics(worker: WorkerCpuHandle, reason: WorkerRe
     }
   });
   source.memoryFlush = completion;
-  const timeout = setTimeout(() => completion.resolve(), 100);
+  const timeout = setTimeout(
+    () => completion.resolve(),
+    resolveTimeoutMs("infra.worker-cpu.flush-worker-diagnostics", 100),
+  );
   void completion.operation.result.then(() => clearTimeout(timeout));
   try {
     port.postMessage({ flush: true });

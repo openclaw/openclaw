@@ -134,7 +134,11 @@ it("starts the load mode probe with the signal that ends with its Gateway servic
     probe?.start({ config: fixture.config, scheduler: { signal } } as never),
   );
   await vi.waitFor(() =>
-    expect(mocks.startDirectIoProbe).toHaveBeenCalledWith(fixture.providerConfig, signal),
+    expect(mocks.startDirectIoProbe).toHaveBeenCalledWith(
+      fixture.providerConfig,
+      signal,
+      fixture.config,
+    ),
   );
 });
 
@@ -437,7 +441,9 @@ describe("llama.cpp provider plugin", () => {
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {
-    const acquireLocalService = vi.fn(async () => ({ release: vi.fn() }));
+    const acquireLocalService = vi.fn<OpenClawPluginApi["runtime"]["llm"]["acquireLocalService"]>(
+      async () => ({ release: vi.fn() }),
+    );
     const options = { ...fixture.options, acquireLocalService };
     const provider = fixture.providerConfig;
     provider.baseUrl = "http://127.0.0.1:29434/v1";
@@ -455,9 +461,15 @@ describe("llama.cpp provider plugin", () => {
       "acquireLocalService"
     >;
     const target = { providerId: PROVIDER_ID, baseUrl: "http://127.0.0.1:19432/v1" };
-    await forwarded.acquireLocalService?.(target);
+    const { signal } = new AbortController();
+    await forwarded.acquireLocalService?.(target, signal);
     expect(acquireLocalService).toHaveBeenCalledWith(
-      { ...target, reconcile: mocks.reconcileServer },
+      { ...target, reconcile: expect.any(Function) },
+      signal,
+    );
+    await acquireLocalService.mock.calls[0]?.[0].reconcile?.({ baseUrl: target.baseUrl, signal });
+    expect(mocks.reconcileServer).toHaveBeenCalledWith(
+      { config: options.config, baseUrl: target.baseUrl, signal },
       undefined,
     );
   });

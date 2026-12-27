@@ -1,4 +1,5 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   createWatchdogAssessment,
   type WatchdogAssessmentBackend,
@@ -161,7 +162,12 @@ export function createSessionControllerWatchdog(params: {
       retryAllowanceAt = undefined;
       reason = nextReason;
     } else if (kind === "finalization" && cleanupAt !== undefined) {
-      cleanupAt = transportAt + SESSION_WATCHDOG_CLEANUP_MS;
+      cleanupAt =
+        transportAt +
+        resolveTimeoutMs(
+          "sessions.session-controller-watchdog-state.session-watchdog-cleanup",
+          SESSION_WATCHDOG_CLEANUP_MS,
+        );
       reason = nextReason;
     } else if (nextReason !== undefined) {
       reason = nextReason;
@@ -382,7 +388,12 @@ export function createSessionControllerWatchdog(params: {
             blockedReported = false;
             const resumedPhase = params.readPhase();
             if (resumedPhase === "finishing" || resumedPhase === "terminal") {
-              cleanupAt = now() + SESSION_WATCHDOG_CLEANUP_MS;
+              cleanupAt =
+                now() +
+                resolveTimeoutMs(
+                  "sessions.session-controller-watchdog-state.session-watchdog-cleanup",
+                  SESSION_WATCHDOG_CLEANUP_MS,
+                );
             }
             return {
               action: "observe",
@@ -432,7 +443,12 @@ export function createSessionControllerWatchdog(params: {
   const beginCleanup = () => {
     assessment.clear();
     if (current()) {
-      cleanupAt ??= now() + SESSION_WATCHDOG_CLEANUP_MS;
+      cleanupAt ??=
+        now() +
+        resolveTimeoutMs(
+          "sessions.session-controller-watchdog-state.session-watchdog-cleanup",
+          SESSION_WATCHDOG_CLEANUP_MS,
+        );
     }
   };
   return {
@@ -521,7 +537,16 @@ export function createSessionControllerWatchdog(params: {
         return noop;
       }
       const work = {
-        deadlineAtMs: now() + resolveTimerTimeoutMs(timeoutMs, SESSION_WATCHDOG_CLEANUP_MS, 1),
+        deadlineAtMs:
+          now() +
+          resolveTimerTimeoutMs(
+            timeoutMs,
+            resolveTimeoutMs(
+              "sessions.session-controller-watchdog-state.session-watchdog-cleanup",
+              SESSION_WATCHDOG_CLEANUP_MS,
+            ),
+            1,
+          ),
       };
       finalizationWork.add(work);
       return () => {
@@ -631,7 +656,13 @@ export function createSessionControllerWatchdog(params: {
               return tool.deadlineAtMs;
             },
             get deadlineAtMs() {
-              return (tool.deadlineAtMs ?? lastProgressAtMs) + SESSION_WATCHDOG_QUIET_TOOL_MS;
+              return (
+                (tool.deadlineAtMs ?? lastProgressAtMs) +
+                resolveTimeoutMs(
+                  "sessions.session-controller-watchdog-state.session-watchdog-quiet-tool",
+                  SESSION_WATCHDOG_QUIET_TOOL_MS,
+                )
+              );
             },
           };
           tools.add(record);

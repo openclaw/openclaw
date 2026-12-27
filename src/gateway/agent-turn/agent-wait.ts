@@ -1,6 +1,7 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agents/agent-run-terminal-outcome.js";
 import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -142,7 +143,10 @@ async function waitForResumedReply(runId: string, timeoutMs: number) {
   const stop = onResumedAgentRunReply(runId, () => reply.resolve(readResumedAgentRunReply(runId)));
   const timer = setSafeTimeout(
     () => reply.resolve(undefined),
-    Math.min(timeoutMs, AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
+    Math.min(
+      timeoutMs,
+      resolveTimeoutMs("agents.terminal-retry-grace", AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
+    ),
   );
   timer.unref?.();
   const closed = getAsyncWorkSignal();

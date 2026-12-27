@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseTextPrefix } from "../infra/http-body.js";
 import {
   collectRequestHeaderSecretValues,
@@ -49,7 +50,7 @@ export async function readProviderResponseErrorText(
 ): Promise<string> {
   const result = await readResponseTextPrefix(response, limitBytes, {
     signal,
-    chunkTimeoutMs: 10_000,
+    chunkTimeoutMs: resolveTimeoutMs("agents.provider-request-header-redaction.chunk", 10_000),
     onIdleTimeout: ({ chunkTimeoutMs }) =>
       new Error(`error body read stalled for ${chunkTimeoutMs}ms`),
   });

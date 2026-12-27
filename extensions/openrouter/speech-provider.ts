@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createOpenAiCompatibleSpeechProvider,
   type SpeechProviderPlugin,
@@ -17,7 +18,7 @@ const OPENROUTER_TTS_RESPONSE_FORMATS = ["mp3", "pcm"] as const;
 
 export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
   const defaultVoice = OPENROUTER_SPEECH_DEFAULTS.voice;
-  return createOpenAiCompatibleSpeechProvider({
+  const provider = createOpenAiCompatibleSpeechProvider({
     id: "openrouter",
     label: "OpenRouter",
     autoSelectOrder: 35,
@@ -26,7 +27,6 @@ export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_OPENROUTER_TTS_MODEL,
     defaultVoice,
     defaultBaseUrl: OPENROUTER_BASE_URL,
-    defaultTimeoutMs: 120_000,
     envKey: "OPENROUTER_API_KEY",
     normalizeSpeed: (speed, model) =>
       model.startsWith("elevenlabs/") ? Math.min(1.2, Math.max(0.7, speed)) : speed,
@@ -39,4 +39,10 @@ export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
     readExtraConfig: (raw) => ({ provider: asOptionalRecord(raw?.provider) }),
     extraJsonBodyFields: [{ configKey: "provider" }],
   });
+  return {
+    ...provider,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.openrouter.speech-synthesis", 120_000);
+    },
+  };
 }

@@ -100,8 +100,13 @@ describe("resolveTwitchTargets", () => {
   });
 
   it.each([
-    { name: "user ID", input: "123456", expectedQuery: { id: "123456" } },
-    { name: "username", input: "@StalledUser", expectedQuery: { login: "stalleduser" } },
+    { name: "user ID", input: "123456", expectedQuery: { id: "123456" }, timeoutMs: 75 },
+    {
+      name: "username",
+      input: "@StalledUser",
+      expectedQuery: { login: "stalleduser" },
+      timeoutMs: 70_000,
+    },
   ])("aborts a pending Helix $name lookup and returns the operator timeout", async (testCase) => {
     vi.useFakeTimers();
     let lookupSignal: AbortSignal | undefined;
@@ -127,14 +132,18 @@ describe("resolveTwitchTargets", () => {
       },
     );
 
-    const resultPromise = resolveTwitchTargets([testCase.input], account, "user");
-    await vi.advanceTimersByTimeAsync(10_000);
+    const resultPromise = resolveTwitchTargets([testCase.input], account, "user", undefined, {
+      timeouts: { "plugin.twitch.helix-user-lookup": testCase.timeoutMs },
+    });
+    await vi.advanceTimersByTimeAsync(testCase.timeoutMs - 1);
+    expect(lookupSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
 
     await expect(resultPromise).resolves.toEqual([
       {
         input: testCase.input,
         resolved: false,
-        note: "API error: Twitch Helix user lookup timed out after 10000ms",
+        note: `API error: Twitch Helix user lookup timed out after ${testCase.timeoutMs}ms`,
       },
     ]);
     expect(apiCallMocks.callTwitchApi).toHaveBeenLastCalledWith(

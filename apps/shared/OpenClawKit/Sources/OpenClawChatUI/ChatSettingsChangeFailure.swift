@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 /// A change to effort, speed or the model that the server did not save, after one quiet retry.
 public struct ChatSettingsChangeFailure {
@@ -16,7 +17,9 @@ struct OptimisticSettingsLane {
 extension OpenClawChatViewModel {
     /// How long a send waits for a model or speed save in flight. The person's message is already on
     /// screen while it waits, and one save on a healthy connection takes well under this.
-    static let settingsFlushBeforeSend: Duration = .milliseconds(1500)
+    static var settingsFlushBeforeSend: Duration {
+        .milliseconds(NativeTimeouts.milliseconds("chat.settingsFlushBeforeSend", default: 1500))
+    }
 
     /// One quiet retry for a settings save: a busy or reconnecting server often answers the second time.
     static func retryingOnce<T>(_ operation: () async throws -> T) async throws -> T {

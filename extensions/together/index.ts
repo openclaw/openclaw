@@ -3,6 +3,7 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import {
@@ -172,6 +173,11 @@ export default defineSingleProviderPluginEntry({
             provider: "together",
             capability: "video",
           });
+        const requestTimeoutMs = resolveTimeoutMs(
+          "plugin.together.video-request",
+          DEFAULT_TIMEOUT_MS,
+          req.cfg,
+        );
         const deadline = createProviderOperationDeadline({
           timeoutMs: req.timeoutMs,
           label: "Together video generation",
@@ -221,7 +227,7 @@ export default defineSingleProviderPluginEntry({
           body,
           timeoutMs: resolveProviderOperationTimeoutMs({
             deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+            defaultTimeoutMs: requestTimeoutMs,
           }),
           fetchFn,
           allowPrivateNetwork,
@@ -245,11 +251,15 @@ export default defineSingleProviderPluginEntry({
                 deadline:
                   deadline.deadlineAtMs === undefined
                     ? createProviderOperationDeadline({
-                        timeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
+                        timeoutMs: resolveTimeoutMs(
+                          "plugin.together.video-poll",
+                          DEFAULT_OPERATION_TIMEOUT_MS,
+                          req.cfg,
+                        ),
                         label: `Together video generation task ${videoId}`,
                       })
                     : { ...deadline, label: `Together video generation task ${videoId}` },
-                defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+                defaultTimeoutMs: requestTimeoutMs,
                 fetchFn,
                 ssrfPolicy: { allowPrivateNetwork },
                 dispatcherPolicy,
@@ -268,9 +278,9 @@ export default defineSingleProviderPluginEntry({
           url: videoUrl,
           timeoutMs: createProviderOperationTimeoutResolver({
             deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+            defaultTimeoutMs: requestTimeoutMs,
           }),
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: requestTimeoutMs,
           fetchFn,
           provider: "together",
           label: "Together generated video download",

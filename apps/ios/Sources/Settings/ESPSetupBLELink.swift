@@ -1,6 +1,7 @@
 import CoreBluetooth
 @preconcurrency import ESPProvision
 import Foundation
+import OpenClawKit
 
 /// One SDK connection and one plaintext exchange at a time. Never reconnect this
 /// object: after an uncertain exchange the SDK's AES counters may have diverged.
@@ -18,7 +19,7 @@ final class ESPSetupBLELink: NSObject, ESPSetupLink {
         self.used = true
         ESPProvisionManager.shared.enableLogs(false)
         let expectedName = discovery.name
-        _ = try await self.perform(seconds: 30) { id in
+        _ = try await self.perform(milliseconds: NativeTimeouts.milliseconds("ios.esp.connect", default: 30000)) { id in
             ESPProvisionManager.shared.createESPDevice(
                 deviceName: discovery.name,
                 transport: .ble,
@@ -67,7 +68,7 @@ final class ESPSetupBLELink: NSObject, ESPSetupLink {
         guard plaintext.count <= 464, let device = self.device, device.isSessionEstablished() else {
             throw ESPSetupError.unavailable("The secure device connection is closed.")
         }
-        return try await self.perform(seconds: 20) { id in
+        return try await self.perform(milliseconds: NativeTimeouts.milliseconds("ios.esp.exchange", default: 20000)) { id in
             device.sendData(path: "oc-setup", data: plaintext) { @Sendable [weak self] data, error in
                 let validData = error == nil ? data : nil
                 Task { @MainActor [weak self] in
@@ -95,7 +96,7 @@ final class ESPSetupBLELink: NSObject, ESPSetupLink {
         device?.disconnect()
     }
 
-    private func perform(seconds: UInt64, start: (UUID) -> Void) async throws -> Data {
+    private func perform(milliseconds: Int, start: (UUID) -> Void) async throws -> Data {
         guard self.pending == nil else { throw ESPSetupError.unavailable("Wait for the current exchange.") }
         let id = UUID()
         return try await withTaskCancellationHandler {
@@ -104,7 +105,7 @@ final class ESPSetupBLELink: NSObject, ESPSetupLink {
                 self.pending = continuation
                 self.pendingID = id
                 self.timeout = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
                     guard let self, self.pendingID == id else { return }
                     self.finish(id, .failure(ESPSetupError.unavailable(
                         "Device setup timed out. A submitted change may have an unknown result.")))

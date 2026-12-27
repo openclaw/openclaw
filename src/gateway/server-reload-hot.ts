@@ -13,6 +13,7 @@ import {
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
 import { getRuntimeConfig, getRuntimeConfigSourceSnapshot } from "../config/io.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -633,7 +634,10 @@ export function createGatewayReloadHandlers(
               manifestRegistry: params.getPluginMetadataSnapshot?.()?.manifestRegistry,
               reloadPlugins: plan.reloadPlugins,
             }),
-          timeoutMs: MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "gateway.mcp-runtime-reload-dispose",
+            MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS,
+          ),
           onWarn: params.logReload.warn,
         });
       }

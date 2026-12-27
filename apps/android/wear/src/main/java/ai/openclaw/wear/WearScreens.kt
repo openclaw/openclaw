@@ -1,5 +1,6 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.OperationTimeoutSettings
 import ai.openclaw.wear.shared.WearRealtimeTalkEntry
 import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -1166,6 +1167,35 @@ private fun MicrophoneGlyph(
 }
 
 @Composable
+private fun WatchTimeoutEditor() {
+  var expanded by rememberSaveable { mutableStateOf(false) }
+  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val label = stringResource(R.string.operation_timeouts)
+    SecondaryButton(label = label, enabled = true, onClick = { expanded = !expanded })
+    if (expanded) {
+      var draft by rememberSaveable { mutableStateOf(OperationTimeoutSettings.text) }
+      val colors = OpenClawWearTheme.colors
+      OperationTimeoutSettings.keys.forEach { owner ->
+        Text(
+          stringResource(R.string.operation_timeout_range, owner.key, owner.fallbackMs.toString(), owner.rangeMs.first, owner.rangeMs.last),
+          color = colors.text,
+        )
+      }
+      BasicTextField(
+        value = draft,
+        onValueChange = { draft = it },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }.padding(8.dp),
+        textStyle = TextStyle(color = colors.text, fontSize = 14.sp),
+        cursorBrush = SolidColor(colors.text),
+      )
+      SecondaryButton(label = stringResource(android.R.string.ok), enabled = OperationTimeoutSettings.parse(draft) != null, onClick = {
+        if (OperationTimeoutSettings.save(draft)) expanded = false
+      })
+    }
+  }
+}
+
+@Composable
 private fun ControlsPage(
   snapshot: WearConversationSnapshot,
   themeMode: WearThemeMode,
@@ -1238,6 +1268,7 @@ private fun ControlsPage(
         onClick = { onAutoSpeakChange(!autoSpeak) },
       )
     }
+    item { WatchTimeoutEditor() }
     item {
       PhoneBoundaryPanel()
     }

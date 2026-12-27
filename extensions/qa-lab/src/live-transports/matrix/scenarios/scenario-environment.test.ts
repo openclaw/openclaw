@@ -78,10 +78,13 @@ function gatewayFor(
     }),
   };
 }
-function configReads(applied: (params?: unknown, opts?: CallOptions) => unknown) {
+function configReads(
+  applied: (params?: unknown, opts?: CallOptions) => unknown,
+  config: Record<string, unknown> = {},
+) {
   return vi
     .fn()
-    .mockReturnValueOnce({ config: {} })
+    .mockReturnValueOnce({ config })
     .mockReturnValueOnce({ hash: "config-hash" })
     .mockImplementation(applied);
 }
@@ -299,76 +302,86 @@ describe("matrix scenario environment", () => {
     ]);
   });
 
-  it("shares the preparation deadline and forwards gateway action options", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    let revisionReadCount = 0;
-    let statusReadCount = 0;
-    const revisionTimeouts: number[] = [];
-    const statusTimeouts: number[] = [];
-    const gateway = gatewayFor(
-      {
-        "config.get": configReads((_params, opts) => {
-          revisionReadCount += 1;
-          revisionTimeouts.push(opts?.timeoutMs ?? -1);
-          if (revisionReadCount === 1) {
-            vi.setSystemTime(56_000);
-          }
-          return {
-            appliedConfigHash: revisionReadCount === 1 ? "old-revision" : "new-revision",
-            configRevisionHash: "new-revision",
+  it.each([
+    [undefined, 5_000],
+    [2_500, 2_500],
+    [7_000, 7_000],
+  ] as const)(
+    "shares the preparation deadline with revision budget %s and forwards gateway action options",
+    async (configured, firstRevisionMs) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
+      let revisionReadCount = 0;
+      let statusReadCount = 0;
+      const revisionTimeouts: number[] = [];
+      const statusTimeouts: number[] = [];
+      const gateway = gatewayFor(
+        {
+          "config.get": configReads(
+            (_params, opts) => {
+              revisionReadCount += 1;
+              revisionTimeouts.push(opts?.timeoutMs ?? -1);
+              if (revisionReadCount === 1) {
+                vi.setSystemTime(56_000);
+              }
+              return {
+                appliedConfigHash: revisionReadCount === 1 ? "old-revision" : "new-revision",
+                configRevisionHash: "new-revision",
+                hash: "patched-config-hash",
+              };
+            },
+            { timeouts: { "plugin.qa-lab.matrix.scenario.config-revision": configured } },
+          ),
+          "config.patch": () => ({
             hash: "patched-config-hash",
-          };
-        }),
-        "config.patch": () => ({
-          hash: "patched-config-hash",
-          changedPaths: ["channels.matrix"],
-          ok: true,
-        }),
-        "channels.status": (_params, opts) => {
-          statusReadCount += 1;
-          statusTimeouts.push(opts?.timeoutMs ?? -1);
-          if (statusReadCount === 2) {
-            vi.setSystemTime(56_500);
-          }
-          return healthyMatrixStatus(statusReadCount < 3 ? 100 : 200);
+            changedPaths: ["channels.matrix"],
+            ok: true,
+          }),
+          "channels.status": (_params, opts) => {
+            statusReadCount += 1;
+            statusTimeouts.push(opts?.timeoutMs ?? -1);
+            if (statusReadCount === 2) {
+              vi.setSystemTime(56_500);
+            }
+            return healthyMatrixStatus(statusReadCount < 3 ? 100 : 200);
+          },
+          "exec.approval.request": () => ({ id: "approval-1", status: "accepted" }),
         },
-        "exec.approval.request": () => ({ id: "approval-1", status: "accepted" }),
-      },
-      (_method, opts) => {
-        if (opts?.deadlineMs !== undefined && opts.deadlineMs <= Date.now()) {
-          throw new Error("gateway RPC deadline expired");
-        }
-      },
-    );
-    const environment = createEnvironment();
-    const waitForConfigRestartSettle = vi.fn();
+        (_method, opts) => {
+          if (opts?.deadlineMs !== undefined && opts.deadlineMs <= Date.now()) {
+            throw new Error("gateway RPC deadline expired");
+          }
+        },
+      );
+      const environment = createEnvironment();
+      const waitForConfigRestartSettle = vi.fn();
 
-    const preparing = environment.prepareFlow(
-      prepareInput(gateway, { waitForConfigRestartSettle }),
-    );
-    await vi.runAllTimersAsync();
-    const prepared = await preparing;
-    const scenarioContext = prepared.scenarioContext;
-    await scenarioContext.gatewayCall?.(
-      "exec.approval.request",
-      { id: "approval-1" },
-      { expectFinal: false, timeoutMs: 1_000 },
-    );
+      const preparing = environment.prepareFlow(
+        prepareInput(gateway, { waitForConfigRestartSettle }),
+      );
+      await vi.runAllTimersAsync();
+      const prepared = await preparing;
+      const scenarioContext = prepared.scenarioContext;
+      await scenarioContext.gatewayCall?.(
+        "exec.approval.request",
+        { id: "approval-1" },
+        { expectFinal: false, timeoutMs: 1_000 },
+      );
 
-    expect(revisionTimeouts).toEqual([5_000, 4_000]);
-    expect(statusTimeouts).toEqual([5_000, 4_000, 3_500]);
-    expect(Date.now()).toBe(56_500);
-    expect(scenarioContext.timeoutMs).toBe(8_000);
-    expect(waitForConfigRestartSettle).not.toHaveBeenCalled();
-    const patchCall = gateway.call.mock.calls.find(([method]) => method === "config.patch");
-    expect(patchCall?.[1]).not.toHaveProperty("replacePaths");
-    expect(gateway.call).toHaveBeenLastCalledWith(
-      "exec.approval.request",
-      { id: "approval-1" },
-      { expectFinal: false, timeoutMs: 1_000 },
-    );
-  });
+      expect(revisionTimeouts).toEqual([firstRevisionMs, Math.min(firstRevisionMs, 4_000)]);
+      expect(statusTimeouts).toEqual([5_000, 4_000, 3_500]);
+      expect(Date.now()).toBe(56_500);
+      expect(scenarioContext.timeoutMs).toBe(8_000);
+      expect(waitForConfigRestartSettle).not.toHaveBeenCalled();
+      const patchCall = gateway.call.mock.calls.find(([method]) => method === "config.patch");
+      expect(patchCall?.[1]).not.toHaveProperty("replacePaths");
+      expect(gateway.call).toHaveBeenLastCalledWith(
+        "exec.approval.request",
+        { id: "approval-1" },
+        { expectFinal: false, timeoutMs: 1_000 },
+      );
+    },
+  );
 
   it("surfaces a stale config patch without a second effect", async () => {
     vi.useFakeTimers();

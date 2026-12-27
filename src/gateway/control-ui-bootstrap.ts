@@ -7,6 +7,7 @@ import {
   resolveGatewayAssistantAvatar,
 } from "./assistant-avatar.js";
 import { DEFAULT_ASSISTANT_IDENTITY, resolveAssistantIdentity } from "./assistant-identity.js";
+import { projectControlUiTimeouts } from "./control-ui-bootstrap-contract.js";
 import { resolveControlUiBootstrapPresentation } from "./control-ui-bootstrap-presentation.js";
 import type {
   ControlUiBootstrapConfig,
@@ -120,6 +121,7 @@ export async function prepareControlUiBootstrapConfig(
   const avatarMeta = controlUiAvatarResolutionMeta(avatarProjection.resolution);
   const bootstrapConfig = {
     preferences,
+    timeouts: projectControlUiTimeouts(config?.timeouts),
     basePath,
     assistantName: identity.name,
     assistantAvatar: avatarProjection.avatar,

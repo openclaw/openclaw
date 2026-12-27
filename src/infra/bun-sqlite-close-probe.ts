@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 
@@ -27,7 +28,7 @@ async function cleanupProbe(
       }
       await raceWithTimeout(
         worker.terminate(),
-        5_000,
+        resolveTimeoutMs("infra.bun-sqlite-close-probe.cleanup-probe", 5_000),
         () => {
           throw new Error("SQLite close check termination timed out after 5000ms");
         },
@@ -78,7 +79,7 @@ export async function probeSqliteNativeClose(): Promise<SqliteCloseProbeResult> 
       );
       deadline = setTimeout(
         () => reject(new Error("SQLite close check timed out after 10000ms")),
-        10_000,
+        resolveTimeoutMs("infra.bun-sqlite-close-probe", 10_000),
       );
     });
   } catch (error) {

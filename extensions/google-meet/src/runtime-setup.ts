@@ -4,6 +4,7 @@ import {
   addMeetingSetupCheck,
   resolveMeetingBrowserNodeInfo,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { GoogleMeetConfig, GoogleMeetModeInput, GoogleMeetTransport } from "./config.js";
@@ -26,10 +27,14 @@ function collectChromeAudioCommands(config: GoogleMeetConfig): string[] {
   return uniqueStrings(commands.filter((value): value is string => Boolean(value?.trim())));
 }
 
-async function commandExists(runtime: PluginRuntime, command: string): Promise<boolean> {
+async function commandExists(
+  runtime: PluginRuntime,
+  command: string,
+  cfg: OpenClawConfig,
+): Promise<boolean> {
   const result = await runtime.system.runCommandWithTimeout(
     ["/bin/sh", "-lc", 'command -v "$1" >/dev/null 2>&1', "sh", command],
-    { timeoutMs: 5_000 },
+    { timeoutMs: resolveTimeoutMs("plugin.google-meet.setup.command", 5_000, cfg) },
   );
   return result.code === 0;
 }
@@ -86,7 +91,11 @@ export async function getGoogleMeetRuntimeSetupStatus(params: {
               ? { audioOutputCommand: params.config.chrome.audioOutputCommandOverride }
               : {}),
           },
-          timeoutMs: 12_000,
+          timeoutMs: resolveTimeoutMs(
+            "plugin.google-meet.setup.node-audio",
+            12_000,
+            params.fullConfig,
+          ),
         });
         status = addMeetingSetupCheck(status, {
           id: "chrome-node-audio-prerequisites",
@@ -111,7 +120,10 @@ export async function getGoogleMeetRuntimeSetupStatus(params: {
     await assertGoogleMeetAudioAvailable({
       runtime: params.runtime,
       config: params.config,
-      timeoutMs: Math.min(params.config.chrome.joinTimeoutMs, 10_000),
+      timeoutMs: Math.min(
+        params.config.chrome.joinTimeoutMs,
+        resolveTimeoutMs("plugin.google-meet.setup.local-audio", 10_000, params.fullConfig),
+      ),
     });
     status = addMeetingSetupCheck(status, {
       id: "chrome-local-audio-device",
@@ -129,7 +141,7 @@ export async function getGoogleMeetRuntimeSetupStatus(params: {
   const missingCommands: string[] = [];
   for (const command of commands) {
     try {
-      if (!(await commandExists(params.runtime, command))) {
+      if (!(await commandExists(params.runtime, command, params.fullConfig))) {
         missingCommands.push(command);
       }
     } catch {

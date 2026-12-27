@@ -93,7 +93,9 @@ enum ManagedCLIUpdateOutcome: Equatable {
 
 @MainActor
 enum CLIInstaller {
-    static let managedUpdateTimeout: TimeInterval = 7200
+    nonisolated static var managedUpdateTimeout: TimeInterval {
+        AppTimeouts.seconds("macos.cli.update", default: 7200)
+    }
 
     enum Channel: String, CaseIterable, Equatable {
         case stable
@@ -241,7 +243,7 @@ enum CLIInstaller {
                 installedCLI: installedCLI,
                 profile: serviceProfile)
             let response = await ShellExecutor.runDetailed(
-                command: installedCLI.prefix + ["--version"], cwd: nil, env: environment, timeout: 15)
+                command: installedCLI.prefix + ["--version"], cwd: nil, env: environment, timeout: AppTimeouts.seconds("macos.cli.version", default: 15))
             return response.success
                 ? self.classifyVersion(location: location, output: response.stdout, expectedVersion: expectedVersion)
                 : .unusable(location: location)
@@ -301,7 +303,7 @@ enum CLIInstaller {
             command: [location, "--version"],
             cwd: nil,
             env: environment,
-            timeout: 5)
+            timeout: AppTimeouts.seconds("macos.cli.version", default: 5))
         guard response.success else {
             return .unusable(location: location)
         }
@@ -509,7 +511,7 @@ enum CLIInstaller {
     static func installWatchdogTimeout(for target: InstallTarget) -> TimeInterval {
         // Dev installs clone/fetch source, install dependencies, and build the UI
         // plus CLI. Keep that workflow bounded without killing healthy cold builds.
-        target == .channel(.dev) ? 7200 : 900
+        AppTimeouts.seconds("macos.cli.install", default: target == .channel(.dev) ? 7200 : 900)
     }
 
     static func installPrefix(
@@ -558,9 +560,10 @@ enum CLIInstaller {
         repair: Bool = false,
         profile: AppProfile = .current) -> [String]
     {
+        let stepSeconds = String(Int(ceil(AppTimeouts.seconds("macos.cli.updateStep", default: 900))))
         let arguments = repair
-            ? ["update", "repair", "--json", "--timeout", "900", "--yes"]
-            : ["update", "--tag", targetVersion, "--json", "--timeout", "900"]
+            ? ["update", "repair", "--json", "--timeout", stepSeconds, "--yes"]
+            : ["update", "--tag", targetVersion, "--json", "--timeout", stepSeconds]
         var command = profile.localCLICommand(prefix: [executable], arguments: arguments)
         if !restartGateway {
             command.append("--no-restart")

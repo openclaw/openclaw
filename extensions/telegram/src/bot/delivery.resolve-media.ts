@@ -1,11 +1,13 @@
 import path from "node:path";
 import { GrammyError } from "grammy";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { root as fsRoot } from "openclaw/plugin-sdk/file-access-runtime";
 import {
   MediaFetchError,
   saveMediaBuffer,
   saveRemoteMedia,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isTelegramCloudApiRoot } from "../api-root.js";
@@ -136,8 +138,6 @@ async function resolveTelegramFileWithRetry(
   }
 }
 
-const TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
-const TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
 const TELEGRAM_DOWNLOAD_RESET_RETRY = {
   attempts: 3,
   minDelayMs: 500,
@@ -213,6 +213,7 @@ function isTrustedLocalTelegramFileMissing(error: unknown): boolean {
 }
 
 export async function resolveMedia(params: {
+  cfg?: OpenClawConfig;
   ctx: TelegramMediaContext;
   maxBytes: number;
   token: string;
@@ -336,8 +337,16 @@ export async function resolveMedia(params: {
       requestInit: { signal },
       filePathHint: filePath,
       maxBytes: downloadOptions.maxBytes,
-      responseHeaderTimeoutMs: TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS,
-      readIdleTimeoutMs: TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_MS,
+      responseHeaderTimeoutMs: resolveTimeoutMs(
+        "plugin.telegram.media-download-headers",
+        120_000,
+        params.cfg,
+      ),
+      readIdleTimeoutMs: resolveTimeoutMs(
+        "plugin.telegram.media-download-idle",
+        30_000,
+        params.cfg,
+      ),
       ssrfPolicy: buildTelegramMediaSsrfPolicy(
         downloadOptions.apiRoot,
         downloadOptions.dangerouslyAllowPrivateNetwork,

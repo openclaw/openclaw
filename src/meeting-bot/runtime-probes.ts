@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sleep } from "../utils/sleep.js";
 import type { MeetingPluginJoinRequest, MeetingPluginProbeHealth } from "./session-types.js";
 
@@ -8,12 +9,12 @@ export function resolveMeetingProbeTimeoutMs(
   invalidRequest: (message: string) => Error = (message) => new Error(message),
 ): number {
   if (input === undefined) {
-    return Math.min(Math.max(fallback, 1), 120_000);
+    return Math.min(Math.max(fallback, 1), resolveTimeoutMs("meeting-bot.probe-max", 120_000));
   }
   if (!Number.isFinite(input) || input <= 0) {
     throw invalidRequest("timeoutMs must be a positive number");
   }
-  return Math.min(Math.trunc(input), 120_000);
+  return Math.min(Math.trunc(input), resolveTimeoutMs("meeting-bot.probe-max", 120_000));
 }
 
 type MeetingProbeSession<Health extends MeetingPluginProbeHealth> = {

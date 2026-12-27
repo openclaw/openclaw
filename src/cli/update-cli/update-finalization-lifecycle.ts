@@ -3,6 +3,7 @@ import os from "node:os";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { extractErrorCode, formatErrorMessage } from "../../infra/errors.js";
 import { resolveAggregateSqliteInspectionTimeoutMs } from "../../infra/sqlite-readonly-worker.js";
 import { readUpdateStateDatabaseSizes } from "../../infra/update-candidate-state.sizes.js";
@@ -333,7 +334,7 @@ export class UpdateFinalizationLifecycle {
       (phase === "doctor" || phase === "targetConfigConvergence"
         ? undefined
         : phase === "plugins"
-          ? UPDATE_RUNNER_TIMEOUT_MS
+          ? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS)
           : (this.stateBudgetMs ??
             resolveAggregateSqliteInspectionTimeoutMs("update finalization", [])));
     return budgetMs === undefined ? undefined : Math.min(budgetMs, 2_147_483_647);

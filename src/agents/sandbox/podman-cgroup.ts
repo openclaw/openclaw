@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 
@@ -22,7 +23,9 @@ export async function capturePodmanBuilderCgroup(engine: SandboxContainerEngine,
       engine,
       ["inspect", "--format", "{{.Id}}\n{{.State.CgroupPath}}", id],
       {
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("agents.podman-cgroup.capture-podman-builder-cgroup", 5_000),
+        ),
       },
     );
     const [recordedId, relative] = inspected.stdout.trim().split("\n");
@@ -52,7 +55,8 @@ export async function capturePodmanBuilderCgroup(engine: SandboxContainerEngine,
     return {
       close: () => handle.close(),
       async waitStopped() {
-        const deadline = performance.now() + 5_000;
+        const deadline =
+          performance.now() + resolveTimeoutMs("agents.podman-cgroup.wait-stopped", 5_000);
         while (true) {
           try {
             if (!(await populated())) {

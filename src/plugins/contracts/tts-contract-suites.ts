@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ResolvedTtsConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { AssistantMessage, Model } from "../../llm/types.js";
 import {
   createEmptyPluginRegistry,
@@ -349,7 +350,10 @@ function createResolvedSummarizationConfig(cfg: OpenClawConfig): ResolvedTtsConf
     personas: {},
     prefsPath: undefined,
     maxTextLength: typeof rawConfig.maxTextLength === "number" ? rawConfig.maxTextLength : 4096,
-    timeoutMs: typeof rawConfig.timeoutMs === "number" ? rawConfig.timeoutMs : 30_000,
+    timeoutMs:
+      typeof rawConfig.timeoutMs === "number"
+        ? rawConfig.timeoutMs
+        : resolveTimeoutMs("plugins.tts-contract-suites.resolved-summarization-config", 30_000),
     rawConfig,
     sourceConfig: cfg,
   };

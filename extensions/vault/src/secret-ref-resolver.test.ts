@@ -32,7 +32,6 @@ const emptyVaultEnv = {
 
 type ResolverOptions = {
   ids?: string[];
-  resolverExecutablePath?: string;
   timeoutMs?: number;
 };
 type ResolverResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean };
@@ -41,7 +40,7 @@ async function runResolver(
   env: Record<string, string>,
   options: ResolverOptions = {},
 ): Promise<ResolverResult> {
-  const child = spawn(process.execPath, [options.resolverExecutablePath ?? resolverPath], {
+  const child = spawn(process.execPath, [resolverPath], {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
@@ -99,19 +98,6 @@ function runTokenResolver(vaultAddr: string, options: ResolverOptions = {}) {
 
 const servers: Array<{ close: () => Promise<void> }> = [];
 const tempDirs: string[] = [];
-
-async function writeTimeoutResolver(): Promise<string> {
-  const staged = path.join(path.dirname(resolverPath), `.vault-timeout-${process.pid}.js`);
-  tempDirs.push(staged);
-  const source = readFileSync(resolverPath, "utf8");
-  const stagedSource = source.replace(
-    "const VAULT_FETCH_TIMEOUT_MS = 5000;",
-    "const VAULT_FETCH_TIMEOUT_MS = 500;",
-  );
-  expect(stagedSource).not.toBe(source);
-  await writeFile(staged, stagedSource, "utf8");
-  return staged;
-}
 
 afterEach(async () => {
   try {
@@ -378,10 +364,14 @@ it("times out while reading a stalled Vault JSON response body", async () => {
   const vaultAddr = await startVaultServer((_request, response) => {
     response.write('{"data":{"data":{"value":"partial');
   });
-  const result = await runTokenResolver(vaultAddr, {
-    resolverExecutablePath: await writeTimeoutResolver(),
-    timeoutMs: 2_500,
-  });
+  const result = await runResolver(
+    {
+      VAULT_ADDR: vaultAddr,
+      VAULT_TOKEN: "not-a-real-auth-header",
+      OPENCLAW_TIMEOUTS: JSON.stringify({ "plugin.vault.fetch": 500 }),
+    },
+    { timeoutMs: 2_500 },
+  );
 
   expectResponse(result, { request: "Vault request failed." }, 1);
 });

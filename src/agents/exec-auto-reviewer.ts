@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolsConfig } from "../config/types.tools.js";
 import {
@@ -315,7 +316,7 @@ export function createModelExecAutoReviewer(params: {
   const modelRef = coerceToolModelConfig(params.reviewer?.model).primary;
   const timeoutMs = resolveTimerTimeoutMs(
     params.reviewer?.timeoutMs,
-    DEFAULT_EXEC_REVIEWER_TIMEOUT_MS,
+    resolveTimeoutMs("agents.exec-reviewer", DEFAULT_EXEC_REVIEWER_TIMEOUT_MS),
     1_000,
   );
   return async (input) => {

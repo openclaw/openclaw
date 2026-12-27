@@ -3,6 +3,7 @@ import {
   assertConfigWriteAllowedInCurrentMode,
   readConfigFileSnapshot,
 } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { retainCurrentDeferredUpdateWarnings } from "../../infra/deferred-update-warnings.js";
 import { readInstallOwner } from "../../infra/install-owner.js";
@@ -117,7 +118,9 @@ export async function finishInterruptedUpdate(
   await withUpdateDatabaseEngine(process.env, async () => {
     const options = {
       env: resolveServiceRefreshEnv(process.env, tryProcessCwd()),
-      busyTimeoutMs: parseUpdateTimeoutMs(opts.timeout) ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+      busyTimeoutMs:
+        parseUpdateTimeoutMs(opts.timeout) ??
+        resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
     };
     await reconcileAbandonedUpdateRunsAsync({ runIds: recoveryRunIds }, options).catch(
       (error: unknown) => {

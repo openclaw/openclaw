@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -86,7 +87,13 @@ function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: EngineConnect
     const staleReasonFor = createAgentDatabaseLeaseStaleReasonReader();
     return readAgentDatabaseLeases(database).filter((row) => !staleReasonFor(row));
   };
-  return isPostgresSqlConnection(database) ? read() : runWithSqliteBusyTimeout(database, 250, read);
+  return isPostgresSqlConnection(database)
+    ? read()
+    : runWithSqliteBusyTimeout(
+        database,
+        resolveTimeoutMs("state.openclaw-agent-db-lease-inspection.run-with-sqlite-busy", 250),
+        read,
+      );
 }
 
 export async function assertNoOpenClawAgentDatabaseLeasesReadOnly(

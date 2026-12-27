@@ -9,6 +9,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { logVerbose } from "../../globals.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -592,7 +593,9 @@ export async function runManagerTurn(params: {
               const turnOutcome = await awaitTurnWithTimeout({
                 sessionKey,
                 turnPromise,
-                timeoutMs: turnTimeoutMs + ACP_TURN_TIMEOUT_GRACE_MS,
+                timeoutMs:
+                  turnTimeoutMs +
+                  resolveTimeoutMs("acp.acp-turn-timeout-grace", ACP_TURN_TIMEOUT_GRACE_MS),
                 timeoutLabelMs: turnTimeoutMs,
                 onTimeout: async () => {
                   eventGate.open = false;

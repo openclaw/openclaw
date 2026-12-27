@@ -1,4 +1,5 @@
 import { buildSessionEndHookPayload } from "../auto-reply/reply/session-hooks.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { logVerbose } from "../globals.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createSessionEndTranscriptSourceLease } from "../plugins/session-end-transcript.js";
@@ -18,7 +19,13 @@ export async function drainActiveSessionsForShutdown(params: {
   if (tracked.length === 0) {
     return { emittedSessionIds: [], timedOut: false };
   }
-  const totalTimeoutMs = Math.max(100, Math.floor(params.totalTimeoutMs ?? 2_000));
+  const totalTimeoutMs = Math.max(
+    100,
+    Math.floor(
+      params.totalTimeoutMs ??
+        resolveTimeoutMs("gateway.active-sessions-shutdown-drain.total", 2_000),
+    ),
+  );
   const emittedSessionIds: string[] = [];
   const transcriptLeases: Array<{ revoke(): void }> = [];
   const hookRunner = getGlobalHookRunner();

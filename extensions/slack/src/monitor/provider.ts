@@ -55,7 +55,7 @@ import { openSlackPresenceCooldownStore } from "./presence-cooldown-store.js";
 import {
   createSlackPresenceMonitor,
   hasSlackPresenceEventsEnabled,
-  SLACK_PRESENCE_REQUEST_TIMEOUT_MS,
+  resolveSlackPresenceRequestTimeoutMs,
 } from "./presence-monitor.js";
 import {
   createSlackBoltApp,
@@ -248,6 +248,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
   const monitorContextRef: { current?: SlackMonitorContext } = {};
   const { app, receiver, socketClient, socketModeLogger } = createSlackBoltApp({
     interop: await getSlackBoltInterop(),
+    cfg,
     slackMode,
     token,
     appToken: slackMode === "socket" ? (appToken ?? undefined) : undefined,
@@ -336,7 +337,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
   let authIdentityWarning: string | undefined;
   let authTestIdentity: SlackAuthTestIdentity | undefined;
   try {
-    const auth = await createSlackStartupAuthClient(token, clientOptions).auth.test();
+    const auth = await createSlackStartupAuthClient(token, clientOptions, cfg).auth.test();
     const authUserId = normalizeOptionalString(auth.user_id) ?? "";
     const resolvedIdentity = resolveSlackRuntimeIdentity({
       identity: account.identity,
@@ -459,8 +460,9 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
       return;
     }
     presenceRequestAbort = new AbortController();
+    const requestTimeoutMs = resolveSlackPresenceRequestTimeoutMs(cfg);
     const options = resolveSlackLookupClientOptions(
-      { ...clientOptions, timeout: SLACK_PRESENCE_REQUEST_TIMEOUT_MS },
+      { ...clientOptions, timeout: requestTimeoutMs },
       slackDispatchers.webApi,
     );
     options.fetch = withSlackPresenceLifecycleSignal(
@@ -478,6 +480,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
       system: getSlackRuntime().system,
       accountId: account.accountId,
       accountConfig: slackCfg.presenceEvents,
+      requestTimeoutMs,
       resolveClient: (workspaceTeamId) => resolveClient(workspaceTeamId).users,
       cooldownStore: openSlackPresenceCooldownStore(),
       log: runtime.log,
@@ -563,7 +566,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     }
     const recovery = (async () => {
       try {
-        const auth = await createSlackStartupAuthClient(token, clientOptions).auth.test();
+        const auth = await createSlackStartupAuthClient(token, clientOptions, cfg).auth.test();
         const recoveredInstallationIdentity = resolveSlackInstallationIdentity({
           auth,
           transportApiAppId: expectedApiAppIdFromAppToken,
@@ -738,6 +741,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
         });
       });
       await relaySource.monitorSlackRelaySource({
+        cfg,
         config: relayConfig,
         acceptRelayEvent: durableIngress.acceptRelayEvent,
         runtime,

@@ -8,6 +8,7 @@ import type {
 } from "../../packages/gateway-client/src/client.js";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   clearDeviceAuthToken,
   clearOriginDeviceToken,
@@ -292,7 +293,9 @@ export class GatewayClient {
       this.#tunnel = await startSshPortForward({
         ...route,
         localPortPreferred: Number(url.port) || (url.protocol === "wss:" ? 443 : 80),
-        timeoutMs: this.#options.preauthHandshakeTimeoutMs ?? 10_000,
+        timeoutMs:
+          this.#options.preauthHandshakeTimeoutMs ??
+          resolveTimeoutMs("gateway.preauth-handshake", 10_000),
         signal: this.#lifetime.signal,
       });
     }

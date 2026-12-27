@@ -1283,6 +1283,51 @@ describe("callGateway error details", () => {
     },
   );
 
+  it.each([
+    [undefined, 40_000],
+    [75_000, 75_000],
+  ] as const)(
+    "uses setup detection's fallback only without config (%s)",
+    async (configured, expected) => {
+      setGatewayConfig({ mode: "local", callTimeoutMs: configured });
+      await callGateway({ method: "openclaw.setup.detect" });
+      expect(lastRequestOptions?.opts?.timeoutMs).toBe(expected);
+    },
+  );
+
+  it("uses the local request preference, not the local target, with an authenticated URL", async () => {
+    setGatewayConfig({ mode: "local", callTimeoutMs: 20_000 });
+    const url = "ws://127.0.0.1:19990";
+    await callGatewayCli({ method: "health", url, token: "fixture" });
+    expect(lastClientOptions?.url).toBe(url);
+    expect(lastRequestOptions?.opts?.timeoutMs).toBe(20_000);
+  });
+
+  it("ends a configured request after its own deadline, not the handshake grace", async () => {
+    const env = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
+    try {
+      process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";
+      setGatewayConfig({ mode: "local", callTimeoutMs: 250 });
+      vi.useFakeTimers();
+      gatewayClientRequest = async (method, params, opts) => {
+        lastRequestOptions = { method, params, opts };
+        return new Promise(() => {});
+      };
+      let error: unknown;
+      const pending = callGateway({ method: "health" }).catch((caught: unknown) => {
+        error = caught;
+      });
+      await vi.advanceTimersByTimeAsync(249);
+      expect(lastRequestOptions?.opts?.timeoutMs).toBe(250);
+      expect(error).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(error).toMatchObject({ kind: "timeout", timeoutMs: 250 });
+      await pending;
+    } finally {
+      env.restore();
+    }
+  });
+
   it("retains a safe startup deadline with handshake environment", async () => {
     const handshakeEnv = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
     try {

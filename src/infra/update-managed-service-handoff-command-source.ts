@@ -1,5 +1,3 @@
-import { SCHTASKS_TIMEOUT_MS } from "../daemon/schtasks-budget.js";
-
 export const MANAGED_HANDOFF_COMMAND_SOURCE = String.raw`
 // Elapsed-time budget: survives wall-clock steps, unlike an epoch deadline read back
 // with Date.now(). Spawn deadlines stay epoch-valued for the cross-process contract.
@@ -16,7 +14,7 @@ function runServiceCommand(command, args, onSpawn, deadline, timeoutCap) {
     if (remaining <= 0) return resolve({ code: 1, stdout: "", stderr: "" });
     const scheduledTask = command === "schtasks.exe";
     const timeoutMs = Math.min(timeoutCap ?? remaining, remaining,
-      scheduledTask ? ${SCHTASKS_TIMEOUT_MS} : Infinity);
+      scheduledTask ? params.schtasksTimeoutMs : Infinity);
     const output = { stdout: "", stderr: "" };
     const launchdInspection = command === "launchctl" && args[0] === "print";
     let inspectionOverflow = false;

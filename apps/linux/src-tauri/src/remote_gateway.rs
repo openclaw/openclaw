@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use tauri::Url;
 
 const DEFAULT_GATEWAY_PORT: u16 = 18789;
-const TUNNEL_READY_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) struct SshTunnel {
     child: Child,
@@ -1061,17 +1060,25 @@ pub(crate) fn start_tunnel(
     if cancelled() {
         return Err("The SSH connection was superseded.".to_string());
     }
+    let ready = openclaw_gateway_client::configured_timeout("desktop.ssh.ready");
+    let connect = openclaw_gateway_client::configured_timeout("desktop.ssh.connect")
+        .or(ready)
+        .unwrap_or(Duration::from_secs(5));
+    let ready = ready.unwrap_or_else(|| connect + Duration::from_secs(3));
+    let probe = openclaw_gateway_client::operation_timeout("desktop.ssh.probe", 150);
+    let liveness = openclaw_gateway_client::operation_timeout("desktop.ssh.server-alive", 45_000);
+    let interval_seconds = liveness.as_millis().div_ceil(1000).min(15);
     for option in [
         "BatchMode=yes",
         "StrictHostKeyChecking=yes",
         "ExitOnForwardFailure=yes",
-        "ConnectTimeout=5",
+        &format!("ConnectTimeout={}", connect.as_millis().div_ceil(1000)),
         "ControlMaster=no",
         "ControlPath=none",
         "ControlPersist=no",
         "ForkAfterAuthentication=no",
-        "ServerAliveInterval=15",
-        "ServerAliveCountMax=3",
+        &format!("ServerAliveInterval={interval_seconds}"),
+        &format!("ServerAliveCountMax={}", liveness.as_millis().div_ceil(1000 * interval_seconds)),
     ] {
         command.args(["-o", option]);
     }
@@ -1083,7 +1090,7 @@ pub(crate) fn start_tunnel(
         .spawn()
         .map_err(|error| format!("Could not start the SSH tunnel: {error}"))?;
     let mut tunnel = SshTunnel { child };
-    let deadline = Instant::now() + TUNNEL_READY_TIMEOUT;
+    let deadline = Instant::now() + ready;
     let local_address = SocketAddr::from(([127, 0, 0, 1], local_port));
     loop {
         if cancelled() {
@@ -1104,7 +1111,7 @@ pub(crate) fn start_tunnel(
                 "SSH connection failed: {detail}. Verify the host key and SSH key authentication."
             ));
         }
-        if TcpStream::connect_timeout(&local_address, Duration::from_millis(150)).is_ok() {
+        if TcpStream::connect_timeout(&local_address, probe.min(deadline.saturating_duration_since(Instant::now()))).is_ok() {
             let url = Url::parse(&format!("ws://127.0.0.1:{local_port}"))
                 .map_err(|_| "Could not construct local SSH tunnel URL.".to_string())?;
             return Ok((tunnel, url));
@@ -1114,7 +1121,7 @@ pub(crate) fn start_tunnel(
                 "SSH tunnel did not become ready. Verify the host and SSH key.".to_string(),
             );
         }
-        thread::sleep(Duration::from_millis(75));
+        thread::sleep(Duration::from_millis(75).min(deadline.saturating_duration_since(Instant::now())));
     }
 }
 

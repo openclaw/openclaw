@@ -1,4 +1,5 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
@@ -96,24 +97,27 @@ type OllamaCloudAuth =
 export async function checkOllamaCloudAuth(
   baseUrl: string,
   signal?: AbortSignal,
+  config?: OpenClawConfig,
 ): Promise<OllamaCloudAuth> {
   try {
     const apiBase = resolveOllamaApiBase(baseUrl);
+    const timeoutMs = resolveTimeoutMs("plugin.ollama.cloud-auth-check", 5000, config);
     const { response, release } = await fetchWithSsrFGuard({
       url: `${apiBase}/api/me`,
       init: {
         method: "POST",
       },
-      timeoutMs: 5000,
+      timeoutMs,
       policy: buildOllamaBaseUrlSsrFPolicy(apiBase),
       auditContext: "ollama-setup.me",
       signal,
     });
     try {
       if (response.status === 401) {
-        const data = await readProviderJsonObjectResponse(response, "ollama.cloud-auth").catch(
-          () => undefined,
-        );
+        const data = await readProviderJsonObjectResponse(response, "ollama.cloud-auth", {
+          chunkTimeoutMs: timeoutMs,
+          signal,
+        }).catch(() => undefined);
         return {
           status: "signed-out",
           signinUrl: typeof data?.signin_url === "string" ? data.signin_url : undefined,
@@ -221,7 +225,7 @@ export async function promptAndConfigureOllama(params: {
   let listing;
   for (let attempt = 0; ; attempt++) {
     try {
-      listing = await fetchOllamaModels(baseUrl, { signal, discoveryMode: "strict" });
+      listing = await fetchOllamaModels(baseUrl, { signal, config: cfg, discoveryMode: "strict" });
       break;
     } catch (error) {
       if (signal?.aborted) {
@@ -247,7 +251,7 @@ export async function promptAndConfigureOllama(params: {
   }
 
   const cloudAuth =
-    mode === "cloud-local" ? await checkOllamaCloudAuth(baseUrl, signal) : undefined;
+    mode === "cloud-local" ? await checkOllamaCloudAuth(baseUrl, signal, cfg) : undefined;
   signal?.throwIfAborted();
   if (cloudAuth?.status === "signed-out") {
     await prompter.note(
@@ -266,7 +270,7 @@ export async function promptAndConfigureOllama(params: {
     }
   }
   const { inspectedModels, discoveredModelsByName, inspectionFailures, hasToolsCapableModel } =
-    await scanOllamaModelsForSetup({ baseUrl, models, inspectTools: true, signal });
+    await scanOllamaModelsForSetup({ baseUrl, models, inspectTools: true, signal, config: cfg });
 
   if (inspectionFailures.length > 0) {
     await prompter.note(
@@ -288,7 +292,9 @@ export async function promptAndConfigureOllama(params: {
       initialValue: false,
     });
     if (shouldPullRecommended) {
-      if (!(await pullOllamaModel(baseUrl, OLLAMA_RECOMMENDED_TOOLS_MODEL, prompter, signal))) {
+      if (
+        !(await pullOllamaModel(baseUrl, OLLAMA_RECOMMENDED_TOOLS_MODEL, prompter, signal, cfg))
+      ) {
         throw new WizardCancelledError("Failed to download recommended Ollama model");
       }
       signal?.throwIfAborted();
@@ -296,6 +302,7 @@ export async function promptAndConfigureOllama(params: {
         baseUrl,
         [{ name: OLLAMA_RECOMMENDED_TOOLS_MODEL }],
         signal,
+        cfg,
       );
       if (recommendedScan.inspectionFailures.length > 0) {
         throw new WizardCancelledError(
@@ -340,10 +347,14 @@ export async function promptAndConfigureOllama(params: {
 async function filterSignedOutOllamaCloudModels(
   baseUrl: string,
   models: OllamaTagModel[],
+  config: OpenClawConfig,
 ): Promise<OllamaTagModel[]> {
   const needsCloud = (model: OllamaTagModel) =>
     isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
-  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
+  if (
+    models.some(needsCloud) &&
+    (await checkOllamaCloudAuth(baseUrl, undefined, config)).status === "signed-out"
+  ) {
     return models.filter((model) => !needsCloud(model));
   }
   return models;
@@ -353,6 +364,7 @@ async function resolveNonInteractiveOllamaModels(
   baseUrl: string,
   name: string | undefined,
   models: OllamaTagModel[],
+  config: OpenClawConfig,
 ): Promise<{ models: OllamaTagModel[]; requestedCloudAuth?: OllamaCloudAuth }> {
   if (name) {
     const key = getOllamaLatestDedupeKey(name);
@@ -364,14 +376,17 @@ async function resolveNonInteractiveOllamaModels(
       );
     return {
       models,
-      requestedCloudAuth: requestedNeedsCloud ? await checkOllamaCloudAuth(baseUrl) : undefined,
+      requestedCloudAuth: requestedNeedsCloud
+        ? await checkOllamaCloudAuth(baseUrl, undefined, config)
+        : undefined,
     };
   }
-  const available = await filterSignedOutOllamaCloudModels(baseUrl, models);
+  const available = await filterSignedOutOllamaCloudModels(baseUrl, models, config);
   if (available.length !== models.length) {
     for (const model of available) {
       const capabilities =
-        model.capabilities ?? (await queryOllamaModelShowInfoCached(baseUrl, model)).capabilities;
+        model.capabilities ??
+        (await queryOllamaModelShowInfoCached(baseUrl, model, { config })).capabilities;
       if (!isOllamaNonChatModel({ name: model.name, capabilities })) {
         return { models: available };
       }
@@ -403,7 +418,7 @@ export async function validateOllamaNonInteractive(
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
   }
-  const discovery = await fetchOllamaModels(baseUrl);
+  const discovery = await fetchOllamaModels(baseUrl, { config: ctx.config });
   if (!discovery.reachable) {
     throw new Error(
       `Ollama could not be reached at ${baseUrl}.\nDownload it at https://ollama.com/download`,
@@ -417,6 +432,7 @@ export async function validateOllamaNonInteractive(
     baseUrl,
     requestedModel,
     discovery.models,
+    ctx.config,
   );
   const availableModelNames = models.map((model) => model.name);
   if (cloudAuth?.status === "unavailable") {
@@ -430,7 +446,9 @@ export async function validateOllamaNonInteractive(
     );
   }
   if (requestedModel && isOllamaCloudModel(requestedModel)) {
-    const showInfo = await queryOllamaModelShowInfo(baseUrl, requestedModel);
+    const showInfo = await queryOllamaModelShowInfo(baseUrl, requestedModel, {
+      config: ctx.config,
+    });
     if (typeof showInfo.contextWindow !== "number" && (showInfo.capabilities?.length ?? 0) === 0) {
       throw new Error(
         `Ollama model ${requestedModel} was not found at ${baseUrl}.\nAvailable models: ${
@@ -459,7 +477,9 @@ export async function validateOllamaNonInteractive(
       );
     }
     const listedModel = models.find((model) => model.name === availableName);
-    const inspectedModel = await queryOllamaModelShowInfo(baseUrl, availableName);
+    const inspectedModel = await queryOllamaModelShowInfo(baseUrl, availableName, {
+      config: ctx.config,
+    });
     requireOllamaChatModel({
       name: availableName,
       capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
@@ -486,6 +506,7 @@ export async function configureOllamaNonInteractive(params: {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
   }
   const { models: listedModels } = await fetchOllamaModels(baseUrl, {
+    config: params.nextConfig,
     discoveryMode: "strict",
   }).catch((error: unknown) => {
     if (isTransientNetworkError(error)) {
@@ -500,13 +521,18 @@ export async function configureOllamaNonInteractive(params: {
     baseUrl,
     explicitModel,
     listedModels,
+    params.nextConfig,
   );
   if (cloudAuth?.status === "signed-out") {
     throw new Error(
       `Ollama cannot use ${explicitModel} while signed out. Run \`ollama signin\` on the configured Ollama host and retry.`,
     );
   }
-  const { discoveredModelsByName } = await scanOllamaModelsForSetup({ baseUrl, models });
+  const { discoveredModelsByName } = await scanOllamaModelsForSetup({
+    baseUrl,
+    models,
+    config: params.nextConfig,
+  });
   const modelNames = models.map((model) => model.name);
   const orderedModelNames = mergeUniqueModelNames(
     OLLAMA_SUGGESTED_MODELS_LOCAL.filter(
@@ -540,6 +566,7 @@ export async function configureOllamaNonInteractive(params: {
       baseUrl,
       requestedDefaultModelId,
       params.runtime,
+      params.nextConfig,
     );
     if (pulledRequestedModel) {
       availableModelNames.add(requestedDefaultModelId);
@@ -560,9 +587,11 @@ export async function configureOllamaNonInteractive(params: {
       discoveredModelsByName.get(name) ??
       expectDefined(
         (
-          await enrichOllamaModelsWithContext(baseUrl, [
-            models.find((candidate) => candidate.name === name) ?? { name },
-          ])
+          await enrichOllamaModelsWithContext(
+            baseUrl,
+            [models.find((candidate) => candidate.name === name) ?? { name }],
+            { config: params.nextConfig },
+          )
         )[0],
         "selected Ollama setup model",
       );
@@ -574,7 +603,7 @@ export async function configureOllamaNonInteractive(params: {
 
   if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
     const fallbackModels = explicitModel
-      ? await filterSignedOutOllamaCloudModels(baseUrl, models)
+      ? await filterSignedOutOllamaCloudModels(baseUrl, models, params.nextConfig)
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
@@ -625,7 +654,7 @@ export async function ensureOllamaModelPulled(
   if (isOllamaCloudModel(modelName)) {
     return;
   }
-  const { models } = await fetchOllamaModels(baseUrl);
+  const { models } = await fetchOllamaModels(baseUrl, { config: params.config });
   if (
     findAvailableOllamaModelName(
       modelName,
@@ -634,7 +663,7 @@ export async function ensureOllamaModelPulled(
   ) {
     return;
   }
-  if (!(await pullOllamaModel(baseUrl, modelName, params.prompter))) {
+  if (!(await pullOllamaModel(baseUrl, modelName, params.prompter, undefined, params.config))) {
     throw new WizardCancelledError("Failed to download selected Ollama model");
   }
   if (
@@ -652,7 +681,9 @@ export async function ensureOllamaModelPulled(
   ) {
     return;
   }
-  const { capabilities } = await queryOllamaModelShowInfo(baseUrl, modelName);
+  const { capabilities } = await queryOllamaModelShowInfo(baseUrl, modelName, {
+    config: params.config,
+  });
   const vision = capabilities?.includes("vision");
   if (existing && vision === false) {
     row.input = row.input.filter((input) => input !== "image");

@@ -1,10 +1,11 @@
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildPluginConfigSchema, type OpenClawPluginConfigSchema } from "openclaw/plugin-sdk/core";
 import {
   formatPluginConfigIssue,
   mapPluginConfigIssues,
 } from "openclaw/plugin-sdk/extension-shared";
-import { MAX_TIMER_TIMEOUT_SECONDS } from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_SECONDS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { z } from "zod";
 
 type ProducedOpenShellPluginConfig = ReturnType<typeof resolveOpenShellPluginConfig>;
@@ -165,7 +166,7 @@ export function createOpenShellPluginConfigSchema(): OpenClawPluginConfigSchema 
   });
 }
 
-export function resolveOpenShellPluginConfig(value: unknown) {
+export function resolveOpenShellPluginConfig(value: unknown, config?: OpenClawConfig) {
   const parsed = OpenShellPluginConfigSchema.safeParse(value === undefined ? {} : value);
   if (!parsed.success) {
     const message = formatPluginConfigIssue(parsed.error.issues[0]);
@@ -190,9 +191,25 @@ export function resolveOpenShellPluginConfig(value: unknown) {
     remoteAgentWorkspaceDir: normalizeOpenShellRemotePath(
       cfg.remoteAgentWorkspaceDir ?? DEFAULT_REMOTE_AGENT_WORKSPACE_DIR,
     ),
-    timeoutMs:
-      typeof cfg.timeoutSeconds === "number"
+    get timeoutMs() {
+      return typeof cfg.timeoutSeconds === "number"
         ? Math.floor(cfg.timeoutSeconds * 1000)
-        : DEFAULT_TIMEOUT_MS,
+        : resolveTimeoutMs("plugin.openshell.command", DEFAULT_TIMEOUT_MS, config);
+    },
   };
+}
+
+export function resolveOpenShellCreateTimeoutMs(
+  config: OpenClawConfig,
+  plugin: ResolvedOpenShellPluginConfig,
+) {
+  const configuredCommand = config.plugins?.entries?.openshell?.config?.timeoutSeconds;
+  const createTimeout = resolveTimeoutMs(
+    "plugin.openshell.sandbox-create",
+    Math.max(300_000, plugin.timeoutMs),
+    config,
+  );
+  return typeof configuredCommand === "number"
+    ? Math.max(plugin.timeoutMs, createTimeout)
+    : createTimeout;
 }

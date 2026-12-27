@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { parseArgs } from "node:util";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   inspectDockerImageVersion,
@@ -11,7 +12,6 @@ import {
 import { compareReleaseVersions } from "./lib/release-version.mjs";
 import { parsePlatform, verifyDockerAttestations } from "./verify-docker-attestations.mjs";
 
-const DOCKER_TIMEOUT_MS = 120_000;
 const REQUIRED_PLATFORMS = Object.freeze([
   parsePlatform("linux/amd64"),
   parsePlatform("linux/arm64"),
@@ -95,7 +95,7 @@ function runDocker(args, execFileSyncImpl, revalidateAuthority) {
     killSignal: "SIGKILL",
     maxBuffer: 20 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: DOCKER_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("release.docker.channel-command", 120_000),
   });
 }
 

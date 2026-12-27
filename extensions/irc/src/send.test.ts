@@ -408,6 +408,29 @@ describe("IRC outbound and probing", () => {
     },
   );
 
+  it.each([
+    { configured: 75, override: undefined, expectedProbe: 75, expectedSend: 75 },
+    { configured: 70_000, override: undefined, expectedProbe: 70_000, expectedSend: 70_000 },
+    { configured: 75, override: 700, expectedProbe: 700, expectedSend: 75 },
+    { configured: -1, override: undefined, expectedProbe: 8_000, expectedSend: 12_000 },
+  ])("passes send and probe connection budgets: %j", async (row) => {
+    const config: CoreConfig = {
+      ...cfg,
+      timeouts: {
+        "plugin.irc.probe-connect": row.configured,
+        "plugin.irc.send-connect": row.configured,
+      },
+    };
+    await probeIrc(config, { timeoutMs: row.override });
+    expect(mocks.connectIrcClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connectTimeoutMs: row.expectedProbe }),
+    );
+    await send({ cfg: config });
+    expect(mocks.connectIrcClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connectTimeoutMs: row.expectedSend }),
+    );
+  });
+
   it("formats non-Error probe failures", async () => {
     mocks.connectIrcClient.mockRejectedValue({ code: "ECONNREFUSED" });
     await expect(probeIrc(cfg)).resolves.toEqual({

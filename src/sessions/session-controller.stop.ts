@@ -7,6 +7,7 @@ import {
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
@@ -707,11 +708,17 @@ async function drainSessionControllerOwnersForTest(): Promise<void> {
       failures.push(error);
     });
   if (
-    !(await waitForSessionControllerSettlement(settlement, SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))
+    !(await waitForSessionControllerSettlement(
+      settlement,
+      resolveTimeoutMs(
+        "sessions.session-controller-contracts.session-controller-drain",
+        SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+      ),
+    ))
   ) {
     failures.push(
       new Error(
-        `Session-controller cleanup remains pending after ${SESSION_CONTROLLER_DRAIN_TIMEOUT_MS}ms`,
+        `Session-controller cleanup remains pending after ${resolveTimeoutMs("sessions.session-controller-contracts.session-controller-drain", SESSION_CONTROLLER_DRAIN_TIMEOUT_MS)}ms`,
       ),
     );
   }

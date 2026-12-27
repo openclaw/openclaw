@@ -215,7 +215,7 @@ extension OnboardingView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Look again") {
-                    self.gatewayDiscovery.refreshRemoteFallbackNow(timeoutSeconds: 5.0)
+                    self.gatewayDiscovery.refreshRemoteFallbackNow()
                 }
                 .buttonStyle(.link)
                 .font(.caption)

@@ -91,7 +91,7 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                     }
                     let root = try Self.verifyHandoff(handoff, claw: claw, keys: keys)
                     return try await self.awaitAdmission(
-                        session: session, claw: claw, rootFingerprint: root, keys: keys, until: self.now() + 120)
+                        session: session, claw: claw, rootFingerprint: root, keys: keys)
                 }
             } else if let current = accepted, await confirmed() == false {
                 try? await self.abort(attempt, to: current.approver, session: session, claw: claw, keys: keys)
@@ -359,10 +359,11 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
         rootFingerprint: String,
-        keys: OpenClawIDOwnerDeviceKeys,
-        until deadline: Int64) async throws -> OpenClawIDOwnerEnrolled
+        keys: OpenClawIDOwnerDeviceKeys) async throws -> OpenClawIDOwnerEnrolled
     {
-        while self.now() < deadline {
+        let budget = NativeTimeouts.seconds("id.ownerAdmissionWait", default: 120)
+        let deadline = Double(self.now()) + budget
+        while Double(self.now()) < deadline {
             if let enrolled = try await self.admitted(
                 session: session,
                 claw: claw,
@@ -371,7 +372,8 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             {
                 return enrolled
             }
-            try await self.sleep(3_000_000_000)
+            let remaining = max(0, deadline - Double(self.now()))
+            try await self.sleep(UInt64(min(3, remaining) * 1_000_000_000))
         }
         throw OpenClawIDOwnerEnrollmentError.expired
     }

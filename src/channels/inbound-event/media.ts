@@ -1,5 +1,6 @@
 import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { HistoryMediaEntry } from "../../auto-reply/reply/history.types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import {
   normalizeMediaFacts,
@@ -131,7 +132,10 @@ export async function toInboundMediaFactsWithMetadata(
   const metadata = await probeMediaFilesWithinBudget(
     candidates.map((candidate) => ({ filePath: candidate.localPath, kind: candidate.kind })),
     {
-      budgetMs: INBOUND_MEDIA_PROBE_BUDGET_MS,
+      budgetMs: resolveTimeoutMs(
+        "channels.inbound-media-probe-budget",
+        INBOUND_MEDIA_PROBE_BUDGET_MS,
+      ),
       concurrency: INBOUND_MEDIA_PROBE_CONCURRENCY,
       maxProbes: MAX_INBOUND_MEDIA_PROBES,
     },

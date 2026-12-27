@@ -5,6 +5,12 @@ if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 
 fi
 set -euo pipefail
 
+stage_timeout_seconds() {
+  if [[ -z "${OPENCLAW_TIMEOUTS:-}" ]]; then printf '%s\n' "$2"; return; fi
+  node -e 'let value; try { value = JSON.parse(process.env.OPENCLAW_TIMEOUTS)[process.argv[1]]; } catch {}
+    console.log(Number.isSafeInteger(value) && value > 0 && value <= 2147000000 ? Math.ceil(value / 1000) : process.argv[2])' "$1" "$2"
+}
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PIN="$ROOT_DIR/scripts/lib/openclaw-bun.json"
 DESTINATION="${1:-}"
@@ -26,14 +32,14 @@ download() {
 
   if [[ ! -f "$WORK/release.json" ]] &&
      { time curl --fail --location --proto '=https' --proto-redir '=https' --no-progress-meter --show-error \
-       --connect-timeout 15 --max-time 300 \
+       --connect-timeout "$(stage_timeout_seconds build.bun-connect 15)" --max-time "$(stage_timeout_seconds build.bun-download 300)" \
        --output "$WORK/$1" "https://github.com/openclaw/bun/releases/download/$TAG/$1"; }; then
     return
   fi
   if [[ ! -f "$WORK/release.json" ]]; then
     echo "WARN: Bun release download failed; trying the GitHub asset API" >&2
     time curl --fail --location --proto '=https' --proto-redir '=https' --no-progress-meter --show-error \
-      --connect-timeout 15 --max-time 30 --retry 2 --retry-max-time 60 \
+      --connect-timeout "$(stage_timeout_seconds build.bun-connect 15)" --max-time "$(stage_timeout_seconds build.bun-release-metadata 30)" --retry 2 --retry-max-time "$(stage_timeout_seconds build.bun-release-metadata-retry 60)" \
       --output "$WORK/release.json" "https://api.github.com/repos/openclaw/bun/releases/tags/$TAG"
   fi
   local asset_id
@@ -48,7 +54,7 @@ console.log(assets[0].id);
 JS
 )"
   time curl --fail --location --proto '=https' --proto-redir '=https' --no-progress-meter --show-error \
-    --connect-timeout 15 --max-time 300 --retry 7 --retry-max-time 300 \
+    --connect-timeout "$(stage_timeout_seconds build.bun-connect 15)" --max-time "$(stage_timeout_seconds build.bun-download 300)" --retry 7 --retry-max-time "$(stage_timeout_seconds build.bun-download-retry 300)" \
     --header 'Accept: application/octet-stream' \
     --output "$WORK/$1" "https://api.github.com/repos/openclaw/bun/releases/assets/$asset_id"
 }
