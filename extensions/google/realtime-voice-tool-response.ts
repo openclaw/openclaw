@@ -21,7 +21,7 @@ export function buildGoogleLiveFunctionResponse(params: {
   };
   if (consult) {
     functionResponse.scheduling =
-      consult.interim && consult.spokeInCallingTurn
+      consult.interim && consult.spokeInCallingTurn && !wrapsResult && result.status === "working"
         ? FunctionResponseScheduling.SILENT
         : FunctionResponseScheduling.WHEN_IDLE;
     if (consult.interim) {

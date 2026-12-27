@@ -63,6 +63,12 @@ async function connectBridge(
     onAudio,
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
+    answer: (callId: string) =>
+      void bridge.submitToolResult(
+        callId,
+        { result: "The guest Wi-Fi is Blue Pelican." },
+        { willContinue: true },
+      ),
     final: (callId: string) => void bridge.submitToolResult(callId, { text: "It starts at 3." }),
   };
 }
@@ -117,6 +123,18 @@ describe("Google Live consult result scheduling", () => {
       expect(sentScheduling()).toEqual([["consult-call", scheduling, true]]);
     },
   );
+
+  it("lets Gemini speak an interim answer after a spoken filler", async () => {
+    const results = await connectBridge();
+    receive({ serverContent: SPEECH });
+    callConsult("consult-call");
+    results.working("consult-call");
+    results.answer("consult-call");
+    expect(sentScheduling()).toEqual([
+      ["consult-call", "SILENT", true],
+      ["consult-call", "WHEN_IDLE", true],
+    ]);
+  });
 
   it("counts speech that follows the call in the same turn", async () => {
     const results = await connectBridge();
