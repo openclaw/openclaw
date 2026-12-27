@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   SCHEMA_ARRAY_KEYS,
   SCHEMA_MAP_KEYS,
@@ -6,41 +5,19 @@ import {
   walkSchemaValue,
 } from "./schema-walk.js";
 import { inheritToolSchemaTruncation, truncateToolSchemaDepth } from "./tool-schema-depth.js";
-import { hasMixedEvaluationScopes, setOwnSchemaProperty } from "./tool-schema-refs.js";
 
-export function retainEvaluationScope(
+type RetainConstraint = (
   parent: Record<string, unknown>,
-  assertion: unknown,
-  excluded: ReadonlySet<string>,
-): boolean {
-  for (const key of ["allOf", "anyOf", "oneOf"]) {
-    if (!(key in parent) && !excluded.has(key)) {
-      parent[key] = [assertion];
-      return true;
-    }
-  }
-  return retainConditionalAssertion(parent, assertion, excluded);
-}
+  removed: unknown,
+  visit: (value: unknown) => unknown,
+) => void;
 
-export function retainConditionalAssertion(
-  parent: Record<string, unknown>,
-  assertion: unknown,
-  excluded: ReadonlySet<string>,
-): boolean {
-  if (
-    !excluded.has("if") &&
-    !excluded.has("then") &&
-    !["if", "then", "else"].some((key) => key in parent)
-  ) {
-    parent.if = true;
-    setOwnSchemaProperty(parent, "then", assertion);
-    return true;
-  }
-  return false;
-}
-
-function stripSchemaKeywords(schema: unknown, unsupportedKeywords: ReadonlySet<string>): unknown {
-  const visit = (value: unknown) => stripSchemaKeywords(value, unsupportedKeywords);
+function stripSchemaKeywords(
+  schema: unknown,
+  unsupportedKeywords: ReadonlySet<string>,
+  retain?: RetainConstraint,
+): unknown {
+  const visit = (value: unknown) => stripSchemaKeywords(value, unsupportedKeywords, retain);
   return walkSchemaValue(schema, (obj) => {
     const cleaned: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(obj)) {
@@ -63,11 +40,9 @@ function stripSchemaKeywords(schema: unknown, unsupportedKeywords: ReadonlySet<s
         cleaned[key] = value;
       }
     }
-    if (unsupportedKeywords.has("allOf") && Array.isArray(obj.allOf)) {
+    if (retain && unsupportedKeywords.has("allOf") && Array.isArray(obj.allOf)) {
       for (const part of obj.allOf) {
-        if (isRecord(part) && hasMixedEvaluationScopes(part, obj)) {
-          retainEvaluationScope(cleaned, visit(part), unsupportedKeywords);
-        }
+        retain(cleaned, part, visit);
       }
     }
     return cleaned;
@@ -78,6 +53,17 @@ export function stripUnsupportedSchemaKeywords(
   schema: unknown,
   unsupportedKeywords: ReadonlySet<string>,
 ): unknown {
+  return filterToolSchemaKeywords(schema, unsupportedKeywords);
+}
+
+export function filterToolSchemaKeywords(
+  schema: unknown,
+  unsupportedKeywords: ReadonlySet<string>,
+  retain?: RetainConstraint,
+): unknown {
   const bounded = truncateToolSchemaDepth(schema);
-  return inheritToolSchemaTruncation(bounded, stripSchemaKeywords(bounded, unsupportedKeywords));
+  return inheritToolSchemaTruncation(
+    bounded,
+    stripSchemaKeywords(bounded, unsupportedKeywords, retain),
+  );
 }

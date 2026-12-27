@@ -22,6 +22,7 @@ import {
   findOpenAIStrictSchemaViolations,
   normalizeOpenAIStrictCompatSchema,
 } from "./openai-tool-schema-compat.js";
+import { prepareOpenAIToolParameterNormalizer } from "./openai-tool-schema.js";
 import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import { toolSchemaDepthEntrypoint } from "./tool-schema-depth-runtime.test-support.js";
 import * as schemaDepth from "./tool-schema-depth.js";
@@ -30,6 +31,7 @@ import {
   publishRuntimeToolInputSchema,
   projectRuntimeToolInputSchema,
 } from "./tool-schema-json-projection.js";
+import { setOwnSchemaProperty } from "./tool-schema-refs.js";
 
 const openai = { modelProvider: "openai" };
 const object = (properties: Record<string, unknown>) => ({ type: "object", properties });
@@ -852,6 +854,71 @@ it("declares array items without consuming the index tested by another alternati
   expect(validator.Check({ tags: ["A", 1, 2] })).toBe(false);
 });
 
+it.each([{ keys: ["not"] }, { keys: ["not", "allOf"] }])(
+  "keeps both tuple lengths when Responses excludes $keys",
+  ({ keys }) => {
+    const text = { type: "string" };
+    const first = { type: "array", prefixItems: [text] };
+    const second = { type: "array", prefixItems: [text, { type: "number" }] };
+    const tags = { anyOf: [first, second], unevaluatedItems: false };
+    const project = prepareOpenAIToolParameterNormalizer({ unsupportedToolSchemaKeywords: keys });
+    const parameters = project(required({ tags }));
+    expect(parameters).toHaveProperty("properties.tags.if", { type: "array", items: {} });
+    const scope = keys.includes("allOf") ? "anyOf" : "allOf";
+    expect(parameters).toHaveProperty(["properties", "tags", "then", scope, 0], {
+      anyOf: [{ prefixItems: first.prefixItems }, { prefixItems: second.prefixItems }],
+      unevaluatedItems: false,
+    });
+    for (const key of keys) {
+      expect(JSON.stringify(parameters)).not.toContain(JSON.stringify(key) + ":");
+    }
+    const validator = Compile(parameters);
+    expect(validator.Check({ tags: ["A", 1] })).toBe(true);
+    expect(validator.Check({ tags: ["A", "B"] })).toBe(false);
+    expect(validator.Check({ tags: ["A", 1, 2] })).toBe(false);
+  },
+);
+
+it("keeps scalar choices beside nested arrays when Responses excludes not", () => {
+  const text = { type: "string" };
+  const tuple = { type: "array", prefixItems: [text] };
+  const tags = {
+    anyOf: [{ anyOf: [tuple, { ...tuple, prefixItems: [text, text] }] }, text],
+    unevaluatedItems: false,
+  };
+  const project = prepareOpenAIToolParameterNormalizer({ unsupportedToolSchemaKeywords: ["not"] });
+  const parameters = project(required({ tags }));
+  const validator = Compile(parameters);
+  for (const value of ["C", ["C"], ["C", "F"]]) {
+    expect(validator.Check({ tags: value })).toBe(true);
+  }
+  for (const value of [1, ["C", 1], ["C", "F", "K"]]) {
+    expect(validator.Check({ tags: value })).toBe(false);
+  }
+  expect(JSON.stringify(parameters)).toContain('"items":{}');
+});
+
+it("does not apply a conditional tuple prefix to a shorter array", () => {
+  const prefixItems = [{ type: "string" }];
+  const tags = { if: { minItems: 2 }, unevaluatedItems: { type: "number" } };
+  setOwnSchemaProperty(tags, "then", { type: "array", prefixItems });
+  const [tool] = convertTools([{ name: "tag", description: "", parameters: required({ tags }) }]);
+  assert(tool?.parameters);
+  expect(tool.parameters).toHaveProperty("properties.tags.unevaluatedItems", { type: "number" });
+  expect(tool.parameters).not.toHaveProperty("properties.tags.prefixItems");
+  expect(tool.parameters).toHaveProperty("properties.tags.then.prefixItems", prefixItems);
+});
+
+it("removes excluded source allOf members without relocating their constraints", () => {
+  const schema = {
+    unevaluatedItems: false,
+    allOf: [{ unevaluatedProperties: false }],
+  };
+  const stripped = stripUnsupportedSchemaKeywords(schema, new Set(["allOf"]));
+  expect(stripped).toEqual({ unevaluatedItems: false });
+  expect(schema.allOf).toEqual([{ unevaluatedProperties: false }]);
+});
+
 it("preserves the definition's evaluated properties at a second closure", () => {
   const place = required({ city: { type: "string" } });
   for (const rule of [true, false, { type: "number" }]) {
@@ -861,6 +928,10 @@ it("preserves the definition's evaluated properties at a second closure", () => 
     };
     const [tool] = convertTools([{ name: "weather", description: "", parameters: schema }]);
     assert(tool?.parameters);
+    expect(tool.parameters).toHaveProperty("properties.weather", {
+      ...place,
+      unevaluatedProperties: rule,
+    });
     for (const parameters of [normalize(schema), tool.parameters]) {
       const validator = Compile(parameters);
       expect(validator.Check({ weather: { city: "Oslo" } })).toBe(true);

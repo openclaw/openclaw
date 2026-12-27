@@ -11,11 +11,7 @@ import {
 import type { TSchema } from "typebox";
 import { cleanSchemaForGemini, type GeminiToolSchemaPolicy } from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
-import {
-  retainConditionalAssertion,
-  retainEvaluationScope,
-  stripUnsupportedSchemaKeywords,
-} from "./schema-keyword-strip.js";
+import { filterToolSchemaKeywords } from "./schema-keyword-strip.js";
 import {
   inheritToolSchemaTruncation,
   reportToolSchemaTruncation,
@@ -30,6 +26,7 @@ import {
 import { normalizeToolSchema } from "./tool-schema-normalization.js";
 import {
   assertInSeparateScope,
+  hasMixedEvaluationScopes,
   hasOnlyFieldDeclarations,
   setOwnSchemaProperty,
   inlineLocalToolSchemaRefs,
@@ -205,6 +202,79 @@ function mergePropertySchemas(
   return existing;
 }
 
+function retainEvaluationScope(
+  parent: Record<string, unknown>,
+  assertion: unknown,
+  excluded: ReadonlySet<string>,
+): boolean {
+  for (const key of ["allOf", "anyOf", "oneOf"]) {
+    if (!(key in parent) && !excluded.has(key)) {
+      parent[key] = [assertion];
+      return true;
+    }
+  }
+  return retainConditionalAssertion(parent, assertion, excluded);
+}
+
+function retainConditionalAssertion(
+  parent: Record<string, unknown>,
+  assertion: unknown,
+  excluded: ReadonlySet<string>,
+): boolean {
+  if (
+    !excluded.has("if") &&
+    !excluded.has("then") &&
+    !["if", "then", "else"].some((key) => key in parent)
+  ) {
+    parent.if = true;
+    setOwnSchemaProperty(parent, "then", assertion);
+    return true;
+  }
+  return false;
+}
+
+const ARRAY_SUBSCHEMAS = [
+  "prefixItems",
+  "contains",
+  "items",
+  "additionalItems",
+  "unevaluatedItems",
+];
+const OBJECT_SUBSCHEMAS = [
+  "properties",
+  "patternProperties",
+  "propertyNames",
+  "additionalProperties",
+  "dependentSchemas",
+  "dependencies",
+  "unevaluatedProperties",
+];
+
+function specializeArrayBranch(value: unknown, isArray: boolean): unknown {
+  if (Array.isArray(value)) {
+    return value.map((entry) => specializeArrayBranch(entry, isArray));
+  }
+  if (!isSchemaRecord(value)) {
+    return value;
+  }
+  if (isArray ? !allowsType(value.type, "array") : value.type === "array") {
+    return false;
+  }
+  const branch = { ...value };
+  if (isArray) {
+    delete branch.type;
+  }
+  for (const key of isArray ? OBJECT_SUBSCHEMAS : ARRAY_SUBSCHEMAS) {
+    delete branch[key];
+  }
+  for (const key of EVALUATING_BRANCH_KEYS) {
+    if (key in branch) {
+      setOwnSchemaProperty(branch, key, specializeArrayBranch(branch[key], isArray));
+    }
+  }
+  return branch;
+}
+
 type ArrayItemsMode = "add" | "omit" | "normalize";
 
 function projectArrayRule(schema: Record<string, unknown>, excluded: ReadonlySet<string>): boolean {
@@ -253,13 +323,17 @@ function projectArrayRule(schema: Record<string, unknown>, excluded: ReadonlySet
     return false;
   }
   if (count === undefined) {
-    if (schema.type !== "array") {
-      return false;
-    }
     const assertion: Record<string, unknown> = {};
     const scope: Record<string, unknown> = {};
     if (!retainEvaluationScope(scope, assertion, excluded)) {
       return false;
+    }
+    let nonArray: Record<string, unknown> | undefined;
+    if (schema.type !== "array") {
+      if (!excluded.has("not") || ["if", "then", "else"].some((key) => excluded.has(key))) {
+        return false;
+      }
+      nonArray = {};
     }
     for (const key of [
       "unevaluatedItems",
@@ -270,11 +344,29 @@ function projectArrayRule(schema: Record<string, unknown>, excluded: ReadonlySet
       ...EVALUATING_BRANCH_KEYS,
     ]) {
       if (key in schema) {
-        assertion[key] = schema[key];
+        const value = schema[key];
+        if (EVALUATING_BRANCH_KEYS.includes(key)) {
+          setOwnSchemaProperty(
+            assertion,
+            key,
+            excluded.has("not") ? specializeArrayBranch(value, true) : value,
+          );
+          if (nonArray) {
+            setOwnSchemaProperty(nonArray, key, specializeArrayBranch(value, false));
+          }
+        } else {
+          assertion[key] = value;
+        }
         delete schema[key];
       }
     }
-    Object.assign(schema, scope);
+    if (nonArray) {
+      schema.if = { type: "array", items: {} };
+      setOwnSchemaProperty(schema, "then", scope);
+      schema.else = nonArray;
+    } else {
+      Object.assign(schema, scope);
+    }
     return true;
   }
   if (rule === false && !excluded.has("maxItems")) {
@@ -506,7 +598,15 @@ function normalizeToolParameterSchemaForPolicy(
       cleaned = cleanSchemaForGemini(cleaned, toolName, policy.geminiToolSchema);
     }
     if (unsupportedToolSchemaKeywords.size > 0) {
-      cleaned = stripUnsupportedSchemaKeywords(cleaned, unsupportedToolSchemaKeywords);
+      cleaned = filterToolSchemaKeywords(
+        cleaned,
+        unsupportedToolSchemaKeywords,
+        (parent, part, visit) => {
+          if (isSchemaRecord(part) && hasMixedEvaluationScopes(part, parent)) {
+            retainEvaluationScope(parent, visit(part), unsupportedToolSchemaKeywords);
+          }
+        },
+      );
     }
     if (!unsupportedToolSchemaKeywords.has("items")) {
       cleaned = normalizeArraySchemaItems(
