@@ -44,8 +44,9 @@ The Gateway checks the configured Docker and Podman engines and the engines reco
 existing sandboxes. The first sandboxed reply can wait for this check, even if it needs no
 tools. The Gateway waits for active work in previous shared sandboxes, then stops those
 sandboxes. This includes shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
-files stay in place. The next shared chat uses a new sandbox. The stopped containers remain available
-through their original engine until ordinary sandbox pruning removes them. Save any files
+files stay in place. Subsequent turns use a new sandbox for tools. A text-only reply can finish
+before the new sandbox starts. The stopped containers remain available through their original
+engine until ordinary sandbox pruning removes them. Save any files
 you need from their writable layers before pruning. If they already qualify, save them before
 upgrading.
 
