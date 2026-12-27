@@ -45,7 +45,7 @@ type Decision = { recording: Recording; currentModel?: Choice; pending?: boolean
 
 export function recordingDecision(input: {
   present: (row: Choice) => Choice | undefined;
-  native?: "native" | "host" | "blocked";
+  native?: "blocked" | { auth: "host" | "native"; modelRef?: ChatMetadataReadParams["turnModel"] };
   waiting?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
@@ -71,6 +71,7 @@ export function recordingDecision(input: {
   const turn = scope?.turnModel;
   const initial =
     draft ??
+    (input.native === "blocked" ? undefined : input.native?.modelRef) ??
     (turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
       ? turn.probeFallback
       : turn) ??
@@ -132,19 +133,20 @@ export function recordingDecision(input: {
     requested = permitted;
   }
   const worker = cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker";
-  if (native === "native") {
+  if (native?.auth === "native") {
     const runtime = resolveSessionCatalogRuntime(session);
-    const row = turn && findSelectedCatalogEntry({ catalog: catalog.models, ...turn });
-    if (!turn || !runtime || (!row && !facts?.projector.isCurrent())) {
+    const row = findSelectedCatalogEntry({ catalog: catalog.models, ...initial });
+    if (!runtime || (!row && !facts?.projector.isCurrent())) {
       return unavailable;
     }
-    const { provider, model: id } = turn;
+    const { provider, model: id } = initial;
     const agentRuntime = { id: runtime, source: "model" as const };
     const ref = { provider, id, name: row?.name ?? id, agentRuntime };
     const choice = facts?.project(ref, runtime, true) ?? (row && ref);
     const currentModel = choice && input.present(choice);
     const audio = currentModel?.available !== false && currentModel?.input?.includes("audio");
-    if (!row || !facts || !audio || worker || !supportsRecordingRuntime(runtime)) {
+    const same = turn?.replacedOverride || (turn?.provider === provider && turn.model === id);
+    if (!row || !same || !facts || !audio || worker || !supportsRecordingRuntime(runtime)) {
       return { ...unavailable, currentModel };
     }
     const { snapshot, metadataSnapshot } = facts.projector;

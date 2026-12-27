@@ -129,12 +129,12 @@ export async function prepareSessionModelsList({
           const rows = projectSessionModelCatalog(scope ?? { agentId }, [m], currentConfig, owner);
           return (policy ? policy.catalog({ models: rows }).models : rows)[0];
         },
-        native: valid && !scope?.turnModel?.unsupportedChat ? auth : auth && "blocked",
+        native: !valid && auth ? "blocked" : owner,
         waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,
         agentId,
-        scope: scope && turnModel ? { ...scope, turnModel } : scope,
+        scope,
         draft: params.sessionKey ? undefined : params.recordingTarget,
         operatorModelPolicy: presentation?.modelPolicy,
         result,
