@@ -1757,6 +1757,7 @@
         var recoveryAttempt = 0;
         var recoveryNavigation = 0;
         var bootSettled = false;
+        var importFailed = false;
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
@@ -1825,7 +1826,17 @@
           );
           var urls = Array.from(files, function (file) {
             return file.src || file.href;
-          }).filter(function (url, index, all) {
+          });
+          // The import map names the startup files of every page, preloaded or not.
+          try {
+            var imports = JSON.parse(
+              document.querySelector('script[type="importmap"]').textContent,
+            ).imports;
+            Object.keys(imports).forEach(function (name) {
+              urls.push(new URL(imports[name], document.baseURI).href);
+            });
+          } catch (e) {}
+          urls = urls.filter(function (url, index, all) {
             return url.indexOf(window.location.origin + "/") === 0 && all.indexOf(url) === index;
           });
           return Promise.all(
@@ -1841,7 +1852,11 @@
         }
 
         function stopRecovery() {
+          var classes = document.documentElement.classList;
           var installed =
+            Boolean(window.__OPENCLAW_NATIVE_EMBED__) ||
+            classes.contains("openclaw-native-macos") ||
+            classes.contains("openclaw-native-web-chrome") ||
             window.navigator.standalone === true ||
             (typeof window.matchMedia === "function" &&
               window.matchMedia("(display-mode: standalone)").matches);
@@ -1933,7 +1948,7 @@
                 styles.removeEventListener("error", finishDocumentLoad);
               }
               documentLoaded = true;
-              if (!bootSettled) armFallbackTimer();
+              if (!bootSettled && !importFailed) armFallbackTimer();
             }
             if (styles && styles.media === "print") {
               styles.addEventListener("load", finishDocumentLoad, { once: true });
@@ -1979,7 +1994,9 @@
 
         // The app could not be imported, so waiting for the rest of the grace period can't help.
         window.addEventListener("openclaw-control-ui-import-failed", function () {
-          if (bootSettled || !documentLoaded) return;
+          if (bootSettled) return;
+          importFailed = true;
+          documentLoaded = true;
           window.clearTimeout(timer);
           showFallback();
         });
@@ -1991,7 +2008,9 @@
           window.setTimeout(function () {
             controller.abort();
           }, delay);
+          recoveryController = controller;
           refreshStartupFiles(controller.signal).then(function () {
+            if (bootSettled || recoveryController !== controller) return;
             var documentUrl = new URL(window.location.href);
             documentUrl.searchParams.set("openclaw_mount_recovery", "1");
             window.location.replace(documentUrl.href);

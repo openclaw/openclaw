@@ -344,19 +344,25 @@ describe("Control UI mount fallback", () => {
         ? Promise.resolve({ ok: true } as Response)
         : files.promise,
     );
-    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
-    const preload = win.document.createElement("link");
-    preload.rel = "modulepreload";
-    preload.href = "http://localhost:3000/assets/main.runtime-12345678.js";
+    const win = boot(fetch as never, "http://localhost:3000/settings", "interactive");
+    // Only the import map names the app's own file on most pages.
+    const map = win.document.createElement("script");
+    map.type = "importmap";
+    map.textContent = JSON.stringify({
+      imports: { "./assets/_1_.js": "/assets/main.runtime-12345678.js" },
+    });
     const elsewhere = win.document.createElement("link");
     elsewhere.rel = "modulepreload";
     elsewhere.href = "https://elsewhere.test/other.js";
-    win.document.head.append(preload, elsewhere);
+    win.document.head.append(map, elsewhere);
     win.dispatchEvent(new win.Event("openclaw-control-ui-import-failed"));
     await vi.advanceTimersByTimeAsync(0);
     const refreshed = fetch.mock.calls.filter(([url]) => url.includes("/assets/"));
     expect(refreshed).toEqual([
-      [preload.href, expect.objectContaining({ cache: "reload", credentials: "same-origin" })],
+      [
+        "http://localhost:3000/assets/main.runtime-12345678.js",
+        expect.objectContaining({ cache: "reload", credentials: "same-origin" }),
+      ],
     ]);
     expect(fetch.mock.calls.some(([url]) => url.includes("elsewhere"))).toBe(false);
     expect(fallbackElement(win).hidden).toBe(false);
@@ -380,6 +386,16 @@ describe("Control UI mount fallback", () => {
     reload.click();
     expect(fetch.mock.calls.map(([url]) => url)).toContain(preload.href);
     expect(fetch.mock.calls.every(([, init]) => init.cache === "reload")).toBe(true);
+  });
+
+  it("leaves an app that started after all alone when Reload was pressed", async () => {
+    const files = Promise.withResolvers<Response>();
+    const fetch = vi.fn((_url: string, _init?: RequestInit) => files.promise);
+    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    win.document.getElementById("openclaw-mount-retry")!.click();
+    const signal = fetch.mock.calls[0]![1]!.signal!;
+    rendered(win);
+    expect(signal.aborted).toBe(true);
   });
 
   it.each([
