@@ -10,7 +10,7 @@ import {
 } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
-import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import { RetryAction, SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -113,7 +113,16 @@ export function ModelProvidersContent(props: {
           </Show>
           <Show when={advancedReady() || advancedOpen() || setupAccess() === "allowed"}>
             <Errored
-              fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}
+              fallback={(_error, reset) => (
+                <div role="alert">
+                  {t("modelProviders.catalog.localLoadError")}{" "}
+                  <RetryAction
+                    label={t("modelProviders.catalog.retryLocal")}
+                    disabled={setupAccess() !== "allowed" || catalog.discoverDisabled}
+                    onRetry={reset}
+                  />
+                </div>
+              )}
             >
               <Loading
                 fallback={

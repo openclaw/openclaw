@@ -178,19 +178,110 @@ suite.define(() => {
     });
   });
 
-  it("reports an inline setup load failure once without starting detection", async () => {
+  it("keeps Pull at its original click point as a pending provider becomes ready", async () => {
+    await suite.withPage(
+      setup.setupContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" }),
+      async ({ page }) => {
+        const detection = setup.makeDetection({ prepareOptions: setup.localPrepareOptions() });
+        const gateway = await installMockGateway(page, {
+          defaultAgentId: "main",
+          featureMethods: [
+            "models.authStatus",
+            "models.list",
+            "config.get",
+            "config.patch",
+            "ollama.pull.start",
+            rpc.detect,
+            rpc.prepare,
+            "openclaw.setup.options",
+          ],
+          methodResponses: {
+            "models.authStatus": {
+              ts: 1,
+              providers: [],
+              providerCapabilities: [{ provider: "anthropic", quickApiKeySetup: true }],
+            },
+            "config.get": sourceConfigSnapshot({}),
+            "models.list": { models: [] },
+            [rpc.detect]: detection,
+            "openclaw.setup.options": detection,
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        const input = page.locator('.model-providers__inline-form input[aria-label="Model"]');
+        const provider = page.locator('[data-provider-id="anthropic"]');
+        await page.locator('[data-models-catalog-provider="ollama"]').waitFor();
+        await input.waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await input.focus();
+        const initial = await input.boundingBox();
+        if (!initial) {
+          throw new Error("Missing Pull input bounds");
+        }
+        const point = { x: initial.x + initial.width / 2, y: initial.y + initial.height / 2 };
+        await gateway.setMethodResponse("models.list", {
+          models: [],
+          pendingProviders: ["anthropic"],
+        });
+        await gateway.emitGatewayEvent("chat.metadata.changed", {});
+        await provider.waitFor();
+        expect(await input.boundingBox()).toEqual(initial);
+        await gateway.setMethodResponse("models.list", {
+          models: [{ provider: "anthropic", id: "cedar", name: "Cedar", available: true }],
+          providerOutcomes: [{ provider: "anthropic", status: "ready" }],
+        });
+        await gateway.emitGatewayEvent("chat.metadata.changed", {});
+        await page.getByRole("button", { name: "Manage: Anthropic", exact: true }).waitFor();
+        expect(await input.boundingBox()).toEqual(initial);
+        expect(
+          await input.evaluate(
+            (el, at) =>
+              document.activeElement === el && document.elementFromPoint(at.x, at.y) === el,
+            point,
+          ),
+        ).toBe(true);
+        await page.mouse.click(point.x, point.y);
+        await page.keyboard.type("cedar");
+        expect(await input.inputValue()).toBe("cedar");
+        expect(await gateway.getRequests("ollama.pull.start")).toHaveLength(0);
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+      },
+    );
+  });
+
+  it("retries a failed inline setup load without losing the provider search", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const module = controlUiE2eBuiltModuleRequest(
         "ui/src/pages/model-setup/model-setup-page.tsx",
       );
       await page.route(module, (route) => route.abort("failed"));
-      const gateway = await installMockGateway(page, { featureMethods: [rpc.detect] });
+      const gateway = await installSetupGateway(page, {
+        featureMethods: [rpc.detect, rpc.prepare, "openclaw.setup.options"],
+        methodResponses: {
+          "config.get": sourceConfigSnapshot({}),
+          [rpc.detect]: setup.makeDetection({ prepareOptions: setup.localPrepareOptions() }),
+          "openclaw.setup.options": setup.makeDetection({
+            prepareOptions: setup.localPrepareOptions(),
+          }),
+        },
+      });
       await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
       const error = page.getByRole("alert").filter({ hasText: "Local model setup could not load" });
       await error.waitFor();
       expect(await error.count()).toBe(1);
       expect(await page.getByRole("dialog", { name: "Available models" }).count()).toBe(0);
       expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
+      const search = page.locator("[data-models-catalog-search]");
+      await search.fill("ollama");
+      await page.unroute(module);
+      await error.getByRole("button", { name: "Retry local setup" }).click();
+      await page.locator('[data-models-catalog-provider="ollama"]').waitFor();
+      expect(await search.inputValue()).toBe("ollama");
+      expect(await error.count()).toBe(0);
+      await page.getByRole("button", { name: "Advanced setup", exact: true }).click();
+      await page.getByRole("dialog", { name: "Available models" }).waitFor();
+      expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
+      expect(await gateway.getRequests("config.patch")).toHaveLength(0);
     });
   });
 

@@ -307,7 +307,12 @@ it.each(["ok", "expired"] as const)(
                 authProvider: "shared-sign-in",
                 profiles: [{ profileId: "shared-sign-in:key", type: "api_key", status: "missing" }],
               },
-              { provider: "minimax-cn", displayName: "MiniMax CN", status, profiles: [] },
+              {
+                provider: "minimax-cn",
+                displayName: "MiniMax CN",
+                status,
+                profiles: [{ profileId: "minimax-cn:regional", type: "oauth", status }],
+              },
             ],
           },
         }),
@@ -330,7 +335,13 @@ it.each(["ok", "expired"] as const)(
     expect(text(action("minimax"))).toBe("Connect");
     expect(text(action("minimax-cn"))).toBe("Manage");
     action("minimax-cn").click();
-    expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("minimax");
+    flush();
+    expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("minimax-cn");
+    const regional = container.querySelector(
+      '[data-provider-id="minimax"] [data-profile-id="minimax-cn:regional"]',
+    );
+    expect(regional).not.toBeNull();
+    expect(document.activeElement).toBe(regional);
   },
 );
 

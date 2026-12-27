@@ -152,6 +152,11 @@ describe("renderModelProviders", () => {
     expect(catalog.nextElementSibling?.id).toBe("settings-model-providers");
     expect(pull.nextElementSibling).toBe(catalog);
     expect(document.activeElement).toBe(catalog);
+    pull.focus();
+    mount({ ...loaded, cards: [card()] }, container);
+    expect(pull.nextElementSibling).toBe(catalog);
+    expect(catalog.nextElementSibling?.id).toBe("settings-model-providers");
+    expect(document.activeElement).toBe(pull);
   });
 
   it("keeps the focused catalog search when a configured provider appears", () => {

@@ -177,7 +177,7 @@ function renderProviderNoticeRow(text: string, detail?: string) {
 }
 
 export function ModelProviders(props: ModelProvidersViewProps) {
-  const [manageRequest, setManageRequest] = createSignal<{ id: string }>();
+  const [manageRequest, setManageRequest] = createSignal<{ id: string; provider: string }>();
   const connected = createMemo(() => {
     const ids = new Map<string, string>();
     for (const card of props.cards) {
@@ -201,6 +201,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const placement = createMemo<"pending" | "new" | "listed" | "connected" | undefined>(
     (previous) => {
       if (props.providerDetailsReady === false || props.loading) {
+        return previous;
+      }
+      if (props.renderCatalog && props.localDiscoveryAvailable && previous === "new") {
         return previous;
       }
       if (providerSetUp()) {
@@ -283,10 +286,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         providerQuery={props.providerQuery}
         searchRef={props.catalogSearchRef}
         onManage={(providerId) => {
-          const match = connected().get(normalizeProviderId(providerId));
+          const provider = normalizeProviderId(providerId);
+          const match = connected().get(provider);
           if (match) {
-            setManageRequest({ id: match });
-            props.onManageProvider(match);
+            setManageRequest({ id: match, provider });
+            props.onManageProvider(provider);
           }
         }}
         onConnect={props.onCatalogConnect}
@@ -366,7 +370,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   );
 }
 
-function ProviderAccess(props: ModelProvidersViewProps & { manageRequest?: { id: string } }) {
+function ProviderAccess(
+  props: ModelProvidersViewProps & { manageRequest?: { id: string; provider: string } },
+) {
   const targetId = createSettingsTargetId();
   const routeQuery = createMemo(() => props.providerQuery ?? "");
   const request = createMemo(() => props.manageRequest);
