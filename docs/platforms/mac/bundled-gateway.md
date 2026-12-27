@@ -104,7 +104,7 @@ move the reported settings into the profile's configuration or `.env` file, run
 | Default | `ai.openclaw.gateway`   | `~/Library/LaunchAgents/ai.openclaw.gateway.plist`   |
 | Named   | `ai.openclaw.<profile>` | `~/Library/LaunchAgents/ai.openclaw.<profile>.plist` |
 
-You can't install a new Gateway service for a profile named `mac`, in any capitalization. The app uses `ai.openclaw.mac.plist` for Launch at Login. Choose another profile name. You can still update or remove a Gateway service that already uses this name, but turning on Launch at Login in the app replaces its file.
+Don't name a Gateway profile `mac`, in any capitalization. The app uses `ai.openclaw.mac.plist` for Launch at Login. While that login item exists, OpenClaw won't install, start, restart, or stop a Gateway service for this profile. If you already run a Gateway under this name, turning Launch at Login on in the app replaces its file, and turning it off removes the file. You can still stop that running Gateway with `openclaw --profile mac gateway stop`, without `--disable`.
 
 ```bash
 openclaw gateway install
