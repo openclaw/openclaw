@@ -1,10 +1,14 @@
 import { webkit, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
+  holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 // Opening a chat from its stored snapshot must not blank, replace or move what is on screen
@@ -287,6 +291,148 @@ async function openStaleCachedChat(page: Page) {
 }
 
 suite.define(() => {
+  it.each([false, true])("WebKit cached open (account changed: %s)", async (switched) => {
+    await using context = await webkitBrowser.newContext(createControlUiE2eContextOptions());
+    const visibility = { checkOpacity: true, checkVisibilityCSS: true };
+    const sessionKey = "agent:main:chat:b1c2cd3c-1234-4321-9876-123456789abc";
+    const saved = message(1);
+    const cursor = "saved-chat-cursor";
+    const chat = {
+      sessionKey,
+      authMethod: "trusted-proxy" as const,
+      authMode: "trusted-proxy" as const,
+      sessions: [
+        createControlUiSessionRow(sessionKey, "Notes", now, { sessionId: cachedSessionId }),
+      ],
+    };
+    const first = await context.newPage();
+    await installMockGateway(first, {
+      ...chat,
+      methodResponses: { "chat.startup": historyPage([saved], cursor) },
+    });
+    const url = controlUiSessionUrl(suite.server.baseUrl, sessionKey);
+    await first.goto(url);
+    await first.getByText(saved.content, { exact: true }).waitFor();
+    await first.waitForFunction(() =>
+      Object.keys(localStorage).some((key) => key.startsWith("openclaw.control.bootRecord.v1:")),
+    );
+    await first.locator(".chat-pane-cache__pane--active").evaluate(async (pane) => {
+      await Reflect.get(pane, "sessionSnapshotStore").flush();
+    });
+    const hello = await evaluateControlUiContext(first, (app) => app.gateway.snapshot.hello);
+    expect(hello?.auth?.recoveryScope).toBeTruthy();
+    await first.close();
+
+    const page = await context.newPage();
+    await page.clock.install();
+    const live = [message(2), message(3)];
+    const gateway = await installMockGateway(page, {
+      ...chat,
+      connectCapabilities: ["chat-cursor-subscribe-pipeline-v1"],
+      heldMethods: ["connect", "sessions.messages.subscribe"],
+      historyMessages: switched ? live : [saved, ...live],
+    });
+    const entry = await holdModuleResponse(
+      page,
+      controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
+    );
+    const draft = "Keep typing before sync";
+    try {
+      await page.addInitScript((options) => {
+        requestAnimationFrame(function sample() {
+          const field = document.getElementById("openclaw-boot-composer");
+          if (!field) {
+            requestAnimationFrame(sample);
+            return;
+          }
+          Reflect.set(window, "firstComposerVisible", field.checkVisibility(options));
+        });
+      }, visibility);
+      await page.goto(url, { waitUntil: "commit" });
+      await entry.request;
+      await page.waitForFunction(() => Reflect.has(window, "firstComposerVisible"));
+      expect(await page.evaluate(() => Reflect.get(window, "firstComposerVisible"))).toBe(true);
+      await page.locator("#openclaw-boot-composer").fill(draft);
+    } finally {
+      entry.release();
+    }
+
+    await gateway.waitForRequest("connect");
+    const pane = page.locator(".chat-pane-cache__pane--active");
+    const messages = pane.locator(".chat-thread .chat-text");
+    const rows = () =>
+      messages.evaluateAll(
+        (items, check) =>
+          items.filter((el) => el.checkVisibility(check)).map((el) => el.textContent.trim()),
+        visibility,
+      );
+    const blockers = page.locator(
+      ".gateway-connection-view:visible, .connect-splash__status:visible, .agent-chat__composer-status-text:visible",
+    );
+    const composer = pane.locator(".agent-chat__composer-combobox textarea");
+    const expectDraft = async (value: string) => {
+      expect(
+        await composer.evaluate((field, options) => field.checkVisibility(options), visibility),
+      ).toBe(true);
+      expect(await composer.isEditable()).toBe(true);
+      expect(await composer.inputValue()).toBe(value);
+      expect(await blockers.count()).toBe(0);
+    };
+    await expect.poll(rows).toEqual([saved.content]);
+    await expectDraft(draft);
+    const edited = "Draft edited with the cached chat open";
+    await composer.fill(edited);
+    await expectDraft(edited);
+    expect(await gateway.getRequests("chat.send")).toEqual([]);
+    expect(await getInitialHistoryRequests(gateway)).toEqual([]);
+    if (switched) {
+      await gateway.resolveDeferred("connect", {
+        ...hello,
+        auth: { ...hello?.auth, recoveryScope: "different-account" },
+      });
+    } else {
+      await page.evaluate(() => {
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        crypto.subtle.digest = async (algorithm, data) => {
+          if (new TextDecoder().decode(data) === "e2e-device-token") {
+            crypto.subtle.digest = digest;
+            await new Promise<void>((release) => {
+              Reflect.set(window, "resumeDeviceTokenDigest", release);
+            });
+          }
+          return digest(algorithm, data);
+        };
+      });
+      await gateway.resolveDeferred("connect");
+      await page.waitForFunction(() => Reflect.has(window, "resumeDeviceTokenDigest"));
+      expect(await rows()).toEqual([saved.content]);
+      await expectDraft(edited);
+      expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+    }
+    const opening = await gateway.waitForRequest("sessions.messages.subscribe", {
+      match: { key: sessionKey },
+    });
+    if (switched) {
+      expect(opening.params).toHaveProperty("initialHistory.limit", 8);
+      expect(opening.params).toHaveProperty("initialHistory.toolResultMaxChars", 512);
+      expect(opening.params).not.toHaveProperty("initialHistory.cursor");
+    } else {
+      expect(opening.params).toHaveProperty("initialHistory.cursor", cursor);
+      await page.evaluate(() => Reflect.get(window, "resumeDeviceTokenDigest")());
+    }
+    expect(await getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
+    const retained = switched ? [] : [saved.content];
+    expect(await rows()).toEqual(retained);
+    await expectDraft(switched ? "" : edited);
+    await gateway.resolveDeferred("sessions.messages.subscribe");
+    await expect.poll(rows).toEqual([...retained, ...live.map((row) => row.content)]);
+    expect(await getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);
+    expect(await gateway.getRequests("chat.history")).toEqual([]);
+    await expectDraft(switched ? "" : edited);
+    expect(await gateway.getRequests("chat.send")).toEqual([]);
+  });
+
   it("paints the stored thread once and keeps it in place while rotated history catches up", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       await openStaleCachedChat(page);
