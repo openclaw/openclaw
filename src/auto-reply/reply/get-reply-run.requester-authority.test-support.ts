@@ -122,6 +122,29 @@ export function registerPendingRequesterAuthorityCases({
     const run = requireRunReplyAgentCall().followupRun;
     expect(run.operatorAuthority).toBeUndefined();
     expect(run.run.requesterOrigin).toMatchObject({ delegatedCreatorProfileId: "linked-human" });
+    expect(run.run.requesterProfileId).toBe("linked-human");
+  });
+
+  it.each<[string, string, Partial<ReplyParams["ctx"]>, boolean?]>([
+    ["shared owner profile", "gateway-owner", {}],
+    ["internal event", "linked-human", { InternalTurnSource: "event" }],
+    [
+      "message from another session",
+      "linked-human",
+      { InputProvenance: { kind: "inter_session" } },
+    ],
+    ["ended link", "linked-human", {}, false],
+    ["app turn without its admitted person", "linked-human", createProviderSurface("webchat")],
+  ])("records no requester profile for %s", async (_name, id, context, current = true) => {
+    const params = turn("Please inspect this", {
+      ...createProviderSurface("mattermost"),
+      SenderId: "10",
+      AccountId: "default",
+      ...context,
+    });
+    bindRequesterProfile(params.ctx, { id, displayName: null, isCurrent: () => current });
+    await runPrepared(params);
+    expect(requireRunReplyAgentCall().followupRun.run.requesterProfileId).toBeUndefined();
   });
 
   it.each([false, true])(

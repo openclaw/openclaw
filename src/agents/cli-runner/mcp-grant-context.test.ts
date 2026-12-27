@@ -41,6 +41,17 @@ describe("buildCliMcpGrantContext", () => {
     allow.push("pdf");
     expect(grant.localModelLeanPreserveToolNames).toEqual(["browser"]);
   });
+  it.each<[string, Partial<RunCliAgentParams>, string?]>([
+    ["a person's turn", {}, "person"],
+    ["another session's message", { inputProvenance: { kind: "inter_session" } }],
+    ["a subagent", { spawnedBy: "agent:main:main" }],
+    ["a memory flush", { trigger: "memory" }],
+    ["a compaction", { controlOperation: "compact" }],
+    ["an automation", { scheduledToolPolicy: {} as RunCliAgentParams["scheduledToolPolicy"] }],
+  ])("attributes only a person's own turn: %s", (_name, run, expected) => {
+    const grant = buildGrant({ inputProvenance: undefined, requesterProfileId: "person", ...run });
+    expect(grant.requesterProfileId).toBe(expected);
+  });
   it("snapshots host tool bindings into the grant", () => {
     const toolBindings = { voice_call: { kind: "active-call", callId: "call-1" } };
     const grant = buildGrant({ toolBindings });

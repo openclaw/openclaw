@@ -105,6 +105,7 @@ function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun[
     ...source,
     ...NO_REQUESTER_SENDER,
     mcpRequesterProfileId: undefined,
+    requesterProfileId: undefined,
     senderIsOwner: false,
     traceAuthorized: false,
     ownerNumbers: [],

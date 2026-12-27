@@ -23,6 +23,7 @@ import { readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { withMcpOAuthTempHome } from "./mcp-oauth.test-harness.js";
 import { prepareOperatorModelPolicy } from "./operator-model-policy.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
+import { readRunRequesterProfileId } from "./run-requester-profile.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const oauth = vi.hoisted(() => ({ status: vi.fn(), start: vi.fn() }));
@@ -125,6 +126,7 @@ async function withTurn<T>(
           admittedRunContext,
           replyOperation: operation,
           mcpRequesterProfileId: stampRequester ? profileId : undefined,
+          requesterProfileId: stampRequester ? profileId : undefined,
         },
         { ...input, toolAuthorityFingerprint: fingerprint },
         undefined,
@@ -146,7 +148,7 @@ it("creates separate personal OAuth links for two people in the same Webchat ses
     await withTurn(profileId, async ({ turn }) => {
       const requester = readWebchatMcpRequester(turn)!;
       expect(requester?.requesterSenderId).toBe(profileId);
-      expect(requester?.initiatingProfile).toEqual({ id: profileId });
+      expect(readRunRequesterProfileId(turn)).toBe(profileId);
       expect(turn.senderId).toBeUndefined();
       const acquisition = await manager.acquire({
         sessionId: turn.sessionId,
@@ -266,7 +268,7 @@ it("settles an admitted personal write even if someone else steers before its re
     const pending = view.callTool("calendar", "write", {});
     expect(callTool).toHaveBeenCalledOnce();
     steerAsGrace(turn.replyOperation);
-    expect(owner.initiatingProfile).toEqual({ id: "ada-profile" });
+    expect(readRunRequesterProfileId(turn)).toBe("ada-profile");
     const receipt = { content: [{ type: "text", text: "write committed" }] } as const;
     respond.resolve({ content: [...receipt.content] });
     await expect(pending).resolves.toEqual(receipt);
@@ -281,6 +283,7 @@ it("does not lend a captured personal credential to another session or run", asy
   await withTurn("ada-profile", async ({ turn }) => {
     expect(readWebchatMcpRequester(turn)?.requesterSenderId).toBe("ada-profile");
     expect(readWebchatMcpRequester({ sessionKey: "agent:other:main" })).toBeUndefined();
+    expect(readRunRequesterProfileId({ sessionKey: "agent:other:main" })).toBeUndefined();
     await admitted(async ({ admittedRunContext }) => {
       await withGatewayToolCallerIdentity(
         {

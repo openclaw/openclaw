@@ -31,6 +31,7 @@ describe("session personal bootstrap in collected turns", () => {
         run.personalBootstrapEligible = true;
         run.run.bootstrapUserProfileId = index === 0 ? "previous-session-owner" : selectedProfile;
         run.run.senderId = "shared-transport";
+        run.run.requesterProfileId = "linked-person";
         run.run.senderIsOwner = true;
         run.run.traceAuthorized = true;
         run.channelAdmissionEvidence = createChannelParticipantAdmissionEvidence({
@@ -47,6 +48,7 @@ describe("session personal bootstrap in collected turns", () => {
       expect(calls[0]?.personalBootstrapEligible).toBe(true);
       expect(calls[0]?.run).toMatchObject({
         senderId: undefined,
+        requesterProfileId: undefined,
         senderIsOwner: false,
         traceAuthorized: false,
       });
