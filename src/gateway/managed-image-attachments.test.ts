@@ -802,6 +802,58 @@ describe("createManagedOutgoingImageBlocks", () => {
     },
   );
 
+  it.each([
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+    ["blob.patch", Buffer.from([0x9f, 0x10, 0x80, 0xfe]), false],
+  ] as const)("confirms %s without a MIME hint from its saved bytes", async (name, body, ok) => {
+    const dir = path.join(stateDir, "media", "outbound");
+    await writeSource(path.join(dir, name), body);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [{ url: path.join(dir, name), trustedLocal: true }],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      ok
+        ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+        : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
+  it.each(["abort", "revoke"] as const)(
+    "stops the patch read and publishes nothing on %s during preparation",
+    async (mode) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, "fix.patch"), Buffer.from("diff --git a/a.ts b/a.ts\n"));
+      const controller = new AbortController();
+      if (mode === "abort") {
+        controller.abort();
+      }
+      const assertCurrent = () => {
+        if (mode === "revoke") {
+          throw new Error("requester access revoked");
+        }
+      };
+
+      await expect(
+        createManagedOutgoingImageBlocksActual({
+          sessionKey: "agent:main:main",
+          items: [
+            { url: path.join(dir, "fix.patch"), mimeType: "text/x-diff", trustedLocal: true },
+          ],
+          stateDir,
+          localRoots: [dir],
+          assertCurrent,
+          abortSignal: controller.signal,
+        }),
+      ).rejects.toThrow();
+      expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+    },
+  );
+
   it("refuses binary bytes sent with an explicit .patch filename", async () => {
     const dir = path.join(stateDir, "workspace");
     await writeSource(path.join(dir, "blob.patch"), Buffer.from([0x9f, 0x10, 0x80, 0xfe]));

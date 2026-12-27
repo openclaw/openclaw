@@ -560,7 +560,7 @@ describe("WebChat message tool internal source reply", () => {
       const outside = path.join(stateDir, "private", "outside.diff");
       await fs.mkdir(path.dirname(outside), { recursive: true });
       await fs.writeFile(outside, diff);
-      const send = (media: string, workspaceOnly?: boolean) =>
+      const send = (media: string, workspaceOnly?: boolean, filename?: string) =>
         createCurrentSourceMessageTool({
           config: {
             agents: { entries: { main: {} } },
@@ -570,10 +570,20 @@ describe("WebChat message tool internal source reply", () => {
           agentSessionKey: sessionKey,
           currentChannelId: sessionKey,
           sessionId,
-        }).execute(path.basename(media), { action: "send", media, target: sessionKey });
+        }).execute(path.basename(media), {
+          action: "send",
+          media,
+          target: sessionKey,
+          ...(filename ? { filename } : {}),
+        });
 
       await send(path.join(workspaceDir, "fix.diff"));
       await send(path.join(workspaceDir, "0001-fix.patch"));
+      const outboundDir = path.join(stateDir, "media", "outbound");
+      const cached = (await fs.readdir(outboundDir)).find((name) => name.endsWith(".diff"));
+      expect(cached).toBeDefined();
+      await send(path.join(outboundDir, String(cached)));
+      await send(path.join(workspaceDir, "fix.diff"), false, "review.patch");
       await expect(send(path.join(workspaceDir, "debug.log"))).rejects.toThrow(
         "Current-source media could not be staged.\n⚠️ debug.log: Rejected by the local attachment allowlist.",
       );
@@ -592,6 +602,8 @@ describe("WebChat message tool internal source reply", () => {
       expect(attachments.map((a) => [a?.label, a?.mimeType])).toEqual([
         ["fix.diff", "text/x-diff"],
         ["0001-fix.patch", "text/x-diff"],
+        [expect.stringMatching(/\.diff$/), "text/x-diff"],
+        ["review.patch", "text/x-diff"],
       ]);
       for (const attachment of attachments) {
         await expect(

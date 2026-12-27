@@ -23,9 +23,10 @@ import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.j
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
 import type { OutboundMediaAccess } from "../media/load-options.js";
+import { readLocalMediaFile } from "../media/local-media-access.js";
 import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import { createImageProcessor, getImageMetadata } from "../media/media-services.js";
-import { confirmPatchMime, PATCH_MIME } from "../media/patch-media.js";
+import { confirmPatchMime, isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
 import {
   PlaybackInspectionBusyError,
   replacePlaybackFileExtension,
@@ -1137,17 +1138,24 @@ export async function createManagedOutgoingMediaBlocks(params: {
             });
         savedOriginalPath = savedOriginal.path;
         let savedOriginalContentType = savedOriginal.contentType ?? item.mimeType;
-        if (normalizeMimeType(savedOriginalContentType) === PATCH_MIME) {
-          assertManagedMediaByteLimit(
-            savedOriginal.size,
+        if (
+          normalizeMimeType(savedOriginalContentType) === PATCH_MIME ||
+          (!savedOriginalContentType && isPatchFileName(savedOriginal.path))
+        ) {
+          const documentMaxBytes = maxBytesForManagedMediaKind(
             "document",
-            label,
-            maxBytesForManagedMediaKind("document", limits.maxBytes, Boolean(localMediaPath)),
+            limits.maxBytes,
+            Boolean(localMediaPath),
           );
-          savedOriginalContentType = confirmPatchMime(
+          assertManagedMediaByteLimit(savedOriginal.size, "document", label, documentMaxBytes);
+          params.abortSignal?.throwIfAborted();
+          const patchBytes = await readLocalMediaFile(
             savedOriginal.path,
-            await fs.readFile(savedOriginal.path),
+            [path.dirname(savedOriginal.path)],
+            { maxBytes: documentMaxBytes },
           );
+          params.abortSignal?.throwIfAborted();
+          savedOriginalContentType = confirmPatchMime(savedOriginal.path, patchBytes);
           if (!savedOriginalContentType) {
             failureCode = "unsupported-format";
             throw new Error("Managed media attachment has an unsupported content type");
