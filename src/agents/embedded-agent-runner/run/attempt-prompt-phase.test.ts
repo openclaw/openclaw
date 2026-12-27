@@ -118,8 +118,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     const runtime = input.prepared.sessionRuntime;
     runtime.agentSession.compactionEnabled = true;
     input.attempt.contextTokenBudget = 32_768;
-    input.attempt.model = testModel;
-    const reply = createAssistant(testModel, "SKILL.md");
+    input.attempt.model = { ...testModel, input: ["text", "image"] };
+    const answer = "The preview is at ./preview.png";
+    const reply = createAssistant(testModel, answer);
     if (kind === "unmeasured") {
       reply.usage.contextUsage = { state: "unavailable" };
     }
@@ -139,7 +140,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     const first = kind === "edited" ? "Where?" : original;
     const entries = [
       { role: "user", entry: { sender: "User", body: first } },
-      { role: "assistant", entry: { sender: "Assistant", body: "SKILL.md" } },
+      { role: "assistant", entry: { sender: "Assistant", body: answer } },
       { role: "user", entry: { sender: "User", body: question } },
     ] satisfies ConversationEntry[];
     const full = buildAgentMessageFromConversationEntries(entries);
@@ -156,6 +157,11 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
     await runEmbeddedAttemptPromptPhase(input, promptState);
 
+    if (kind === "replayed") {
+      expect(mocks.preparePromptExecution).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: expect.stringContaining("./preview.png") }),
+      );
+    }
     const saved = kind === "replayed" ? question : full;
     expect(runtime.preparedUserTurnMessage?.content).toBe(saved);
     expect((await recorder.resolveMessage())?.content).toBe(saved);

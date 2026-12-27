@@ -153,7 +153,7 @@ export async function runEmbeddedAttemptPromptPhase(
     const shouldBoundForkHistory =
       preparedStreamRuntime.history.explicitChatFork || attempt.sessionForkRequest?.recentHistory;
     const contextWindowTokens = attempt.contextTokenBudget ?? attempt.model.contextWindow;
-    let clientHistoryTokens = 0;
+    let clientHistory = "";
     const recorder = attempt.userTurnTranscriptRecorder;
     if (
       attempt.clientConversation &&
@@ -191,9 +191,7 @@ export async function runEmbeddedAttemptPromptPhase(
             reserveTokensFloor: settingsManager.getCompactionReserveTokens(),
           });
       if (current !== undefined && !needsHistoryForCompaction) {
-        clientHistoryTokens = estimateStringTokenPressure(
-          attempt.prompt.slice(0, attempt.prompt.length - current.length),
-        );
+        clientHistory = attempt.prompt.slice(0, attempt.prompt.length - current.length);
         recorder.replaceTextBeforePersistence(current);
         preparedUserTurnMessage.content = current;
         attempt.transcriptPrompt = current;
@@ -283,7 +281,7 @@ export async function runEmbeddedAttemptPromptPhase(
       effectiveWorkspace,
       sandbox,
       attempt,
-      prompt: promptContext.promptSubmission.prompt,
+      prompt: clientHistory + promptContext.promptSubmission.prompt,
       skipPromptSubmission,
       signal: runAbortController.signal,
     });
@@ -583,7 +581,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   : undefined,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
-                clientHistoryTokens,
+                clientHistoryTokens: estimateStringTokenPressure(clientHistory),
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
                 resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
