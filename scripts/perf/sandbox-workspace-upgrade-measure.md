@@ -2,7 +2,7 @@
 
 The native workload compares exact installable OpenClaw packages on Docker and rootless Podman. It creates private sessions through the published Gateway, seeds their workspaces, and exercises Files and chat through Gateway RPC. The containerized workload exercises an installed Gateway that controls a dedicated Docker daemon through its socket.
 
-Use a disposable Linux proof host with Node 24 or newer, npm, Git, tar, a task-owned Docker daemon and sufficient disk for both packages and images. Rootless Podman needs cgroups v2 and an active systemd user manager. The workloads verify the selected Docker socket, daemon ID and data root. They require an empty container inventory and remove their own fixtures. The containerized workload also requires passwordless `sudo rm -rf` access to its temporary sample directories.
+Use a disposable Linux proof host with Node 24 or newer, npm, Git, tar, a task-owned Docker daemon and sufficient disk for both packages and images. Rootless Podman needs cgroups v2 and an active systemd user manager. The workloads verify the selected Docker socket, daemon ID and data root. They require an empty container inventory and remove their own fixtures. Send SIGINT or SIGTERM once and allow the active operation and cleanup to finish. The containerized workload also requires passwordless `sudo rm -rf` access to its temporary sample directories.
 
 Build both packages with `scripts/package-openclaw-for-docker.mjs`. Supply their SHA-256 digests and the exact published stable version. Each package must contain `dist/build-info.json` with its full commit ID. The native workload also verifies the sandbox image archive digest and image ID. Preload the expected image on the dedicated Docker daemon before running the workload.
 
@@ -32,7 +32,8 @@ DOCKER_HOST=unix:///proof/docker.sock \
   --docker-daemon-id "$PROOF_DOCKER_ID" --docker-data-root /proof/docker-data \
   --after /proof/packages/candidate.tgz --after-sha256 "$PROOF_AFTER_SHA256" \
   --after-only --pairs 1 --stable "$PROOF_STABLE_VERSION" \
-  --sandbox-image "$PROOF_IMAGE" --output /proof/results/containerized.jsonl
+  --sandbox-image "$PROOF_IMAGE" --sandbox-image-id "$PROOF_IMAGE_ID" \
+  --output /proof/results/containerized.jsonl
 ```
 
 The containerized proof checks the new shared root, retained private runtime generations, original shared files and a sparse 1 GiB file with content at both ends. It restores one selected file and tests Files again after restart. It also kills the Gateway after the engine stops the previous shared runtime and retries the upgrade against the same state. `--skip-interruption` omits that recovery sample when a separate run already covers it. `--sandboxes`, `--files` and `--large-bytes` adjust fixture size.

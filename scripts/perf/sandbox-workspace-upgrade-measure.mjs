@@ -36,6 +36,7 @@ const { values } = parseArgs({
     files: { type: "string", default: "2048" },
     "large-bytes": { type: "string", default: "1073741824" },
     "sandbox-image": { type: "string" },
+    "sandbox-image-id": { type: "string" },
     "docker-daemon-id": { type: "string" },
     "docker-data-root": { type: "string" },
     "skip-interruption": { type: "boolean", default: false },
@@ -44,6 +45,9 @@ const { values } = parseArgs({
 });
 assert(values.after && values.output, "Required: --after --output");
 assert(values["after-only"] || values.before, "Required: --before unless --after-only");
+if (values["sandbox-image"]) {
+  assert.match(values["sandbox-image-id"] ?? "", /^sha256:[a-f0-9]{64}$/u);
+}
 assert.match(values.stable, /^\d{4}\.\d{1,2}\.\d{1,2}(?:-[a-z0-9.-]+)?$/u);
 const integer = (name, min) => {
   const value = Number(values[name]);
@@ -69,6 +73,12 @@ for (const arm of arms) {
 const output = path.resolve(values.output);
 assert(!existsSync(output), "Output must be a new file");
 const socket = await resolveSandboxBenchmarkDockerSocket(process.env.DOCKER_HOST);
+const cancellation = new AbortController();
+const requestCancellation = () =>
+  cancellation.abort(new Error("Workspace upgrade measurement interrupted"));
+process.once("SIGINT", requestCancellation);
+process.once("SIGTERM", requestCancellation);
+let cleaningUp = false;
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sandbox-upgrade-measure-"));
 const dockerConfig = path.join(root, "docker-config");
 await fs.mkdir(dockerConfig, { mode: 0o700 });
@@ -80,8 +90,17 @@ const environment = {
   DOCKER_HOST: `unix://${socket}`,
   DOCKER_CONFIG: dockerConfig,
 };
-const run = (bin, args, options = {}) =>
-  execFileSync(bin, args, { env: environment, encoding: "utf8", timeout: 600_000, ...options });
+const run = (bin, args, options = {}) => {
+  if (!cleaningUp) {
+    cancellation.signal.throwIfAborted();
+  }
+  return execFileSync(bin, args, {
+    env: environment,
+    encoding: "utf8",
+    timeout: 600_000,
+    ...options,
+  });
+};
 const docker = (args, options) => run("docker", args, options);
 const dockerAsync = (args, options = {}) =>
   promisify(execFile)("docker", args, {
@@ -89,6 +108,7 @@ const dockerAsync = (args, options = {}) =>
     encoding: "utf8",
     timeout: 600_000,
     maxBuffer: 32 * 1024 * 1024,
+    signal: cleaningUp ? undefined : cancellation.signal,
     ...options,
   }).then(({ stdout }) => stdout);
 const json = (text) => {
@@ -246,6 +266,9 @@ const rpc = async (method, params = {}, admin = false) =>
     ]),
   );
 async function filesCall(action, params) {
+  if (!cleaningUp) {
+    cancellation.signal.throwIfAborted();
+  }
   const peer = filesPeer;
   assert(peer, "Files client is unavailable");
   await new Promise((resolve, reject) => {
@@ -533,7 +556,7 @@ async function until(predicate, label, timeout = 120_000) {
   const deadline = performance.now() + timeout;
   while (!(await predicate())) {
     assert(performance.now() < deadline, `${label} timed out`);
-    await delay(20);
+    await delay(20, undefined, { signal: cancellation.signal });
   }
 }
 function commandRecords() {
@@ -924,7 +947,9 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     firstFilesStartedAtMs = firstFiles.startedAtMs;
     firstFilesMs = firstFiles.ms;
     firstFilesFinishedAtMs = firstFiles.finishedAtMs;
-    await delay(Math.max(0, readyAtMs + 10_000 - Date.now()));
+    await delay(Math.max(0, readyAtMs + 10_000 - Date.now()), undefined, {
+      signal: cancellation.signal,
+    });
   } finally {
     healthRecords = await sampler.stop();
     activeHealthSampler = undefined;
@@ -1095,6 +1120,9 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   );
   const preparedRecords = servingRecords().slice(preparedCommandStart);
   const preparedCommands = commandCounts(preparedRecords);
+  if (values["after-only"]) {
+    assert.deepEqual(preparedCommands, {}, "Prepared Files access triggered Docker calls");
+  }
   await stopGateway("SIGTERM", true);
   const restartMs = await launchGateway(`${arm} restart`, trace);
   await filesCall("connect");
@@ -1168,6 +1196,16 @@ const distribution = (measurements) => {
 };
 const runFailures = [];
 try {
+  if (!values["sandbox-image"]) {
+    const context = path.resolve("scripts/docker/sandbox");
+    docker(["build", "-f", path.join(context, "Dockerfile"), "-t", sandboxImage, context], {
+      stdio: "inherit",
+    });
+  }
+  const sandboxImageId = JSON.parse(docker(["image", "inspect", sandboxImage]))[0].Id;
+  if (values["sandbox-image"]) {
+    assert.equal(sandboxImageId, values["sandbox-image-id"], "Unexpected sandbox image");
+  }
   await fs.mkdir(path.dirname(output), { recursive: true });
   await fs.writeFile(
     output,
@@ -1176,6 +1214,7 @@ try {
       expected,
       packageDigests,
       engine: { id: engineInfo.ID, root: engineInfo.DockerRootDir },
+      sandboxImage: { reference: sandboxImage, id: sandboxImageId },
       stable: values.stable,
       arms,
       pairs,
@@ -1189,12 +1228,6 @@ try {
     })}\n`,
     { flag: "wx" },
   );
-  if (!values["sandbox-image"]) {
-    const context = path.resolve("scripts/docker/sandbox");
-    docker(["build", "-f", path.join(context, "Dockerfile"), "-t", sandboxImage, context], {
-      stdio: "inherit",
-    });
-  }
   const context = path.join(root, "image");
   await fs.mkdir(context);
   await fs.writeFile(
@@ -1281,6 +1314,7 @@ try {
 } catch (error) {
   runFailures.push(error);
 }
+cleaningUp = true;
 try {
   await cleanupAll();
 } catch (error) {
@@ -1311,14 +1345,11 @@ async function cleanupAll() {
     process.stderr.write(`Retained task resources and fixture: ${root}\n`);
     throw new AggregateError(failures, "Task-owned container cleanup did not settle");
   }
-  try {
-    docker(["image", "rm", stableImage]);
-  } catch (error) {
-    failures.push(error);
-  }
-  if (!values["sandbox-image"]) {
+  for (const image of values["sandbox-image"] ? [stableImage] : [stableImage, sandboxImage]) {
     try {
-      docker(["image", "rm", sandboxImage]);
+      if (docker(["image", "ls", "--quiet", image]).trim()) {
+        docker(["image", "rm", image]);
+      }
     } catch (error) {
       failures.push(error);
     }

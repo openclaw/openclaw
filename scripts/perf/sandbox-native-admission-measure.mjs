@@ -89,10 +89,17 @@ assert(
 );
 const output = path.resolve(values.output);
 assert(!existsSync(output));
+const cancellation = new AbortController();
+const requestCancellation = () =>
+  cancellation.abort(new Error("Native admission measurement interrupted"));
+process.once("SIGINT", requestCancellation);
+process.once("SIGTERM", requestCancellation);
+let cleaningUp = false;
 let disposeStore;
 await using task = {
   root: await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-admission-")),
   async [Symbol.asyncDispose]() {
+    cleaningUp = true;
     if (values.retain) {
       return;
     }
@@ -156,20 +163,25 @@ if (backend === "podman") {
     `[storage]\ndriver="overlay"\nrunroot=${JSON.stringify(storageRunRoot)}\ngraphroot=${JSON.stringify(storageRoot)}\nrootless_storage_path=${JSON.stringify(storageRoot)}\n`,
   );
 }
-const run = (bin, args, options = {}) =>
-  execFileSync(bin, args, {
+const run = (bin, args, options = {}) => {
+  if (!cleaningUp) {
+    cancellation.signal.throwIfAborted();
+  }
+  return execFileSync(bin, args, {
     env,
     encoding: "utf8",
     timeout: 600_000,
     maxBuffer: 32 * 1024 * 1024,
     ...options,
   });
+};
 const execute = (bin, args, options = {}) =>
   promisify(execFile)(bin, args, {
     env,
     encoding: "utf8",
     timeout: 600_000,
     maxBuffer: 32 * 1024 * 1024,
+    signal: cleaningUp ? undefined : cancellation.signal,
     ...options,
   }).then((x) => x.stdout);
 const engine = (args) => run(realEngine, [...engineArgs, ...args]);
@@ -347,8 +359,9 @@ async function connect() {
   }
 }
 const rpc = async (method, params = {}) => {
+  cancellation.signal.throwIfAborted();
   await connect();
-  return await client.request(method, params, { timeoutMs: 600_000 });
+  return await client.request(method, params, { timeoutMs: 600_000, signal: cancellation.signal });
 };
 const list = async () => json(await cli(["sandbox", "list", "--json"])).containers;
 const inspect = (id) => JSON.parse(engine(["inspect", id]))[0];
@@ -658,7 +671,9 @@ async function refreshActive(saved) {
   return rows;
 }
 async function settleIdleSnapshot(saved, lastInactiveDeadline) {
-  await delay(Math.max(0, lastInactiveDeadline - Date.now()));
+  await delay(Math.max(0, lastInactiveDeadline - Date.now()), undefined, {
+    signal: cancellation.signal,
+  });
   let rows = await reset(saved);
   let eligible = getSandboxIdleEligibleNames(rows, Date.now());
   while (eligible.length) {
@@ -945,7 +960,9 @@ for line in sys.stdin:
   for (let sample = requireIdleWork ? -1 : 0; sample < (values["upgrade-only"] ? 0 : pairs);) {
     const contention = sample < 0;
     if (contention) {
-      await delay(Math.max(0, lastInactiveDeadline - Date.now()));
+      await delay(Math.max(0, lastInactiveDeadline - Date.now()), undefined, {
+        signal: cancellation.signal,
+      });
     }
     const pair = [];
     let exclusion;
@@ -1409,6 +1426,7 @@ for line in sys.stdin:
 } catch (error) {
   failures.push(error);
 } finally {
+  cleaningUp = true;
   cpuClock?.close();
   cpuClockReader?.stdin.end();
   const cpuClockKill = cpuClockReader && setTimeout(() => cpuClockReader.kill("SIGKILL"), 1000);
