@@ -436,6 +436,9 @@ export function createChannelNotificationDestination(params: {
 
   return {
     deliver(intent) {
+      if (intent.taskContinues) {
+        return Promise.resolve(false);
+      }
       return deliverIntent(intent)
         .then((sent) => sent > 0)
         .catch((error: unknown) => {

@@ -171,6 +171,31 @@ describe("gateway server agent", () => {
     });
   });
 
+  test.each([
+    {
+      id: "child",
+      name: "a child agent's run",
+      fields: { lane: "subagent", deliver: false },
+      expected: true,
+    },
+    {
+      id: "thread-child",
+      name: "a child agent that answers in its own thread",
+      fields: { lane: "subagent", deliver: true, bestEffortDeliver: true },
+    },
+    { id: "ordinary", name: "an ordinary run", fields: {} },
+  ])("records whether the task continues after $name", async ({ id, fields, expected }) => {
+    await setTestSessionStore({ main: sessionEntry("sess-main") });
+    const runId = `idem-task-continues-${id}`;
+    let taskContinues: boolean | undefined;
+    agentCommandMock.mockImplementationOnce(async () => {
+      taskContinues = getAgentRunContext(runId)?.taskContinues;
+      return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+    });
+    await acceptedAgent(runId, { sessionKey: "main", ...fields });
+    expect(taskContinues).toBe(expected);
+  });
+
   test("agent rejects an ownerless bare key before session preparation", async () => {
     await setExplicitOwnership();
     await rejectedAgent(

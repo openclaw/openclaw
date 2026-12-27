@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import {
@@ -615,6 +620,58 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       }
     },
   );
+
+  it.each<{ name: string; child: Partial<SubagentRunRecord>; taskContinues?: true }>([
+    {
+      name: "still runs",
+      child: {
+        execution: { status: "running", startedAt: 1_000 },
+        delivery: { status: "pending" },
+      },
+      taskContinues: true,
+    },
+    {
+      name: "finished but has not reported yet",
+      child: { delivery: { status: "pending" } },
+      taskContinues: true,
+    },
+    { name: "already reported into the turn", child: { delivery: { status: "delivered" } } },
+    {
+      name: "reports to the parent only",
+      child: {
+        completionTarget: "parent",
+        execution: { status: "running", startedAt: 1_000 },
+        delivery: { status: "pending" },
+      },
+    },
+  ])("knows whether the task continues when a child $name", async ({ child, taskContinues }) => {
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const entry = { ...makeRun("run-child", false), ...child };
+      expect(await settleRuns([entry], { requesterYielded: false })).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBe(taskContinues);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("does not mark the turn when its settlement is not saved", async () => {
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const beforeWrite = () => {
+        throw new Error("storage unavailable");
+      };
+      await expect(
+        settleRuns([runningRun("run-child", { requesterTurnRunId: REQUESTER_TURN })], {
+          requesterYielded: false,
+          beforeWrite,
+        }),
+      ).rejects.toThrow("storage unavailable");
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
 
   it.each(["cancelled", "superseded", "terminal", "different-session"] as const)(
     "does not pause a %s requester while settling its children",

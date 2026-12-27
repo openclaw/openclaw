@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { getSystemEventStorePath } from "../../../infra/system-event-ownership.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -433,6 +434,16 @@ export async function markRequesterTurnYieldedInRuns(params: {
   }
 }
 
+/** A child result still due in the requester's chat brings a later reply there. */
+function owesLaterRequesterReply(entry: SubagentRunRecord): boolean {
+  return (
+    entry.completionTarget !== "parent" &&
+    (entry.execution.status !== "terminal" ||
+      entry.delivery?.status === "pending" ||
+      entry.delivery?.status === "in_progress")
+  );
+}
+
 export async function settleRequesterTurnAfterSessionSpawns(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -647,6 +658,10 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     },
     finish: (members) => {
       const entries = children(members);
+      const requesterRun = getAgentRunContext(requesterTurnRunId);
+      if (requesterRun && entries.some(owesLaterRequesterReply)) {
+        requesterRun.taskContinues = true;
+      }
       trackSubagentProgressYield(requesterTurnRunId, entries);
       promoteFollowupYield({ requesterTurnRunId, entries, rearmGeneration });
       promoteRequesterCronAuthority({ requesterTurnRunId, batch: entries, rearmGeneration });

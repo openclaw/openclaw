@@ -219,6 +219,17 @@ describe("channel notification destination", () => {
     }));
   });
 
+  it("stays silent while the task continues", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+
+    await deliver(finishedIntent({ taskContinues: true }));
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    await deliver(finishedIntent());
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
   it("sends private copy only to switched-on accounts, as a direct message", async () => {
     link("alice", SLACK, TELEGRAM);
     enable("alice", [

@@ -64,6 +64,7 @@ export type NotificationIntent = {
   canReceive: (access: NotificationRecipientAccess) => boolean;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
   iosCompletion?: NotificationRunFacts["iosCompletion"];
+  taskContinues?: NotificationRunFacts["taskContinues"];
   detail?: string;
   summarySource?: NotificationSummarySource;
   readSummary?: () => Promise<string | undefined>;
@@ -220,6 +221,7 @@ export function resolveEventNotificationIntent(
       sessionScoped: true,
       ...(run.iosCompletion ? { iosCompletion: run.iosCompletion } : {}),
       ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
+      ...(run.taskContinues ? { taskContinues: run.taskContinues } : {}),
       ...(sessionKey && reply
         ? {
             summarySource: {

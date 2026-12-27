@@ -55,6 +55,7 @@ export function captureNotificationRunFacts(runId: string): NotificationRunFacts
         }
       : {}),
     ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
+    ...(run.taskContinues ? { taskContinues: run.taskContinues } : {}),
   };
 }
 
