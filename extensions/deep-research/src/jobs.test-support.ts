@@ -14,6 +14,7 @@ import {
   createCapturedPluginRegistration,
   createPluginRuntimeMock,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { vi } from "vitest";
 import type { ResearchExecution } from "./execution.js";
 import { ResearchJobs, type ResearchJob } from "./jobs.js";
@@ -87,6 +88,7 @@ export async function createResearchJobsFixture(
   const tool = createResearchTool(api, context, jobs);
   registerCleanup(async () => {
     await scheduler.stop();
+    await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();
     await rm(directory, { recursive: true, force: true });
   });

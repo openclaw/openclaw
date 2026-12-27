@@ -1,7 +1,7 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { refreshCodexAppServerAuthTokens } from "./auth-bridge.js";
-import { fingerprintTokenAuthProfileCacheKey } from "./auth-cache-key.js";
+import { createCodexChatgptAuthHandoff } from "./auth-handoff.js";
 import type { CodexAppServerAuthRuntimeContext as ClientRuntimeContext } from "./auth-profile.js";
 import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import {
@@ -76,6 +76,10 @@ export function recordCodexAppServerAuthHandoff(
   if (runtime && !runtime.closed && handoff) {
     runtime.authHandoff = handoff;
   }
+}
+
+export function readCodexAppServerAuthHandoff(client: CodexAppServerClient) {
+  return configuredClients.get(client)?.authHandoff;
 }
 
 export function forgetCodexWorkspaceReferences(
@@ -180,8 +184,8 @@ export function ensureCodexAppServerClientRuntime(
         throw new Error("Codex app-server client closed during ChatGPT token refresh.");
       }
       runtime.authHandoff = {
-        accessFingerprint: fingerprintTokenAuthProfileCacheKey(tokens.accessToken),
-        chatgptAccountId: tokens.chatgptAccountId,
+        ...authHandoff,
+        ...createCodexChatgptAuthHandoff(tokens),
       };
       return { ...tokens };
     } catch (error) {

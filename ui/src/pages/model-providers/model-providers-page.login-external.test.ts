@@ -17,7 +17,10 @@ import {
   clickLoginChoice,
   createAuthStatus,
   expandProvider,
+  focusDocument,
+  requestCount,
   startSelectedLogin,
+  submitCredential,
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
 
@@ -28,6 +31,182 @@ afterEach(() => {
 });
 
 describe("Models provider login", () => {
+  const google = { provider: "google", displayName: "Google" };
+  function googleLogin(profiles: ReturnType<typeof profile>[]) {
+    return loginHarness({
+      providers: profiles.length ? createAuthStatus([{ ...google, profiles }]).providers : [],
+      capabilities: [
+        {
+          provider: "google",
+          apiKeySupported: true,
+          quickApiKeySetup: false,
+          loginOptions: [loginOption("google/plan", "google", "Google AI Ultra", "oauth")],
+        },
+      ],
+    });
+  }
+
+  it.each(["settled", "pending"] as const)(
+    "retries a %s empty summary after the first Google sign-in completes",
+    async (state) => {
+      vi.spyOn(window, "open").mockReturnValue(null);
+      focusDocument();
+      const { context, request, answer, setUsageStatus } = googleLogin([]);
+      const previous = createDeferred<unknown>();
+      const original = request.getMockImplementation()!;
+      let saved = false;
+      request.mockImplementation(async (method) => {
+        if (method === "usage.status" && state === "pending" && !saved) {
+          return previous.promise;
+        }
+        if (saved && method === "models.authStatus") {
+          return createAuthStatus(
+            [{ ...google, profiles: [profile("google:first", { accountUsage: true })] }],
+            2,
+          );
+        }
+        return original(method);
+      });
+      setUsageStatus({ updatedAt: 1, providers: [] });
+      const page = appendPage(context);
+      try {
+        await openPicker(page);
+        await selectProvider(page, "google");
+        await waitForSolid(() =>
+          expect(page.querySelector<HTMLInputElement>('input[name="wizard-text"]')?.disabled).toBe(
+            false,
+          ),
+        );
+        await submitCredential(page);
+        await waitForSolid(() => expect(requestCount(request, "usage.status")).toBe(1));
+        vi.useFakeTimers();
+        saved = true;
+        setUsageStatus({
+          updatedAt: 2,
+          providers: [
+            {
+              ...google,
+              usageSource: "profile",
+              windows: [{ label: "Monthly allowance", usedPercent: 99 }],
+            },
+          ],
+        });
+        answer.resolve({ done: true, status: "done" });
+        const summary = () =>
+          page.querySelector('[data-provider-id="google"] .provider-row__summary')?.textContent;
+        await vi.waitFor(() => expect(summary()).toBeTruthy());
+        if (state === "settled") {
+          expect(requestCount(request, "usage.status")).toBe(1);
+        }
+        previous.resolve({ updatedAt: 1, providers: [] });
+        await vi.advanceTimersByTimeAsync(5000);
+        await vi.waitFor(() => expect(summary()).toContain("1% left"));
+        expect(requestCount(request, "usage.status")).toBe(2);
+        expect(requestCount(request, "models.probe")).toBe(0);
+      } finally {
+        unmountPage(page);
+      }
+    },
+  );
+
+  it("shows a second account even when the success dialog closes during config refresh", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const first = profile("google:first", { displayName: "First", accountUsage: true });
+    const second = profile("google:second", { displayName: "Second", accountUsage: true });
+    const { context, request, answer } = googleLogin([first]);
+    const original = request.getMockImplementation()!;
+    let saved = false;
+    request.mockImplementation(async (method, params?: { profileId?: string }) => {
+      if (saved && method === "models.authStatus") {
+        return createAuthStatus([{ ...google, profiles: [first, second] }], 2);
+      }
+      if (method === "usage.account") {
+        const usedPercent = params?.profileId === second.profileId ? 13 : 74;
+        return {
+          updatedAt: 1,
+          providers: [{ ...google, windows: [{ label: "Monthly allowance", usedPercent }] }],
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    const refresh = createDeferred();
+    try {
+      await openPicker(page);
+      const row = await expandProvider(page, "google");
+      click(row, "[data-models-connect-provider]");
+      await page.updateComplete;
+      await startSelectedLogin(page, "Google AI Ultra");
+      const runMutation = context.runtimeConfig.runExternalMutation;
+      context.runtimeConfig.runExternalMutation = async (task, options) => {
+        const result = await runMutation(task, options);
+        await refresh.promise;
+        return result;
+      };
+      await submitCredential(page);
+      saved = true;
+      answer.resolve({ done: true, status: "done" });
+      const close = ".model-setup-wizard--done .model-setup-wizard__footer button";
+      await waitForSolid(() => expect(page.querySelector(close)).not.toBeNull());
+      click(page, close);
+      await page.updateComplete;
+      const remaining = (profileId: string) =>
+        row
+          .querySelector(`[data-profile-id="${profileId}"] [role="meter"]`)
+          ?.getAttribute("aria-valuenow");
+      await waitForSolid(() => expect(remaining(second.profileId)).toBe("87"));
+      expect(remaining(first.profileId)).toBe("26");
+      expect(request.mock.calls.some(([name]) => name === "models.probe")).toBe(false);
+    } finally {
+      refresh.resolve();
+      unmountPage(page);
+    }
+  });
+
+  it("refreshes an existing allowance after signing in again under the same ID", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const account = profile("google:work", { displayName: "Work", accountUsage: true });
+    const { context, request, answer } = googleLogin([
+      { ...account, status: "expired", reasonCode: "refresh_failed" },
+    ]);
+    const original = request.getMockImplementation()!;
+    let saved = false;
+    request.mockImplementation(async (method) => {
+      if (saved && method === "models.authStatus") {
+        return createAuthStatus([{ ...google, profiles: [account] }], 2);
+      }
+      if (method === "usage.account") {
+        return {
+          updatedAt: saved ? 2 : 1,
+          providers: [
+            { ...google, windows: [{ label: "Monthly allowance", usedPercent: saved ? 13 : 74 }] },
+          ],
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    try {
+      await openPicker(page);
+      const row = await expandProvider(page, "google");
+      const remaining = () =>
+        row
+          .querySelector('[data-profile-id="google:work"] [role="meter"]')
+          ?.getAttribute("aria-valuenow");
+      await waitForSolid(() => expect(remaining()).toBe("26"));
+      click(row, "[data-models-sign-in-again]");
+      await page.updateComplete;
+      await startSelectedLogin(page, "Google AI Ultra");
+      await submitCredential(page);
+      saved = true;
+      answer.resolve({ done: true, status: "done" });
+      await waitForSolid(() => expect(remaining()).toBe("87"));
+      expect(requestCount(request, "usage.account")).toBe(2);
+    } finally {
+      unmountPage(page);
+    }
+  });
+
   it("keeps account sign-in separate from replacing another account’s key", async () => {
     const { context, request } = loginHarness({
       providers: createAuthStatus([
@@ -70,7 +249,7 @@ describe("Models provider login", () => {
     click(page, "[data-models-login-api-key]");
     await page.updateComplete;
     expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
-      "Replace the API key for Studio",
+      "Replace the API key for Studio · Shared with all agents",
     );
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;
@@ -100,6 +279,47 @@ describe("Models provider login", () => {
     expect(page.querySelector("[data-models-key-dialog] button.primary")?.textContent?.trim()).toBe(
       "Replace API key",
     );
+  });
+
+  it("keeps Ollama Cloud separate from a connected local server", async () => {
+    const { context } = loginHarness({
+      providers: createAuthStatus([
+        { provider: "ollama", profiles: [], apiKey: { source: "config" } },
+      ]).providers,
+      capabilities: [
+        {
+          provider: "ollama-cloud",
+          groupId: "ollama",
+          apiKeySupported: true,
+          quickApiKeySetup: true,
+          quickApiKeyGroupLabel: "Ollama",
+        },
+      ],
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const card = page.querySelector('[data-models-catalog-provider="ollama"]');
+    expect(card?.querySelector("h3")?.textContent).toBe("Ollama Cloud");
+    expect(card?.querySelector("p")?.textContent).toBe("API key");
+  });
+
+  it("labels a setup key as an API key in the catalog", async () => {
+    const { context } = loginHarness({
+      capabilities: [
+        {
+          provider: "example",
+          apiKeySupported: true,
+          quickApiKeySetup: false,
+          loginOptions: [
+            loginOption("regional", "example", "Standard", "secret", { requiresSetup: true }),
+          ],
+        },
+      ],
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const card = page.querySelector('[data-models-catalog-provider="example"]');
+    expect(card?.querySelector("p")?.textContent).toBe("API key");
   });
 
   it("connects either member of a combined provider card through its own auth owner", async () => {

@@ -1,4 +1,70 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
+import { AsyncContext } from "../shared/async-context.js";
+
+export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
+  Symbol.for("openclaw.memoryImportResult"),
+);
+
+export type LearningProgress = {
+  report?: string;
+  advanced?: boolean;
+  remaining?: number;
+  incomplete?: number;
+};
+export const learningProgress = new AsyncContext<LearningProgress>(
+  Symbol.for("openclaw.learningProgress"),
+);
+
+export const conversationReadActivity = new WeakMap<
+  object,
+  { scan: object; activity: number | null }
+>();
+
+export function transferConversationReadActivity(source: unknown, target: unknown) {
+  if (
+    source &&
+    typeof source === "object" &&
+    target &&
+    typeof target === "object" &&
+    source !== target
+  ) {
+    const read = conversationReadActivity.get(source);
+    if (read) {
+      conversationReadActivity.set(target, read);
+    }
+  }
+}
+
+export function keepsLearning(job: {
+  declarationKey?: unknown;
+  sessionTarget?: unknown;
+  payload?: unknown;
+  schedule?: unknown;
+  trigger?: unknown;
+  pacing?: unknown;
+}) {
+  if (
+    job.declarationKey !== KNOWLEDGE_CONVERSATION_SCRIBE ||
+    typeof job.sessionTarget !== "string" ||
+    !isDetachedCronSessionTarget(job.sessionTarget) ||
+    job.trigger ||
+    job.pacing ||
+    asOptionalRecord(job.schedule)?.kind !== "cron"
+  ) {
+    return false;
+  }
+  const payload = asOptionalRecord(job.payload);
+  const message = payload?.kind === "agentTurn" ? payload.message : undefined;
+  return (
+    typeof message === "string" &&
+    message.includes(
+      "\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    ) &&
+    /\n- Conversations: (?:active only|active and archived), from any time\.\n/.test(message)
+  );
+}
 
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
@@ -29,6 +95,20 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
   );
 }
 
+export function isMemoryImportRequest(value: unknown): value is {
+  selection: MemoryScribeSelection;
+  onResult: (complete: boolean, refusal?: string) => void;
+} {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    "selection" in value &&
+    isMemoryScribeSelection(value.selection) &&
+    "onResult" in value &&
+    typeof value.onResult === "function",
+  );
+}
+
 export function isKnowledgeScribeScope(
   value: unknown,
 ): value is "conversations" | "memory" | MemoryScribeSelection {
@@ -39,6 +119,21 @@ export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {
   return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
-    ? { knowledge_scribe: "conversations" as const }
+    ? {
+        knowledge_scribe: "conversations" as const,
+        ...(keepsLearning(job) ? { knowledge_adaptive_read: true } : {}),
+      }
     : undefined;
+}
+
+export function scribeStatusLine(text: string) {
+  return text
+    .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
+    .map((line) =>
+      line
+        .replace(/[*\x60>]/g, "")
+        .trim()
+        .replace(/^_+|_+$/g, ""),
+    )
+    .findLast((line) => /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line));
 }

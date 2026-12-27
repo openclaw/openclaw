@@ -30,6 +30,7 @@ export const NativeRuntimeModelSchema = z.strictObject({
     output: z.number().finite().nonnegative(),
     cacheRead: z.number().finite().nonnegative(),
     cacheWrite: z.number().finite().nonnegative(),
+    unpriced: z.array(z.enum(["input", "output", "cacheRead", "cacheWrite"])).optional(),
   }),
   input: z
     .array(z.enum(["text", "image"]))

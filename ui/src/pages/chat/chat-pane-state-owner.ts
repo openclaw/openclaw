@@ -24,12 +24,12 @@ import type {
 import type { BoardFace } from "../../lib/board/settings.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
+import * as githubPublication from "../../lib/reactive/github-publication.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   readSessionProgressCard,
   sessionProgressCardsForGateway,
 } from "../../lib/session-progress-cards.ts";
-import type { GitHubPublicationBinding } from "../../lib/sessions/session-capability.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
@@ -94,15 +94,21 @@ export type ChatPaneInputChanges = {
 
 export abstract class ChatPaneStateOwner {
   protected readonly mobileScrollFades = createMobileSheetScrollFades();
-  readonly presentation = {
+  readonly presentation: {
+    active: boolean;
+    presented: boolean;
+    visuallyPresented: boolean;
+    documentVisible: boolean;
+    details: {
+      scope: NonNullable<ReturnType<typeof pendingReconnectReplyScope>>;
+      sessionKey: string;
+    } | null;
+  } = {
     active: false,
     presented: true,
     visuallyPresented: true,
     documentVisible: document.visibilityState !== "hidden",
-    details: null as {
-      scope: NonNullable<ReturnType<typeof pendingReconnectReplyScope>>;
-      sessionKey: string;
-    } | null,
+    details: null,
   };
 
   protected get sessionDetailsDeferred(): boolean {
@@ -227,6 +233,9 @@ export abstract class ChatPaneStateOwner {
     this.context?.connectionBootstrap.cancelQueued(this);
     this.context?.connectionBootstrap.setForegroundPane(this, null);
     this.chatState.dispose();
+    this.publication.binding?.detach();
+    this.publication.dispose();
+    this.publicationTasks.dispose();
     this.isConnected = false;
     this.transcript.dispose();
     this.stopBoardSubscriptions?.();
@@ -234,7 +243,7 @@ export abstract class ChatPaneStateOwner {
     this.boardPresentation.provider = undefined;
     const paneRoot = this.paneLifecycleRoot;
     this.paneLifecycleRoot = null;
-    this.conversationVisible = false;
+    this.conversationVisible = undefined;
     paneRoot?.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
   }
 
@@ -253,8 +262,8 @@ export abstract class ChatPaneStateOwner {
   compact = false;
   subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
   workContext?: ChatWorkContext = undefined;
-  workContextAttachment?: ChatWorkContext = undefined;
-  private conversationVisible = false;
+  workContextAttachment?: ChatWorkContext & { focusComposer?: boolean } = undefined;
+  private conversationVisible?: boolean;
   get visuallyPresented(): boolean {
     return this.presentation.visuallyPresented;
   }
@@ -269,11 +278,18 @@ export abstract class ChatPaneStateOwner {
     this.notifyConversationPresentation(wasConversationPresented);
   }
   get conversationPresented(): boolean {
-    return this.presented && this.visuallyPresented && this.conversationVisible;
+    return this.presented && this.visuallyPresented && this.conversationVisible === true;
+  }
+  get conversationHidden(): boolean {
+    return this.conversationVisible === false;
   }
   protected setConversationVisible(visible: boolean): void {
+    if (this.conversationVisible === visible) {
+      return;
+    }
     const wasConversationPresented = this.conversationPresented;
     this.conversationVisible = visible;
+    this.element.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     this.notifyConversationPresentation(wasConversationPresented);
   }
   private notifyConversationPresentation(wasPresented: boolean): void {
@@ -647,7 +663,7 @@ export abstract class ChatPaneStateOwner {
         }
       | undefined;
   } = { pending: undefined };
-  protected readonly observedBoardPresence = new Map<string, boolean>();
+  protected readonly observedBoardPresence = new Map<string, boolean | "plugin-page">();
   protected dashboardPresentationActivation?: {
     client: ChatPageHost["client"];
     key: string;
@@ -697,7 +713,9 @@ export abstract class ChatPaneStateOwner {
   protected sessionSuggestionTargetSignature = "";
   protected readonly typingActors = new Map<string, ChatTypingActorState>();
   protected readonly typingTimers = new Map<string, number>();
-  readonly publication: { binding: GitHubPublicationBinding | null } = { binding: null };
+  readonly publication = githubPublication.projectGitHubPublication();
+  readonly publicationTasks = githubPublication.projectGitHubPublicationTasks();
+  protected publicationRunActive = false;
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
@@ -722,7 +740,6 @@ export abstract class ChatPaneStateOwner {
   });
   protected catalogLoadGeneration = 0;
   protected catalogRequestedSessionKey: string | null = null;
-  protected olderLoadGeneration = 0;
   protected historyReaderIntent = false;
   protected historyAutoLoadBlocked = false;
   protected historyIntentTimer: number | null = null;

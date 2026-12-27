@@ -22,6 +22,8 @@ const EXEMPT_PREFIXES = [
   "docs/plugins/reference/",
   "docs/releases/",
 ];
+const RELEASE_HISTORY =
+  /^#{2,6} (?:history across releases|(?:release|version) history|changelog)\s*$|\bUnreleased \(main\)/imu;
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
 export function isBudgetedDocsPath(filePath: string) {
@@ -38,7 +40,12 @@ export function countDocsWordBudget(source: string) {
   return words > DOCS_WORD_CAP ? Math.ceil(words / DOCS_WORD_UNIT) : 0;
 }
 
+export function hasReleaseHistory(source: string) {
+  return RELEASE_HISTORY.test(source);
+}
+
 export function main(root = process.cwd(), argv: string[] = process.argv.slice(2)) {
+  const releaseHistoryPages = new Set<string>();
   function collectDocsWordBudget(options: { staged: boolean }) {
     const listed = execFileSync(
       "git",
@@ -62,6 +69,9 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
           ]);
     const counts = new Map<string, number>();
     for (const [filePath, source] of sources) {
+      if (hasReleaseHistory(source)) {
+        releaseHistoryPages.add(filePath);
+      }
       const count = countDocsWordBudget(source);
       if (count > 0) {
         counts.set(filePath, count);
@@ -70,7 +80,9 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
     return counts;
   }
 
-  return runPerFileCountRatchet(root, argv, {
+  const base = process.env.GITHUB_ACTIONS === "true" && process.env.CHECKOUT_BASE_SHA;
+  const args = base && argv.length === 0 ? ["--base", base, "--no-merge-base"] : argv;
+  const budgetExitCode = runPerFileCountRatchet(root, args, {
     baselinePath: BASELINE_PATH,
     baselineHeader: BASELINE_HEADER,
     renameSourceRoots: ["docs"],
@@ -95,6 +107,13 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
       successTitle: "docs word budget OK",
     },
   });
+  if (releaseHistoryPages.size === 0) {
+    return budgetExitCode;
+  }
+  console.error(
+    `Docs pages contain release history. Describe current behavior and leave history to docs/releases/:\n${[...releaseHistoryPages].map((filePath) => `  ${filePath}`).join("\n")}`,
+  );
+  return 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

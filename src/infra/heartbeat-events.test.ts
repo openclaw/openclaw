@@ -59,7 +59,7 @@ describe("heartbeat events", () => {
     [
       "no-route",
       undefined,
-      "Heartbeat has no delivery route yet. Message your bot once, or set agents.defaults.heartbeat.target.",
+      "Heartbeat has no delivery route yet. Message your bot once, or edit the automation's delivery target.",
     ],
   ])(
     "enriches %s events while preserving explicit messages (%s)",

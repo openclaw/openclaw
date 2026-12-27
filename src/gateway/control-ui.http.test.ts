@@ -25,6 +25,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { AVATAR_MAX_DATA_URL_CHARS } from "../shared/avatar-limits.js";
 import { AVATAR_MAX_BYTES } from "../shared/avatar-policy.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -46,6 +47,7 @@ import {
 } from "./control-ui.http.test-support.js";
 import { handleControlUiAvatarRequest, handleControlUiHttpRequest } from "./control-ui.js";
 import { ANIMATED_GIF_BYTES, APNG_BYTES } from "./http-image.test-support.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { createAuthRateLimiterSpy, makeMockHttpResponse } from "./test-http-response.js";
 
@@ -74,7 +76,12 @@ const REAL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
-const testTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const testTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 const tokenAuth = { mode: "token", token: "test-token", allowTailscale: false } as const;
 const sharedAuth = { ...tokenAuth, token: "shared-token" };
 const authenticated = { auth: tokenAuth, headers: { authorization: "Bearer test-token" } };
@@ -402,6 +409,21 @@ it("uses effective terminal availability instead of raw restart-pending config",
     terminalEnabled: true,
   });
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
+});
+
+it("allows WebAssembly in the ML-DSA worker without allowing it on the page", async () => {
+  const tmp = await createControlUiRoot();
+  await fs.mkdir(path.join(tmp, "assets"));
+  const request = async (name: string) => {
+    await fs.writeFile(path.join(tmp, "assets", name), "");
+    const reply = await runControlUiRequest(tmp, `/assets/${name}`, { terminalEnabled: false });
+    return String(reply.headers["Content-Security-Policy"]);
+  };
+  const worker = await request("ml-dsa.worker-AbC_1-2.js");
+  expect(worker).toContain("default-src 'none'");
+  expect(worker).toContain("script-src 'self' 'wasm-unsafe-eval'");
+  expect(worker).toContain("connect-src 'self'");
+  expect(await request("index-AbC.js")).not.toContain("wasm-unsafe-eval");
 });
 
 it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
@@ -961,18 +983,11 @@ it("sets least-privilege route-bound cookies for multiple external plugin tabs",
 it("rejects paired device-token bootstrap when team roles cannot bind a durable person", async () => {
   await withPairedOperatorDeviceToken(async (operatorToken) => {
     vi.spyOn(configIo, "getRuntimeConfig").mockReturnValue({
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              sessions: { others: "view" },
-              agents: ["guest"],
-              scopes: ["operator.read"],
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        sessions: { others: "view" },
+        agents: ["guest"],
+        scopes: ["operator.read"],
+      }),
     });
     const reply = await runBootstrapConfigRequest({
       auth: sharedAuth,
@@ -1274,6 +1289,18 @@ it("serves hashed assets from the other trial release after a switch or rollback
     expectStatus(unrelated, 404);
     expect(unhashed.text).not.toBe("not hashed\n");
   });
+});
+
+it("serves .mjs modules as JavaScript and never falls back to HTML for missing modules", async () => {
+  const tmp = await createControlUiRoot();
+  await writeFile(tmp, "app.mjs", "export default 42;");
+
+  for (const method of ["GET", "HEAD"] as const) {
+    const reply = await runControlUiRequest(tmp, "/app.mjs", { method });
+    expectStatus(reply);
+    expect(reply.headers["Content-Type"]).toBe("application/javascript; charset=utf-8");
+    expectStatus(await runControlUiRequest(tmp, "/missing.mjs", { method }), 404);
+  }
 });
 
 it("clamps future filesystem mtimes so validators cannot postdate the response", async () => {

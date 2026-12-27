@@ -42,6 +42,7 @@ function skipNamespaceEntry(id: string, name: string, installed: boolean) {
     id === ".openclaw/tmp" ||
     id === ".cache/openclaw-pnpm-store" ||
     id === ".cache/vitest" ||
+    id === ".cache/openclaw-bun" ||
     id === ".cache/openclaw-vitest-fs-cache" ||
     id === ".cache/openclaw-node-compile-cache" ||
     id === "apps/macos/.build" ||

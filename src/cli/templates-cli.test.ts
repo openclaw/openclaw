@@ -157,6 +157,47 @@ describe("templates cli", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not announce an added agent when the workspace appears after planning", async () => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const { applyTemplateAddPlanStateless } = await vi.importActual<
+      typeof import("../templates/add-stateless.js")
+    >("../templates/add-stateless.js");
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan, options) => {
+      await mkdir(workspace);
+      return applyTemplateAddPlanStateless(plan, options);
+    });
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining("created after planning"),
+    );
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
+  it.for([
+    { configCommitted: true, hint: "Check agent demo-agent" },
+    { configCommitted: false, hint: "Check workspace" },
+  ])("reports incomplete rollback: $hint", async ({ configCommitted, hint }) => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const expectedPath = await cliTestHelpers.canonicalFuturePath(workspace);
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agent: plan.agent,
+      workspaceCreated: true,
+      configCommitted,
+      error: { code: "add_rollback_incomplete", message: "Cleanup failed" },
+    }));
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith("Cleanup failed");
+    expect(mocks.runtime.error).toHaveBeenCalledWith(`${hint}: ${expectedPath}`);
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
   it("blocks local Add while Templates is off", async () => {
     mocks.loadConfig.mockReturnValue(disabledTemplatesConfig);
     mocks.readCurrentConfigForPolicyCheck.mockReturnValue(disabledTemplatesConfig);

@@ -9,6 +9,7 @@ function traceStages() {
   const stages: Array<[string, ChatReplyStage]> = [];
   setGatewayRequestTracer({
     request: () => undefined,
+    captureChatSend: () => undefined,
     chatReply: (runId, stage) => stages.push([runId, stage]),
   });
   return stages;

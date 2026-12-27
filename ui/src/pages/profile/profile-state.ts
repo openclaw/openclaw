@@ -25,7 +25,11 @@ import {
   type ControlUiInteractionHandle,
 } from "../../app/interaction-timing.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
-import { invalidateUserPreferences, saveUserPreferences } from "../../app/user-prefs-cache.ts";
+import {
+  invalidateUserPreferences,
+  readCachedUserPreferences,
+  saveUserPreferences,
+} from "../../app/user-prefs-cache.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
 import { resolveCurrentSelfUser } from "../../app/user-profile.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -77,6 +81,15 @@ export class ProfileState {
   avatarPreview: string | null = null;
   identityError: string | null = null;
   attributionError: string | null = null;
+  private identityReadError: string | null = null;
+  private attributionReadError: string | null = null;
+
+  get identityFeedback() {
+    return [this.identityError, this.identityReadError].filter(Boolean).join(" ") || null;
+  }
+  get attributionFeedback() {
+    return [this.attributionError, this.attributionReadError].filter(Boolean).join(" ") || null;
+  }
 
   client: GatewayBrowserClient | null = null;
   connected = false;
@@ -112,6 +125,16 @@ export class ProfileState {
     const timing = this.pendingAppOpenTiming;
     this.pendingAppOpenTiming = null;
     timing?.finish(outcome);
+  }
+  private finishSettledOpenTimings() {
+    const settingsTiming = claimControlUiSettingsOpen();
+    if (settingsTiming) {
+      settingsTiming.finish("ok");
+    } else if (this.pendingAppOpenTiming) {
+      this.finishPendingAppOpen("ok");
+    } else {
+      claimControlUiAppOpen()?.finish("ok");
+    }
   }
   dispose() {
     this.publishTarget = undefined;
@@ -165,13 +188,31 @@ export class ProfileState {
       this.avatarPreview = null;
       this.identityError = null;
       this.attributionError = null;
+      this.identityReadError = null;
+      this.attributionReadError = null;
     }
+    let hydratedFromCache = false;
     if (identitySourceChanged) {
-      this.ownProfile = null;
-      this.displayName = "";
+      const cachedProfile =
+        identityReady && snapshot.client && this.canRead
+          ? (this.context.gateway.readSelfProfile?.() ?? null)
+          : null;
+      this.ownProfile = cachedProfile;
+      this.displayName = cachedProfile?.displayName ?? "";
       this.gitCoauthorEnabled = true;
       this.gitCoauthorOrganization = undefined;
       this.prAttributionEnabled = false;
+      if (cachedProfile && snapshot.client) {
+        const cachedPrefs = readCachedUserPreferences(
+          snapshot.client,
+          cachedProfile.id,
+          this.preferenceKeysForProfile(cachedProfile.id),
+        );
+        if (cachedPrefs) {
+          this.applyLoadedPreferences(cachedProfile, cachedPrefs);
+          hydratedFromCache = true;
+        }
+      }
     } else if (connectionChanged && this.ownProfile?.ssoEmail) {
       this.ownProfile = { ...this.ownProfile, ssoEmail: undefined };
     }
@@ -179,7 +220,9 @@ export class ProfileState {
     if (!identityReady || !snapshot.client) {
       return;
     }
-    if (identitySourceChanged || connectionChanged) {
+    if (hydratedFromCache) {
+      this.finishSettledOpenTimings();
+    } else if (identitySourceChanged || connectionChanged) {
       this.loadIdentity();
     }
     void this.context.agents.ensureList().then((list) => {
@@ -206,14 +249,7 @@ export class ProfileState {
     const client = this.client;
     if (!client || !this.identityReady || !this.canRead || this.identityLoading) {
       if (this.connected && (!this.canRead || this.ownProfile !== null)) {
-        const settingsTiming = claimControlUiSettingsOpen();
-        if (settingsTiming) {
-          settingsTiming.finish("ok");
-        } else if (this.pendingAppOpenTiming) {
-          this.finishPendingAppOpen("ok");
-        } else {
-          claimControlUiAppOpen()?.finish("ok");
-        }
+        this.finishSettledOpenTimings();
       }
       return;
     }
@@ -224,8 +260,8 @@ export class ProfileState {
     const hasUnsavedDisplayName =
       currentProfile !== null && displayNameDraft.trim() !== (currentProfile.displayName ?? "");
     this.identityLoading = true;
-    this.identityError = null;
-    this.attributionError = null;
+    this.identityReadError = null;
+    this.attributionReadError = null;
     const result = this.readIdentity(client, requestId, hasUnsavedDisplayName, displayNameDraft);
     this.identityReceipt = { result };
     this.publish();
@@ -263,38 +299,20 @@ export class ProfileState {
         return;
       }
       const preferences = await loadUserPreferences(client, profile.id, {
-        keys:
-          profile.id === GATEWAY_OWNER_PROFILE_ID
-            ? [PR_ATTRIBUTION_PREFERENCE_KEY]
-            : [
-                GIT_COAUTHOR_PREFERENCE_KEY,
-                PR_ATTRIBUTION_PREFERENCE_KEY,
-                GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
-              ],
+        keys: this.preferenceKeysForProfile(profile.id),
       });
       if (requestId !== this.identityRequestId) {
         return;
       }
-      const entries = preferences.status === "ok" ? preferences.entries : {};
-      this.gitCoauthorOrganization = normalizeGitCoauthorOrganizationIdentity(
-        entries[GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY],
-      );
-      const consent = entries[GIT_COAUTHOR_PREFERENCE_KEY];
-      this.gitCoauthorEnabled =
-        profile.id !== GATEWAY_OWNER_PROFILE_ID &&
-        preferences.status === "ok" &&
-        this.gitCoauthorAvailable &&
-        (this.gitCoauthorOrganization ? consent === true : isGitCoauthorCreditEnabled(consent));
-      this.prAttributionEnabled =
-        preferences.status === "ok" && preferences.entries[PR_ATTRIBUTION_PREFERENCE_KEY] === true;
+      this.applyLoadedPreferences(profile, preferences);
     } catch (error) {
       if (requestId === this.identityRequestId) {
         settingsOutcome = classifyControlUiErrorOutcome(error) ?? "error";
         const message = formatUiError(error, t("profilePage.identity.profileUnavailable"));
         if (profileLoaded) {
-          this.attributionError = message;
+          this.attributionReadError = message;
         } else {
-          this.identityError = message;
+          this.identityReadError = message;
         }
       }
     } finally {
@@ -307,6 +325,34 @@ export class ProfileState {
         settingsTiming?.cancel();
       }
     }
+  }
+
+  private preferenceKeysForProfile(profileId: string): string[] {
+    return profileId === GATEWAY_OWNER_PROFILE_ID
+      ? [PR_ATTRIBUTION_PREFERENCE_KEY]
+      : [
+          GIT_COAUTHOR_PREFERENCE_KEY,
+          PR_ATTRIBUTION_PREFERENCE_KEY,
+          GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
+        ];
+  }
+
+  private applyLoadedPreferences(
+    profile: UsersSelfProfile,
+    preferences: { status: string; entries?: Record<string, unknown> },
+  ) {
+    const entries = preferences.status === "ok" && preferences.entries ? preferences.entries : {};
+    this.gitCoauthorOrganization = normalizeGitCoauthorOrganizationIdentity(
+      entries[GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY],
+    );
+    const consent = entries[GIT_COAUTHOR_PREFERENCE_KEY];
+    this.gitCoauthorEnabled =
+      profile.id !== GATEWAY_OWNER_PROFILE_ID &&
+      preferences.status === "ok" &&
+      this.gitCoauthorAvailable &&
+      (this.gitCoauthorOrganization ? consent === true : isGitCoauthorCreditEnabled(consent));
+    this.prAttributionEnabled =
+      preferences.status === "ok" && entries[PR_ATTRIBUTION_PREFERENCE_KEY] === true;
   }
 
   get gitCoauthorIdentity() {
@@ -361,6 +407,7 @@ export class ProfileState {
           }
           this.ownProfile = this.retainSelfProfileDetails(result.profile);
           this.displayName = result.profile.displayName ?? "";
+          this.context.gateway.invalidateSelfProfile?.();
           this.context.gateway.updateSelfUser?.({
             name: userProfileDisplayName(
               result.profile.id,
@@ -395,6 +442,7 @@ export class ProfileState {
           this.displayName = hasUnsavedDisplayName
             ? displayNameDraft
             : (result.profile.displayName ?? "");
+          this.context.gateway.invalidateSelfProfile?.();
           const avatarUrl = userProfileAvatarUrl(
             this.context.gateway.connection.gatewayUrl,
             result.profile.id,
@@ -484,6 +532,9 @@ export class ProfileState {
       if (this.client) {
         invalidateUserPreferences(this.client);
       }
+      this.context.gateway.invalidateSelfProfile?.();
+      this.identityError = null;
+      this.attributionError = null;
       this.loadIdentity();
       this.refreshAccounts?.();
     }

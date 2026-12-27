@@ -254,7 +254,7 @@ export type TranscriptMessageAppendResult<TMessage> = {
 };
 
 export type TranscriptUpdatePayload = Partial<SessionTranscriptUpdate> &
-  Pick<InternalSessionTranscriptUpdate, "lifecycleRevision" | "assistantItemIds">;
+  Pick<InternalSessionTranscriptUpdate, "lifecycleRevision" | "assistantItemIds" | "anchor">;
 
 export type LatestTranscriptAssistantText = {
   id?: string;
@@ -507,6 +507,7 @@ export type ForkSessionFromParentTranscriptParams = {
   sessionKey: string;
   storePath: string;
   forkFrom?: "last-completed";
+  contextOnly?: boolean;
   enforceTokenLimit?: boolean;
   maxTokens?: number;
   targetSessionId?: string;
@@ -542,10 +543,12 @@ export type ForkSessionEntryFromParentTargetParams = {
 };
 
 export type SessionEditorMediaRef = {
+  origin?: "file" | "paste";
   path: string;
   contentType: string;
   fileName?: string;
   nativeAudio?: true;
+  recordingRevision?: string;
 };
 
 export type SessionMessageCutMutationResult =

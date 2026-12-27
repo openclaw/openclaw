@@ -191,24 +191,6 @@
     min-width: 0;
   }
 
-  .exec-approval-note {
-    flex: 1 1 18rem;
-    min-width: 0;
-    align-items: center;
-
-    input {
-      grid-area: 1 / 1;
-      min-width: 0;
-      padding-inline-end: 36px;
-    }
-
-    .oc-icon-button {
-      grid-area: 1 / 1;
-      justify-self: end;
-      margin-inline-end: 3px;
-    }
-  }
-
   .exec-approval-actions {
     max-width: 100%;
     margin-top: 0;

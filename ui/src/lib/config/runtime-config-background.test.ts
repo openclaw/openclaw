@@ -4,34 +4,14 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createGatewayHarness } from "./config-test-harness.ts";
 import { makeSnapshot } from "./config-write.test-support.ts";
+import { createQueuedConfig, reconnectConfig } from "./runtime-config-background.test-support.ts";
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 function createHarness() {
   const request = vi.fn(async () => makeSnapshot());
-  const auth = { role: "operator", scopes: ["operator.read"] };
-  const client = { request, auth } as unknown as GatewayBrowserClient;
-  const { gateway, publish } = createGatewayHarness(client);
-  const tasks: Array<() => Promise<void>> = [];
   let config: Record<string, unknown> | null = null;
-  const scheduleBackground = vi.fn(
-    (task: () => Promise<void>) =>
-      new Promise<void>((resolve, reject) => {
-        tasks.push(() => task().then(resolve, reject));
-      }),
-  );
-  const runtimeConfig = createRuntimeConfigCapability(gateway, {
-    current: () => config,
-    subscribe: () => () => undefined,
-    scheduleBackground,
-  });
   return {
-    request,
-    client,
-    auth,
-    publish,
-    runtimeConfig,
-    tasks,
-    scheduleBackground,
+    ...createQueuedConfig(request, () => config),
     setBootstrap(value: Record<string, unknown> | null) {
       config = value;
     },
@@ -42,8 +22,7 @@ describe("automatic runtime config display reads", () => {
   it("does not fetch when bootstrap becomes available before a reconnect fallback starts", async () => {
     const h = createHarness();
     try {
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(h.tasks).toHaveLength(1);
       expect(h.request).not.toHaveBeenCalled();
       h.setBootstrap({ identity: "ready" });
@@ -57,8 +36,7 @@ describe("automatic runtime config display reads", () => {
   it("coalesces automatic fallback demands and fetches once if bootstrap is still missing", async () => {
     const h = createHarness();
     try {
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       const first = h.runtimeConfig.ensureDisplayLoaded({ background: true });
       const second = h.runtimeConfig.ensureDisplayLoaded({ background: true });
       expect(h.tasks).toHaveLength(1);
@@ -77,8 +55,7 @@ describe("automatic runtime config display reads", () => {
     async (kind) => {
       const h = createHarness();
       try {
-        h.publish(false);
-        h.publish(true);
+        reconnectConfig(h);
         expect(h.tasks).toHaveLength(1);
         await (kind === "display"
           ? h.runtimeConfig.refreshDisplay()
@@ -95,10 +72,8 @@ describe("automatic runtime config display reads", () => {
   it("does not dispatch an old task after the same client reconnects again", async () => {
     const h = createHarness();
     try {
-      h.publish(false);
-      h.publish(true);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
+      reconnectConfig(h);
       expect(h.tasks).toHaveLength(2);
       await h.tasks[0]!();
       expect(h.request).not.toHaveBeenCalled();
@@ -112,8 +87,7 @@ describe("automatic runtime config display reads", () => {
   it("does not dispatch a deferred fallback after read access is lost", async () => {
     const h = createHarness();
     try {
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(h.tasks).toHaveLength(1);
       h.auth.scopes = ["operator.sessions.read"];
       await h.tasks[0]!();
@@ -128,8 +102,7 @@ describe("automatic runtime config display reads", () => {
     const response = createDeferred<ReturnType<typeof makeSnapshot>>();
     h.request.mockImplementationOnce(() => response.promise);
     try {
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       const foreground = h.runtimeConfig.refreshDisplay();
       expect(h.request).toHaveBeenCalledTimes(1);
       await h.tasks[0]!();
@@ -146,8 +119,7 @@ describe("automatic runtime config display reads", () => {
     const h = createHarness();
     h.request.mockRejectedValueOnce(new Error("gateway unavailable"));
     try {
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       await h.tasks[0]!();
       expect(h.runtimeConfig.state.configReadFailed).toBe(true);
       expect(h.runtimeConfig.state.lastError).toContain("gateway unavailable");
@@ -277,8 +249,7 @@ describe("automatic runtime config display reads", () => {
   it("retains a forced config change refresh even when bootstrap is available", async () => {
     const h = createHarness();
     try {
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       h.setBootstrap({ identity: "ready" });
       const changed = h.runtimeConfig.refreshDisplay({ background: true });
       expect(h.tasks).toHaveLength(1);
@@ -297,8 +268,7 @@ describe("automatic runtime config display reads", () => {
       const response = createDeferred<ReturnType<typeof makeSnapshot>>();
       try {
         await h.runtimeConfig.ensureDisplayLoaded();
-        h.publish(false);
-        h.publish(true);
+        reconnectConfig(h);
         expect(h.tasks).toHaveLength(1);
         h.request.mockImplementationOnce(() => response.promise);
         const explicit = h.runtimeConfig.refreshDisplay();
@@ -328,8 +298,7 @@ describe("automatic runtime config display reads", () => {
       const response = createDeferred<ReturnType<typeof makeSnapshot>>();
       try {
         await h.runtimeConfig.ensureDisplayLoaded();
-        h.publish(false);
-        h.publish(true);
+        reconnectConfig(h);
         h.request.mockImplementationOnce(() => response.promise);
         const explicit = h.runtimeConfig.refreshDisplay();
         const during =
@@ -351,8 +320,7 @@ describe("automatic runtime config display reads", () => {
     const h = createHarness();
     try {
       await h.runtimeConfig.ensureDisplayLoaded();
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       h.publish(true, h.client, undefined, { generation: 1 });
       await h.runtimeConfig.refreshDisplay();
       await h.tasks[0]!();
@@ -367,8 +335,7 @@ describe("automatic runtime config display reads", () => {
     try {
       await h.runtimeConfig.ensureLoaded();
       expect(h.request).toHaveBeenCalledTimes(1);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(h.request).toHaveBeenCalledTimes(1);
       expect(h.scheduleBackground).toHaveBeenCalledOnce();
       await h.tasks[0]!();

@@ -17,10 +17,10 @@ recall and indexing.
 openclaw plugins enable memory-wiki
 ```
 
-Enablement applies to a running Gateway automatically. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+Enablement applies to a running Gateway automatically.
 
 - `memory_search` for one broad recall pass across the configured corpora
-- `wiki_search` / `wiki_get` for wiki-specific ranking, provenance, or page-level belief structure
+- `wiki_search` / `wiki_get` for wiki pages with their claims and sources
 - `memory_search corpus=all` to span both, when the active memory plugin supports corpus selection
 
 ## Vault modes
@@ -38,9 +38,9 @@ each agent gets its own (`agent`). Agent scope works with `isolated` and `bridge
 configuration validation rejects it with `unsafe-local`. See [Per-agent vaults](#per-agent-vaults).
 
 Bridge mode can index exported memory artifacts (`indexMemoryRoot`), daily notes
-(`indexDailyNotes`), and memory event logs (`followMemoryEvents`). It skips symlinked source
-paths. With `bridge.readMemoryArtifacts` on, `openclaw wiki status`, `openclaw wiki doctor`, and
-`openclaw wiki bridge import` go through the running Gateway.
+(`indexDailyNotes`), and memory event logs (`followMemoryEvents`). It skips symlinked files. With
+`bridge.readMemoryArtifacts` on, `openclaw wiki status`, `openclaw wiki doctor`, and
+`openclaw wiki bridge import` need the running Gateway.
 
 If bridge mode reports zero exported artifacts, run `openclaw wiki doctor`, then confirm that the
 active memory plugin supports public artifacts.
@@ -165,17 +165,13 @@ claims:
 
 ## Compile pipeline
 
-Compile turns wiki pages into the snapshot used by search, prompt supplements, and dashboards. Source
-edits and vault restores take effect only after the next compile. With `ingest.autoCompile` on, changed
-imports trigger it; otherwise run `openclaw wiki compile`. If you compile in a separate process after
-rolling back a vault, also reload the plugin.
+Compile turns wiki pages into what search, prompts, and dashboards use. Source edits and vault restores
+take effect only after the next compile. With `ingest.autoCompile` on, changed imports trigger it;
+otherwise run `openclaw wiki compile`. If you compile in a separate process after rolling back a vault,
+also reload the plugin.
 
-Compile keeps existing indexes and dashboard notes when it cannot read their files, and reports the
-error. Fix the filesystem error and compile again.
-
-`openclaw wiki chatgpt rollback` preserves pages you edited after the import in a recovery directory and
-reports them. You can retry an interrupted rollback. It does not protect against power loss or programs
-that still hold a deleted page open.
+`openclaw wiki chatgpt rollback` keeps pages you edited after the import in a recovery directory and
+reports them. You can retry an interrupted rollback.
 
 ## Dashboards and health reports
 
@@ -196,10 +192,9 @@ With `render.createDashboards` enabled, compile maintains dashboards under `repo
 To rebuild a missing dashboard, run `openclaw wiki compile`. This does not restore notes or metadata from
 the deleted file.
 
-Compile sets `pageType`, `id`, and `title` on each report, keeps a nonblank `status` or uses `active`, and
-sets `updatedAt` when it rewrites the file. It normally preserves fields you add to the frontmatter. If the
-frontmatter contains an anchor, an alias, an explicit YAML tag, or a non-string top-level key, comments and
-numeric spellings can be lost and large numeric IDs can be rounded. Quote IDs that must keep every digit.
+Compile sets `pageType`, `id`, `title`, and `updatedAt` on each report and normally keeps fields you add to
+the frontmatter. Comments can be lost if the frontmatter uses YAML anchors, aliases, or
+explicit tags. Quote numeric IDs that must keep every digit.
 
 ## Search and retrieval
 
@@ -399,9 +394,8 @@ OpenClaw appends the normalized agent id:
 
 This resolves to `~/.openclaw/wiki/support` and `~/.openclaw/wiki/marketing`.
 
-Agent tools, prompt digests, and wiki results in `memory_search` / `memory_get` use the active agent's vault.
-CLI calls use the configured default agent unless you pass `--agent <agentId>`. Gateway calls in a multi-agent
-setup require `agentId`.
+Agent tools and memory results use the active agent's vault. CLI calls use the configured default agent
+unless you pass `--agent <agentId>`. Gateway calls in a multi-agent setup require `agentId`.
 
 In bridge mode, an agent-scoped vault imports only artifacts whose `agentIds` includes that agent.
 

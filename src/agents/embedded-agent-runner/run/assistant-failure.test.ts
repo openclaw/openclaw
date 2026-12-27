@@ -20,6 +20,7 @@ import {
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
 import type { OpenClawPluginDefinition } from "../../../plugins/types.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { buildRealtimeVoiceAgentErrorProviderResult } from "../../../talk/agent-run-control.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
@@ -76,7 +77,7 @@ function makeExhaustedCredentialFailureInput() {
     runId: "run:credential-enoent",
   });
   input.runInput.agentDir = "/tmp/openclaw-assistant-failure-test";
-  input.preparedRuntime.attemptedThinking = new Set(["off"]);
+  input.runtime.attemptedThinking = new Set(["off"]);
   input.preparedRuntime.attemptAuthProfileStore = {
     version: 1,
     profiles: {
@@ -611,6 +612,79 @@ describe("handleEmbeddedAssistantFailure", () => {
     ]);
   });
 
+  it("keeps the newly committed effort after an assistant auth refresh", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: "401 invalid API key",
+      }),
+    );
+    input.runtime.thinkLevel = "high";
+    input.getThinkLevel = () => "low";
+    input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      authRetryPending: true,
+      thinkLevel: "low",
+    });
+  });
+
+  it("uses the responding API for an effort retry after a native tool redirect", async () => {
+    const model = makeProviderModelFixture({
+      provider: "openai",
+      id: "gpt-6.2-astra",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["xhigh", "max"] },
+    });
+    const input = makeAssistantFailureInput({
+      provider: model.provider,
+      model: model.id,
+      api: "openai-responses",
+      errorMessage: "Unsupported reasoning_effort. Supported values are: xhigh.",
+    });
+    input.runtime.effectiveModel = model;
+    input.runtime.attemptedThinking = new Set(["max"]);
+    input.runtime.canRetryThinkingLevel = (level) => level === "xhigh" || level === "max";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "xhigh",
+    });
+  });
+
+  it("skips a disallowed effort suggested by an assistant failure", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: 'Unsupported reasoning_effort. Supported values are: "high", "medium"',
+      }),
+    );
+    input.runtime.attemptedThinking = new Set(["low"]);
+    input.runtime.canRetryThinkingLevel = (level) => level !== "high";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
+  });
+
+  it.each([{ errorCode: "server_error" }, { errorType: "overloaded_error" }])(
+    "preserves normal failover for a transient assistant offer (%j)",
+    async (labels) => {
+      const input = makeAssistantFailureInput({
+        errorMessage: "400 Unsupported reasoning_effort. Supported values are: low.",
+        ...labels,
+      });
+      await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+        name: "FailoverError",
+      });
+    },
+  );
+
   it("uses the prepared OpenAI owner for structured Responses failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const assistant = buildEmbeddedRunnerAssistant({
@@ -913,17 +987,20 @@ describe("handleEmbeddedAssistantFailure", () => {
     expectNoRecovery(fixture);
   });
 
-  it("retries a blank runtime failure and advances to fallback when its budget is spent", async () => {
-    const fixture = makeExhaustedCredentialFailureInput();
-    const assistant = buildEmbeddedRunnerAssistant({
+  const blankFailure = (errorMessage: string) =>
+    buildEmbeddedRunnerAssistant({
       api: "github-copilot",
       provider: "anthropic",
       model: "mock-1",
       stopReason: "error",
-      errorMessage: "No API provider registered for api: github-copilot",
+      errorMessage,
       content: [{ type: "text", text: "" }],
       usage: createMockUsage(0, 0),
     });
+
+  it("retries a blank runtime failure and advances to fallback when its budget is spent", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = blankFailure("No API provider registered for api: github-copilot");
     setAttempt(fixture.input, assistant);
     fixture.input.emptyErrorRetries = 0;
 
@@ -940,6 +1017,23 @@ describe("handleEmbeddedAssistantFailure", () => {
       rawError: assistant.errorMessage,
     });
     expect(fixture.advanceAuthProfile).not.toHaveBeenCalled();
+  });
+
+  it("moves a failed history summary to the fallback without retrying it", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    setAttempt(fixture.input, blankFailure(HISTORY_SUMMARY_FAILED_MESSAGE));
+    fixture.input.emptyErrorRetries = 0;
+
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).rejects.toMatchObject({
+      reason: "unknown",
+      rawError: HISTORY_SUMMARY_FAILED_MESSAGE,
+    });
+
+    fixture.input.runInput.fallbackConfigured = false;
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).resolves.toMatchObject({
+      action: "proceed",
+      emptyErrorRetries: 0,
+    });
   });
 
   it.each([

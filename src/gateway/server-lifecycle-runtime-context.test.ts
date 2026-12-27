@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js";
 import { bindGatewayLifecycleRequest } from "./server-lifecycle-runtime-context.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -44,9 +44,9 @@ const hostedPreparationEndReasons = [
   "already aborted without deadline",
 ] as const;
 
-it.each(hostedPreparationEndReasons)(
+it.for(hostedPreparationEndReasons)(
   "ends hosted preparation on request %s without dispatching later",
-  async (reason) => {
+  async (reason, { signal }) => {
     const prepared = createDeferred();
     const controller = new AbortController();
     const failure = new Error("caller cancelled preparation");
@@ -80,11 +80,7 @@ it.each(hostedPreparationEndReasons)(
       controller.abort(failure);
     }
     try {
-      const error = await withTestTimeout(
-        outcome,
-        1_000,
-        "preparation ignored the request boundary",
-      );
+      const error = await withinTest(outcome, signal);
       if (reason !== "timeout") {
         expect(error).toBe(failure);
       } else {

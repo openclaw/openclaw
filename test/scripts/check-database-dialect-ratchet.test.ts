@@ -311,6 +311,10 @@ it("compares base to working tree or index using only changed files, and permits
     "extensions/plugin/store.mts",
     "src/store.ts",
   ]);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
   expect(check()).toBe(1);
   expect(errors).toHaveBeenCalledWith(
     expect.stringContaining("mechanical total grew by 1: 1 -> 2 in changed files"),

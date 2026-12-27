@@ -122,7 +122,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     return;
   }
 
-  if (confirmPartial || (interactive && !opts.yes)) {
+  if (confirmPartial || (interactive && !opts.yes && !dryRun)) {
     const ok = await confirm(
       confirmPartial
         ? {

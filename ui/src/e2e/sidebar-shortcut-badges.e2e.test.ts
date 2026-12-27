@@ -27,8 +27,8 @@ suite.define(() => {
           frame.elements[0]!.png,
         );
       }
-      const hints = await shortcuts.evaluateAll((elements) =>
-        elements.map((element) => {
+      const hints = await menu.evaluate((root) =>
+        Array.from(root.querySelectorAll("kbd.session-menu__shortcut"), (element) => {
           const style = getComputedStyle(element);
           const row = element.closest<HTMLElement>('[role="menuitem"]')!;
           return {

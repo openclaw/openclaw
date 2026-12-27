@@ -3,10 +3,16 @@ import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
 import { assert, expect, it, vi } from "vitest";
 import { resolveBundledStaticCatalogModel } from "../../src/agents/embedded-agent-runner/model.static-catalog.js";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
-import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  resolveThinkingDefault,
+  resolveThinkingSelection,
+} from "../../src/agents/model-thinking-default.js";
 import { resolveProviderRequestCapabilities } from "../../src/agents/provider-attribution.js";
 import {
   completionChunk,
@@ -21,6 +27,7 @@ import {
 } from "../../src/plugins/provider-manifest-defaults.js";
 import * as providerThinking from "../../src/plugins/provider-thinking.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import { expectedProfileThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 it("carries the admitted Z.AI GLM-5.4 default through selection to managed requests", async () => {
@@ -110,12 +117,7 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
       catalog: [restricted],
       preparedModelProfile: named,
     }),
-  ).toStrictEqual({
-    requestedLevel: "max",
-    level: "high",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  ).toStrictEqual(expectedProfileThinking("max", "high", false));
   {
     using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
     for (const available of [false, true]) {
@@ -124,14 +126,29 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
       );
       for (const candidateModel of [model, restricted]) {
         const input = { ...route, model: candidateModel, agentRuntime: "openclaw" };
-        const initial = available ? "off" : "medium";
-        expect(resolveInitialThinkLevel(input)).toBe(initial);
-        expect(resolveInitialThinkLevel({ ...input, preparedModelProfile: authored })).toBe(
-          initial,
-        );
-        expect(resolveInitialThinkLevel({ ...input, preparedModelProfile: named })).toBe(
-          candidateModel === model ? "max" : "high",
-        );
+        const rawDefault = available ? "off" : "medium";
+        expect(
+          resolveThinkingDefault({
+            cfg: {},
+            provider: route.provider,
+            model: route.modelId,
+            catalog: [
+              { provider: route.provider, id: route.modelId, reasoning: candidateModel.reasoning },
+            ],
+          }),
+        ).toBe(rawDefault);
+        const level = available ? "off" : "low";
+        expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe(level);
+        expect(
+          resolveAttemptThinkLevel(
+            prepareThinkingAttemptFixture({ ...input, preparedModelProfile: authored }),
+          ),
+        ).toBe(level);
+        expect(
+          resolveAttemptThinkLevel(
+            prepareThinkingAttemptFixture({ ...input, preparedModelProfile: named }),
+          ),
+        ).toBe(candidateModel === model ? "max" : "high");
       }
     }
   }
@@ -150,13 +167,15 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
       supported: true,
       ...(fromProfile ? { requestedProfileDefault: true } : {}),
     });
-    const thinkingLevel = resolveInitialThinkLevel({
-      ...route,
-      model,
-      agentRuntime: "openclaw",
-      requested: selected.level,
-      preparedModelProfile: params.preparedModelProfile,
-    });
+    const thinkingLevel = resolveAttemptThinkLevel(
+      prepareThinkingAttemptFixture({
+        ...route,
+        model,
+        agentRuntime: "openclaw",
+        admittedLevel: selected.level,
+        preparedModelProfile: params.preparedModelProfile,
+      }),
+    );
     assert(thinkingLevel === level);
     const wrapped = provider.wrapStreamFn?.({
       ...route,

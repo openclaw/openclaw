@@ -33,6 +33,8 @@ import { waitForLaunchAgentUnloaded } from "./launchd-stop.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators, writeFormattedLines } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
+import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
+import { removeReconcileBackups } from "./service-stage.js";
 import type { GatewayServiceInstallArgs, GatewayServiceManageArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -73,6 +75,9 @@ export async function uninstallLaunchAgent(
     await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
   }
   await clearLaunchAgentOperatorDisable(env);
+  await removeReconcileBackups(resolveLaunchAgentPlistPath(env));
+  const { stdoutPath } = resolveGatewaySupervisorLogPaths(env);
+  args.stdout.write(`${formatLine("Service log is not removed", stdoutPath)}\n`);
 }
 
 async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs, label: string) {

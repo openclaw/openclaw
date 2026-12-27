@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -12,7 +13,6 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   appendSessionTranscriptMessageByIdentity,
   type SessionTranscriptTargetParams,
@@ -683,15 +683,11 @@ describe("active-memory plugin", () => {
       applySessionPatch(params),
     );
     hoisted.cleanupSessionLifecycleArtifacts.mockImplementation(
-      async (params: { sessionKeySegmentPrefix: string }) => {
-        const entry = Object.entries(hoisted.sessionStore).find(([sessionKey]) => {
-          const parsed = sessionKey.split(":").slice(2).join(":");
-          return parsed.startsWith(params.sessionKeySegmentPrefix);
-        });
-        if (!entry) {
+      async ({ sessionKey }: { sessionKey: string }) => {
+        const sessionEntry = hoisted.sessionStore[sessionKey];
+        if (!sessionEntry) {
           return { archivedTranscriptArtifacts: 0, removedEntries: 0 };
         }
-        const [sessionKey, sessionEntry] = entry;
         const sessionId = sessionEntry.sessionId;
         if (typeof sessionId === "string") {
           const testSessionFile = hoisted.runtimeTranscriptFiles[sessionId];
@@ -879,14 +875,6 @@ describe("active-memory plugin", () => {
       sessionId,
     });
     expect(persistedEntryAtRun).not.toHaveProperty("sessionFile");
-    expect(hoisted.cleanupSessionLifecycleArtifacts).toHaveBeenCalledWith({
-      agentId: "main",
-      archiveRemovedEntryTranscripts: false,
-      orphanTranscriptMinAgeMs: 0,
-      sessionKeySegmentPrefix: parseAgentSessionKey(sessionKey)?.rest,
-      storePath: path.join(stateDir, "sessions.json"),
-      transcriptContentMarker: `"runId":"${sessionId}"`,
-    });
     expect(sessionKey).toMatch(
       /^agent:main:telegram:direct:12345:thread:99:active-memory:[a-f0-9]{12}$/,
     );
@@ -1942,6 +1930,15 @@ describe("active-memory plugin", () => {
     hoisted.cleanupSessionLifecycleArtifacts.mockImplementationOnce(
       sessionRuntime.cleanupSessionLifecycleArtifacts,
     );
+    const writes: unknown[] = [];
+    const diagnostics = diagnosticsChannel("openclaw.session.write");
+    const collect = (event: unknown) => {
+      writes.push(event);
+    };
+    diagnostics.subscribe(collect);
+    onTestFinished(() => {
+      diagnostics.unsubscribe(collect);
+    });
     const sessionKey = seedRecallSession("timeout-partial-sqlite-transcript");
     const transcriptWritten = createDeferred<SessionTranscriptTargetParams>();
     mockRun(async (params) => {
@@ -1969,6 +1966,9 @@ describe("active-memory plugin", () => {
     expect(prependContext).not.toContain("theta");
     expect(prependContext).not.toContain("ignore this user text");
     expect(sessionRuntime.getSessionEntry(target)).toBeUndefined();
+    expect(writes).not.toContainEqual(
+      expect.objectContaining({ operation: "session.lifecycle.artifacts-prepare" }),
+    );
     expect(await transcriptRuntime.readSessionTranscriptEvents(target)).toEqual([]);
     expect(hoisted.rawDeltaReads).toContainEqual({
       sessionId: target.sessionId,

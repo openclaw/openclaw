@@ -5,6 +5,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSessionRecoveryEnglish } from "../../i18n/locales/en-session-recovery.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
 import {
@@ -44,6 +45,8 @@ import type {
   SessionCreateReconciliation,
   SessionRequestClient,
 } from "./session-types.ts";
+
+registerSessionRecoveryEnglish();
 
 export function isRejectedSessionMutation(error: unknown): boolean {
   return (
@@ -117,6 +120,8 @@ function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacem
     },
   });
   return {
+    /** Every fact preview() reads besides the row. */
+    facts: () => [...pending].map(([identity, entry]) => `root\0${identity}\0${entry.sessionId}`),
     preview(row: import("../../api/types.ts").GatewaySessionRow) {
       if (!pending.size) {
         return false;

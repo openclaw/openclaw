@@ -11,12 +11,18 @@ import type { immutableInstallReadOperations } from "./package-update-activation
 import type { pageCacheReadOperations } from "./sqlite-page-cache.worker.js";
 import type { SqliteReadOnlyOperationExecutionContext } from "./sqlite-readonly-operation-types.js";
 
+const loadStateSchemaSnapshotOperations = () =>
+  import("../state/openclaw-state-schema-snapshot.worker.js").then(
+    (module) => module.stateSchemaSnapshotReadOperations,
+  );
+
 export type SqliteReadOnlyOperations = WorkerOperations<
   typeof immutableInstallReadOperations &
     typeof pageCacheReadOperations &
     StartupSessionReadHandlers &
     typeof startupMetadataReadOperations
 > &
+  WorkerOperations<Awaited<ReturnType<typeof loadStateSchemaSnapshotOperations>>> &
   DatabaseStoreLiveReadOperations &
   DeferredSessionTranscriptReadOperations &
   AgentDeletionSessionStoreAbsentReadOperations;
@@ -25,6 +31,7 @@ export const sqliteReadOnlyOperations = createWorkerOperationRegistry<
   SqliteReadOnlyOperations,
   SqliteReadOnlyOperationExecutionContext
 >({
+  stateSchema: loadStateSchemaSnapshotOperations,
   startupMetadata: () =>
     import("../state/startup-metadata-live-read.worker.js").then(
       (module) => module.startupMetadataReadOperations,

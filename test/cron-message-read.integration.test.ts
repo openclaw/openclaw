@@ -5,7 +5,16 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { json as readJson } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFailed,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { persistAuthProfileBatch } from "../src/agents/auth-profiles/upsert-with-lock.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../src/agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../src/agents/prepared-model-runtime.test-support.js";
@@ -234,7 +243,7 @@ type McpResponse = {
 describe("scheduled message actions", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  async function runScenario(...[runtime, action, creator, disableBeforeResponse]: Scenario) {
+  function createScenario([runtime, action, creator, disableBeforeResponse]: Scenario) {
     const started = performance.now();
     const phases: Record<string, number> = {};
     const mark = (phase: string) => {
@@ -358,8 +367,8 @@ describe("scheduled message actions", () => {
       }
       return (await waitFor(returned.value)) as McpResponse;
     };
-    await runQaGatewayFixture(
-      async () => {
+    const setup = {
+      async prepare() {
         await mkdir(workspaceDir, { recursive: true });
         await writeFile(childPath, `#!${process.execPath}\n${PROTOCOL_CHILD}`, { mode: 0o700 });
         for (const [key, value] of Object.entries({
@@ -657,7 +666,17 @@ describe("scheduled message actions", () => {
           configPath,
           token: gatewayToken,
           scopes: ["operator.admin"],
-          beforeConnect: () => mark("Gateway connect"),
+          beforeConnect: async (server) => {
+            // Cold snapshot preparation can block the event loop past the client's tick deadline.
+            mark("startup settled wait");
+            await server.startupSettled;
+            mark("model snapshots");
+            await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
+              gatewayLifecycle: true,
+              catalogMode: "static",
+            });
+            mark("Gateway connect");
+          },
           onEvent: (event) => {
             if (
               event.event === "cron" &&
@@ -678,13 +697,14 @@ describe("scheduled message actions", () => {
             ),
           );
         });
-        mark("startup settled wait");
-        await gateway.server.startupSettled;
-        mark("model snapshots");
-        await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
-          gatewayLifecycle: true,
-          catalogMode: "static",
-        });
+        return { gateway, gatewayPort, embedded, scheduledJob, finished };
+      },
+    };
+    const ready = setup.prepare();
+    return {
+      ready,
+      async exercise() {
+        const { gateway, gatewayPort, embedded, scheduledJob, finished } = await ready;
         const runtimeConfig = getRuntimeConfig();
         const params = {
           name: nativeCreator
@@ -952,12 +972,34 @@ describe("scheduled message actions", () => {
         }
         expect(providerErrors).toEqual([]);
       },
-      () => heldPatch?.release.resolve(),
-      () => runQaGatewayFixture(async () => {}, ...cleanup.toReversed()),
-      teardown("restore mocks", () => vi.restoreAllMocks()),
-      () => vi.unstubAllGlobals(),
-      () => vi.unstubAllEnvs(),
-    );
+      close: () =>
+        runQaGatewayFixture(
+          async () => {},
+          () => heldPatch?.release.resolve(),
+          () => runQaGatewayFixture(async () => {}, ...cleanup.toReversed()),
+          teardown("restore mocks", () => vi.restoreAllMocks()),
+          () => vi.unstubAllGlobals(),
+          () => vi.unstubAllEnvs(),
+        ),
+    };
   }
-  it.each(scenarios)("%s/%s/%s, disabled before %s", { timeout: 120_000 }, runScenario);
+
+  describe.each(scenarios)("%s/%s/%s, disabled before %s", (...scenario) => {
+    let fixture: ReturnType<typeof createScenario>;
+    let pending: Promise<unknown>;
+    beforeEach(async () => {
+      fixture = createScenario(scenario);
+      pending = fixture.ready;
+      await pending;
+    });
+    afterEach(async () => {
+      // A Vitest timeout does not stop the underlying turn. Join it before releasing shared state.
+      await Promise.allSettled([pending]);
+      await fixture.close();
+    });
+    it("runs the scheduled action", { timeout: 120_000 }, async () => {
+      pending = fixture.exercise();
+      await pending;
+    });
+  });
 });

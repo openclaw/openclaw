@@ -75,6 +75,7 @@ export type SkillCommandSpec = {
   descriptionLocalizations?: Record<string, string>;
   dispatch?: SkillCommandDispatchSpec;
   promptTemplate?: string;
+  bundleFormat?: "claude" | "cursor";
   sourceFilePath?: string;
 };
 

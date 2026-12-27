@@ -17,6 +17,12 @@ function availableDiagnostics(value: unknown) {
 describe("statusAllCommand diagnosis", () => {
   setupStatusAllReportTest();
 
+  it("distinguishes a failed restart check from a missing sentinel", async () => {
+    mocks.readRestartSentinelReadOnly.mockRejectedValueOnce(new Error("unavailable"));
+    expectReport(await reportText(), ["! Restart sentinel: unknown"], ["Restart sentinel: none"]);
+    expect(await reportText()).toContain("✓ Restart sentinel: none");
+  });
+
   it("keeps first config issue locations and exact pairs before applying the display cap", async () => {
     const first = { path: "a", message: "b:c", sourceFile: "legacy.json", line: 7 };
     const repeated = { ...first, sourceFile: "current.json", line: 9 };

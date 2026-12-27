@@ -191,23 +191,33 @@ type CallGateway = (options: {
 type SubagentSessionCleanupOutcome = "deleted" | "changed" | "deferred" | "failed";
 class SubagentSessionCleanupDeferredError extends Error {}
 
-export async function deleteSubagentSessionForCleanup(params: {
-  callGateway: CallGateway;
-  gatewayBinding?: { resolveGatewayContext: GatewayContextResolver | undefined };
-  prepareCurrent?: () => Promise<boolean>;
-  isCurrent?: () => boolean;
-  childSessionKey: string;
-  childAgentId?: string;
-  spawnMode?: SpawnSubagentMode;
-  emitLifecycleHooks?: boolean;
-  deleteTranscript?: boolean;
-  expectedSessionId?: string;
-  expectedLifecycleRevision?: string;
-  expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
-  timeoutMs?: number;
-  onError?: (error: unknown, requestDispatched: boolean) => void;
-  onDispatch?: () => void;
-}): Promise<SubagentSessionCleanupOutcome> {
+export function subagentSessionDeleteTarget(
+  selected: Extract<ChildCleanupSelection, { status: "ready" }>,
+) {
+  const { childAgentId, sessionIdentity, expectedSessionMutationTarget } = selected;
+  return {
+    childAgentId,
+    expectedSessionId: sessionIdentity.sessionId,
+    expectedLifecycleRevision: sessionIdentity.lifecycleRevision,
+    ...(expectedSessionMutationTarget ? { expectedSessionMutationTarget } : {}),
+  };
+}
+
+export async function deleteSubagentSessionForCleanup(
+  params: Partial<ReturnType<typeof subagentSessionDeleteTarget>> & {
+    callGateway: CallGateway;
+    gatewayBinding?: { resolveGatewayContext: GatewayContextResolver | undefined };
+    prepareCurrent?: () => Promise<boolean>;
+    isCurrent?: () => boolean;
+    childSessionKey: string;
+    spawnMode?: SpawnSubagentMode;
+    emitLifecycleHooks?: boolean;
+    deleteTranscript?: boolean;
+    timeoutMs?: number;
+    onError?: (error: unknown, requestDispatched: boolean) => void;
+    onDispatch?: () => void;
+  },
+): Promise<SubagentSessionCleanupOutcome> {
   const childAgentId = resolveSubagentChildAgentId(params);
   if (!childAgentId || !params.expectedSessionId || !params.expectedLifecycleRevision) {
     return "failed";
