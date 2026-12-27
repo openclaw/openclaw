@@ -7,7 +7,6 @@ import type {
   GoogleChatUser,
 } from "./types.js";
 
-/** Normalize only at authenticated dispatch; durable admission stores the untouched envelope. */
 export function parseGoogleChatInboundPayload(raw: unknown): GoogleChatEvent {
   if (!isRecord(raw)) {
     throw new Error("invalid payload");

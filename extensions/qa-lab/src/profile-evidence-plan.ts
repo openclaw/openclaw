@@ -1,4 +1,3 @@
-// QA Lab plugin module owns canonical profile scheduling evidence.
 import { createHash } from "node:crypto";
 import {
   QA_PROFILE_EVIDENCE_PLAN_LIST_NAMES as listNames,
@@ -97,7 +96,6 @@ function proofDimensions(identity: QaEvidenceIdentity) {
   };
 }
 
-/** Evaluate explicit owner declarations without changing raw outcomes or plan bytes. */
 function evaluateProof(
   plan: QaProfileEvidencePlan,
   evidence: QaEvidenceSummaryJson,
@@ -146,8 +144,6 @@ function evaluateProof(
         const rows = evidence.entries.filter(
           (entry) => entry.binding.occurrenceId === occurrence.id,
         );
-        // A rejected retry may emit no rows. Preserve recorded selection even
-        // when its rows are missing, and keep independent observations visible.
         let prior = occurrence.retryOf;
         while (prior !== null && !activeObservations.has(prior)) {
           prior = byId.get(prior)?.retryOf ?? null;
@@ -280,8 +276,6 @@ function attest(value: unknown, successful = false, evidence?: QaEvidenceSummary
       `successful QA profile evidence is missing ${plan.missingCells.length} expected execution cell(s)`,
     );
   }
-  // Plan-only callers retain the existing digest contract. Evidence owners may
-  // additionally qualify explicit obligations; primary coverage creates none.
   const proof = evidence ? evaluateProof(plan, evidence) : undefined;
   const unqualified = proof?.filter(
     (requirement) => requirement.obligation === "required" && !requirement.qualified,

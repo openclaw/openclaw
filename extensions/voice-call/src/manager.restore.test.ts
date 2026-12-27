@@ -53,8 +53,6 @@ function completedCall(overrides: Parameters<typeof makePersistedCall>[0] = {}) 
 beforeEach(() => {
   resetPluginStateStoreForTests();
   installStateRuntime();
-  // Finish hooks are LIFO: managers must persist terminal state before stores
-  // close, and clear fake timers before the clock is restored.
   onTestFinished(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -234,6 +232,63 @@ it.each([
   },
 );
 
+it.each([
+  ["removed caller", { inboundPolicy: "allowlist", allowFrom: ["+15559990000"] }, {}, false],
+  ["listed caller", { inboundPolicy: "allowlist", allowFrom: ["+15550001111"] }, {}, true],
+  ["disabled policy", { inboundPolicy: "disabled" }, {}, false],
+  [
+    "callback with callbacks enabled",
+    { inboundPolicy: "allowlist", realtime: { enabled: true }, callbacks: { enabled: true } },
+    { callbackOfCallId: "original" },
+    true,
+  ],
+  [
+    "callback with callbacks disabled",
+    { inboundPolicy: "allowlist", realtime: { enabled: true }, callbacks: { enabled: false } },
+    { callbackOfCallId: "original" },
+    false,
+  ],
+] as const)(
+  "admits restored inbound calls under the current policy: %s",
+  async (_, policy, metadata, kept) => {
+    const storePath = createTestStorePath();
+    await writeCallsToStore(storePath, [
+      makePersistedCall({
+        providerCallId: "restored-provider",
+        direction: "inbound",
+        from: "+15550001111",
+        metadata,
+      }),
+    ]);
+    const provider = new FakeProvider();
+    const manager = await restoreManager(storePath, policy, provider);
+
+    expect(manager.getActiveCalls()).toHaveLength(kept ? 1 : 0);
+    if (kept) {
+      expect(provider.hangupCalls).toEqual([]);
+      return;
+    }
+    expect(requireSingleHangupCall(provider)).toMatchObject({
+      providerCallId: "restored-provider",
+      reason: "hangup-bot",
+    });
+    expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(0);
+    await expect(
+      manager.processEvent({
+        id: "late-speech",
+        type: "call.speech",
+        callId: "restored-provider",
+        providerCallId: "restored-provider",
+        direction: "inbound",
+        from: "+15550001111",
+        timestamp: Date.now(),
+        transcript: "still here",
+        isFinal: true,
+      }),
+    ).resolves.toEqual({ kind: "ignored" });
+  },
+);
+
 it("summarizes repeated restored-call verification outcomes", async () => {
   const now = Date.now();
   const storePath = createTestStorePath();
@@ -388,4 +443,46 @@ it("resolves a late Plivo request alias to the terminal snapshot after restart",
   expect(provider.playTtsCalls).toHaveLength(1);
   expect(provider.hangupCalls).toHaveLength(1);
   expect(provider.startListeningCalls).toEqual([]);
+});
+
+it("restores open calls under new settings only after publication admits the call store", async () => {
+  const storePath = createTestStorePath();
+  await writeCallsToStore(storePath, [makePersistedCall({ answeredAt: Date.now() - 120_000 })]);
+  const admittedState = createVoiceCallStateRuntimeForTests();
+  let admitted = false;
+  const state: VoiceCallStateRuntime["state"] = {
+    ...admittedState,
+    openKeyedStoreV2: (options) => {
+      if (!admitted) {
+        throw new Error('Plugin "voice-call" runtime is no longer active.');
+      }
+      return admittedState.openKeyedStoreV2(options);
+    },
+  };
+  let publish = () => {};
+  const published = new Promise<void>((resolve) => {
+    publish = resolve;
+  });
+  const provider = new FakeProvider();
+  const config = normalizeVoiceCallConfig({
+    enabled: true,
+    provider: "plivo",
+    fromNumber: "+15550000000",
+    maxDurationSeconds: 60,
+  });
+  const manager = registerTestManagerCleanup(
+    new CallManager(config, storePath, undefined, state, () => published),
+  );
+  const initializing = manager.initialize(provider, "https://example.com/voice/webhook");
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
+  expect(provider.hangupCalls).toEqual([]);
+  expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(1);
+
+  admitted = true;
+  publish();
+  await initializing;
+  await expectExpired(manager, provider, storePath);
 });

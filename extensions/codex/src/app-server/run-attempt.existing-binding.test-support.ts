@@ -7,7 +7,6 @@ const DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT = JSON.stringify({
   web_search: "disabled",
 });
 
-/** Stores a resumable native thread binding for an attempt fixture. */
 export async function writeExistingBinding(
   sessionFile: string,
   workspaceDir: string,

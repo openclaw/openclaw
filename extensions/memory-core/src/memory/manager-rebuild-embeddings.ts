@@ -33,7 +33,6 @@ type MemoryPublishedVectorMeta = {
   serialized: string;
 };
 
-/** Bind published chunk vectors to one of the requested identities, or to none. */
 export function readMemoryPublishedVectorMeta(
   database: EngineConnection,
   identities: MemoryIndexProviderIdentity[],
@@ -70,7 +69,6 @@ export function readMemoryPublishedVectorMeta(
   return { meta, serialized: row.value };
 }
 
-/** Read only the requested batch, using the published source/path index on either engine. */
 export function loadMemoryRebuildEmbeddings(params: {
   db: EngineConnection;
   identities: MemoryIndexProviderIdentity[];
@@ -109,7 +107,6 @@ export function loadMemoryRebuildEmbeddings(params: {
     return;
   }
   const { meta, serialized } = published;
-  // Do not choose a vector until all published rows in the requested scope agree.
   const vectors = new Map<string, Uint8Array>();
   const ambiguous = new Set<string>();
   for (const source of sources.values()) {
@@ -122,7 +119,6 @@ export function loadMemoryRebuildEmbeddings(params: {
         .where("path", "=", source.path)
         .where("model", "=", meta.model)
         .where("hash", "in", hashes.slice(start, start + 400))
-        // Bind identity and vectors to the same snapshot if another rebuild publishes.
         .where((eb) =>
           eb.exists(
             eb

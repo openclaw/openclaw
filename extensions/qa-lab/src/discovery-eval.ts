@@ -8,7 +8,7 @@ const REQUIRED_DISCOVERY_REFS_LOWER = (
   discoveryConfig?.requiredFiles ?? [
     "repo/qa/scenarios/index.yaml",
     "repo/extensions/qa-lab/src/suite.ts",
-    "repo/docs/help/testing.md",
+    "repo/contributing/help/testing.md",
   ]
 ).map(normalizeLowercaseStringOrEmpty);
 

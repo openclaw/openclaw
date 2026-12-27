@@ -47,7 +47,6 @@ const agentRosterFacts = new WeakMap<
   { publication: object | undefined; facts: AgentRosterFacts }
 >();
 
-/** Share roster reads synchronously; unbound mutable configs expire when the callback returns. */
 export function withAgentRosterFactsBatch<T>(config: AgentRosterConfig, callback: () => T): T {
   const parent = activeAgentRosterFactsBatch;
   activeAgentRosterFactsBatch =
@@ -125,17 +124,14 @@ function collectAgentEntries(
   return withSource ? listed : listed.map(({ entry }) => entry);
 }
 
-/** Lists valid configured agent entries from config. */
 export function listAgentEntriesWithSource(cfg: AgentRosterConfig): ListedAgentEntry[] {
   return collectAgentEntries(cfg, true);
 }
 
-/** Lists valid configured agent entries from either supported representation. */
 export function listAgentEntries(cfg: AgentRosterConfig): AgentEntry[] {
   return collectAgentEntries(cfg, false);
 }
 
-/** Reads the explicitly owned raw roster without normalizing malformed values. */
 export function readAgentRosterProperty(raw: unknown): AgentRosterProperty | undefined {
   if (!isRecord(raw)) {
     return undefined;
@@ -153,32 +149,27 @@ export function readAgentRosterProperty(raw: unknown): AgentRosterProperty | und
   return undefined;
 }
 
-/** True when raw config explicitly owns either supported roster representation. */
 export function hasAgentRosterProperty(raw: unknown): boolean {
   return readAgentRosterProperty(raw) !== undefined;
 }
 
-/** Lists unique configured agent ids. */
 export function listAgentIds(cfg: AgentRosterConfig): string[] {
   const facts = readAgentRosterFacts(cfg);
   if (facts?.agentIds) {
     return facts.agentIds;
   }
   const agents = listAgentEntries(cfg);
-  // Match resolveDefaultAgentId's Plugin SDK compatibility for raw pre-roster configs.
   const ids =
     agents.length === 0 && !hasAgentRosterProperty(cfg)
       ? [LEGACY_IMPLICIT_AGENT_ID]
       : [...new Set(agents.map((entry) => normalizeAgentId(entry?.id)))];
   if (facts) {
-    // Published generations and immutable captures share ids, never mutable entry objects.
     Object.freeze(ids);
     facts.agentIds = ids;
   }
   return ids;
 }
 
-/** Lists ACP harness ids and ACP-runtime roster agents named by config; native agents are excluded. */
 export function resolveConfiguredAcpHarnessIds(cfg: OpenClawConfig): Set<string> {
   const ids = new Set<string>();
   for (const agent of listAgentEntries(cfg)) {
@@ -204,12 +195,10 @@ export function resolveConfiguredAcpHarnessIds(cfg: OpenClawConfig): Set<string>
   return ids;
 }
 
-/** Lists configured roster and ACP harness targets for subagent policy. */
 export function resolveConfiguredAcpSubagentTargetIds(cfg: OpenClawConfig): Set<string> {
   return new Set([...listAgentIds(cfg), ...resolveConfiguredAcpHarnessIds(cfg)]);
 }
 
-/** Reserved system agents belong to the Gateway without authored roster entries. */
 export function listGatewayOwnedAgentIds(cfg: AgentRosterConfig): string[] {
   return [...new Set([...listAgentIds(cfg), ...SYSTEM_AGENT_ROSTER_ENTRIES.map(({ id }) => id)])];
 }
@@ -238,7 +227,6 @@ export function tryResolveDefaultAgentId(cfg: AgentRosterConfig): string | undef
   return tryResolveRawLegacyDefaultAgentId(cfg) ?? tryResolveSoleAgentId(cfg);
 }
 
-/** Preserves legacy data locators independently of the configured runtime owner. */
 export function tryResolveLegacyDataOwner(cfg: AgentRosterConfig): string | undefined {
   return tryResolveDefaultAgentId(cfg);
 }

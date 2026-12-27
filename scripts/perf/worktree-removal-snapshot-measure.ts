@@ -1,48 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-removal-snapshot-measure.ts \
- *   --output <new-owned-directory> --files 62000 --file-bytes 18432 --tracked 2388
- * Run two identical-code controls, then five serial interleaved baseline/candidate pairs.
- * OPENCLAW_BENCH_BASELINE_DIR selects a sparse pinned source overlay in every worker.
- * --legacy-provisioning selects the historical baseline that snapshots dependencies;
- * ordinary baseline overlays retain current preservation assertions.
- * Each process creates a fresh native Git repository and shared-state database, provisions
- * the dependency tree through service.create, then times the real service.remove boundary.
- * Setup, verification and worker drainage are outside the timed window. No remote/model,
- * session transport, competing writer or unrelated agent database is simulated.
- * Acceptance at the default size: snapshot <10s and >90% faster, zero dependency
- * chunk writes and one .env chunk; preserve tracked edits/nonignored user files,
- * improve CPU/allocation without a >20% removal regression. Filesystem caches are
- * warm after creation; every run has fresh process/database state, with workers
- * warmed by creation and one tiny removal. This excludes first-use TypeScript
- * compilation in the source harness and does not claim a cold-storage latency bound.
- * Each Git subprocess and registry mutation gets an inclusive host-boundary timing; these
- * include IPC/admission and are not native SQL-only times. Main allocation is exact V8;
- * process CPU includes workers but excludes Git children. Use --cpu-prof for CPU profiles.
- * --profile is a separate diagnostic pass: real worker CPU/allocation sampling, SQL
- * statement counts/native duration, and writer-hold intervals; exclude its timings.
- * All files are synthetic. The output retains the fixture, report and operation timings.
- * --clean keeps the Git tree unchanged and verifies service.restore after removal.
- * --reuse-fixture can reuse its live synthetic-removal checkout; after restoration,
- * reinstall its synthetic dependencies from repo/node_modules before the next sample.
- * --mode gc-overlimit prepares a real projection, adds 32 synthetic 32-MiB files,
- * and measures first rejection plus --passes 5 later idle sweeps. It retains all
- * files and the rejected checkpoint. --archive-overlimit first accepts the ignored
- * .artifacts/ files in two 512-MiB checkpoints, so only the archive overlay exceeds
- * the cap. --mode gc-legacy-build accepts 39,000 dist/worker files plus 1,000
- * .cache/openclaw-bun files before adding Git ignores, then times cleanup of
- * that historical baseline. --prepare-only separates fixture setup from the first
- * measured reopen. With --files 22000 --file-bytes 8192, its canonical
- * checkout has about 64k files / 1.08 GB. Reopen with --reuse-fixture --report <name>
- * for fresh-process A/A controls and five interleaved A/B pairs without rebuilding
- * the 62k-file fixture. Each arm owns its own directory; never switch an arm's code.
- * GC selection advances 25 hours per sweep (persisted across reopens), beyond the
- * existing 24-hour retry backoff. Lease clocks and real timers are unchanged.
- * Acceptance: one removal attempt, durable actionable rejection, zero attempts on
- * subsequent passes/reopens, unchanged guest bytes and pending ref. Baseline is
- * allowed to retry so its failed invariant can be measured. Timing excludes setup,
- * outcome reads and verification; CPU excludes child Git. No agent DB, btrfs,
- * model, or session transport is simulated. --profile is snapshot-only.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -232,7 +187,6 @@ const hooks = registerHooks({
     if (baseline && url.endsWith("/src/infra/runtime-worker-url.ts")) {
       const worker = path.join(baseline, "src/agents/worktrees/retired-worktree-cleanup.worker.ts");
       if (fs.existsSync(worker)) {
-        // Subprocesses do not inherit the worker-thread overlay loader.
         const source = fs.readFileSync(new URL(url), "utf8");
         const boundary = "  if (params.root !== undefined) {";
         assert(source.includes(boundary), "Missing subprocess URL instrumentation boundary");
@@ -478,7 +432,6 @@ async function measureOverlimitGc() {
       }
     }
     if (legacyBuild) {
-      // The old accepted baseline predates current Git eligibility; only cleanup recaptures it.
       const ignore =
         fs.readFileSync(path.join(record.path, ".gitignore"), "utf8") +
         "dist/\n.cache/openclaw-bun/\n.artifacts/\n";
@@ -701,7 +654,6 @@ try {
   await service.remove({ id: warmup.id, reason: "synthetic warmup" });
   {
     const { runGitWorkerOperation } = await import("../../src/infra/git-worker.js");
-    // Creation and maintenance have separate workers; admit the measured owner first.
     await runGitWorkerOperation({
       type: "worktree.cleanup-inspection",
       input: { kind: "provisioned", checkoutPath: created.path, provisionedPaths: [] },

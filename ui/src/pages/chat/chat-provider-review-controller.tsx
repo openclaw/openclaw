@@ -14,11 +14,13 @@ import {
 } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { registerChatProviderReviewEnglish } from "../../i18n/locales/en-chat-provider-review.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { SessionRefreshOutcome } from "../../lib/sessions/session-capability.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import {
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
@@ -26,6 +28,8 @@ import {
 } from "./chat-provider-review.ts";
 import { isTerminalFailureChatSendAck, normalizeChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+
+registerEnglishCatalog(registerChatProviderReviewEnglish);
 
 const ProviderReviewModal = lazy(() => import("../../components/modal-dialog.tsx"), {
   export: "ModalDialog",
@@ -110,10 +114,9 @@ export function createChatProviderReview(deps: {
     };
   });
   const failureMessage = (error?: string) =>
-    [t("chat.providerReview.continuationFailed"), error ? formatUiError(error) : null]
-      .filter(Boolean)
-      .join(" ");
-  // Each review owns its transaction state so a retired request cannot hold its replacement.
+    error
+      ? `${t("chat.providerReview.continuationFailedWithReason")} ${formatUiError(error)}`
+      : t("chat.providerReview.continuationFailed");
   const activity = createMemo(() => {
     const current = binding();
     if (!current) {
@@ -184,14 +187,12 @@ export function createChatProviderReview(deps: {
   };
   const observe = (active: ReviewActivity, operation: Promise<void>) => {
     void active.setCompletion(operation);
-    // The boundary observes the original rejection; retired views still consume the command.
     return operation.catch(() => {});
   };
   const recordFailedAttempt = (active: ReviewActivity, error: string) => {
     const current = active.current;
     current.accepted = false;
     current.attemptedRunId = null;
-    // A terminal receipt owns the old key; another explicit click gets a fresh one.
     current.idempotencyKey = generateUUID();
     update(active, { submitted: false, error, failedAttemptId: null });
   };
@@ -200,7 +201,6 @@ export function createChatProviderReview(deps: {
     active.setChecking(true);
     update(active, { error: null });
     try {
-      // Owner notifications must publish outside this held presentation transaction.
       const outcome: SessionRefreshOutcome | undefined = yield Promise.resolve().then(() => {
         if (isCurrent(current)) {
           return current.state.sessions.reconcileMutation(current.agentId);
@@ -253,7 +253,6 @@ export function createChatProviderReview(deps: {
       current.attemptedRunId = ack.runId;
       current.accepted = true;
       update(active, { submitted: true });
-      // A transport ACK does not clear the pause. Only the canonical row can do that.
       yield refresh(active);
     } finally {
       current.continuing = false;
@@ -294,11 +293,18 @@ export function createChatProviderReview(deps: {
       const preparation = ProviderReviewModal.preload()
         .then(() => update(active, { open: true }))
         .finally(() => update(active, { loading: false }));
-      // Reopening must not retire an in-flight command or its recovery error.
       void active.setPreparation(preparation);
       return preparation.catch(() => {});
     },
     close: () => update(activity(), { open: false }),
+    async reset() {
+      const active = activity();
+      if (!active || !isCurrent(active.current) || active.current.continuing) {
+        return;
+      }
+      update(active, { open: false });
+      await dispatchChatSlashCommand(active.current.state, "clear", "");
+    },
     refresh() {
       const active = activity();
       if (active?.presentation.open) {
@@ -334,7 +340,6 @@ export function createChatProviderReview(deps: {
         return;
       }
       current.continuing = true;
-      // Flush the owner's immediate queue hold before opening the presentation transaction.
       return observe(
         active,
         Promise.resolve().then(() => continueReview(active)),
@@ -344,7 +349,6 @@ export function createChatProviderReview(deps: {
 }
 
 export type ChatProviderReviewOwner = ReturnType<typeof createChatProviderReview>;
-/** Mounted once per pane only after its authoritative row contains a review. */
 export function ChatProviderReviewHost(
   props: Parameters<typeof createChatProviderReview>[0] & {
     onReady: (owner: ChatProviderReviewOwner) => void;
@@ -529,6 +533,14 @@ export function ChatProviderReviewDialog(props: ProviderReviewViewProps) {
                       )}
                     </button>
                   ) : null}
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={!view().canWrite || view().pending}
+                    onClick={() => void props.owner.reset()}
+                  >
+                    {t("chat.providerReview.resetChat")}
+                  </button>
                   {canContinue ? (
                     <button
                       type="button"

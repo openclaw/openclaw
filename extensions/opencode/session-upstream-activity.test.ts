@@ -120,7 +120,6 @@ if (args[0] === "--pure" && args[1] === "db") {
 }
 `,
   );
-  // Keep generated payload writers out of the kernel's executable inode check.
   await fs.symlink(new URL("./test-fixtures/opencode-command.sh", import.meta.url), executable);
   process.env.PATH = `${directory}${path.delimiter}${originalPath ?? ""}`;
   return {
@@ -246,7 +245,6 @@ describe("OpenCode session upstream activity", () => {
   });
 
   itWithCli.each([1, 2])("uses zero for a missing v%s watermark", async (version) => {
-    // v1 has no event_sequence row; released v2 omits seq on an empty log.
     await installStatefulOpenCode([openCodeSession(undefined, [])], version);
     expect((await continueSession()).upstream?.marker).toEqual({
       seq: 0,

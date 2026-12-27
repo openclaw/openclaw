@@ -20,6 +20,10 @@ import {
   type NodeWorkerManagedIdentityTransport,
   type NodeWorkerPlatformTrust,
 } from "./node-worker-environment.js";
+import type {
+  NodeWorkerGatewayUpstreams,
+  openNodeWorkerGatewayProxy,
+} from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerTerminalOutcome } from "./node-worker-launch-observation.js";
 import type {
   NodeWorkerContainerIdentity,
@@ -61,7 +65,6 @@ export type NodeWorkerPendingAdmission = {
   done: Promise<NodeWorkerLaunchReceipt>;
 };
 
-/** Only environment facts survive a turn; descriptors contain disposable admission authority. */
 export function nodeWorkerEnvironmentBinding(input: NodeWorkerLaunchInput) {
   const { admission, assignment } = input.descriptor;
   return {
@@ -98,6 +101,7 @@ export function nodeWorkerEnvironmentMatches(
 }
 
 export type NodeWorkerActiveTurn = {
+  gatewayProxy?: Awaited<ReturnType<typeof openNodeWorkerGatewayProxy>>;
   claim: NodeWorkerLaunchClaim;
   mcp?: ReturnType<typeof createNodeWorkerMcpTurn>;
   done: Promise<void>;
@@ -149,7 +153,6 @@ export type NodeWorkerRunningChild = NodeWorkerActiveBase & {
   deferredOutcome?: NodeWorkerTerminalOutcome;
 };
 
-/** The stdout reader must stay free to receive cancellations while an MCP call runs. */
 export async function handleNodeWorkerMcpMessage({
   active,
   frame,
@@ -176,7 +179,6 @@ export async function handleNodeWorkerMcpMessage({
     active.stopState ||
     isClosed
   ) {
-    // A late cancellation from a settled turn must never affect a retained child's next turn.
     return;
   }
   if (!turn.mcp) {
@@ -251,17 +253,12 @@ export type NodeWorkerSupervisorOptions = {
   containerEngine?: NodeWorkerContainerEngine;
   containerImage?: string;
   filesystemIsolation?: boolean;
-  /** Node-local canonical models captured before the runtime yields. */
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;
-  /** Captured by the dedicated ephemeral node owner, never a launch descriptor. */
   managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
-  /** Platform-selected local tool settings, excluded from workspace preparation. */
   executionContext?: NodeExecutionContext;
-  /** Platform trust captured by that same dedicated node owner. */
   platformTrust?: NodeWorkerPlatformTrust;
 };
 
-/** Capture the dedicated node environment once; HOME projections retain the same custody. */
 export function prepareNodeWorkerSupervisorEnvironment(
   env: NodeJS.ProcessEnv,
   options: NodeWorkerSupervisorOptions,
@@ -294,7 +291,6 @@ export function prepareNodeWorkerSupervisorEnvironment(
   };
 }
 
-/** Match both process bookkeeping and exact authoritative container identity. */
 export function nodeWorkerReceiptMatchesOwner(
   receipt: NodeWorkerLaunchReceipt,
   supervisor: NodeWorkerProcessIdentity,
@@ -318,10 +314,11 @@ export function nodeWorkerReceiptMatchesOwner(
 }
 
 export type NodeWorkerChildLifecycleOptions = {
+  gatewayProxyEnv?: NodeJS.ProcessEnv;
+  gatewayUpstreams: NodeWorkerGatewayUpstreams;
   onProcessesChanged?: NodeWorkerSupervisorOptions["onProcessesChanged"];
   bundleRoot: string;
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;
-  /** Captured by the dedicated ephemeral node owner, never a launch descriptor. */
   managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
   engineEnv: NodeJS.ProcessEnv;
   store: NodeWorkerLaunchStore;

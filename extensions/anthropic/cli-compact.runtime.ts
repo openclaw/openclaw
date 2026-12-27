@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { addAbortSignal, PassThrough } from "node:stream";
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import {
   closeOwnedStdioProcess,
   createBoundedLineFramer,
@@ -22,7 +22,7 @@ function parseRecord(line: Buffer): Record<string, unknown> | undefined {
 
 /** A one-shot native command, not a turn submitted to the warm bidirectional protocol. */
 export async function* executeClaudeCliCompact(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   secretInput?: ClaudeCliSecretInput,
 ): AsyncGenerator<Record<string, unknown>> {
   using owner = createClaudeCliProcessOwner(() => context, secretInput);

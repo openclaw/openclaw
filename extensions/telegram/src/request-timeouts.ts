@@ -9,22 +9,12 @@ export const TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS = 45_000;
 const TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const TELEGRAM_DEFAULT_LONG_POLL_TIMEOUT_SECONDS = 30;
 const TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS = 5;
-// The Bot API answers an upload with the sent Message, so the response cannot
-// arrive before the file has reached Telegram. Uploads keep their table guard
-// while the file fits inside it; larger files get the time to move them at an
-// assumed 2 MiB/s plus a response margin, capped so a bad size cannot pin a lane.
 const TELEGRAM_UPLOAD_ASSUMED_BYTES_PER_SECOND = 2 * 1024 * 1024;
 const TELEGRAM_UPLOAD_RESPONSE_MARGIN_MS = 15_000;
 const TELEGRAM_UPLOAD_MAX_TIMEOUT_MS = 30 * 60_000;
-// grammY races every API call against one client-wide timer (500 s unless
-// client.timeoutSeconds is set) and has no per-call override. Clients that
-// install createTelegramClientFetch set it past the longest guard here, so the
-// per-method guard decides: 45 s for getUpdates, up to 30 minutes for uploads.
 export const TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS = TELEGRAM_UPLOAD_MAX_TIMEOUT_MS / 1000 + 60;
 
 const TELEGRAM_REQUEST_TIMEOUTS_MS = {
-  // Bound startup/control-plane calls so the gateway cannot report Telegram as
-  // healthy while provider startup is still hung on Bot API setup.
   deletemycommands: 15_000,
   deletewebhook: 15_000,
   deletemessage: 15_000,
@@ -92,7 +82,6 @@ export function resolveTelegramRequestTimeoutMs(
 const telegramUploadBytesByFile = new WeakMap<object, number>();
 const telegramUploadBytesStore = new AsyncLocalStorage<number>();
 
-/** Remember how many bytes an outgoing InputFile carries. */
 export function recordTelegramUploadBytes<T extends object>(file: T, uploadBytes: number): T {
   telegramUploadBytesByFile.set(file, uploadBytes);
   return file;
@@ -106,7 +95,6 @@ function readTelegramPayloadUploadBytes(payload: unknown): number {
   let uploadBytes = 0;
   for (const value of Object.values(payload ?? {})) {
     if (Array.isArray(value)) {
-      // sendMediaGroup nests each file under media[].media.
       for (const item of value) {
         if (typeof item === "object" && item !== null && "media" in item) {
           uploadBytes += readRecordedUploadBytes(item.media);
@@ -119,11 +107,6 @@ function readTelegramPayloadUploadBytes(payload: unknown): number {
   return uploadBytes;
 }
 
-/**
- * Carry a request's upload size to the client fetch guard. Install inside the
- * account throttler: its queue runs requests from its own drain loop, so a size
- * taken from the caller's async context would be lost or cross-attributed.
- */
 export const telegramUploadTimeoutTransformer: Transformer = (prev, method, payload, signal) => {
   const uploadBytes = readTelegramPayloadUploadBytes(payload);
   return uploadBytes > 0

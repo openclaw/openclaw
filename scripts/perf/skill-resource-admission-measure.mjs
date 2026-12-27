@@ -1,8 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/skill-resource-admission-measure.mjs
-// --baseline <saved-installed-skill-runtime.ts> [--worker <built-discovery-worker.js>]
-// Real catalog preparation, 40 synthetic skills, A/A then five A/B pairs.
-// Accept zero main-thread sync lookups with unchanged directory-bound readers.
-// This measures admission; the Gateway campaign measures request latency separately.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
@@ -111,7 +106,6 @@ const workerCpu = async () =>
     (sum, cpu) => sum + cpu.user + cpu.system,
     0,
   );
-// The runtime unrefs idle workers; diagnostic promises alone do not keep Node alive.
 const diagnosticsLifetime = setInterval(() => {}, 1_000);
 try {
   for (let index = 0; index < 5; index++) {

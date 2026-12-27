@@ -9,7 +9,6 @@ const manifest = JSON.parse(
 const schemaAccepts = (value: unknown) =>
   validateJsonSchemaValue({
     schema: manifest.configSchema,
-    cacheKey: "onepassword.manifest.config-schema",
     value,
   }).ok;
 const parseItems = (items: Record<string, unknown>, vault = "Automation") =>

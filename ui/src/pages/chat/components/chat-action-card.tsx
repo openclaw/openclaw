@@ -15,7 +15,7 @@ export function ChatActionCard(props: {
         <Icon name={props.icon} />
         <Show when={props.subtitle} fallback={<strong>{props.title}</strong>}>
           {(subtitle) => (
-            <div style="overflow-wrap:anywhere">
+            <div>
               <strong>{props.title}</strong>
               <br />
               <small class="muted">{subtitle()}</small>

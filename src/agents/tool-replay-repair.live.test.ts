@@ -1,6 +1,3 @@
-// Live tool replay repair tests validate repaired historical transcripts across
-// selected real model providers.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
@@ -105,18 +102,11 @@ function createNoopTools() {
 }
 
 function replayValidationTools(model: Model) {
-  // Responses-family providers may force or reject fresh tool-choice policy
-  // when tools are present. These probes validate repaired historical transcript
-  // shape, not new tool invocation.
   return isOpenAIResponsesFamily(model.api) ? undefined : createNoopTools();
 }
 
 function buildReplayMessages(model: Model): AgentMessage[] {
   const now = Date.now();
-  // Gemini source metadata deliberately simulates a model switch from a
-  // provider-owned transcript. That forces the same id sanitization and replay
-  // repair path that failed in real session replays, not just the happy path for
-  // a same-provider synthetic fixture.
   const source =
     model.provider === "google"
       ? {
@@ -323,9 +313,6 @@ describeLive("tool replay repair live", () => {
           sanitized.slice(2, 5).map((message) => (message as { toolCallId?: string }).toolCallId),
         ).toEqual(assistantToolCallIds(assistantMessage));
 
-        // These assertions are the model-visible contract: OpenAI Responses
-        // gets Codex-compatible "aborted" outputs, while Gemini proves the
-        // generic repair does not leak OpenAI wording into other providers.
         const insertedTexts = sanitized.slice(3, 5).map(syntheticToolResultText);
         if (isOpenAIResponsesFamily(model.api)) {
           expect(insertedTexts).toEqual(["aborted", "aborted"]);
@@ -333,9 +320,6 @@ describeLive("tool replay repair live", () => {
           expect(insertedTexts).not.toContain("aborted");
         }
 
-        // Sending the repaired transcript to the real model is the live proof:
-        // providers reject malformed tool-call adjacency before generation, so
-        // any non-error response here validates the repair shape end to end.
         const { response, text, errorMessage } = await completeReplay(
           model,
           apiKeyInfo,
@@ -367,9 +351,6 @@ describeLive("tool replay repair live", () => {
         expect(transformed.map((message) => message.role)).toEqual(["user"]);
         expect(JSON.stringify(transformed)).not.toContain("call_transport_aborted");
 
-        // This is the transport replay regression proof: providers reject
-        // assistant(tool_call)->user replays without a matching result, so the
-        // dropped transcript must still be accepted by real model APIs.
         const { response, text, errorMessage } = await completeReplay(
           model,
           apiKeyInfo,

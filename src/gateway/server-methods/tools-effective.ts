@@ -25,6 +25,7 @@ import { isSessionProjectMoveEligible } from "../../agents/session-project-guida
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { readToolAllowlistIntersection } from "../../agents/tool-policy-shared.js";
 import type { ToolPolicyLike } from "../../agents/tool-policy.js";
+import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import { buildEffectiveToolInventoryGroups } from "../../agents/tools-effective-inventory-groups.js";
 import { buildEffectiveToolInventory } from "../../agents/tools-effective-inventory-shared.js";
 import {
@@ -38,7 +39,9 @@ import type {
 import { resolveSessionToolPreviewSandboxPolicy } from "../../agents/tools-effective-sandbox-policy.js";
 import { resolveReplyToMode } from "../../auto-reply/reply/reply-threading.js";
 import { resolveRuntimeConfigCacheKey } from "../../config/config.js";
+import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { logDebug, logWarn } from "../../logger.js";
@@ -53,15 +56,22 @@ import {
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
 import { getConnectedNodePluginToolsVersion } from "../node-plugin-tool-snapshot.js";
+import { resolveCreatorSandbox } from "../operator-role-policy.js";
+import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import { resolveSessionModelRef, type GatewaySessionEntryRead } from "../session-utils.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import { retainSessionScopedRead } from "./session-scoped-read.js";
+import { isStartableMainSession, retainSessionScopedRead } from "./session-scoped-read.js";
 import { projectSessionToolPreview } from "./tools-effective.projection.js";
-import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  RespondFn,
+} from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 type TrustedToolsEffectiveContext = NonNullable<
@@ -97,9 +107,6 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
     pluginRegistry: context.pluginRegistryVersion,
     channelRegistry: context.channelRegistryVersion,
     nodePluginTools: context.nodePluginToolsVersion,
-    // MCP fingerprint/server names intentionally stay out of this key: the MCP
-    // layer is applied after the base cache, so warm/stale runtime state alone
-    // never invalidates base entries.
     sessionKey: context.sessionKey,
     sessionId: context.sessionId,
     workspaceDir: optionalCacheString(context.workspaceDir),
@@ -122,7 +129,6 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
       !context.agentRuntime || context.agentRuntime === "openclaw"
         ? readGitHubPublicationConfiguration({ config: context.cfg, agentId: context.agentId })
         : undefined,
-    // Prepared session ceilings can change without a config or session-id change.
     policy: Object.values<ToolPolicyLike | undefined>(
       resolveConversationToolPolicies({ capabilityProfile: context.capabilityProfile }),
     ).map(
@@ -138,6 +144,7 @@ function buildToolsEffectiveCacheKey(context: TrustedToolsEffectiveContext): str
 function resolveCachedSessionMcpConfigSummary(params: {
   context: TrustedToolsEffectiveContext;
   workspaceDir: string;
+  toolDenylist: string[];
 }): SessionMcpConfigSummary {
   const key = JSON.stringify({
     v: 1,
@@ -145,7 +152,7 @@ function resolveCachedSessionMcpConfigSummary(params: {
     pluginRegistry: params.context.pluginRegistryVersion,
     workspaceDir: params.workspaceDir,
     toolOverrides: params.context.toolOverrides,
-    toolDenylist: params.context.capabilityProfile.policy.explicitToolDenylist,
+    toolDenylist: params.toolDenylist,
   });
   const cached = mcpConfigSummaryCache.get(key);
   if (cached) {
@@ -155,16 +162,13 @@ function resolveCachedSessionMcpConfigSummary(params: {
     workspaceDir: params.workspaceDir,
     cfg: params.context.cfg,
     ...(params.context.toolOverrides ? { toolOverrides: params.context.toolOverrides } : {}),
-    toolDenylist: params.context.capabilityProfile.policy.explicitToolDenylist,
+    toolDenylist: params.toolDenylist,
   });
   mcpConfigSummaryCache.set(key, summary);
   pruneMapToMaxSize(mcpConfigSummaryCache, MCP_CONFIG_SUMMARY_CACHE_LIMIT);
   return summary;
 }
 
-// Base inventory resolution is pure CPU work, but it can still fan through
-// config/model policy. Coalesce identical refreshes so UI polling does not
-// recompute the same session inventory in parallel.
 function scheduleBaseToolsEffectiveRefresh(
   key: string,
   context: TrustedToolsEffectiveContext,
@@ -209,8 +213,6 @@ async function resolveCachedBaseToolsEffective(
       return cached.value;
     }
     if (ageMs < TOOLS_EFFECTIVE_STALE_TTL_MS) {
-      // Stale-while-revalidate keeps the tools panel responsive while a new
-      // registry/config snapshot is rebuilt in the background.
       void scheduleBaseToolsEffectiveRefresh(key, context).catch((err: unknown) => {
         logWarn(`tools-effective: background refresh failed: ${String(err)}`);
       });
@@ -319,10 +321,11 @@ async function resolveReadOnlyToolsEffectiveInventory(
   const harness = context.agentHarnessId
     ? getRegisteredAgentHarness(context.agentHarnessId)?.harness
     : undefined;
-  if (harness?.loadMcpToolCatalog) {
+  if (harness?.loadMcpToolCatalog && context.sessionId) {
     const mcpConfig = resolveCachedSessionMcpConfigSummary({
       context,
       workspaceDir: context.workspaceDir,
+      toolDenylist: context.capabilityProfile.policy.explicitToolDenylist,
     });
     if (mcpConfig.serverNames.length === 0) {
       return base;
@@ -351,24 +354,18 @@ async function resolveReadOnlyToolsEffectiveInventory(
         `tools-effective: ${context.agentHarnessId} MCP catalog failed for session ${context.sessionKey}: ${String(error)}`,
       );
     }
-    // A native owner has a distinct MCP runtime. Never substitute an in-process
-    // catalog under the same OpenClaw session identity when its catalog is unavailable.
     return maybeAppendMcpNotice(base, mcpConfig.serverNames, "not-connected");
   }
-  // UI panel loads call `tools.effective`, so this path must not create MCP
-  // runtimes, connect transports, or issue tools/list. It only projects an
-  // already-warm core session catalog. Native harnesses opt into their own
-  // catalog read above because they own a separate per-thread runtime.
   const runtime = peekSessionMcpRuntime({
     sessionId: context.sessionId,
     sessionKey: context.sessionKey,
   });
-  // Runtime workspaces may be sandbox copies. Compare against the same
-  // workspace-derived MCP summary that created the runtime, or warm sandbox
-  // catalogs look stale forever.
   const mcpConfig = resolveCachedSessionMcpConfigSummary({
     context,
     workspaceDir: runtime?.workspaceDir ?? context.workspaceDir,
+    toolDenylist: listsFixedToolSet(context.sessionKey)
+      ? context.capabilityProfile.policy.sessionToolDenylist
+      : context.capabilityProfile.policy.explicitToolDenylist,
   });
   if (mcpConfig.serverNames.length === 0) {
     return base;
@@ -379,7 +376,6 @@ async function resolveReadOnlyToolsEffectiveInventory(
   if (runtime.configFingerprint !== mcpConfig.fingerprint) {
     return maybeAppendMcpNotice(base, mcpConfig.serverNames, "stale-config");
   }
-  // Cached catalog only; a missing catalog is a notice, not a discovery trigger.
   const catalog = runtime.peekCatalog();
   if (!catalog) {
     return maybeAppendMcpNotice(base, mcpConfig.serverNames, "not-listed");
@@ -451,7 +447,6 @@ async function projectMcpCatalog(params: {
             const mcp = getPluginToolMeta(tool)?.mcp;
             return {
               source: "mcp",
-              // Config owns the association; a server's advertised name or title does not.
               pluginId:
                 (mcp && params.pluginIdsByServer?.get(mcp.serverName)) ?? BUNDLE_MCP_PLUGIN_ID,
               ...(mcp
@@ -480,19 +475,28 @@ async function projectMcpCatalog(params: {
   }
 }
 
+function prospectiveSessionEntry(
+  cfg: OpenClawConfig,
+  client: GatewayRequestHandlerOptions["client"],
+) {
+  const creation = resolveOperatorSessionCreation(client);
+  return buildSessionCreationStamp({ ...creation, sandbox: resolveCreatorSandbox(cfg, creation) });
+}
+
 async function resolveTrustedToolsEffectiveContext(
   params: {
     sessionKey: string;
     requestedAgentId?: string;
     localEmbedded?: boolean;
+    startableMain: boolean;
+    client: GatewayRequestHandlerOptions["client"];
     respond: RespondFn;
     context: GatewayRequestContext;
   },
   loaded: Pick<GatewaySessionEntryRead, "entry" | "canonicalKey" | "cfg">,
 ) {
-  // The effective tools request is read-only but security-sensitive. Derive
-  // routing/account/model context from the persisted session, not client params.
-  if (!loaded.entry) {
+  const { entry } = loaded;
+  if (!entry && !params.startableMain) {
     respondError(
       params.respond,
       ErrorCodes.INVALID_REQUEST,
@@ -516,9 +520,10 @@ async function resolveTrustedToolsEffectiveContext(
     return null;
   }
 
-  const delivery = deliveryContextFromSession(loaded.entry);
-  const origin = sessionDeliveryOrigin(loaded.entry);
-  const resolvedModel = resolveSessionModelRef(loaded.cfg, loaded.entry, sessionAgentId);
+  const capabilityEntry = entry ?? prospectiveSessionEntry(loaded.cfg, params.client);
+  const delivery = deliveryContextFromSession(entry);
+  const origin = sessionDeliveryOrigin(entry);
+  const resolvedModel = resolveSessionModelRef(loaded.cfg, entry, sessionAgentId);
   const agentRuntime =
     resolvedModel &&
     resolveEffectiveAgentRuntime({
@@ -527,9 +532,8 @@ async function resolveTrustedToolsEffectiveContext(
       modelId: resolvedModel.model,
       agentScope: { kind: "prepared", agentId: sessionAgentId },
       sessionKey: canonicalKey,
-      sessionEntry: loaded.entry,
+      sessionEntry: entry,
     });
-  // Listing describes the brokered surface, never current publication authority.
   const githubPublicationAvailable =
     !params.localEmbedded &&
     agentRuntime !== undefined &&
@@ -538,18 +542,18 @@ async function resolveTrustedToolsEffectiveContext(
       cfg: loaded.cfg,
       sessionKey: canonicalKey,
       agentId: sessionAgentId,
-      entry: loaded.entry,
+      entry,
     }))
       ? true
       : undefined;
   const workspaceDir =
-    normalizeOptionalString(loaded.entry.spawnedWorkspaceDir) ??
+    normalizeOptionalString(entry?.spawnedWorkspaceDir) ??
     resolveAgentWorkspaceDir(loaded.cfg, sessionAgentId);
   const context = {
     cfg: loaded.cfg,
     agentId: sessionAgentId,
     sessionKey: params.sessionKey,
-    sessionId: loaded.entry.sessionId,
+    sessionId: entry?.sessionId,
     workspaceDir,
     runtimeConfigCacheKey: resolveRuntimeConfigCacheKey(loaded.cfg),
     pluginRegistryVersion: getActivePluginRegistryVersion(),
@@ -567,38 +571,40 @@ async function resolveTrustedToolsEffectiveContext(
         : origin?.threadId != null
           ? stringifyRouteThreadId(origin.threadId)
           : undefined,
-    groupId: loaded.entry.groupId,
-    groupChannel: loaded.entry.groupChannel,
-    groupSpace: loaded.entry.space,
-    spawnedBy: normalizeOptionalString(loaded.entry.spawnedBy),
-    agentHarnessId: normalizeOptionalString(loaded.entry.agentHarnessId),
+    groupId: entry?.groupId,
+    groupChannel: entry?.groupChannel,
+    groupSpace: entry?.space,
+    spawnedBy: normalizeOptionalString(entry?.spawnedBy),
+    agentHarnessId: normalizeOptionalString(entry?.agentHarnessId),
     githubPublicationAvailable,
     sessionProjectMoveEligible: isSessionProjectMoveEligible(
       loaded.cfg,
       sessionAgentId,
-      loaded.entry,
-      normalizeOptionalString(loaded.entry.spawnedCwd) ?? workspaceDir,
+      capabilityEntry,
+      normalizeOptionalString(entry?.spawnedCwd) ?? workspaceDir,
     ),
-    toolOverrides: loaded.entry.toolOverrides,
+    toolOverrides: entry?.toolOverrides,
     replyToMode: resolveReplyToMode(
       loaded.cfg,
       delivery?.channel ?? origin?.provider,
       delivery?.accountId ?? origin?.accountId,
-      loaded.entry.chatType ?? origin?.chatType,
+      entry?.chatType ?? origin?.chatType,
     ),
   };
   return {
     ...context,
     capabilityProfile: await prepareConversationCapabilityProfile({
       config: context.cfg,
+      workspaceDir,
       sessionKey: context.sessionKey,
-      preparedSessionEntry: { sessionKey: canonicalKey, entry: loaded.entry },
+      preparedSessionEntry: { sessionKey: canonicalKey, entry: capabilityEntry },
       sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
         cfg: context.cfg,
         agentId: context.agentId,
         sessionKey: canonicalKey,
-        sessionEntry: loaded.entry,
+        sessionEntry: capabilityEntry,
         context: params.context,
+        agentRuntime: context.agentRuntime,
       }),
       agentId: context.agentId,
       modelProvider: context.modelProvider,
@@ -636,12 +642,21 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
       const consume = async (
         loaded: Pick<GatewaySessionEntryRead, "entry" | "canonicalKey" | "cfg">,
         assertSourceCurrent: () => void,
+        startableMain = !loaded.entry &&
+          isStartableMainSession({
+            cfg,
+            client: options.client,
+            sessionKey: params.sessionKey,
+            agentId: sessionOwner.agentId,
+          }),
       ) => {
         const trustedContext = await resolveTrustedToolsEffectiveContext(
           {
             sessionKey: params.sessionKey,
             requestedAgentId: sessionOwner.agentId,
             localEmbedded: context.localEmbedded,
+            startableMain,
+            client: options.client,
             respond,
             context,
           },
@@ -664,10 +679,10 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
           options,
           params.sessionKey,
           sessionOwner.agentId,
-          { requireMaterialized: true },
+          { requireMaterialized: true, allowStartableMain: true },
         );
         if (scopedRead) {
-          await consume(scopedRead.prepared, scopedRead.assertCurrent);
+          await consume(scopedRead.prepared, scopedRead.assertCurrent, scopedRead.startableMain);
           return;
         }
         const memory = captureSessionEntryMetadataRead(

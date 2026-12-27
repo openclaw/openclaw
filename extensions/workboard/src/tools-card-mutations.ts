@@ -36,7 +36,6 @@ export function createWorkboardCardMutations(
     (mutate: WorkboardCardMutation, requireClaim = false) =>
     async (_toolCallId: string, rawParams: unknown) => {
       const { record, id, scope } = await readParams(rawParams, requireClaim);
-      // Nest cards so their status cannot be mistaken for the tool result's status.
       return jsonResult({ card: redactClaimToken(await mutate(id, record, scope)) });
     };
   return {

@@ -10,12 +10,12 @@ import type {
   SqliteSessionTurnOptions,
 } from "./session-turn.types.js";
 
-/** Cold restoration changes storage before append, under the same selected owner. */
 export async function restoreSessionTurnColdTranscript(
   scope: ResolvedTranscriptScope,
   options: SqliteSessionTurnOptions,
   assertCurrent: () => void,
   initialSessionEntry: SqliteSessionTurnOptions["initialSessionEntry"],
+  signal?: AbortSignal,
 ): Promise<SqliteExpectedSessionTranscriptTurnResult | undefined> {
   const {
     restoreSessionColdTranscript,
@@ -40,7 +40,6 @@ export async function restoreSessionTurnColdTranscript(
             expectedSessionState: options.expectedSessionState,
             initialSessionEntry,
           },
-          goalOperation: options.sessionTurnMutation?.operation,
           sources,
         }
       : undefined;
@@ -63,18 +62,22 @@ export async function restoreSessionTurnColdTranscript(
               acceptSourceValidation: (validation) =>
                 acceptSessionSourceValidation(source, validation),
               readMetadata: () =>
-                owner.readColdMetadata({
-                  sessionId: scope.sessionId,
-                  env: scope.env ?? process.env,
-                }),
+                owner.readColdMetadata(
+                  {
+                    sessionId: scope.sessionId,
+                    env: scope.env ?? process.env,
+                  },
+                  signal,
+                ),
             },
             guard,
+            signal,
           );
         },
         sessionStoreLane,
       );
     } else {
-      await restoreSessionColdTranscript(target, assertCurrent, undefined, guard);
+      await restoreSessionColdTranscript(target, assertCurrent, undefined, guard, signal);
     }
   } catch (error) {
     if (error instanceof SessionColdTurnReboundError) {

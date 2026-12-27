@@ -21,12 +21,10 @@ const preparationCheck =
   "(repository_preparation = 'pending' AND workspace_base_manifest_ref IS NULL " +
   "AND state IN ('starting', 'active', 'draining', 'reconciling', 'reclaimed', 'failed')))";
 
-/** Only the recognized historical contract may surrender its incomplete-preparation exception. */
 function migrateHistoricalRepositoryPreparation(db: DatabaseSync): boolean {
   if (!tableHasColumn(db, table, "repository_preparation")) {
     return false;
   }
-  // Match the v21 layout before the ordinary version steps add newer placement columns.
   const canonical = extractSqliteTableSchema(getOpenClawStatePredecessorSchema(21), table).replace(
     "  remote_workspace_dir TEXT,",
     "  " + archivalColumn + ",\n  remote_workspace_dir TEXT,",
@@ -60,7 +58,6 @@ function migrateHistoricalRepositoryPreparation(db: DatabaseSync): boolean {
       "Unrecognized historical worker placement schema; preserve the store for explicit recovery.",
     );
   }
-  // The predecessor-only column is deliberately absent from the current DB type.
   const claimed = /* sqlite-allow-raw: Offline predecessor claim admission. */ db
     .prepare(
       "SELECT 1 FROM worker_session_placements WHERE repository_preparation IN ('pending', 'failed') AND turn_claim_owner = 'worker' LIMIT 1",
@@ -92,8 +89,6 @@ function migrateHistoricalRepositoryPreparation(db: DatabaseSync): boolean {
     return quoteSqliteIdentifier(column);
   });
   const temporary = table + "_historical_migration";
-  // The enclosing owner suspends foreign keys before BEGIN and validates them before COMMIT.
-  // Keep rowids, every custody field and original attached objects; no claim is retired here.
   // sqlite-allow-raw -- Offline, transactional conversion of a recognized predecessor contract.
   db.exec(
     canonical.replace("CREATE TABLE IF NOT EXISTS " + table, "CREATE TABLE " + temporary) +
@@ -124,18 +119,15 @@ function migrateHistoricalRepositoryPreparation(db: DatabaseSync): boolean {
   return true;
 }
 
-/** Both bounded version publication and full Doctor repair retain the same historical owners. */
 export function migrateHistoricalStateImports(
   db: DatabaseSync,
   previousVersion: number,
   scope: "version" | "doctor" = "version",
 ): string[] {
-  // Later bounded upgrades must not mutate tables outside their declared backup scope.
   if (scope === "version" && previousVersion > 22) {
     return [];
   }
   const changes: string[] = [];
-  // The archival placement contract belongs to the v21 import, not later scoped upgrades.
   const placements = previousVersion === 21 && migrateHistoricalRepositoryPreparation(db);
   if (placements) {
     changes.push(

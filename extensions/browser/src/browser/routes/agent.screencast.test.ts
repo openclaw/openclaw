@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-support/browser-security.mock.js";
+import * as cdp from "../cdp.js";
 import type { RunningChrome } from "../chrome.js";
 import * as navigationGuard from "../navigation-guard.js";
 import { withBrowserRequestScope } from "../request-scope.js";
@@ -54,8 +55,10 @@ function setup(
   const runtime = getOrCreateProfileRuntime(state, profile);
   const tab = {
     targetId: "resolved-tab",
+    wsUrl: "ws://127.0.0.1:18800/devtools/page/resolved-tab",
     url: options.url ?? "https://example.com/",
   };
+  vi.spyOn(cdp, "getCurrentHistoryUrlViaCdp").mockImplementation(async () => tab.url);
   const ensureTabAvailable = vi.fn(async () => tab);
   const ctx = {
     state: () => state,
@@ -179,7 +182,6 @@ describe("browser screencast mint route", () => {
 
   it("checks screencast navigation as its minting request, not the page event's call", async () => {
     const { request, state, runtime } = setup();
-    // An unconfigured policy plus an OpenClaw-owned process lets a call's loopback grant apply.
     state.resolved.ssrfPolicyConfigured = false;
     const running = {
       cdpPort: 18800,
@@ -197,15 +199,12 @@ describe("browser screencast mint route", () => {
       const response = await request();
       return consumeBrowserScreencastToken((response.body as { token: string }).token)!;
     };
-    // Page events are delivered in whatever call's context created the shared connection.
     const outsideAnyCall = AsyncLocalStorage.snapshot();
 
-    // A viewer without the grant cannot borrow one from a still-running granted call.
     const viewerToken = await mint();
     await withBrowserRequestScope(grant, async () => {
       await expect(viewerToken.checkNavigationAllowed(loopback)).rejects.toThrow();
     });
-    // A granted minting call keeps its grant for events delivered outside any call.
     await withBrowserRequestScope(grant, async () => {
       const grantedToken = await mint();
       await expect(

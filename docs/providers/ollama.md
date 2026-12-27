@@ -7,8 +7,7 @@ read_when:
 title: "Ollama"
 ---
 
-OpenClaw talks to Ollama's native API (`/api/chat`), not the OpenAI-compatible
-`/v1` endpoint. Three setups are supported:
+OpenClaw talks to Ollama's native API (`/api/chat`). Three setups are supported:
 
 | Setup         | What it uses                                                                     |
 | ------------- | -------------------------------------------------------------------------------- |
@@ -16,19 +15,15 @@ OpenClaw talks to Ollama's native API (`/api/chat`), not the OpenAI-compatible
 | Local only    | A reachable Ollama host, local models only                                       |
 | Ollama Cloud  | `https://ollama.com` directly through the `ollama-cloud` provider, no daemon     |
 
-Hosted-only access is its own **Ollama Cloud** setup choice; see
-[Ollama Cloud](/providers/ollama-cloud). Its `ollama-cloud/<model>` refs keep
-cloud routing separate from the local `ollama` provider.
+For hosted-only access, see [Ollama Cloud](/providers/ollama-cloud).
 
 <Warning>
 Do not use the `/v1` OpenAI-compatible URL (`http://host:11434/v1`). It breaks tool calling and models can emit raw tool-call JSON as plain text. Use the native URL: `baseUrl: "http://host:11434"` (no `/v1`).
 </Warning>
 
-The current config key is `baseUrl`. `baseURL` is also accepted for
-OpenAI-SDK-style examples, but new config should use `baseUrl`.
+In `openclaw.json`, spell the key `baseUrl`. Config validation rejects `baseURL`.
 
-This page is an index. Ollama is documented on nine pages, one per reader
-job. Open the page that matches your task.
+Open the page that matches your task:
 
 | Page                                                                  | Read it when                                                                                                                |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -42,11 +37,15 @@ job. Open the page that matches your task.
 | [Ollama advanced configuration](/providers/ollama/advanced)           | You are tuning behavior: context windows, thinking control, reasoning, costs, embeddings, and streaming.                    |
 | [Ollama troubleshooting](/providers/ollama/troubleshooting)           | Something is broken: detection, connection, tool-JSON, garbled output, timeouts, and WSL2 crash loops.                      |
 
+## Pull a model from the Control UI
+
+In **Settings > Models** → **Pull a model**, pick **Ollama**, type a model such as `gemma4:e4b`, and press **Pull**. The model downloads to the server in `models.providers.ollama.baseUrl`. **Cancel**, closing the browser, or losing the Gateway connection stops the download. See [Pull a model from the Control UI](/providers/llmman#pull-a-model-from-the-control-ui).
+
+On a fresh install, your first local download connects OpenClaw to Ollama. Choose the downloaded chat model in **Model** under **Defaults for all agents**. Downloading a model leaves your current selection unchanged. **Ollama Cloud** is for hosted models.
+
 ## Where each section moved
 
-Every anchor the single-page version published still resolves here, so an
-existing link such as `/providers/ollama#node-local-inference` keeps working.
-Each entry points at the page that now holds the content.
+Links to sections of the former single page resolve here.
 
 **[Ollama setup](/providers/ollama/setup)**
 

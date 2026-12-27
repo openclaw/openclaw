@@ -72,7 +72,6 @@ export function createMeetingBrowserAdapterOptions<
         scripts.leave({ leaveInitiated: false, meetingSessionId: "", meetingUrl }),
       buildSessionLeaveScript: scripts.leave,
       captions: {
-        // Durable notes observe every mode; MeetingSessionRuntime gates live visibility.
         enabled: () => true,
         buildTranscriptScript: ({ finalize, meetingSessionId, meetingUrl }) =>
           scripts.transcript(meetingUrl, meetingSessionId, finalize),

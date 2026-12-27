@@ -1,4 +1,3 @@
-/** Type contract for the generated installed plugin index persisted on disk. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { PluginCompatCode } from "./compat/registry.js";
@@ -14,7 +13,6 @@ import type {
   PluginSourceSnapshotWarning,
 } from "./plugin-source-snapshot.types.js";
 
-/** Schema version for installed plugin index files. */
 export const INSTALLED_PLUGIN_INDEX_VERSION = 1;
 export const INSTALLED_PLUGIN_INDEX_MIGRATION_VERSION = 1;
 export const INSTALLED_PLUGIN_INDEX_WARNING =
@@ -35,10 +33,6 @@ export type InstalledPluginStartupInfo = {
   sidecar: boolean;
   memory: boolean;
   agentHarnesses: readonly string[];
-  /**
-   * Manifest activation.onConfigPaths copied into the installed index for
-   * pre-manifest startup scoping. Missing on older persisted index files.
-   */
   configPaths?: readonly string[];
 };
 
@@ -58,30 +52,20 @@ export type InstalledPluginInstallRecordInfo = PluginInstallRecord;
 
 export type InstalledPluginPackageChannelInfo = PluginPackageChannel;
 
-/** One manifest-backed plugin entry in the generated installed plugin index. */
 export type InstalledPluginIndexRecord = {
   pluginId: string;
-  /** Retained manifest ownership; readable even when plugin files are unavailable. */
   contextEngineIds?: readonly string[];
   packageName?: string;
   packageVersion?: string;
-  /** Hash of the top-level installRecords entry; used to detect source-changed invalidation. */
   installRecordHash?: string;
-  /** Native source admissions survive process restarts while the install owner is unchanged. */
   sourceAdmissions?: Record<string, PluginSourceAdmissionReceipt>;
-  /** Named snapshots remain present even if malformed; the artifact owner validates them. */
   sourceSnapshot?: unknown;
   sourceSnapshotWarning?: PluginSourceSnapshotWarning;
-  /**
-   * Package-authored openclaw.install metadata. This describes catalog/package
-   * install intent and must not be treated as the durable install record.
-   */
   packageInstall?: PluginInstallSourceInfo;
   packageChannel?: InstalledPluginPackageChannelInfo;
   packageBuild?: OpenClawPackageBuild;
   manifestPath: string;
   manifestHash: string;
-  /** Hash of the doctor-contract artifact selected by the runtime resolver. */
   doctorContractHash?: string;
   doctorContractFile?: InstalledPluginFileSignature;
   manifestFile?: InstalledPluginFileSignature;
@@ -105,7 +89,6 @@ export type InstalledPluginIndexRecord = {
   compat: readonly PluginCompatCode[];
 };
 
-/** Full installed-index payload used by control-plane plugin registry loading. */
 export type InstalledPluginIndex = {
   version: typeof INSTALLED_PLUGIN_INDEX_VERSION;
   warning?: string;
@@ -114,11 +97,9 @@ export type InstalledPluginIndex = {
   migrationVersion: typeof INSTALLED_PLUGIN_INDEX_MIGRATION_VERSION;
   policyHash: string;
   generatedAtMs: number;
-  /** Selected workspace used to build this index. Missing for omitted and legacy scopes. */
   workspaceDir?: string;
   refreshReason?: InstalledPluginIndexRefreshReason;
   installRecords: Readonly<Record<string, InstalledPluginInstallRecordInfo>>;
-  /** Original descriptors retained until their exact artifact and reader token can be retired. */
   retiredSourceSnapshots?: readonly unknown[];
   plugins: readonly InstalledPluginIndexRecord[];
   diagnostics: readonly PluginDiagnostic[];
@@ -144,7 +125,6 @@ export type InstalledPluginIndexScopeLookup = {
   normalizePluginId: (pluginId: string) => string;
 };
 
-/** In-memory projections owned by one immutable installed-index cache generation. */
 export type InstalledPluginIndexFacts = {
   fingerprint?: string;
   scopeLookup?: InstalledPluginIndexScopeLookup;

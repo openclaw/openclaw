@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { validateNpmPublishBoundary } from "../openclaw-npm-extended-stable-release.mjs";
+import { assertCompleteReleaseRange } from "./release-git-history.mjs";
 import { classifyReleaseTrain, parseReleaseVersion } from "./release-version.mjs";
 
 const FAST_TRACK_POLICY = "approved-fast-track-v1";
 const FAST_TRACK_ACTION = "Approve skipping release validation";
-// Excluded from LOC only. Commits, blob integrity and unmeasurable-change checks still apply.
+const MAX_FAST_TRACK_COMMITS = 20;
 const packageFiles = new Set([
   "package.json",
   "package-lock.json",
@@ -50,7 +51,6 @@ const commonRequestSchema = z.strictObject({
   releaseTag,
   channel: z.enum(["beta", "latest", "extended-stable"]),
   candidateSha: sha,
-  // Delta-ceiling evidence. Beta-prerelease fast-tracks omit both (see superRefine).
   reference: z.strictObject({ releaseTag, targetSha: sha }).optional(),
   delta: z.strictObject({ commits: count, added: count, deleted: count }).optional(),
   artifacts: z.array(artifact).min(1).max(256),
@@ -116,8 +116,6 @@ const fastTrackRequestSchema = z
     }),
   ])
   .superRefine((request, context) => {
-    // Beta prereleases have no delta ceiling and need no non-fast-tracked predecessor.
-    // Stable promotion still requires its own passing stable FRV or stable fast-track.
     const ceilingExempt =
       request.policy === FAST_TRACK_POLICY && isBetaPrereleaseTag(request.releaseTag);
     if (
@@ -190,11 +188,8 @@ export function parseFastTrackRequest(value: unknown): FastTrackRequest {
   return fastTrackRequestSchema.parse(value);
 }
 
-/** Canonical review contents. Serialization and its digest do not confer approval authority. */
 export function serializeFastTrackRequest(value: unknown): string {
   const request = parseFastTrackRequest(value);
-  // Preserve existing v1 header/key order: persisted decisions bind exact bytes.
-  // Arrays representing sets use explicit ASCII ordering.
   const { schemaVersion, policy, action, ...fields } = request;
   const canonical = {
     schemaVersion,
@@ -220,11 +215,6 @@ const validatedReferenceSchema = z.strictObject({
   published: z.literal(true),
 });
 
-/**
- * Eligibility only. The publisher must confirm the reference release was published and bind
- * the request digest to the existing npm-release approval receipt, retaining
- * package/publication gates. A previous fast-track release is not a valid reference.
- */
 export function collectFastTrackEligibility(input: {
   repositoryRoot: string;
   request: unknown;
@@ -252,22 +242,39 @@ export function collectFastTrackEligibility(input: {
     execFileSync("git", ["--no-replace-objects", "-C", input.repositoryRoot, ...args], {
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" },
+      timeout: 120_000,
+      env: {
+        ...process.env,
+        GIT_NO_REPLACE_OBJECTS: "1",
+        GIT_OPTIONAL_LOCKS: "0",
+        ...(args[0] === "merge-base" || args[0] === "rev-list" || args[1] === "-t"
+          ? { GIT_NO_LAZY_FETCH: "1" }
+          : {}),
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
-  if (git("rev-parse", "--is-shallow-repository").trim() !== "false") {
-    throw new Error("Fast-track eligibility requires complete Git history.");
+  if (git("rev-parse", "--is-shallow-repository").trim() === "true") {
+    git(
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-filter",
+      "--depth=" + (MAX_FAST_TRACK_COMMITS + 1),
+      "origin",
+      request.candidateSha,
+    );
   }
-  for (const commit of [reference.targetSha, request.candidateSha]) {
-    if (git("cat-file", "-t", commit).trim() !== "commit") {
-      throw new Error("Fast-track source identity must be a commit.");
-    }
+  if (git("cat-file", "-t", request.candidateSha).trim() !== "commit") {
+    throw new Error("Fast-track source identity must be a commit.");
   }
   try {
     git("merge-base", "--is-ancestor", reference.targetSha, request.candidateSha);
   } catch {
-    throw new Error("Published reference release must be an ancestor of the candidate.");
+    throw new Error(
+      "Published reference release must be an ancestor of the candidate within the fetched history.",
+    );
   }
+  assertCompleteReleaseRange(git, reference.targetSha + ".." + request.candidateSha);
   const commits = Number(
     git("rev-list", "--count", `${reference.targetSha}..${request.candidateSha}`).trim(),
   );
@@ -280,7 +287,6 @@ export function collectFastTrackEligibility(input: {
     request.candidateSha,
     "--",
   ];
-  // Inspect blobs too: candidate .gitattributes must not disguise a binary as a text diff.
   const raw = git("diff", "--raw", "--no-abbrev", "-z", ...diffArgs).split("\0");
   const blobs = new Set<string>();
   for (let index = 0; index < raw.length - 1; index += 2) {
@@ -320,7 +326,7 @@ export function collectFastTrackEligibility(input: {
   if (
     !Number.isSafeInteger(commits) ||
     !Number.isSafeInteger(added + deleted) ||
-    commits > 20 ||
+    commits > MAX_FAST_TRACK_COMMITS ||
     added + deleted > 15000
   ) {
     throw new Error(

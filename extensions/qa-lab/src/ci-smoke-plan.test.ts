@@ -1,4 +1,3 @@
-// Qa Lab tests cover bounded CI smoke pack planning.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQaSmokeCiPart, selectQaSmokeCiEligibilityChannel } from "./ci-smoke-plan.js";
@@ -113,7 +112,6 @@ describe("createQaSmokeCiPart", () => {
     const scenarioCostsByPart = primaryScenarioIds.map((ids) =>
       ids.map((scenarioId) => estimateScenarioCost(scenarioById.get(scenarioId))),
     );
-    // The separate Matrix run reserves three flow-cost points during packing.
     const partCosts = scenarioCostsByPart.map(
       (costs, index) =>
         costs.reduce((total, cost) => total + cost, 0) +
@@ -121,7 +119,6 @@ describe("createQaSmokeCiPart", () => {
     );
     const lightestPartCost = Math.min(...partCosts);
     for (const [index, scenarioCosts] of scenarioCostsByPart.entries()) {
-      // Mixed-cost parts must stay within one indivisible scenario of the lightest part.
       const partCost = expectDefined(partCosts[index], "QA smoke part cost");
       expect(partCost - lightestPartCost).toBeLessThanOrEqual(Math.min(...scenarioCosts));
     }

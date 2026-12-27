@@ -2,12 +2,15 @@ import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { SignalSseEvent } from "./client-adapter.js";
 import { useSignalHttpServer } from "./client.test-support.js";
+import { createSignalEventHandler } from "./monitor/event-handler.js";
+import { createBaseSignalEventHandlerDeps } from "./monitor/event-handler.test-harness.js";
 import type { SignalDataMessage, SignalReceivePayload } from "./monitor/event-handler.types.js";
 import { startSignalIngressMonitor } from "./signal-ingress.js";
 import { runSignalSseLoop, type SignalStatusSink } from "./sse-reconnect.js";
@@ -82,6 +85,37 @@ async function receive(monitor: Monitor, ...events: SignalSseEvent[]) {
 }
 
 describe("Signal durable ingress", () => {
+  it("releases the durable lane after /stop without replaying cancelled text", async () => {
+    const runtime = createPluginRuntimeMock();
+    const seen: Array<string | undefined> = [];
+    runtime.channel.reply.dispatchReplyFromConfig = async ({ ctx }) => {
+      seen.push(ctx.CommandBody);
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    };
+    const tasks: Promise<void>[] = [];
+    const signal = { dmPolicy: "allowlist" as const, allowFrom: ["+15550001111"] };
+    const deps = createBaseSignalEventHandlerDeps(
+      {
+        cfg: { messages: { inbound: { debounceMs: 500 } }, channels: { signal } },
+        channelRuntime: runtime.channel,
+        ...signal,
+        runTrackedTask: (task) => tasks.push(task()),
+      },
+      runtime,
+    );
+    const monitor = await start(createSignalEventHandler(deps));
+    const first = signalEvent({ timestamp: 1 });
+    await receive(monitor, first);
+    expect(await queue.listClaims()).toHaveLength(1);
+    await receive(monitor, signalEvent({ timestamp: 2 }, { message: "/stop" }));
+    await Promise.all(tasks);
+    expect(seen).toEqual(["/stop"]);
+    expect(await queue.listClaims()).toHaveLength(0);
+    await receive(monitor, first, signalEvent({ timestamp: 3 }, { message: "next" }));
+    await vi.waitFor(() => expect(seen).toEqual(["/stop", "next"]), { timeout: 5_000 });
+    await Promise.all(tasks);
+  });
+
   it.each([undefined, "group-123"])(
     "dispatches approval controls without releasing ordinary work (group: %s)",
     async (groupId) => {
@@ -141,15 +175,49 @@ describe("Signal durable ingress", () => {
     },
   );
 
-  it("resumes accepted ingress and publishes HTTP recovery", async () => {
+  it.each(
+    [
+      { lineEnding: "LF", newline: "\n" },
+      { lineEnding: "CRLF", newline: "\r\n" },
+    ].flatMap(({ lineEnding, newline }) =>
+      (["none", "partialId", "id", "event", "json", "data", "dataLine"] as const).map((cut) => ({
+        lineEnding,
+        newline,
+        cut,
+      })),
+    ),
+  )("resumes only complete ingress frames ($lineEnding, cut=$cut)", async ({ newline, cut }) => {
     const abort = new AbortController();
     const received: Array<string | undefined> = [];
+    const completed: Array<string | undefined> = [];
+    let completedBeforeReplay: Array<string | undefined> | undefined;
     const headers: Array<string | string[] | undefined> = [];
     const statusSink = vi.fn<SignalStatusSink>();
     const frame = (id: string) =>
-      `id: ${id}\nevent: receive\ndata: ${signalEvent({ timestamp: Number(id) }).data}\n\n`;
+      [
+        `id: ${id}`,
+        "event: receive",
+        `data: ${signalEvent({ timestamp: Number(id) }).data}`,
+        "",
+        "",
+      ].join(newline);
+    const pending = frame("2");
+    const dataStart = pending.indexOf("data: ") + "data: ".length;
+    const dataEnd = pending.length - 2 * newline.length;
+    const cuts = {
+      none: 0,
+      partialId: 1,
+      id: pending.indexOf(newline) + newline.length,
+      event: pending.indexOf("data: "),
+      json: dataStart + Math.floor((dataEnd - dataStart) / 2),
+      data: dataEnd,
+      dataLine: dataEnd + newline.length,
+    };
     const baseUrl = await withSignalServer((request, response) => {
       headers.push(request.headers["last-event-id"]);
+      if (headers.length === 3) {
+        completedBeforeReplay = [...completed];
+      }
       response.writeHead(headers.length === 1 ? 503 : 200, {
         "Content-Type": "text/event-stream",
       });
@@ -158,7 +226,7 @@ describe("Signal durable ingress", () => {
         headers.length === 1
           ? ""
           : headers.length === 2
-            ? frame("1")
+            ? frame("1") + pending.slice(0, cuts[cut])
             : (cursor ? ["1", "2", "3"].slice(Number(cursor)) : ["3"]).map(frame).join(""),
       );
     });
@@ -174,6 +242,7 @@ describe("Signal durable ingress", () => {
         statusSink,
         onEvent: async (event) => {
           await ingress.receive(event);
+          completed.push(event.id);
           if (event.id === "3") {
             abort.abort();
           }
@@ -184,6 +253,7 @@ describe("Signal durable ingress", () => {
       await ingress.waitForIdle();
     }
     expect(received).toEqual(["1", "2", "3"]);
+    expect(completedBeforeReplay).toEqual(["1"]);
     expect(headers).toEqual([undefined, undefined, "1"]);
     expect(statusSink).toHaveBeenCalledWith(
       expect.objectContaining({ lifecycle: "ready", connected: true }),
@@ -232,7 +302,6 @@ describe("Signal durable ingress", () => {
     await monitor.waitForIdle();
     expect(seen).toEqual([signalEvent(), approval]);
     expect(await queue.listPending()).toHaveLength(0);
-    // Identity-mismatched rows are rejected rather than retargeted during reconciliation.
     expect(await queue.listFailed?.()).toHaveLength(1);
   });
 

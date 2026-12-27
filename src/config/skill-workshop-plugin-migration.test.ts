@@ -9,7 +9,6 @@ import {
 } from "./skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-// The skill-workshop plugin's manifest `agentSkillsDir`.
 const resolveWorkshopSkillsDir = (config: OpenClawConfig, agentId: string) =>
   resolveAgentSkillsRoot({ config, agentId, dirName: "workshop-skills" });
 
@@ -25,7 +24,6 @@ describe("materializeSkillWorkshopPlugin", () => {
   it("drops policy written while Workshop was built in, so Workshop keeps running", () => {
     const { config, changes } = materializeSkillWorkshopPlugin(builtInEraConfig());
 
-    // The allowlist never governed built-in Workshop, so it gains the plugin.
     expect(config.plugins).toEqual({
       allow: ["diffs", "skill-workshop"],
       deny: [],
@@ -41,7 +39,6 @@ describe("materializeSkillWorkshopPlugin", () => {
       expect(config.plugins?.allow).toEqual(allow);
       expect(changes).toEqual([]);
     }
-    // An allowlist written after the plugin returned is the user's current policy.
     const { config } = materializeSkillWorkshopPlugin(
       { plugins: { allow: ["diffs"] } },
       { plugins: {} },
@@ -59,7 +56,6 @@ describe("materializeSkillWorkshopPlugin", () => {
 
     expect(refusal(true)).toContain("openclaw doctor --fix");
     expect(refusal(false)).toBeUndefined();
-    // Doctor's repair is the write that records the marker.
     expect(refusal(true, materializeSkillWorkshopPlugin(previousConfig).config)).toBeUndefined();
     expect(
       findSkillWorkshopPolicyWriteRefusal({
@@ -92,7 +88,6 @@ describe("materializeSkillWorkshopPlugin", () => {
 });
 
 it("keeps the plugin's declared learned skill folder equal to core Workshop's folder", () => {
-  // Core Workshop still writes learned skills until its writers move into the plugin.
   const manifest = JSON.parse(
     fs.readFileSync(
       path.resolve(import.meta.dirname, "../../extensions/skill-workshop/openclaw.plugin.json"),

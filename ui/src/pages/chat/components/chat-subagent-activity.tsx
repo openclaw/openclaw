@@ -16,11 +16,9 @@ registerEnglishCatalog(registerChatDetailsEnglish);
 
 export type SubagentActivityProps = {
   rows: readonly ChatSubagentActivity[];
-  /** A bounded display receipt, never a hydrated child roster. */
   presentation?: readonly DetailsSubagent[];
   onOpenSubagent?: (key: string) => void;
   onOpenSession?: (key: string) => void;
-  /** Limits rendering to the displayed rows. */
   limit?: number;
 };
 

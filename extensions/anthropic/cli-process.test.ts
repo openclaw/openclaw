@@ -1,7 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPrepareExecutionContext,
 } from "openclaw/plugin-sdk/cli-backend";
 import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
@@ -117,7 +117,7 @@ function expectDiagnostic(error: unknown, included: string[], excluded: string[]
 }
 
 async function transportFor(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   options: Partial<Parameters<typeof createClaudeCliTransport>[0]> = {},
 ) {
   const request = withClaudeCliTestDeadline(context);
@@ -164,7 +164,7 @@ function observeChild(
   });
 }
 
-function attachLiveSession(context: CliBackendExecuteContext) {
+function attachLiveSession(context: CliBackendExecuteContextV2) {
   const liveSession = harness.liveSession();
   context.liveSession = liveSession;
   return () => liveSession.current();
@@ -212,11 +212,11 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
       const prepared = await backend.prepareExecution?.(preparation);
       try {
         expect(prepared?.env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
-        if (!prepared?.execute) {
+        if (!prepared?.executeV2) {
           throw new Error("Auxiliary execution bypasses the native credential owner");
         }
         const events = [];
-        for await (const event of prepared.execute(context)) {
+        for await (const event of prepared.executeV2(context)) {
           events.push(event);
         }
         expect(events).toContainEqual(expect.objectContaining({ type: "result", result: "ok" }));
@@ -302,7 +302,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
       const finished = vi.fn();
       waiting = session.waitForExit().then(finished);
       void waiting.catch(() => {});
-      // Let a prematurely resolved exit promise run before releasing startup.
       await Promise.resolve();
       expect(finished).not.toHaveBeenCalled();
       release.resolve();
@@ -426,7 +425,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
         process.exit(${exitCode});
       `);
       context.env.OPENCLAW_MCP_TOKEN = "opaque-early-exit-fixture";
-      // Exceed the pipe buffer so the ignored initialization cannot finish writing.
       context.systemPrompt = LARGE_INPUT;
       const error = await failureOf(collect(context));
       expectFailure(
@@ -452,8 +450,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
       const releaseDiagnostics = createDeferred<void>();
       const inputErrors: unknown[] = [];
       const expectPipeFailures = () => {
-        // A closed write and the queued stream error can both notify the adapter.
-        // Cancellation must survive every pipe failure, not depend on their count.
         expect(inputErrors.length).toBeGreaterThan(0);
         for (const error of inputErrors) {
           expect(error).toMatchObject({ code: "EPIPE" });
@@ -585,7 +581,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
         childExited,
       }).toEqual({ disposedAtAbort: false, aborted: true, childExited: false });
       if (send) {
-        // The relay may accept the initial write before its downstream pipe fails.
         await send.catch((error: unknown) => {
           expect(error).toMatchObject({ code: "EPIPE" });
         });
@@ -596,7 +591,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
     },
   );
 
-  // POSIX process groups survive root exit; Windows cannot enumerate a spontaneously exited root.
   it.skipIf(process.platform === "win32")(
     "reports failure and reaps a descendant that inherited stderr",
     async ({ signal }) => {
@@ -753,7 +747,6 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     expect.objectContaining({
       id: "claude-future[1m]",
       name: "Future",
-      // The menu, not the model id, decides off and Fast for models OpenClaw has never seen.
       params: { claudeCodeFastMode: true, nativeModelAliases: ["future"] },
       thinkingLevelMap: {
         off: null,
@@ -772,13 +765,13 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     }),
     expect.objectContaining({
       id: "claude-zzz-9-9",
+      params: { claudeCodeFastMode: false, nativeModelAliases: [] },
       thinkingLevelMap: expect.objectContaining({ off: "off", low: "low", max: null }),
     }),
     expect.objectContaining({ id: "claude-hidden", name: "Default (recommended)" }),
   ]);
 });
 
-// Shape captured from Claude Code 2.1.314's logged-in initialize menu on 2026-11-10.
 it("keeps Claude Code's alias selectors on the models its menu resolves them to", async () => {
   const models = [
     ["default", "claude-opus-5-5", "Default (recommended)"],
@@ -815,10 +808,10 @@ it("keeps Claude Code's alias selectors on the models its menu resolves them to"
   );
   expect(aliasesById).toEqual({
     "claude-opus-5-5": ["opus"],
-    "claude-fable-5-2": undefined,
+    "claude-fable-5-2": [],
     "claude-sonnet-5-5": ["sonnet"],
     "claude-haiku-5-5": ["haiku"],
     "claude-fable-5-1": ["fable"],
-    "claude-opus-5": undefined,
+    "claude-opus-5": [],
   });
 });

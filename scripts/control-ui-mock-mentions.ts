@@ -9,8 +9,6 @@ import type {
   ControlUiMockGatewayScenario,
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
 
-// Serialized into the page. This projects the existing profile-capable fixture;
-// private/draft authorization and unknown sessions are deliberately not simulated.
 function installMentionMock(
   profileId: string | null,
   sessionKeys: string[],
@@ -52,8 +50,6 @@ function installMentionMock(
       });
       return;
     }
-    // Native directory matching trims and folds display names and verified logins.
-    // These existing participants have names but no verified login fixture data.
     const query = input.query?.trim().toLocaleLowerCase() ?? "";
     respond({
       users:

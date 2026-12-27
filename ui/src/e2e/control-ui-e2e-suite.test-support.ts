@@ -81,20 +81,12 @@ export type ControlUiE2eSuite = {
   ) => Promise<T>;
 };
 
-/* The shared title tooltip (components/tooltip-title.ts) lifts a hovered or
-   focused element's `title` into its overlay and blanks the attribute until
-   pointer-leave/focusout, so elements that can sit under the pointer or hold
-   focus race a raw getAttribute("title") read. Read the lifted overlay
-   description when the attribute is blank. */
 export function tooltipTitleText(item: Locator) {
   return item.evaluate((element) => {
     const title = element.getAttribute("title");
     if (title) {
       return title;
     }
-    // The overlay describes the first interactive descendant when the titled
-    // row itself is not describable (tooltip.ts resolveDescribedElement), so
-    // link rows carry the description on their nested anchor.
     const described = element.hasAttribute("aria-describedby")
       ? element
       : (element.querySelector("[aria-describedby]") ?? element);
@@ -141,7 +133,6 @@ export async function holdModuleResponse(page: Page, module: RegExp) {
   }
   const gate = createDeferredCore();
   const request = createDeferredCore<string>();
-  // Cleanup can cancel an unused hold; callers still receive the original rejection.
   void request.promise.catch(() => {});
   const release = () => gate.resolve();
   const callbacks = new Set<Promise<void>>();
@@ -156,7 +147,6 @@ export async function holdModuleResponse(page: Page, module: RegExp) {
       const closingAtStart = held.closing;
       let phase = "fetch";
       try {
-        // A reset while fetching a local asset is transport noise; HTTP failures still surface.
         const response = await route.fetch({ maxRetries: 1 });
         expect(response.status()).toBe(200);
         request.resolve(route.request().url());
@@ -180,9 +170,7 @@ export async function holdModuleResponse(page: Page, module: RegExp) {
               pageClosed: page.isClosed(),
             })}\n`,
           );
-        } catch {
-          // Preserve the route failure if diagnostics cannot be written.
-        }
+        } catch {}
         try {
           await route.abort("failed");
         } catch (abortError) {
@@ -207,13 +195,11 @@ export async function holdModuleResponse(page: Page, module: RegExp) {
     callbacks.add(owned);
     return owned;
   });
-  // Register before awaiting installation so teardown also owns a pending route().
   const registrations = held.pages.get(page) ?? [];
   registrations.push({
     close: async () => {
       release();
       request.reject(new Error("Browser context cleanup canceled the held module request"));
-      // unrouteAll(wait) can auto-continue a sibling before its held fetch completes.
       await settleControlUiCleanup([...callbacks]);
       throwControlUiCleanupErrors(failures);
     },
@@ -226,8 +212,6 @@ export async function holdModuleResponse(page: Page, module: RegExp) {
 
 class ControlUiE2eAcquisitionClosedError extends Error {}
 
-// A failed owner poisons this fork, including other suites in the same file.
-// Native isolated-fork teardown owns termination; no fixture may restore state first.
 let retiredForkError: Error | undefined;
 function assertControlUiForkActive(): void {
   if (retiredForkError) {
@@ -262,7 +246,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
     available: chromiumAvailable,
     wsEndpoint: chromiumWsEndpoint,
   } = inject("controlUiE2eChromium");
-  // Runner metadata crosses a process boundary; validate the injected runtime shape.
   const cleanupPolicy = asNullableRecord(inject("controlUiE2eCleanup"));
   if (
     !cleanupPolicy ||
@@ -366,7 +349,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
       const held = getHeldModuleContext(context);
       held.closing = true;
       const finishPhase = beginUiE2ePhase("context-cleanup");
-      // Playwright's second close can return while the first is still finalizing.
       closing = Promise.resolve()
         .then(async () => {
           const registrations = [...held.pages.values()].flat();
@@ -377,7 +359,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               const failure = test?.signal.aborted
                 ? test.signal.reason
                 : test?.task.result?.errors?.[0];
-              // Native timeout rejects the wrapper before pending page operations settle.
               if (failure !== undefined) {
                 await captureContextFailure(context, failure);
               } else {
@@ -385,7 +366,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               }
             },
             async () => {
-              // Release every gate before joining callbacks, then remove interception.
               await settleControlUiCleanup(registrations.map(({ close }) => close()));
               await settleControlUiCleanup(registrations.map(({ installed }) => installed));
             },
@@ -444,7 +424,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
     }
     const acquisition = Promise.resolve()
       .then(async () => {
-        // Route-backed fixtures own asset delivery; service-worker proofs opt in.
         const context = await currentBrowser.newContext({
           ...contextOptions,
           serviceWorkers: contextOptions?.serviceWorkers ?? "block",
@@ -491,15 +470,12 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
     scenarios.add(operation.promise);
     const abort = () => {
       owner.abort(context.signal.reason);
-      // Initiate cancellation now; finalization below joins these same closes.
       void closeOpenBrowserContexts(owner).catch(() => {});
     };
     context.signal.addEventListener("abort", abort, { once: true });
     if (context.signal.aborted) {
       abort();
     }
-    // Native timeout rejects its wrapper, not the callback. On failed joining,
-    // fence this file and retain state until native isolated-fork teardown exits.
     context.onTestFinished(() => {
       assertControlUiForkActive();
       const finished = operation.promise.then(
@@ -527,11 +503,9 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               closeOpenBrowserContexts(owner),
               Promise.resolve().then(scenario.close),
             ]);
-            // Requests can outlive sockets and settle only when their Gateway closes.
             if (scenario.close) {
               await waitForGatewayWorkToSettle();
             }
-            // A close can settle after the cleanup deadline retired this fork.
             assertControlUiForkActive();
             await scenario.release?.();
             cleanupComplete = true;
@@ -609,7 +583,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               ? chromium.connect(chromiumWsEndpoint, { timeout: 30_000 })
               : chromium.launch({
                   ...options.browserLaunchOptions,
-                  // Full-tile CPU rasterization: GPU raster left paint-history-dependent edge pixels.
                   args: [
                     "--disable-partial-raster",
                     "--disable-gpu-rasterization",
@@ -634,7 +607,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
                 server = await startServer();
               }
               if (!stopping) {
-                // Only an owner whose acquisition began may receive cleanup callbacks.
                 resources = options.resources;
                 await resources?.run(resourceLifetime.signal);
               }
@@ -709,8 +681,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
             const page = await context.newPage();
             const pageFixture = { context, page };
             fixture = pageFixture;
-            // A CDP session attached after a test's own session clears that session's
-            // emulation overrides (such as safe-area insets) on the next navigation.
             await installControlUiE2eRendererStallProbe(page);
             try {
               const finishCallback = beginUiE2ePhase("test-callback");
@@ -720,7 +690,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               throw error;
             }
           },
-          // Capture assertion diagnostics before a test closes its page or drains routes.
           () => (fixture ? cleanup?.(fixture) : undefined),
           () => closeBrowserContext(context),
         );
@@ -730,22 +699,6 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
   };
 }
 
-export async function expandCodingSection(page: Page, required = false) {
-  const toggle = page.locator('[data-session-section="work"] .sidebar-session-group-toggle');
-  if (required) {
-    await toggle.waitFor({ state: "visible" });
-  } else {
-    await page.waitForFunction(() =>
-      Boolean(
-        document.querySelector('[data-session-section="work"]') ??
-        document.querySelector('[data-session-section^="catalog:"]'),
-      ),
-    );
-    if ((await toggle.count()) === 0) {
-      return;
-    }
-  }
-  if ((await toggle.getAttribute("aria-expanded")) === "false") {
-    await toggle.click();
-  }
+export async function waitForSessionCatalog(page: Page) {
+  await page.locator('[data-session-section^="catalog:"]').first().waitFor();
 }

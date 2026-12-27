@@ -68,6 +68,7 @@ import {
 const log = createSubsystemLogger("gateway/sessions-history-sse");
 
 const MAX_SESSION_HISTORY_LIMIT = 1000;
+const MAX_PENDING_HISTORY_STREAM_UPDATES = 32;
 type HistoryPresentation = ReturnType<typeof prepareOperatorModelPresentation>;
 
 function projectHistory(snapshot: PaginatedSessionHistory, presentation: HistoryPresentation) {
@@ -75,12 +76,9 @@ function projectHistory(snapshot: PaginatedSessionHistory, presentation: History
     return snapshot;
   }
   const messages = snapshot.messages.map(presentation.message);
-  // Both wire aliases share one projection; retained SSE state stays caller-neutral.
   return { ...snapshot, items: messages, messages };
 }
 
-// Route misses must remain distinct from matched-invalid keys so fallback
-// stages cannot claim malformed session-history requests.
 type SessionHistoryPathResolution =
   | { matched: false }
   | { error: "invalid-session-key"; matched: true }
@@ -117,10 +115,6 @@ function resolveLimit(url: URL): Result<number | undefined, string> {
   return err("limit must be a positive integer");
 }
 
-function sseWrite(res: ServerResponse, event: string, payload: unknown): void {
-  res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-}
-
 function resolveSessionHistoryHttpClient(
   requestAuth: AuthorizedGatewayHttpRequest,
   scopes: string[],
@@ -150,7 +144,6 @@ function resolveSessionHistoryHttpClient(
   };
 }
 
-/** Handle `/sessions/:sessionKey/history` JSON/SSE requests. */
 export async function handleSessionHistoryHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -172,9 +165,6 @@ export async function handleSessionHistoryHttpRequest(
   }
 
   const canonicalKey = normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
-  // Session history intentionally uses the shared-secret HTTP trust model:
-  // token/password bearer auth grants default operator scopes so simple API key
-  // callers can read their own history without a scope header.
   const authResult = await authorizeScopedGatewayHttpRequestOrReply({
     ...opts,
     req,
@@ -388,7 +378,6 @@ async function serveAuthorizedSessionHistory(
     ) {
       return false;
     }
-    // Keep the final owner check and publication in the same synchronous continuation.
     publish(
       prepareOperatorModelPresentation({
         cfg: currentConfig,
@@ -442,7 +431,6 @@ async function serveAuthorizedSessionHistory(
     return true;
   }
 
-  // Legacy selectors map lexically to SQLite; following a JSON symlink could merge owners.
   const historyStorePath = path.resolve(target.storePath);
   const historyLifecycleRevision = normalizeOptionalString(entry.lifecycleRevision);
   const historyDatabasePath = resolveTranscriptPathForComparison(target.readSource?.path);
@@ -466,26 +454,51 @@ async function serveAuthorizedSessionHistory(
   });
   let streamStopped = false;
   let streamQueue = Promise.resolve();
-  let pendingRefresh: (() => Promise<void>) | undefined;
+  let streamQueueRunning = false;
+  const pendingStreamWork: (() => Promise<void>)[] = [];
+  let streamWriteBlocked = false;
+  let resumeStreamWrite: (() => void) | undefined;
+  let pendingRefresh: { run: () => Promise<void>; supersedesInline: boolean } | undefined;
   const streamResources: {
     heartbeat?: ReturnType<typeof setInterval>;
     unsubscribe?: () => void;
   } = {};
 
+  function handleStreamDrain() {
+    streamWriteBlocked = false;
+    const resume = resumeStreamWrite;
+    resumeStreamWrite = undefined;
+    resume?.();
+  }
+
+  function writeStreamChunk(chunk: string) {
+    streamWriteBlocked = !res.write(chunk);
+  }
+
+  function writeStreamEvent(event: string, payload: unknown) {
+    writeStreamChunk(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  }
+
   function writeStreamHistory(
     snapshot: PaginatedSessionHistory,
     presentation: HistoryPresentation,
   ) {
-    sseWrite(res, "history", {
+    writeStreamEvent("history", {
       sessionKey: target.canonicalKey,
       ...projectHistory(snapshot, presentation),
     });
-    // Send the entire requested page before bounding private live state.
-    // Cursor refreshes reread the owner, so their next page remains complete.
     sseState.retainRecentMessages(MAX_SESSION_HISTORY_LIMIT);
   }
 
   async function publishStream(publish: (presentation: HistoryPresentation) => void) {
+    if (streamWriteBlocked && !isStreamClosed()) {
+      await new Promise<void>((resolve) => {
+        resumeStreamWrite = resolve;
+      });
+    }
+    if (isStreamClosed()) {
+      return;
+    }
     const authorized = await publishAuthorizedHistory((presentation) => {
       if (!isStreamClosed()) {
         publish(presentation);
@@ -501,6 +514,10 @@ async function serveAuthorizedSessionHistory(
       return;
     }
     streamStopped = true;
+    pendingStreamWork.length = 0;
+    pendingRefresh = undefined;
+    handleStreamDrain();
+    res.off("drain", handleStreamDrain);
     clearInterval(streamResources.heartbeat);
     streamResources.unsubscribe?.();
     sharing?.release();
@@ -521,31 +538,23 @@ async function serveAuthorizedSessionHistory(
   }
 
   function handleRequestStreamError(error: Error) {
-    // Node HTTP streams emit process-fatal `error` events without listeners.
-    // Request-side failures mean the SSE owner should release and end locally.
     log.warn("session history SSE request stream errored; closing stream", { error });
     closeStream();
   }
 
   function handleResponseStreamFinish() {
     releaseStreamResources();
-    // `finish` only means Node handed the response bytes to the OS. Keep the
-    // error listener until `close` so a late flush failure stays stream-local.
     res.off("finish", handleResponseStreamFinish);
   }
 
   function handleResponseStreamClose() {
     releaseStreamResources();
-    // The request can emit its abort error after the response closes. Its own
-    // close handler releases those listeners once request errors have settled.
     res.off("close", handleResponseStreamClose);
     res.off("finish", handleResponseStreamFinish);
     res.off("error", handleResponseStreamError);
   }
 
   function handleResponseStreamError(error: Error) {
-    // The response stream is already failing, so only release local resources;
-    // writing an end frame here can re-enter the errored ServerResponse.
     log.warn("session history SSE response stream errored; cleaning up stream", { error });
     releaseStreamResources();
   }
@@ -556,11 +565,12 @@ async function serveAuthorizedSessionHistory(
   res.on("close", handleResponseStreamClose);
   res.on("finish", handleResponseStreamFinish);
   res.on("error", handleResponseStreamError);
+  res.on("drain", handleStreamDrain);
 
   if (
     !(await publishAuthorizedHistory(() => {
       setSseHeaders(res);
-      res.write("retry: 1000\n\n");
+      writeStreamChunk("retry: 1000\n\n");
     }))
   ) {
     closeStream();
@@ -568,26 +578,50 @@ async function serveAuthorizedSessionHistory(
   if (isStreamClosed()) {
     return true;
   }
-  const queueStreamWork = (work: () => Promise<void>) => {
-    streamQueue = streamQueue
-      .then(() => (isStreamClosed() ? undefined : work()))
-      .catch((error: unknown) => {
-        // Surface the underlying error so operators can distinguish transient
-        // infrastructure failures (for example a `getRuntimeConfig()` read error
-        // inside the reauth path) from deliberate revocation, then fail closed.
-        log.warn("session history SSE stream work failed; closing stream", { error });
-        closeStream();
-      });
-  };
+  async function runStreamQueue() {
+    try {
+      while (!isStreamClosed()) {
+        const work = pendingStreamWork.shift();
+        if (!work) {
+          break;
+        }
+        await work();
+        if (streamWriteBlocked && pendingStreamWork.length > 0) {
+          queueStreamRefresh("backpressure");
+        }
+      }
+    } catch (error) {
+      log.warn("session history SSE stream work failed; closing stream", { error });
+      closeStream();
+    } finally {
+      pendingStreamWork.length = 0;
+      streamQueueRunning = false;
+    }
+  }
 
-  const queueStreamRefresh = () => {
-    if (pendingRefresh) {
+  function queueStreamWork(work: () => Promise<void>) {
+    pendingStreamWork.push(work);
+    if (!streamQueueRunning) {
+      streamQueueRunning = true;
+      streamQueue = runStreamQueue();
+    }
+  }
+
+  const streamQueueIsFull = () => pendingStreamWork.length >= MAX_PENDING_HISTORY_STREAM_UPDATES;
+  const queueStreamRefresh = (
+    replacePending: "overflow" | "backpressure" | undefined = streamQueueIsFull()
+      ? "overflow"
+      : undefined,
+  ) => {
+    if (pendingRefresh && (!replacePending || pendingRefresh.supersedesInline)) {
       return;
+    }
+    if (replacePending) {
+      pendingStreamWork.length = 0;
     }
     const refresh = async () => {
       await publishStream(() => {
-        // Updates after this read starts need one trailing refresh.
-        if (pendingRefresh === refresh) {
+        if (pendingRefresh?.run === refresh) {
           pendingRefresh = undefined;
         }
       });
@@ -596,12 +630,10 @@ async function serveAuthorizedSessionHistory(
         await publishStream((presentation) => writeStreamHistory(snapshot, presentation));
       }
     };
-    pendingRefresh = refresh;
+    pendingRefresh = { run: refresh, supersedesInline: replacePending === "overflow" };
     queueStreamWork(refresh);
   };
 
-  // The listener is installed before this queued delivery runs. Refresh once if a
-  // commit crossed the initial read; subsequent updates queue behind this snapshot.
   queueStreamWork(async () => {
     if (snapshotVersion !== readSessionTranscriptUpdateVersion()) {
       await sseState.refreshAsync();
@@ -610,11 +642,12 @@ async function serveAuthorizedSessionHistory(
   });
 
   streamResources.heartbeat = setInterval(() => {
-    queueStreamWork(() => publishStream(() => res.write(": keepalive\n\n")));
+    if (!streamQueueRunning && !streamWriteBlocked) {
+      queueStreamWork(() => publishStream(() => writeStreamChunk(": keepalive\n\n")));
+    }
   }, 15_000);
 
   streamResources.unsubscribe = onInternalSessionTranscriptUpdate((update) => {
-    // Filter the global fan-out before retaining messages or scheduling async work.
     const updateTarget = update.target;
     const updateMatchesIdentity =
       updateTarget?.sessionId === historyTarget.sessionId &&
@@ -650,13 +683,13 @@ async function serveAuthorizedSessionHistory(
         resolveTranscriptUpdatePathForComparison(update, "storePath") === historyDatabasePath
       : updateStorePath === historyStorePath;
     if (updateTarget?.sessionKey !== historyTarget.sessionKey || !updateMatchesStore) {
-      // Legacy notifications and unfamiliar aliases can invalidate canonical history,
-      // but their carried payload does not establish physical or lifecycle ownership.
       queueStreamRefresh();
       return;
     }
-    // Inline delivery is an ordering barrier: a later invalidation must still
-    // repair this append even if an earlier refresh already contains its row.
+    if (streamWriteBlocked || streamQueueIsFull() || pendingRefresh?.supersedesInline) {
+      queueStreamRefresh();
+      return;
+    }
     pendingRefresh = undefined;
     queueStreamWork(async () => {
       let refresh = false;
@@ -678,7 +711,7 @@ async function serveAuthorizedSessionHistory(
           return;
         }
         sseState.retainRecentMessages(MAX_SESSION_HISTORY_LIMIT);
-        sseWrite(res, "message", {
+        writeStreamEvent("message", {
           sessionKey: target.canonicalKey,
           message: presentation ? presentation.message(nextEvent.message) : nextEvent.message,
           ...(typeof update.messageId === "string" ? { messageId: update.messageId } : {}),

@@ -22,7 +22,6 @@ type CliRunParams = Parameters<typeof import("../cli-runner.js").runCliAgent>[0]
 type CliRunResult = Awaited<ReturnType<typeof import("../cli-runner.js").runCliAgent>>;
 
 const { runCliAgentMock, storedProfiles } = vi.hoisted(() => ({
-  // The runner reports the sizes from the backend's own compaction record.
   runCliAgentMock: vi.fn(async (_params: CliRunParams): Promise<CliRunResult> => ({
     meta: {
       durationMs: 1,
@@ -40,7 +39,6 @@ const { runCliAgentMock, storedProfiles } = vi.hoisted(() => ({
 }));
 
 vi.mock("../cli-runner.js", () => ({ runCliAgent: runCliAgentMock }));
-// The real CLI account selector runs against this store, as on the reply path.
 vi.mock("../auth-profiles/store-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auth-profiles/store-runtime.js")>()),
   loadAuthProfileStoreForRuntimeAsync: async () => ({ version: 1, profiles: storedProfiles }),
@@ -83,7 +81,7 @@ function compactParams(overrides: Record<string, unknown> = {}) {
     trigger: "manual",
     cliSessionBinding: { sessionId: "native-session", authProfileId: "anthropic:subscription" },
     sessionEntry: { execHost: "node", execNode: "paired-node" },
-    skillsSnapshot: { prompt: "stored skills prompt", skills: [] }, // stored copy: no catalogs
+    skillsSnapshot: { prompt: "stored skills prompt", skills: [] },
     customInstructions: "keep decisions",
     ...overrides,
   } as never;
@@ -135,6 +133,26 @@ it("resumes the bound backend session with the backend-owned command", async () 
   );
 });
 
+it("leaves a backend's unexplained compaction skip without a cause", async () => {
+  runCliAgentMock.mockResolvedValueOnce({
+    meta: {
+      durationMs: 1,
+      agentMeta: {
+        provider: "anthropic",
+        model: "opus",
+        sessionId: "native-session",
+        compactionCount: 0,
+      },
+    },
+  });
+  const result = await compactNativeCliSession({
+    runtime: "claude-cli",
+    compactParams: compactParams(),
+  });
+  expect(result).toMatchObject({ ok: true, compacted: false });
+  expect(result?.reason).toBeUndefined();
+});
+
 it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
   await withTempSessionStore(async ({ storePath }) => {
     const sessionKey = "agent:main:fork";
@@ -151,7 +169,17 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       expect(run.forkCliSessionOnResume).toBe(true);
       expect(await run.claimCliSessionFork?.()).toBe(true);
       await run.persistCliSessionForkSuccessor?.("native-child");
-      return { meta: { durationMs: 1 } };
+      return {
+        meta: {
+          durationMs: 1,
+          agentMeta: {
+            sessionId: "native-child",
+            provider: "claude-cli",
+            model: "opus",
+            cliSessionBinding: { sessionId: "native-child", resumeCheckpointId: "child-summary" },
+          },
+        },
+      };
     });
     const result = await compactEmbeddedAgentSessionDirect(
       compactParams({
@@ -167,6 +195,7 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       "claude-cli"
     ];
     expect(saved?.sessionId).toBe("native-child");
+    expect(saved?.resumeCheckpointId).toBe("child-summary");
     expect(saved?.forkNextResume).toBeUndefined();
   });
 });
@@ -272,7 +301,6 @@ describe("session pin conversion for the CLI child", () => {
 
 describe("session maintenance identity", () => {
   function endedRunAuthority(ceiling?: Parameters<typeof createParticipationTestAuthority>[0]) {
-    // The triggering turn held the only reference and released it when it ended.
     const retain = () => {
       throw createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);
     };
@@ -327,7 +355,6 @@ describe("session maintenance identity", () => {
     );
 
     expect(result).toMatchObject({ ok: true, compacted: true });
-    // The participant lends nothing: the control operation runs as session maintenance.
     const admission = runCliAgentMock.mock.calls[0]?.[0]?.preparedRunAdmission;
     expect(admission?.readOperatorAuthority?.()).toBeUndefined();
   });

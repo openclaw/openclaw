@@ -255,7 +255,7 @@ const answer = {
   owner: { kind: "harness", id: "openclaw" },
 };
 type Request = Parameters<typeof runUtilityCompletion>[0];
-const request = async (overrides: Partial<Request> = {}): Promise<Request> => ({
+const request = async (overrides: Partial<Request>): Promise<Request> => ({
   ...(await prepareUtilityCompletionForAgent({
     cfg,
     agentId: "main",
@@ -329,6 +329,37 @@ it("reads current fallbacks when reusing a prepared primary and retains its cred
   ]);
 });
 
+it.each(["denied", "failed"] as const)(
+  "uses the configured fallback account rather than the session account after a %s primary",
+  async (primary) => {
+    const configWithPin = config({
+      ...cfg.agents?.defaults,
+      utilityModel: { fallbacks: ["local/backup@billing"] },
+    });
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "fixture",
+      scopes: ["operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: configWithPin,
+        policy: { allow: primary === "denied" ? ["local/backup"] : ["local/*"] },
+        manifestPlugins: [],
+      }),
+    });
+    if (primary === "failed") {
+      failThenAnswer();
+    } else {
+      complete.mockResolvedValue(answer);
+    }
+    await run({ config: configWithPin, authProfileId: "session", operatorAuthority });
+    expect(
+      complete.mock.calls.map(([call]) => [call.provider, call.model, call.authProfileId]),
+    ).toEqual([
+      ...(primary === "failed" ? [["local", "small", "session"]] : []),
+      ["local", "backup", "billing"],
+    ]);
+  },
+);
+
 it("honors cancellation before another utility candidate", async () => {
   const controller = new AbortController();
   complete.mockImplementationOnce(() => {
@@ -340,7 +371,6 @@ it("honors cancellation before another utility candidate", async () => {
 });
 
 it("stops utility fallbacks when the caller's currency guard cancels the attempt", async () => {
-  // The Activity recap's self-cancel: its guard throws while the caller signal stays live.
   const cancelled = Object.assign(new Error("Activity recap lifecycle or utility model changed"), {
     name: "AbortError",
   });

@@ -140,8 +140,6 @@ describe("V2 decision admission", () => {
       const before = structuredClone(value);
       check(value);
       expect(value).toEqual(before);
-      // Choice/Score categorical distributions require positive mass, including
-      // rounded TypeSafe-style reports. Independent abstention does not.
       for (const answers of [
         { ...value.answers, pick: choice(null, { yes: 0, no: 0 }) },
         { ...value.answers, rank: { type: "score", score: 1.25, probabilities: [0, 0, 0] } },
@@ -430,6 +428,23 @@ describe("V2 decision admission", () => {
     }
     expectState({ type: "json", value: deep }, false);
     expectResult({ ...result(), metadata: { text: "x".repeat(1_048_576) } }, false);
+  });
+
+  it.each([
+    ["audio", "audio/wav"],
+    ["video", "video/mp4"],
+    ["document", "application/pdf"],
+  ])("validates inline %s evidence and its decoded byte limit", (type, mime) => {
+    expectState({ type, dataUri: `data:${mime};base64,AA==`, text: "Evidence" });
+    for (const dataUri of [
+      "https://example.invalid/evidence",
+      "data:image/png;base64,AA==",
+      `data:${mime};base64,AB==`,
+    ]) {
+      expect(() => expectState({ type, dataUri })).toThrow(DecisionContractError);
+    }
+    const payload = Buffer.alloc(4 * 1_048_576 + 1).toString("base64");
+    expectState({ type, dataUri: `data:${mime};base64,${payload}` }, false);
   });
 
   it("admits only canonical PNG/JPEG/WebP data URIs with a 4 MiB decoded ceiling", () => {

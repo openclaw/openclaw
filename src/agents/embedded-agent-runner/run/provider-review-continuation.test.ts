@@ -174,7 +174,6 @@ async function fixture(
   const requests: Record<string, unknown>[] = [];
   const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
     const request = new Request(url, init);
-    // Byte buffers also carry plain SDK JSON; the HTTP header owns decompression.
     const raw =
       request.headers.get("content-encoding") === "zstd"
         ? zstdDecompressSync(new Uint8Array(await request.arrayBuffer())).toString()

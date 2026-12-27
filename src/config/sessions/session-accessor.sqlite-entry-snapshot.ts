@@ -44,7 +44,6 @@ export function normalizeLifecycleTarget(target: {
   };
 }
 
-/** Exact reads already own nested values; retain them through identity publication. */
 export function readSessionIdentitySnapshot(
   database: OpenClawAgentDatabase,
   sessionKeys: Iterable<string>,
@@ -59,8 +58,6 @@ export function readSessionIdentitySnapshot(
   return snapshot;
 }
 
-// Runtime patches own only the exact canonical row. Folded lookup candidates
-// can be distinct case-sensitive rooms and must not join its mutation snapshot.
 export function readSessionEntrySelectionSnapshot(
   database: OpenClawAgentDatabase,
   sessionKey: string,

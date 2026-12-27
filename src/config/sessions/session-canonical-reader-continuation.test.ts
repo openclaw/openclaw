@@ -27,7 +27,6 @@ function capture(database: FixtureDatabase) {
 }
 
 function corrupt(database: FixtureDatabase) {
-  // Keep the held reader receipt while seeding the unvalidated-row fixture.
   runSqliteImmediateTransactionSync(database.db, () => seedCanonicalSessionValidation(database));
   database.db
     .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 1 WHERE session_key = ?")
@@ -191,7 +190,6 @@ it.each([
     }),
 );
 
-// POSIX permits replacing a pathname while both native connections remain open.
 it.runIf(process.platform !== "win32").each(["before host publication", "before worker return"])(
   "rejects physical replacement %s while the original handles remain open",
   (when) =>
@@ -220,8 +218,6 @@ it.runIf(process.platform !== "win32").each(["before host publication", "before 
     }),
 );
 
-// POSIX keeps the original handles open after replacement; the async host must
-// compare the path again before publishing evidence from their continuation.
 it.runIf(process.platform !== "win32")(
   "rejects physical replacement at async host publication",
   () =>
@@ -247,7 +243,6 @@ it.each(["capture", "publication"] as const)(
   "refuses a native owner closed during async %s observation",
   (stage) =>
     withReaders(async ({ database }) => {
-      // Confirm the actual admitted handle before exercising its close owner.
       capture(database).release();
       const held =
         stage === "publication"
@@ -261,8 +256,6 @@ it.each(["capture", "publication"] as const)(
         observing = held
           ? held.prepareCurrent()
           : canonical.prepareCanonicalSessionReaderContinuation(database);
-        // The async stat is submitted before this call; no callback can resume
-        // before this same-turn native close, so no arbitrary timer is involved.
         expect(agentDb.closeOpenClawAgentDatabaseByPath(database.path)).toBe(true);
         expect(database.db.isOpen).toBe(false);
         if (held) {

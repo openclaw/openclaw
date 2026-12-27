@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import {
   replaceSessionEntry,
   waitForSessionTranscriptProjection,
@@ -28,6 +29,7 @@ it.runIf(process.env.OPENCLAW_HISTORY_COLD_BENCH === "1")(
   "measures cold chat.history and repeated exact message lookup caller CPU",
   () =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
+      await captureRuntimeConfigAsyncReader()();
       const database = openOpenClawAgentDatabase({ agentId: "main" });
       const scope = {
         agentId: "main",
@@ -92,7 +94,6 @@ it.runIf(process.env.OPENCLAW_HISTORY_COLD_BENCH === "1")(
       const lookup = () => readSessionMessagesMatchingIdAsync(scope, "message-4999");
       const expected = await lookup();
       expect(expected).toHaveLength(1);
-      // The original acquisition composition, sharing the unchanged lookup kernel.
       const localReader = createSessionTranscriptReader({
         resolveTarget: resolveTranscriptReadTarget,
         readSnapshot: async (target, read, options) => {

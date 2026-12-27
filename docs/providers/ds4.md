@@ -8,10 +8,8 @@ title: "ds4"
 ---
 
 [ds4](https://github.com/antirez/ds4) serves DeepSeek V4 Flash from a local
-Metal backend with an OpenAI-compatible `/v1` API. OpenClaw connects to ds4
-through the generic `openai-completions` provider family.
-
-ds4 is not a bundled OpenClaw provider plugin. Configure it under
+Metal backend with an OpenAI-compatible `/v1` API. It has no OpenClaw plugin.
+Configure it under
 `models.providers.ds4`, then select `ds4/deepseek-v4-flash`.
 
 | Property    | Value                                                     |
@@ -32,11 +30,9 @@ ds4 is not a bundled OpenClaw provider plugin. Configure it under
   KV memory at server startup.
 
 <Warning>
-OpenClaw agent turns include tool schemas and workspace context. A tiny context
-such as `--ctx 4096` can pass direct curl tests but fail full agent runs with
-`500 prompt exceeds context`. Use at least `--ctx 32768` for agent and tool
-smoke tests. Use `--ctx 393216` only with enough memory and to enable ds4
-Think Max.
+OpenClaw agent turns include tool schemas and workspace context. With a small context
+such as `--ctx 4096`, direct curl tests pass but agent runs fail with
+`500 prompt exceeds context`. Use at least `--ctx 32768`.
 </Warning>
 
 ## Quickstart
@@ -135,17 +131,14 @@ than the server default.
 ## On-demand startup
 
 OpenClaw can start ds4 only when a `ds4/...` model is selected. Add
-`localService` to the same provider entry:
+`localService` to the provider entry from [Full config](#full-config):
 
-```json5
+```json5 validate=false
 {
   models: {
     providers: {
       ds4: {
-        baseUrl: "http://127.0.0.1:18000/v1",
-        apiKey: "ds4-local",
-        api: "openai-completions",
-        timeoutSeconds: 300,
+        // baseUrl, apiKey, api, timeoutSeconds, and models as in Full config
         localService: {
           command: "<DS4_DIR>/ds4-server",
           args: [
@@ -165,25 +158,6 @@ OpenClaw can start ds4 only when a `ds4/...` model is selected. Add
           readyTimeoutMs: 300000,
           idleStopMs: 0,
         },
-        models: [
-          {
-            id: "deepseek-v4-flash",
-            name: "DeepSeek V4 Flash (ds4)",
-            reasoning: true,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 32768,
-            maxTokens: 128,
-            compat: {
-              supportsUsageInStreaming: true,
-              supportsReasoningEffort: true,
-              maxTokensField: "max_tokens",
-              supportsStrictMode: false,
-              thinkingFormat: "deepseek",
-              supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
-            },
-          },
-        ],
       },
     },
   },
@@ -229,18 +203,7 @@ curl http://127.0.0.1:18000/v1/chat/completions \
   -d '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"Reply with exactly: ds4-ok"}],"max_tokens":16,"stream":false,"thinking":{"type":"disabled"}}'
 ```
 
-OpenClaw model routing (same as the Quickstart check):
-
-```bash
-openclaw infer model run \
-  --local \
-  --model ds4/deepseek-v4-flash \
-  --thinking off \
-  --prompt "Reply with exactly: openclaw-ds4-ok" \
-  --json
-```
-
-Full agent and tool-call smoke test, with context of at least 32768:
+Full agent and tool-call test:
 
 ```bash
 openclaw agent \
@@ -253,31 +216,20 @@ openclaw agent \
   --timeout 240
 ```
 
-Expected result:
-
-- `executionTrace.winnerProvider` is `ds4`
-- `executionTrace.winnerModel` is `deepseek-v4-flash`
-- `toolSummary.calls` is at least `1`
-- `finalAssistantVisibleText` starts with `tool-ok`
+In the result, `executionTrace.winnerProvider` is `ds4`, `toolSummary.calls` is at least `1`, and
+`finalAssistantVisibleText` starts with `tool-ok`.
 
 ## Troubleshooting
 
 <AccordionGroup>
   <Accordion title="curl /v1/models cannot connect">
     ds4 is not running or not bound to the host/port in `baseUrl`. Start
-    `ds4-server`, then retry:
-
-    ```bash
-    curl http://127.0.0.1:18000/v1/models
-    ```
-
+    `ds4-server`, then retry.
   </Accordion>
 
   <Accordion title="500 prompt exceeds context">
-    The configured `--ctx` is too small for the OpenClaw turn. Raise
-    `ds4-server --ctx`, then update `models.providers.ds4.models[].contextWindow`
-    to match. Full agent turns with tools need substantially more context than a
-    direct one-message curl request.
+    Raise `ds4-server --ctx`, then update `models.providers.ds4.models[].contextWindow`
+    to match.
   </Accordion>
 
   <Accordion title="Think Max does not activate">

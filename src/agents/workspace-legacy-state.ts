@@ -1,12 +1,12 @@
-// Legacy workspace state paths remain here solely for Doctor discovery and a
-// presence-only runtime upgrade gate. Runtime state never parses these files.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveLegacyStateDirs, resolveStateDir } from "../config/paths.js";
-import { isMissingPathError } from "../infra/errno.js";
+import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { formatDoctorStateRepairFailure } from "../infra/state-repair-message.js";
@@ -31,8 +31,6 @@ export const LEGACY_WORKSPACE_ATTESTATION_HEADER = "openclaw-workspace-attestati
 export const LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES = 2048;
 export const WORKSPACE_DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 
-// Legacy files are upgrade-time inputs. Cache only verified absence so every
-// agent turn does not poll retired paths; Doctor/restart owns later changes.
 const checkedWorkspaceSourceSets = new Set<string>();
 
 type LegacyWorkspaceSourcePaths = {
@@ -47,9 +45,7 @@ function uniqueSiblingPaths(paths: readonly string[]): string[] {
     let key = path.resolve(candidate);
     try {
       key = path.join(fs.realpathSync.native(path.dirname(candidate)), path.basename(candidate));
-    } catch {
-      // Missing parents stay distinct lexical migration inputs.
-    }
+    } catch {}
     return key;
   });
 }
@@ -58,9 +54,10 @@ export function resolveLegacyWorkspaceSourcePaths(
   workspaceDir: string,
   options?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
 ): LegacyWorkspaceSourcePaths {
+  const workspacePath = resolveUserPath(workspaceDir, options?.env, options?.homedir);
   const sources = createLegacyWorkspaceSourcePaths(
-    workspaceDir,
-    resolveCanonicalWorkspacePath(workspaceDir),
+    workspacePath,
+    resolveCanonicalWorkspacePath(workspacePath),
     options,
   );
   sources.siblingAttestationPaths = uniqueSiblingPaths(sources.siblingAttestationPaths);
@@ -70,27 +67,39 @@ export function resolveLegacyWorkspaceSourcePaths(
 function createLegacyWorkspaceSourcePaths(
   workspaceDir: string,
   canonicalDirectoryPath: string,
-  options?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    homedir?: () => string;
+    stateDir?: string;
+    stateDirOnly?: boolean;
+  },
+  scope: "workspace" | "alias" = "workspace",
 ): LegacyWorkspaceSourcePaths {
-  // Legacy sibling/hash paths used the lexical root; setup lives at the raw
-  // canonical root. NFC state identities must never select filesystem paths.
-  const workspacePath = path.resolve(resolveUserPath(workspaceDir));
+  const workspacePath = path.resolve(resolveUserPath(workspaceDir, options?.env));
   const canonicalIdentity = createWorkspaceStateIdentity(
     normalizeWorkspaceIdentityPath(canonicalDirectoryPath),
   );
   const workspaceKeys = [
     createHash("sha256").update(workspacePath).digest("hex"),
-    canonicalIdentity.workspaceKey,
+    ...(scope === "workspace" ? [canonicalIdentity.workspaceKey] : []),
   ];
-  const workspacePaths = [workspacePath, canonicalDirectoryPath];
+  const workspacePaths =
+    scope === "workspace" ? [workspacePath, canonicalDirectoryPath] : [workspacePath];
   const env = options?.env ?? process.env;
+  // Known workspaces retain historical-root cleanup; discovered names only
+  // authorize claims inside the state root selected for this operation.
   const stateDirs = [
-    resolveStateDir(env, options?.homedir),
-    ...resolveLegacyStateDirs(options?.homedir),
+    options?.stateDir ?? resolveStateDir(env, options?.homedir),
+    ...(options?.stateDirOnly
+      ? []
+      : resolveLegacyStateDirs(options?.homedir ?? (() => resolveRequiredHomeDir(env)))),
   ];
   return {
     workspacePath,
-    setupStatePaths: [path.join(canonicalDirectoryPath, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)],
+    setupStatePaths:
+      scope === "workspace"
+        ? [path.join(canonicalDirectoryPath, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)]
+        : [],
     stateDirAttestationPaths: [...new Set(stateDirs)].flatMap((stateDir) =>
       [...new Set(workspaceKeys)].map((workspaceKey) =>
         path.join(
@@ -106,7 +115,6 @@ function createLegacyWorkspaceSourcePaths(
   };
 }
 
-/** Share presence-only sibling ownership checks between runtime and Doctor. */
 export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boolean {
   try {
     const before = fs.lstatSync(filePath);
@@ -118,7 +126,6 @@ export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boo
     try {
       fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
     } catch {
-      // An unreadable regular file could be an owned marker. Doctor must surface it.
       return true;
     }
     try {
@@ -138,6 +145,59 @@ export function legacyWorkspaceSiblingAttestationMayExist(filePath: string): boo
   } catch {
     return false;
   }
+}
+
+export async function isLegacyWorkspaceAttestationDirectory(stateDir: string): Promise<boolean> {
+  const directory = path.join(stateDir, LEGACY_WORKSPACE_ATTESTATION_DIRNAME);
+  const entries = await fs.promises
+    .readdir(directory, { withFileTypes: true })
+    .catch((error: unknown) => {
+      // Without a readable inventory there is no positive authority to remove
+      // this directory, which may itself be a user's workspace.
+      if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+        return [];
+      }
+      throw error;
+    });
+  if (entries.length === 0) {
+    return false;
+  }
+  for (const entry of entries) {
+    const name = entry.name.endsWith(WORKSPACE_DOCTOR_CLAIM_SUFFIX)
+      ? entry.name.slice(0, -WORKSPACE_DOCTOR_CLAIM_SUFFIX.length)
+      : entry.name;
+    if (!entry.isFile() || !/^[a-f0-9]{64}\.attested$/.test(name)) {
+      return false;
+    }
+    const opened = await openRootFile({
+      absolutePath: path.join(directory, entry.name),
+      rootPath: stateDir,
+      boundaryLabel: "state directory",
+      maxBytes: LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
+      rejectHardlinks: true,
+      rejectSymlinks: true,
+    });
+    // This directory can also be an agent workspace. Only positive marker
+    // evidence authorizes removing it; unreadable or redirected files stay.
+    if (!opened.ok) {
+      return false;
+    }
+    try {
+      const bytes = await readFileDescriptorBounded(
+        opened.fd,
+        LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
+      );
+      const header = `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`;
+      if (bytes.subarray(0, header.length).toString("utf8") !== header) {
+        return false;
+      }
+    } catch {
+      return false;
+    } finally {
+      fs.closeSync(opened.fd);
+    }
+  }
+  return true;
 }
 
 function findUnmigratedWorkspaceSource(
@@ -175,15 +235,12 @@ function workspaceMigrationError(
   );
 }
 
-/** Recheck lifecycle readiness without reusing a running turn's verified-absence cache. */
 export function assertWorkspaceStateMigrationReady(params: {
   workspaceDirs: readonly string[];
-  /** Sandbox-writable dirs: only state-dir attestations, which sandboxes cannot write, count. */
   sandboxWritableDirs?: ReadonlySet<string>;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   operation?: "doctor";
-  /** An earlier migration refusal prevented the workspace importer from running. */
   blockedByStepId?: string;
 }): void {
   const blocked = params.workspaceDirs.flatMap((workspaceDir) => {
@@ -198,7 +255,6 @@ export function assertWorkspaceStateMigrationReady(params: {
   }
 }
 
-/** Fail closed on unmigrated owned state without reading it as runtime data. */
 export async function assertNoUnmigratedWorkspaceState(params: {
   workspaceDir: string;
   canonicalPath?: string;
@@ -272,14 +328,53 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
     { resetLegacyWorkspaceStateCheckForTest };
 }
 
-/** Capture canonical legacy paths before a destructive workspace removal. */
+type SiblingAttestationEntry = {
+  parent: string;
+  entry: string;
+  stat?: { dev: bigint; ino: bigint; mode: bigint };
+};
+
+function sameSiblingAttestationEntry(
+  left: SiblingAttestationEntry,
+  right: SiblingAttestationEntry,
+) {
+  return (
+    left.parent === right.parent &&
+    left.entry === right.entry &&
+    left.stat?.dev === right.stat?.dev &&
+    left.stat?.ino === right.stat?.ino &&
+    left.stat?.mode === right.stat?.mode
+  );
+}
+
 export async function prepareLegacyWorkspaceStateReset(
   workspaceDir: string,
+  options?: {
+    stateDir?: string;
+    stateDirOnly?: boolean;
+    env?: NodeJS.ProcessEnv;
+    scope?: "workspace" | "alias";
+    retainedEntry?: {
+      workspaceEntry: string;
+      capture: (pathname: string) => Promise<SiblingAttestationEntry>;
+    };
+  },
 ): Promise<LegacyWorkspaceResetPlan> {
+  // Unlinking an alias retires its lexical claims, not the surviving target's
+  // setup state or canonical claims. It must also work for unresolved targets.
+  const workspacePath = resolveUserPath(workspaceDir, options?.env);
   const sources = createLegacyWorkspaceSourcePaths(
-    workspaceDir,
-    await resolveCanonicalWorkspacePathAsync(workspaceDir),
+    workspacePath,
+    options?.scope === "alias"
+      ? path.resolve(workspacePath)
+      : await resolveCanonicalWorkspacePathAsync(workspacePath),
+    options,
+    options?.scope,
   );
+  if (options?.stateDirOnly) {
+    sources.setupStatePaths = [];
+    sources.siblingAttestationPaths = [];
+  }
   const siblingKeys = await Promise.all(
     sources.siblingAttestationPaths.map(async (candidate) => {
       const parent = await fs.promises
@@ -291,7 +386,6 @@ export async function prepareLegacyWorkspaceStateReset(
   sources.siblingAttestationPaths = dedupeByKey(siblingKeys, ([, key]) => key).map(
     ([candidate]) => candidate,
   );
-  // Hashed paths are reserved state; sibling markers outside owned roots need a header.
   const groups = [
     [sources.setupStatePaths, "workspace"],
     [sources.stateDirAttestationPaths, "state-dir"],
@@ -311,18 +405,64 @@ export async function prepareLegacyWorkspaceStateReset(
       {
         ...candidate,
         sourcePath: `${candidate.sourcePath}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`,
-        // Sibling claims remain outside OpenClaw-owned roots. Renaming a claimed
-        // marker preserves its header, so require that ownership proof there too.
         requireAttestationHeader: candidate.requireAttestationHeader,
       },
     ]);
+  const retained = options?.scope === "alias" ? options.retainedEntry : undefined;
+  const retainedSibling = retained
+    ? `${retained.workspaceEntry}${LEGACY_WORKSPACE_ATTESTATION_SUFFIX}`
+    : undefined;
+  const retainedEntries =
+    retained && retainedSibling
+      ? await Promise.all(
+          [retainedSibling, `${retainedSibling}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`].map(
+            async (candidate) => {
+              try {
+                return { entry: await retained.capture(candidate) };
+              } catch (error) {
+                return { error: String(error) };
+              }
+            },
+          ),
+        )
+      : [];
+  const selected: ((typeof candidates)[number] & { observationError?: string })[] = [];
+  for (const candidate of candidates) {
+    // Claims beside a surviving workspace entry still belong to that entry,
+    // including a terminal symlink. Observe claim entries without following them.
+    if (candidate.requireAttestationHeader && retained) {
+      try {
+        const entry = await retained.capture(candidate.sourcePath);
+        if (
+          retainedEntries.some(
+            (observed) => observed.entry && sameSiblingAttestationEntry(observed.entry, entry),
+          )
+        ) {
+          continue;
+        }
+        const failure = retainedEntries.find((observed) => "error" in observed);
+        if (failure && "error" in failure) {
+          selected.push({ ...candidate, observationError: failure.error });
+          continue;
+        }
+      } catch (error) {
+        selected.push({ ...candidate, observationError: String(error) });
+        continue;
+      }
+    }
+    selected.push(candidate);
+  }
   const roots = new Map(
     await Promise.all(
-      [...new Set(candidates.map(({ rootDir }) => rootDir))].map(
+      [...new Set(selected.map(({ rootDir }) => rootDir))].map(
         async (rootDir) =>
           [
             rootDir,
-            await captureWorkspaceFilesystemEvidence(rootDir).catch((error: unknown) => ({
+            // Keep the declared boundary (including nested-link rejection), but
+            // pin its real directory before callers remove configured aliases.
+            await captureWorkspaceFilesystemEvidence(
+              await resolveCanonicalWorkspacePathAsync(rootDir),
+            ).catch((error: unknown) => ({
               workspaceDir: rootDir,
               error: String(error),
             })),
@@ -331,15 +471,24 @@ export async function prepareLegacyWorkspaceStateReset(
     ),
   );
   return {
-    candidates: candidates.map(({ rootDir, sourcePath, requireAttestationHeader }) => ({
-      sourcePath,
-      requireAttestationHeader,
-      root: roots.get(rootDir)!,
-    })),
+    candidates: selected.map(
+      ({ rootDir, sourcePath, requireAttestationHeader, observationError }) => {
+        const root = observationError
+          ? { workspaceDir: rootDir, error: observationError }
+          : roots.get(rootDir)!;
+        return {
+          sourcePath:
+            "error" in root
+              ? sourcePath
+              : path.join(root.workspaceDir, path.relative(rootDir, sourcePath)),
+          requireAttestationHeader,
+          root,
+        };
+      },
+    ),
   };
 }
 
-/** Discard retired workspace files from a pre-removal reset plan. */
 export async function removeLegacyWorkspaceStateForReset(
   plan: LegacyWorkspaceResetPlan,
   options?: { dryRun?: boolean; assertCurrent?: () => void },

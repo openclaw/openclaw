@@ -13,7 +13,6 @@ function unsupportedField(field: string, storeKey: string): string | undefined {
     : `${field} is only supported for subagent:* or acp:* sessions`;
 }
 
-/** Applies the remaining public child-policy fields after lineage became creation-only. */
 export function applySessionsPatchSubagentPolicy(params: {
   existing?: SessionEntry;
   next: SessionEntry;
@@ -62,7 +61,6 @@ export function applySessionsPatchSubagentPolicy(params: {
   for (const field of ["inheritedToolDeny", "inheritedToolAllow"] as const) {
     const raw = patch[field];
     if (raw !== undefined) {
-      // An operator-modified ceiling cannot retain a spawn-owned exception to the old snapshot.
       delete next.delegatedToolPolicy;
     }
     if (raw === null) {

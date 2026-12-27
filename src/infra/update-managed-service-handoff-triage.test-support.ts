@@ -161,7 +161,6 @@ export function registerManagedUpdateHandoffTriageTests(
       status: "skipped",
       reason: typeof reason === "string" ? reason : "managed-service-handoff-failed",
     });
-    // Raw child JSON bypasses the typed sentinel writer.
     if (typeof reason === "string") {
       expect(sentinel).toMatchObject({
         payload: { status: "skipped", stats: { reason } },

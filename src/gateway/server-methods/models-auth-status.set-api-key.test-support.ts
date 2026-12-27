@@ -3,7 +3,6 @@ import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./type
 
 type RespondOptions = GatewayRequestHandlerOptions & { respond: ReturnType<typeof vi.fn> };
 
-/** `models.authSetApiKey` cases share the auth-status suite's mocked owners. */
 export function registerModelAuthSetApiKeyTests({
   mocks,
   createOptions,
@@ -35,6 +34,8 @@ export function registerModelAuthSetApiKeyTests({
       new Error("refresh failed"),
     );
     const opts = createOptions({ provider: "OpenRouter", apiKey: "test-key", agentId: "Writer" });
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     await setApiKeyHandler(opts);
     expect(mocks.saveModelProviderApiKey).toHaveBeenCalledWith({
       config,
@@ -50,7 +51,24 @@ export function registerModelAuthSetApiKeyTests({
       warning: expect.any(String),
     });
     expect(firstRespondCall(opts)?.[1]?.warning).toContain(warning);
-    expect(firstRespondCall(opts)?.[1]?.warning).toContain("openclaw gateway restart");
+    expect(firstRespondCall(opts)?.[1]?.warning).toContain(
+      "`openclaw --profile default gateway restart`",
+    );
+  });
+
+  it("models.authSetApiKey returns billing-route notices without an apply warning", async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ agents: { entries: { main: {} } } });
+    mocks.listAgentIds.mockReturnValue(["main"]);
+    const billingRouteWarnings = [
+      "Billing route changed for agents.entries.main.model.primary (agent main): plan/model-a via subscription/OAuth profile plan:account -> plan/model-a via metered API-key profile plan:manual. Review its model and authentication settings.",
+    ];
+    mocks.saveModelProviderApiKey.mockResolvedValueOnce({
+      profileId: "plan:manual",
+      billingRouteWarnings,
+    });
+    const opts = createOptions({ provider: "plan", apiKey: "test-key" });
+    await setApiKeyHandler(opts);
+    expectSuccess(opts, { provider: "plan", profileId: "plan:manual", billingRouteWarnings });
   });
 
   it("models.authSetApiKey finishes an admitted save after the requester loses authority", async () => {
@@ -59,7 +77,6 @@ export function registerModelAuthSetApiKeyTests({
     let authorized = true;
     mocks.saveModelProviderApiKey.mockImplementationOnce(async ({ assertCurrent }) => {
       assertCurrent();
-      // Authority is checked once at admission; revocation applies to the next request.
       authorized = false;
       assertCurrent();
       return { profileId: "sample:manual" };

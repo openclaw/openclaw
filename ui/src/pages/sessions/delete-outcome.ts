@@ -14,12 +14,10 @@ export function resolveSessionDeleteOutcome(
   completedKeys: readonly string[],
   state: {
     selectedSessions: Map<string, SessionDeleteRow>;
-    expandedSessionKey: string | null;
     deepLinkSessionKey: string | null;
   },
 ) {
   const deleted = new Set(completedKeys);
-  // A completed predecessor request cannot retire a successor's page state.
   for (const { key, agentId } of requests) {
     if (context.sessions.deletionState(key, agentId) !== "confirmed") {
       deleted.delete(key);
@@ -39,10 +37,6 @@ export function resolveSessionDeleteOutcome(
     : null;
   return {
     selectedSessions,
-    expandedSessionKey:
-      state.expandedSessionKey && deleted.has(state.expandedSessionKey)
-        ? null
-        : state.expandedSessionKey,
     deepLinkSessionKey:
       state.deepLinkSessionKey && deleted.has(state.deepLinkSessionKey)
         ? null

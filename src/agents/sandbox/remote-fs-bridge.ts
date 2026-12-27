@@ -5,6 +5,7 @@ import {
 } from "@openclaw/fs-safe/guest";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -50,7 +51,6 @@ type ResolvedRemotePath = SandboxResolvedPath & {
   mountRootPath: string;
 };
 
-/** Minimal remote shell contract used by the SSH filesystem bridge. */
 export type RemoteShellSandboxHandle = {
   remoteWorkspaceDir: string;
   remoteAgentWorkspaceDir: string;
@@ -85,7 +85,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
 
   get pathMappings(): NonNullable<SandboxFsBridge["pathMappings"]> {
     const mounts = this.getMounts();
-    // Use the resolver's exact-target owner, including agent/protected ties.
     return [...new Set(mounts.map((mount) => mount.containerRoot))].map((containerRoot) => ({
       hostRoot: resolveRemoteMountByContainerPath(mounts, containerRoot)!.localRoot,
       containerRoot,
@@ -157,7 +156,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       pinned.relativeParentPath,
       pinned.basename,
     );
-    // Parent aliases can enter a more specific agent or protected mount.
     const source = resolveRemoteMountByContainerPath(this.getMounts(), logicalPath);
     return {
       data: result.stdout,
@@ -186,7 +184,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    return parseDirectoryEntries(result.stdout.toString("utf8"));
+    return omitOpenClawIdKeys(
+      path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
+      parseDirectoryEntries(result.stdout.toString("utf8")),
+    );
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
@@ -580,8 +581,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     containerPath: string;
     signal?: AbortSignal;
   }): Promise<void> {
-    // Remote mutation helpers pin by parent path. Rejecting hardlinked regular
-    // files avoids editing another mount-visible name through the same inode.
     const result = await this.runtime.runRemoteShellScript({
       script: [
         'if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 0; fi',
@@ -610,7 +609,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const target = this.resolveTarget(params);
     const action = PINNED_MUTATION_ACTION_LABELS[params.action];
     const { canonicalPath, logicalPath } = await this.resolveCanonicalPath({
-      // mkdirp pins the directory itself; file operations pin their parent.
       containerPath: normalizeContainerPath(
         params.action === "mkdir" ? target.containerPath : path.posix.dirname(target.containerPath),
       ),
@@ -624,12 +622,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       );
     }
     if (params.action === "mkdir") {
-      // Directory pins authorize the directory itself; an existing alias may
-      // rename it, so both views carry the canonical directory.
       return { policyPath: logicalPath, pinnedPath: canonicalPath };
     }
-    // File-backed actions authorize and pin the canonical parent plus the
-    // requested basename; the basename never changes.
     const basename = path.posix.basename(target.containerPath);
     return {
       policyPath: normalizeContainerPath(path.posix.join(logicalPath, basename)),
@@ -670,7 +664,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const { canonicalPath, canonicalMountRoot, logicalPath } =
       params.pinnedCanonicalPath !== undefined
         ? await resolveRemotePinnedCanonicalFrame({
-            // mkdirp pins the directory itself; file operations pin their parent.
             pinnedPath: params.pinnedCanonicalPath,
             directory: params.directory === true,
             mountRootPath: params.mountRootPath,
@@ -679,8 +672,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
             runRemoteShellScript: (command) => this.runtime.runRemoteShellScript(command),
           })
         : await this.resolveCanonicalPath({
-            // Resolve the full parent; the guest mutation owns the final entry's
-            // no-follow unlink/rename semantics after the basename is separated.
             containerPath: normalizeContainerPath(
               params.directory ? params.containerPath : path.posix.dirname(params.containerPath),
             ),
@@ -694,6 +685,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         `Sandbox path escapes allowed mounts; cannot ${params.action}: ${params.containerPath}`,
       );
     }
+    assertNotOpenClawIdKey(path.posix.join(canonicalPath, basename));
     if (params.requireWritable && !mount.writable) {
       throw new Error(
         `Sandbox path is read-only; cannot ${params.action}: ${params.containerPath}`,
@@ -708,8 +700,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         includeDescendants: params.includeDescendants,
       });
     }
-    // Resolve mount policy in the logical namespace, but pin mutations to the
-    // canonical root so a legitimate symlinked workspace root is not reopened.
     const relativeParentPath = path.posix.relative(canonicalMountRoot, canonicalPath);
     if (relativePathEscapesContainerRoot(relativeParentPath)) {
       throw new Error(

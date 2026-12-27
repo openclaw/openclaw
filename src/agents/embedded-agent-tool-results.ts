@@ -22,13 +22,11 @@ const TOOL_ERROR_MAX_CHARS = 400;
 const LIVE_EXEC_OUTPUT_MAX_CHARS = 8000;
 const TOOL_DENIAL_ERROR_CODES = ["SYSTEM_RUN_DENIED", "INVALID_REQUEST"] as const;
 const OPAQUE_STRUCTURED_RESULT_FIELDS = new Set(["encrypted_content", "encrypted_stdout"]);
-/** Recognize work accepted by a tool whose background task owns completion. */
 export function isAsyncStartedToolResult(result: unknown): boolean {
   const details = readToolResultDetails(result);
   return details?.async === true && details.status === "started";
 }
 
-/** Preserve the accepted task's identity independently of result presentation. */
 export function readAsyncStartedTaskIds(result: unknown): {
   asyncTaskRunId?: string;
   asyncTaskId?: string;
@@ -75,7 +73,6 @@ export function capLiveExecResult(result: unknown): unknown {
       const entry = asOptionalObjectRecord(block);
       return entry?.type === "text" && typeof entry.text === "string" && entry.text.length > 0;
     });
-  // Live clients render content; details-only worker results still need their output.
   return {
     ...record,
     details: hasText
@@ -208,7 +205,6 @@ function sanitizeStructuredToolResult(result: object): object {
         return Object.assign(cleaned, { bytes, omitted: true });
       }
       if (readStringValue(entry.type) === "text" && typeof entry.text === "string") {
-        // Spread keeps caller-owned JSON keys as own data.
         return Object.assign({ ...entry }, { text: truncateToolText(entry.text) });
       }
       return entry;
@@ -252,7 +248,6 @@ function prepareStructuredToolResultValue(
     if (key === "blob" || (key === "data" && parentCarriesBinaryData)) {
       return `[binary omitted: ${value.length} chars]`;
     }
-    // Claude CLI result blocks carry replay-only ciphertext that is not useful display text.
     if (key && OPAQUE_STRUCTURED_RESULT_FIELDS.has(key)) {
       return `[opaque data omitted: ${value.length} chars]`;
     }
@@ -305,7 +300,6 @@ function resolveToolResultContentBlocks(result: object): unknown[] {
     return result;
   }
   const record = result as Record<string, unknown>;
-  // Typed provider blocks own their `content`; only untyped tool-result envelopes unwrap it.
   if (readStringValue(record.type)) {
     return [record];
   }

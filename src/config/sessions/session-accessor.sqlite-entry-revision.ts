@@ -6,7 +6,6 @@ import {
   readSqliteNativeMutationRevision,
 } from "../../infra/sqlite-schema-facts.js";
 
-/** Connection revision shared by entry snapshots and maintenance age facts. */
 export type SqliteSessionEntryRevision = {
   siblingWriteRevision: number | undefined;
   sessionNodesGeneration: number | undefined;
@@ -18,8 +17,6 @@ export function readSessionNodesGeneration(database: EngineConnection): number {
   if (revision === undefined) {
     throw new Error("SQLite session entry caching requires a tracked writer");
   }
-  // The writer records mutations and rollback; known writes publish their cache receipts.
-  // Uncovered writes expire metadata without another table-specific tracker.
   return revision;
 }
 
@@ -31,7 +28,6 @@ export function readSessionEntryCacheValidityToken(
     if (!schema) {
       throw new Error("Session entry caching requires admitted PostgreSQL schema facts");
     }
-    // PG lacks scoped cache coverage; never certify reuse with native row-cache receipts.
     return {
       siblingWriteRevision: undefined,
       sessionNodesGeneration: undefined,
@@ -42,7 +38,6 @@ export function readSessionEntryCacheValidityToken(
   if (!schema) {
     throw new Error("SQLite session entry caching requires admitted schema facts");
   }
-  // Shared settlement receipts cover other handles; the local receipt covers pending writes.
   return {
     siblingWriteRevision: readSqliteDatabaseSiblingWriteRevision(database),
     sessionNodesGeneration: readSessionNodesGeneration(database),
@@ -66,7 +61,6 @@ class SessionEntryRevisionConflictError extends Error {
   readonly code = "invalid_state";
 }
 
-/** Reuse prepared facts until this connection observes a write, then compare only their predicate. */
 export function createSessionEntryRevisionGuard(
   database: EngineConnection,
   assertSourceCurrent: () => void,
@@ -87,8 +81,6 @@ export function createSessionEntryRevisionGuard(
       );
     }
     assertSourceCurrent();
-    // A concurrent receipt invalidates this pre-read token on the next check.
-    // Transactional predicates are checked at each effect, not cached past settlement.
     if (!database.isTransaction) {
       verified = revision;
     }

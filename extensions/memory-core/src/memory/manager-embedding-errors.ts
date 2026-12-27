@@ -1,4 +1,8 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  asOptionalRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const MEMORY_EMBEDDING_OPERATION_ERROR_CODE = "MEMORY_EMBEDDING_OPERATION_FAILED";
 
@@ -8,8 +12,30 @@ type MemoryEmbeddingOperationError = Error & {
   code: typeof MEMORY_EMBEDDING_OPERATION_ERROR_CODE;
   operation: MemoryEmbeddingOperationKind;
   providerId?: string;
+  billingInactive?: boolean;
   cause?: unknown;
 };
+
+function hasBillingInactiveClassification(value: unknown): boolean {
+  const fields = asOptionalRecord(value);
+  if (!fields) {
+    return false;
+  }
+  if (fields.billingInactive === true) {
+    return true;
+  }
+  return [fields.errorCode, fields.code, fields.errorType].some(
+    (entry) => normalizeOptionalString(entry)?.toLowerCase() === "billing_not_active",
+  );
+}
+
+export function isMemoryEmbeddingBillingInactiveError(err: unknown): boolean {
+  if (hasBillingInactiveClassification(err)) {
+    return true;
+  }
+  const cause = asOptionalRecord(err)?.cause;
+  return cause !== undefined && cause !== err && hasBillingInactiveClassification(cause);
+}
 
 export function createMemoryEmbeddingOperationError(params: {
   operation: MemoryEmbeddingOperationKind;
@@ -22,6 +48,9 @@ export function createMemoryEmbeddingOperationError(params: {
   error.operation = params.operation;
   if (params.providerId) {
     error.providerId = params.providerId;
+  }
+  if (isMemoryEmbeddingBillingInactiveError(params.cause)) {
+    error.billingInactive = true;
   }
   error.cause = params.cause;
   return error;

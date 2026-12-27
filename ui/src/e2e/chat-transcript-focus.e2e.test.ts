@@ -1,5 +1,5 @@
 import type { Locator, Page } from "playwright";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { textMessage } from "./chat-flow-fixtures.test-support.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
@@ -82,7 +82,6 @@ suite.define(() => {
           await showLatest();
           const composer = page.locator(".agent-chat__composer-combobox textarea");
           await composer.fill("Keep this draft");
-          // Activation without moving focus must leave the editor in control.
           await latest.evaluate((button: HTMLButtonElement) => button.click());
           await latest.waitFor({ state: "hidden" });
           await waitForChatScrollIdle(page);
@@ -94,6 +93,31 @@ suite.define(() => {
       );
     },
   );
+
+  it("scrolls the focused transcript with Space and Shift+Space", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
+      const thread = await openTranscript(page, 36);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      const scrollTop = () => thread.evaluate((element) => element.scrollTop);
+      const threadFocused = () => thread.evaluate((element) => element === document.activeElement);
+      await waitForChatScrollIdle(page);
+      await thread.focus();
+      for (const [key, direction] of [
+        ["Shift+Space", -1],
+        ["Space", 1],
+      ] as const) {
+        const before = await scrollTop();
+        await page.keyboard.press(key);
+        await expect.poll(async () => Math.sign((await scrollTop()) - before)).toBe(direction);
+        await waitForChatScrollIdle(page);
+        expect(await threadFocused()).toBe(true);
+        expect(await composer.inputValue()).toBe("");
+      }
+      await page.keyboard.press("q");
+      expect(await composer.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect(await composer.inputValue()).toBe("q");
+    });
+  });
 
   it("keeps a focused message action mounted while its row scrolls out of view", async () => {
     const page = await suite.browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -121,66 +145,61 @@ suite.define(() => {
       sparse: boolean,
       expectedRowKey: string,
     ) => {
-      // Visibility alone can pass on a stale range containing the focused outlier.
-      await vi.waitFor(async () => {
-        const placement = await thread.evaluate(
-          (element, { edge: placementEdge, sparse: isSparse }) => {
-            const rows = [
-              ...element.querySelectorAll<HTMLElement>(
-                ".chat-virtual-row:not([data-prepared-row])",
-              ),
-            ];
-            const range = element
-              .querySelector<HTMLElement>(".chat-thread-inner--virtual")!
-              .getBoundingClientRect();
-            const focused = document.activeElement?.closest<HTMLElement>(".chat-virtual-row");
-            const edgeRow = placementEdge === "first" ? rows[0]! : rows.at(-1)!;
-            const normalRows = isSparse ? rows.filter((row) => row !== edgeRow) : rows;
-            const viewportTop = element.getBoundingClientRect().top + element.clientTop;
-            const viewportBottom = viewportTop + element.clientHeight;
-            const atStart = isSparse ? placementEdge === "last" : placementEdge === "first";
-            const gaps = rows.slice(1).map((row, index) => ({
-              skipped: Number(row.dataset.index) - Number(rows[index]!.dataset.index) - 1,
-              pixels: row.getBoundingClientRect().top - rows[index]!.getBoundingClientRect().bottom,
-            }));
-            return {
-              focused: focused === edgeRow,
-              focusedRowKey: focused?.dataset.virtualRowKey,
-              edgeDelta:
-                placementEdge === "first"
-                  ? edgeRow.getBoundingClientRect().top - range.top
-                  : range.bottom - edgeRow.getBoundingClientRect().bottom,
-              scrollEdgeDelta: atStart
-                ? element.scrollTop
-                : element.scrollHeight - element.clientHeight - element.scrollTop,
-              // Scroller padding is not missing transcript content.
-              uncovered: [
-                normalRows[0]!.getBoundingClientRect().top - Math.max(viewportTop, range.top),
-                Math.min(viewportBottom, range.bottom) -
-                  normalRows.at(-1)!.getBoundingClientRect().bottom,
-              ],
-              gaps,
-              count: rows.length,
-            };
-          },
-          { edge, sparse },
-        );
-        expect(placement).toMatchObject({ focused: true, focusedRowKey: expectedRowKey });
-        expect(Math.abs(placement.edgeDelta)).toBeLessThanOrEqual(2);
-        expect(placement.count).toBeLessThan(30);
-        expect(placement.gaps.filter((gap) => gap.skipped > 0)).toHaveLength(sparse ? 1 : 0);
-        for (const [index, gap] of placement.gaps.entries()) {
-          if (gap.skipped > 0) {
-            expect(index).toBe(edge === "first" ? 0 : placement.gaps.length - 1);
-            expect(gap.pixels).toBeGreaterThan(1000);
-          } else {
-            expect(gap.skipped).toBe(0);
-            expect(Math.abs(gap.pixels)).toBeLessThanOrEqual(1);
-          }
+      await waitForChatScrollIdle(page);
+      const placement = await thread.evaluate(
+        (element, { edge: placementEdge, sparse: isSparse }) => {
+          const rows = [
+            ...element.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
+          ];
+          const range = element
+            .querySelector<HTMLElement>(".chat-thread-inner--virtual")!
+            .getBoundingClientRect();
+          const focused = document.activeElement?.closest<HTMLElement>(".chat-virtual-row");
+          const edgeRow = placementEdge === "first" ? rows[0]! : rows.at(-1)!;
+          const normalRows = isSparse ? rows.filter((row) => row !== edgeRow) : rows;
+          const viewportTop = element.getBoundingClientRect().top + element.clientTop;
+          const viewportBottom = viewportTop + element.clientHeight;
+          const atStart = isSparse ? placementEdge === "last" : placementEdge === "first";
+          const gaps = rows.slice(1).map((row, index) => ({
+            skipped: Number(row.dataset.index) - Number(rows[index]!.dataset.index) - 1,
+            pixels: row.getBoundingClientRect().top - rows[index]!.getBoundingClientRect().bottom,
+          }));
+          return {
+            focused: focused === edgeRow,
+            focusedRowKey: focused?.dataset.virtualRowKey,
+            edgeDelta:
+              placementEdge === "first"
+                ? edgeRow.getBoundingClientRect().top - range.top
+                : range.bottom - edgeRow.getBoundingClientRect().bottom,
+            scrollEdgeDelta: atStart
+              ? element.scrollTop
+              : element.scrollHeight - element.clientHeight - element.scrollTop,
+            uncovered: [
+              normalRows[0]!.getBoundingClientRect().top - Math.max(viewportTop, range.top),
+              Math.min(viewportBottom, range.bottom) -
+                normalRows.at(-1)!.getBoundingClientRect().bottom,
+            ],
+            gaps,
+            count: rows.length,
+          };
+        },
+        { edge, sparse },
+      );
+      expect(placement).toMatchObject({ focused: true, focusedRowKey: expectedRowKey });
+      expect(Math.abs(placement.edgeDelta)).toBeLessThanOrEqual(2);
+      expect(placement.count).toBeLessThan(30);
+      expect(placement.gaps.filter((gap) => gap.skipped > 0)).toHaveLength(sparse ? 1 : 0);
+      for (const [index, gap] of placement.gaps.entries()) {
+        if (gap.skipped > 0) {
+          expect(index).toBe(edge === "first" ? 0 : placement.gaps.length - 1);
+          expect(gap.pixels).toBeGreaterThan(1000);
+        } else {
+          expect(gap.skipped).toBe(0);
+          expect(Math.abs(gap.pixels)).toBeLessThanOrEqual(1);
         }
-        expect(Math.abs(placement.scrollEdgeDelta)).toBeLessThanOrEqual(1);
-        expect(Math.max(...placement.uncovered)).toBeLessThanOrEqual(2);
-      });
+      }
+      expect(Math.abs(placement.scrollEdgeDelta)).toBeLessThanOrEqual(1);
+      expect(Math.max(...placement.uncovered)).toBeLessThanOrEqual(2);
     };
     for (const edge of ["last", "first"] as const) {
       await scrollTo(edge);

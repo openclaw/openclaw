@@ -32,27 +32,38 @@ describe("zalouser doctor", () => {
         {
           "group:trusted": { allow: true },
           "group:disabled": { allow: true, enabled: false },
+          "group:blocked": { allow: false, enabled: true },
           "group:invalid-enabled": { allow: false, enabled: "invalid" },
           "group:invalid-allow": { allow: "true" },
         },
-        { work: { groups: { "group:legacy": { allow: false } } } },
+        {
+          work: {
+            groups: {
+              "group:legacy": { allow: false },
+              "group:blocked": { allow: false, enabled: true },
+            },
+          },
+        },
       ),
     });
 
     expect(result.config.channels?.zalouser?.groups).toEqual({
       "group:trusted": { enabled: true },
       "group:disabled": { enabled: false },
+      "group:blocked": { enabled: false },
       "group:invalid-enabled": { enabled: false },
       "group:invalid-allow": { allow: "true" },
     });
     expect(result.config.channels?.zalouser?.accounts?.work).toEqual({
-      groups: { "group:legacy": { enabled: false } },
+      groups: { "group:legacy": { enabled: false }, "group:blocked": { enabled: false } },
     });
     expect(result.changes).toEqual([
       "Moved channels.zalouser.groups.group:trusted.allow → channels.zalouser.groups.group:trusted.enabled (true).",
       "Moved channels.zalouser.groups.group:disabled.allow → channels.zalouser.groups.group:disabled.enabled (false).",
+      "Moved channels.zalouser.groups.group:blocked.allow → channels.zalouser.groups.group:blocked.enabled (false).",
       "Moved channels.zalouser.groups.group:invalid-enabled.allow → channels.zalouser.groups.group:invalid-enabled.enabled (false).",
       "Moved channels.zalouser.accounts.work.groups.group:legacy.allow → channels.zalouser.accounts.work.groups.group:legacy.enabled (false).",
+      "Moved channels.zalouser.accounts.work.groups.group:blocked.allow → channels.zalouser.accounts.work.groups.group:blocked.enabled (false).",
     ]);
     expect(normalize({ cfg: result.config })).toEqual({ config: result.config, changes: [] });
   });

@@ -76,6 +76,77 @@ async function openFixtureStream(chunks: readonly Uint8Array[], failure?: Error,
 }
 
 describe("Responses SSE decoding", () => {
+  it("coalesces adjacent text for the same item and part within each body read", async () => {
+    const text = (delta: string, fields: Record<string, unknown> = {}) => ({
+      type: "response.output_text.delta",
+      item_id: "msg_a",
+      output_index: 0,
+      content_index: 0,
+      delta,
+      ...fields,
+    });
+    const annotation = { type: "response.output_text.annotation.added", content_index: 0 };
+    const reasoning = { type: "response.reasoning_text.delta", delta: "thought" };
+    const tool = { type: "response.function_call_arguments.delta", delta: "{}" };
+    const otherPart = text("d", { content_index: 1 });
+    const otherItem = text("e", { item_id: "msg_b" });
+    const otherOutput = text("f", { output_index: 1 });
+    const attested = text("g", { headers: { "openai-model": "fixture-model" } });
+    const encode = (...events: object[]) =>
+      new TextEncoder().encode(
+        events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+      );
+    const { stream } = await openFixtureStream([
+      encode(
+        text("a"),
+        text("b"),
+        annotation,
+        text("c"),
+        otherPart,
+        otherItem,
+        otherOutput,
+        attested,
+        text("g"),
+        reasoning,
+        text("h"),
+        tool,
+        text("i"),
+      ),
+      encode(text("j"), text("k")),
+    ]);
+    const events: unknown[] = [];
+    for await (const event of stream) {
+      events.push(event);
+    }
+    expect(events).toEqual([
+      text("ab"),
+      annotation,
+      text("c"),
+      otherPart,
+      otherItem,
+      otherOutput,
+      attested,
+      text("g"),
+      reasoning,
+      text("h"),
+      tool,
+      text("i"),
+      text("jk"),
+    ]);
+  });
+
+  it("delivers buffered text before a malformed record from the same read", async () => {
+    const wire = new TextEncoder().encode(
+      'data: {"type":"response.output_text.delta","item_id":"msg","output_index":0,"content_index":0,"delta":"a"}\n\n' +
+        'data: {"type":"response.output_text.delta","item_id":"msg","output_index":0,"content_index":0,"delta":"b"}\n\n' +
+        "data: {malformed}\n\n",
+    );
+    const { stream } = await openFixtureStream([wire]);
+    const events = stream[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { delta: "ab" }, done: false });
+    await expect(events.next()).rejects.toThrow("malformed server-sent event JSON");
+  });
+
   it.each([
     {
       name: "multiline JSON, mixed line endings, split UTF-8, and final EOF",

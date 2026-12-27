@@ -20,7 +20,6 @@ function isTruthyEnv(value: unknown): boolean {
   );
 }
 
-/** Resolves model payload debug verbosity from `OPENCLAW_DEBUG_MODEL_PAYLOAD`. */
 export function resolveModelPayloadDebugMode(
   env: ModelTransportDebugEnv = process.env,
 ): "off" | "summary" | "tools" | "full-redacted" {
@@ -31,7 +30,6 @@ export function resolveModelPayloadDebugMode(
   return "off";
 }
 
-/** Resolves SSE stream debug verbosity from `OPENCLAW_DEBUG_SSE`. */
 export function resolveModelSseDebugMode(
   env: ModelTransportDebugEnv = process.env,
 ): "off" | "events" | "peek" {
@@ -42,7 +40,6 @@ export function resolveModelSseDebugMode(
   return isTruthyEnv(normalized) ? "events" : "off";
 }
 
-/** Emits transport diagnostics at debug, promoted to info by explicit debug flags. */
 export function emitModelTransportDebug(
   log: SubsystemLogger,
   message: string | (() => string),
@@ -69,7 +66,6 @@ export function emitModelTransportDebug(
   }
 }
 
-/** The requesting layer owns AbortError classification; deadlines remain failures here. */
 export function emitModelTransportError(
   log: SubsystemLogger & { warn(message: string): void },
   label: string,

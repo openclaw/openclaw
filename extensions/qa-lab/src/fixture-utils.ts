@@ -147,7 +147,6 @@ function countOccurrences(haystack: string, needle: string, exactIdentifier = fa
   }
 }
 
-/** Counts exact ASCII tool identifiers in diagnostic text without interpreting regex syntax. */
 export function countToolIdentifierMentions(text: string, identifier: string): number {
   return countOccurrences(text, identifier, true);
 }
@@ -225,9 +224,7 @@ async function visitSessionLogEvents(
   try {
     const { visitQaSqliteTranscriptEvents } = await import("openclaw/plugin-sdk/qa-runtime");
     await visitQaSqliteTranscriptEvents(sqlitePath, visit);
-  } catch {
-    // Missing or unreadable stores contribute no events.
-  }
+  } catch {}
 }
 
 export async function countSessionLogMentions(params: {
