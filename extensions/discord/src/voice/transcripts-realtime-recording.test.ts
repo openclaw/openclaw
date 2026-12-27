@@ -2170,4 +2170,239 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-2-96000", answer]);
     expect(earlier.mock.calls.map(([u]) => u.text)).not.toContain(notice);
   });
+
+  it.each([
+    "talkback punctuation",
+    "forced consult reworded",
+    "voice switch reworded",
+    "audio start without response events",
+  ] as const)("keeps the accepted source when the final wording differs (%s)", async (mode) => {
+    const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
+    const begin = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
+    const voiceSwitch = mode === "voice switch reworded";
+    const answer = createDeferred<{ payloads: { text: string }[] }>();
+    const batch = createDeferred<void>();
+    if (!voiceSwitch) {
+      agentCommandMock.mockReturnValueOnce(answer.promise);
+    }
+    const f = await fixture(
+      voiceSwitch ? "bidi" : "agent-proxy",
+      false,
+      {},
+      false,
+      mode === "talkback punctuation" || mode === "audio start without response events",
+    );
+    const final = mode === "talkback punctuation" ? "Thursday at two" : "It is on Thursday.";
+    const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+    await startTranscripts(f.manager, f.sink);
+    try {
+      await f.audio(OWNER, 1);
+      const source = begin.mock.contexts[0]!;
+      assert(source instanceof DiscordRealtimeSpeakerSession);
+      let bridge = harness.lastRealtimeBridge();
+      let target = source;
+      if (voiceSwitch) {
+        bridge.bridgeParams.onEvent?.({
+          direction: "server",
+          type: "response.created",
+          responseId: "source",
+        });
+        source.notify("Thursday at two.");
+        harness
+          .beginSpeakerTurn(f.entry, {
+            userId: "replacement",
+            senderIsOwner: false,
+            initialAudio: null,
+          })
+          .close();
+        const next = begin.mock.contexts.at(-1)!;
+        assert(next instanceof DiscordRealtimeSpeakerSession);
+        target = next;
+        source.transferPendingSpeechTo(target);
+        bridge = harness.lastRealtimeBridge();
+      } else {
+        bridge.bridgeParams.onTranscript?.("user", "OpenClaw, when?", true);
+        await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledOnce());
+      }
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return { text: "Later?" };
+      });
+      if (voiceSwitch) {
+        const { DiscordRealtimeRecordingInput } = await import("./realtime-recording.js");
+        const input = new DiscordRealtimeRecordingInput(false);
+        const next = target.beginSpeakerTurn(
+          { senderIsOwner: false, speakerLabel: "Guest" },
+          "replacement",
+          input,
+        );
+        input.observeBatch(new Promise(() => {}));
+        next.sendInputAudio(Buffer.alloc(3840), {
+          capture: f.entry.transcripts,
+          startedAt: Date.now(),
+          recordingEpoch: 1n,
+        });
+        next.close();
+        input.seal("batch");
+      } else {
+        const previous = f.streams.get(OWNER);
+        const receiving = f.begin(OWNER);
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      }
+      answer.resolve({ payloads: [{ text: "Thursday at two." }] });
+      await vi.waitFor(() =>
+        expect(
+          harness
+            .sentUserMessages(bridge.session)
+            .some((text) => text.includes("Thursday at two.")),
+        ).toBe(true),
+      );
+      if (mode === "audio start without response events") {
+        bridge.bridgeParams.audioSink.sendAudio(Buffer.alloc(3840, 32), { itemId: "spoken" });
+      } else {
+        bridge.bridgeParams.onEvent?.({
+          direction: "server",
+          type: "response.created",
+          responseId: "spoken",
+        });
+      }
+      bridge.bridgeParams.onTranscript?.("assistant", final, true);
+      await vi.waitFor(() => expect(texts()).toContain(final));
+      await stopTranscripts();
+      expect(texts().filter((text) => text === final)).toHaveLength(1);
+    } finally {
+      begin.mockRestore();
+      answer.resolve({ payloads: [] });
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+  });
+
+  it.each(["notice started", "notice done unstarted", "audio items"] as const)(
+    "does not let a same-text answer inherit an unfinished notice (%s)",
+    async (mode) => {
+      const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
+      const begin = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
+      const f = await fixture("bidi");
+      const batch = createDeferred<void>();
+      const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+      await startTranscripts(f.manager, f.sink);
+      try {
+        await f.audio(OWNER, 1);
+        const speaker = begin.mock.contexts[0]!;
+        assert(speaker instanceof DiscordRealtimeSpeakerSession);
+        speaker.notify("Notice.");
+        const bridge = harness.lastRealtimeBridge();
+        const provider = bridge.bridgeParams;
+        await vi.waitFor(() =>
+          expect(
+            harness.sentUserMessages(bridge.session).some((text) => text.includes("Notice.")),
+          ).toBe(true),
+        );
+        if (mode === "audio items") {
+          provider.audioSink.sendAudio(Buffer.alloc(3840, 32), { itemId: "notice" });
+        } else {
+          if (mode === "notice started") {
+            provider.onEvent?.({
+              direction: "server",
+              type: "response.created",
+              responseId: "notice",
+            });
+          }
+          provider.onResponseDone?.({ status: "completed", responseId: "notice" });
+        }
+        transcribeAudioFileMock.mockImplementationOnce(async () => {
+          await batch.promise;
+          return { text: "Next?" };
+        });
+        const previous = f.streams.get(OWNER);
+        const receiving = f.begin(OWNER);
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        if (mode === "audio items") {
+          provider.audioSink.sendAudio(Buffer.alloc(3840, 32), { itemId: "next" });
+        } else {
+          provider.onEvent?.({
+            direction: "server",
+            type: "response.created",
+            responseId: "next",
+          });
+        }
+        provider.onTranscript?.("assistant", "Notice.", true);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(texts()).toEqual(["audio-1-96000"]);
+      } finally {
+        begin.mockRestore();
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+      await f.manager.leave({ guildId: "g1" });
+      expect(texts()).toEqual(["audio-1-96000", "Next?", "Notice."]);
+    },
+  );
+
+  it.each(["recording starts", "recording replaced"] as const)(
+    "keeps a queued recovery notice off the new recording when the warm bridge changes (%s)",
+    async (mode) => {
+      const notice = "I lost a speaker's voice connection. Please try speaking again.";
+      const f = await fixture("bidi");
+      const earlier = vi.fn();
+      if (mode === "recording replaced") {
+        await startTranscripts(f.manager, earlier, "notes-0");
+      }
+      await f.audio(OWNER, 1);
+      const failed = lastRealtimeBridgeParams();
+      const connecting = createDeferred<void>();
+      harness.createRealtimeVoiceBridgeSessionMock.mockImplementationOnce(() => {
+        const session = harness.createRealtimeSessionMock();
+        session.connect.mockReturnValue(connecting.promise);
+        return session;
+      });
+      failed.onClose?.("error");
+      await vi.waitFor(() => expect(lastRealtimeBridgeParams()).not.toBe(failed));
+      const warm = harness.lastRealtimeBridge();
+      const spoken = () => harness.sentUserMessages().filter((text) => text.includes(notice));
+      expect(spoken()).toHaveLength(0);
+      await startTranscripts(f.manager, f.sink);
+      try {
+        await f.audio(OWNER, 2);
+        const current = harness.lastRealtimeBridge();
+        expect(current.bridgeParams).not.toBe(warm.bridgeParams);
+        await vi.waitFor(() => expect(spoken()).toHaveLength(1));
+        connecting.resolve();
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(spoken()).toHaveLength(1);
+        expect(harness.sentUserMessages(warm.session)).toEqual([]);
+        current.bridgeParams.onEvent?.({
+          direction: "server",
+          type: "response.created",
+          responseId: "notice",
+        });
+        current.bridgeParams.onTranscript?.("assistant", "I lost the speaker connection.", true);
+        current.bridgeParams.onResponseDone?.({ status: "completed", responseId: "notice" });
+        current.bridgeParams.onEvent?.({
+          direction: "server",
+          type: "response.created",
+          responseId: "answer",
+        });
+        current.bridgeParams.onTranscript?.("assistant", "Real answer.", true);
+        await f.manager.leave({ guildId: "g1" });
+        expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-2-96000", "Real answer."]);
+        expect(earlier.mock.calls.map(([u]) => u.text)).not.toContain(
+          "I lost the speaker connection.",
+        );
+      } finally {
+        connecting.resolve();
+      }
+    },
+  );
 });

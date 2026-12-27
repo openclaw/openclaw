@@ -74,7 +74,7 @@ export class DiscordRealtimePlayback<TState> {
   private responseAudio: "accepting" | "discarding" | "completed" = "completed";
   private readonly unregisterPlayerLane: () => void;
   private queuedExactSpeechMessages: { text: string; source?: DiscordReplySource }[] = [];
-  private spokenSpeech: { text: string; source?: DiscordReplySource } | undefined;
+  private pendingSpeechSource: DiscordReplySource | undefined;
   private closingSpeechSource: DiscordReplySource | undefined;
   private speechSuccessor: Pick<DiscordRealtimePlaybackPort, "deliverRetainedSpeech"> | undefined;
   private retainedSpeechClosed = false;
@@ -94,7 +94,7 @@ export class DiscordRealtimePlayback<TState> {
       player: DiscordRealtimePlayer;
       harness: RealtimeVoiceSessionHarness<TState>;
       markProviderGenerationObserved: () => void;
-      onAudibleOutput?: () => void;
+      onAudibleOutput?: (itemId?: string) => void;
       speechSource?: () => DiscordReplySource;
       onTerminalError: (error: Error) => void;
       providerId: () => string | undefined;
@@ -305,7 +305,7 @@ export class DiscordRealtimePlayback<TState> {
       return;
     }
     if (audible) {
-      this.params.onAudibleOutput?.();
+      this.params.onAudibleOutput?.(metadata?.itemId);
     }
     this.params.bridge()?.setMediaTimestamp(this.outputAudioMs());
     const pendingBytes = Array.from(this.outputs).reduce(
@@ -378,6 +378,7 @@ export class DiscordRealtimePlayback<TState> {
   handleResponseDone(outcome: {
     status: "completed" | "cancelled" | "failed" | "incomplete";
   }): void {
+    this.pendingSpeechSource = undefined;
     if (this.directOutput && outcome.status === "completed") {
       const marker = this.params.entry.audio.allocateId();
       this.pendingDirectCompletion = marker;
@@ -399,17 +400,18 @@ export class DiscordRealtimePlayback<TState> {
     this.drainQueuedExactSpeechMessages();
   }
 
-  takeSpeechSource(text: string): { source: DiscordReplySource; confirmed: boolean } | undefined {
-    const spoken = this.spokenSpeech;
-    if (spoken?.source && text.trim()) {
-      this.spokenSpeech = undefined;
-      return {
-        source: spoken.source,
-        confirmed: normalizeControlSpeechText(spoken.text) === normalizeControlSpeechText(text),
-      };
-    }
-    const source = this.activeSpeechSource() ?? this.closingSpeechSource;
-    return source && { source, confirmed: false };
+  get awaitsSpeechResponse(): boolean {
+    return this.pendingSpeechSource !== undefined;
+  }
+
+  claimSpeechSource(): DiscordReplySource | undefined {
+    const source = this.pendingSpeechSource;
+    this.pendingSpeechSource = undefined;
+    return source;
+  }
+
+  speechSourceHint(): DiscordReplySource | undefined {
+    return this.claimSpeechSource() ?? this.activeSpeechSource() ?? this.closingSpeechSource;
   }
 
   private activeSpeechSource(): DiscordReplySource | undefined {
@@ -560,7 +562,7 @@ export class DiscordRealtimePlayback<TState> {
 
   resetProviderContinuity(reason: string): void {
     this.lastControlSpeech = undefined;
-    this.spokenSpeech = undefined;
+    this.pendingSpeechSource = undefined;
     this.retireExactSpeech(true);
     this.responseAudio = "discarding";
     this.params.harness.flushOutput(() => this.clearOutputAudio(reason));
@@ -666,7 +668,7 @@ export class DiscordRealtimePlayback<TState> {
     const direct = this.directOutput
       ? { clock: this.directOutput.clock, epoch: ++this.nextExactSpeechEpoch }
       : undefined;
-    this.spokenSpeech = { text, source };
+    this.pendingSpeechSource = source;
     this.exactSpeechState = { status: "active", message: text, source, direct };
     if (direct) {
       Atomics.store(direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, direct.epoch);

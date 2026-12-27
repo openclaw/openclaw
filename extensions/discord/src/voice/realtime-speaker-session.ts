@@ -79,6 +79,8 @@ export class DiscordRealtimeSpeakerSession {
   private responseInput: DiscordRealtimeRecordingInput | undefined;
   private responseStartedAt: number | undefined;
   private responseCapture: DiscordVoiceTranscriptCapture | null | undefined;
+  private responseSource: DiscordReplySource | undefined;
+  private responseItem: string | undefined;
   private inferredResponse = false;
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
@@ -177,9 +179,16 @@ export class DiscordRealtimeSpeakerSession {
         }),
       markProviderGenerationObserved: () => this.markProviderGenerationObserved(),
       speechSource: () => this.speechSource(),
-      onAudibleOutput: () => {
-        if (this.responseStartedAt === undefined && this.unansweredInput) {
+      onAudibleOutput: (itemId) => {
+        const startsResponse =
+          this.responseStartedAt === undefined
+            ? this.unansweredInput !== undefined || this.playback.awaitsSpeechResponse
+            : this.inferredResponse &&
+              itemId !== this.responseItem &&
+              (this.playback.awaitsSpeechResponse || this.unansweredInput !== this.responseInput);
+        if (startsResponse) {
           this.responseInput = this.unansweredInput;
+          this.responseItem = itemId;
           this.observeResponseStart();
           this.inferredResponse = true;
         }
@@ -314,6 +323,7 @@ export class DiscordRealtimeSpeakerSession {
             this.inferredResponse = false;
             this.responseInput = undefined;
             this.responseStartedAt = undefined;
+            this.responseSource = undefined;
           }
         }
         if (this.lifecycle.status === "closing") {
@@ -672,6 +682,8 @@ export class DiscordRealtimeSpeakerSession {
     this.responseInput = undefined;
     this.responseStartedAt = undefined;
     this.responseCapture = undefined;
+    this.responseSource = undefined;
+    this.responseItem = undefined;
     this.inferredResponse = false;
   }
 
@@ -688,6 +700,7 @@ export class DiscordRealtimeSpeakerSession {
   private observeResponseStart(): void {
     this.responseStartedAt = Date.now();
     this.responseCapture = this.params.entry.transcripts ?? null;
+    this.responseSource = this.playback.claimSpeechSource();
   }
 
   private recordQuestionFinal(text: string): void {
@@ -699,18 +712,21 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordAssistantFinal(text: string): void {
-    const speech = this.playback.takeSpeechSource(text);
-    const started = this.responseStartedAt !== undefined;
-    const observedInput = started ? this.responseInput : this.latestInput;
-    const input = speech?.confirmed ? (speech.source.input ?? observedInput) : observedInput;
+    const trimmed = text.trim();
+    if (this.assistantIsClosed || !this.outputEnabled || !trimmed) {
+      return;
+    }
+    const bound = this.responseSource;
+    const hint = bound ? undefined : this.playback.speechSourceHint();
+    const observedInput =
+      this.responseStartedAt === undefined ? this.latestInput : this.responseInput;
+    const input = bound?.input ?? observedInput;
     const throughInput = this.recording.inputBoundary;
     const acceptedWrite = input?.participantWrite;
-    const trusted = speech
-      ? speech.confirmed || speech.source.capture === this.recordingOrigin
-      : this.responseCapture === undefined || this.responseCapture === this.recordingOrigin;
-    const capture = trusted ? (speech ? speech.source.capture : this.recordingOrigin) : null;
-    const trimmed = text.trim();
-    if (this.assistantIsClosed || !this.outputEnabled || !trimmed || !capture?.isCurrent()) {
+    const observedCapture = hint ? hint.capture : this.responseCapture;
+    const sameCapture = observedCapture === undefined || observedCapture === this.recordingOrigin;
+    const capture = bound ? bound.capture : sameCapture ? this.recordingOrigin : null;
+    if (!capture?.isCurrent()) {
       return;
     }
     const bytes = Buffer.byteLength(trimmed);
@@ -827,8 +843,10 @@ export class DiscordRealtimeSpeakerSession {
       this.resetProviderContinuity(event.type);
     }
     if (event.direction === "server" && event.type === "response.created") {
+      const audibleSource = this.inferredResponse ? this.responseSource : undefined;
       this.inferredResponse = false;
       this.observeResponseStart();
+      this.responseSource ??= audibleSource;
       this.responseInput = this.latestInput;
       this.playback.beginResponse();
     }
