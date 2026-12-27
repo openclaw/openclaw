@@ -121,7 +121,7 @@ export function resolveStdioTraceTarget(
       return undefined;
     }
     const recipient = fs.realpathSync.native(executable);
-    if (started && process.platform === "linux" && !command.includes("/")) {
+    if (started && process.platform === "linux") {
       if (!started.pid || fs.readlinkSync(`/proc/${started.pid}/exe`) !== recipient) {
         return undefined;
       }

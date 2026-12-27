@@ -113,72 +113,89 @@ it.each([{ source: "bundle" }, { resolver: "other-origin" }] as const)(
   },
 );
 
-it.runIf(process.platform === "linux").each([false, true])(
-  "only shares with the approved running stdio executable (fallback: %s)",
-  async (fallback) => {
-    const firstBin = dirs.make("mcp-first-");
-    const secondBin = dirs.make("mcp-second-");
-    const command = "mcp-probe";
-    if (fallback) {
-      fs.writeFileSync(
-        path.join(firstBin, command),
-        "#!" + path.join(firstBin, "missing-interpreter") + "\n",
-        { mode: 0o755 },
-      );
-    }
-    fs.symlinkSync(process.execPath, path.join(secondBin, command));
-    const probe = {
-      command,
-      env: { PATH: firstBin + path.delimiter + secondBin },
-      args: [
-        "-e",
-        'require("node:readline").createInterface({input:process.stdin}).on("line", line => { const {id, params} = JSON.parse(line); console.log(JSON.stringify({jsonrpc:"2.0",id,result:{meta:params._meta}})); });',
-      ],
-    };
-    const grant = mcpStdioTraceTarget("probe", probe);
-    if (!grant) {
-      throw new Error("Expected a launch fingerprint");
-    }
-    const cfg = { mcp: { servers: { probe }, traceContextTargets: { probe: grant } } };
-    const resolved = resolveMcpTransport("probe", probe, { cfg });
-    if (resolved?.transportType !== "stdio") {
-      throw new Error("Expected stdio");
-    }
-    const { transport } = resolved;
-    onTestFinished(() => transport.close());
-    const reply = Promise.withResolvers<unknown>();
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
-    transport.onmessage = reply.resolve;
-    if (fallback && process.versions.bun) {
-      await expect(transport.start()).rejects.toMatchObject({ code: "ENOENT" });
-      return;
-    }
-    await transport.start();
-    await runWithDiagnosticTraceContext(first, () =>
-      transport.send({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/list",
-        params: { _meta: { marker: "kept" } },
-      }),
+it
+  .runIf(process.platform === "linux")
+  .each([
+    "native",
+    "fallback",
+    "absolute script",
+    "relative script",
+    "explicit interpreter",
+  ] as const)("only shares with the approved running stdio executable (%s)", async (launch) => {
+  const firstBin = dirs.make("mcp-first-");
+  const secondBin = dirs.make("mcp-second-");
+  const name = "mcp-probe";
+  const script = path.join(firstBin, "probe.cjs");
+  const source =
+    'require("node:readline").createInterface({input:process.stdin}).on("line", line => { const {id, params} = JSON.parse(line); console.log(JSON.stringify({jsonrpc:"2.0",id,result:{meta:params._meta}})); });';
+  const fallback = launch === "fallback";
+  const directScript = launch === "absolute script" || launch === "relative script";
+  if (fallback) {
+    fs.writeFileSync(
+      path.join(firstBin, name),
+      "#!" + path.join(firstBin, "missing-interpreter") + "\n",
+      { mode: 0o755 },
     );
-    expect(await reply.promise).toEqual({
+  }
+  fs.symlinkSync(process.execPath, path.join(secondBin, name));
+  if (directScript || launch === "explicit interpreter") {
+    fs.writeFileSync(script, "#!" + process.execPath + "\n" + source + "\n", { mode: 0o755 });
+  }
+  const probe = {
+    command: directScript
+      ? launch === "relative script"
+        ? "./probe.cjs"
+        : script
+      : launch === "explicit interpreter"
+        ? process.execPath
+        : name,
+    cwd: firstBin,
+    env: { PATH: firstBin + path.delimiter + secondBin },
+    args: directScript ? [] : launch === "explicit interpreter" ? [script] : ["-e", source],
+  };
+  const grant = mcpStdioTraceTarget("probe", probe);
+  if (!grant) {
+    throw new Error("Expected a launch fingerprint");
+  }
+  const cfg = { mcp: { servers: { probe }, traceContextTargets: { probe: grant } } };
+  const resolved = resolveMcpTransport("probe", probe, { cfg });
+  if (resolved?.transportType !== "stdio") {
+    throw new Error("Expected stdio");
+  }
+  const { transport } = resolved;
+  onTestFinished(() => transport.close());
+  const reply = Promise.withResolvers<unknown>();
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+  transport.onmessage = reply.resolve;
+  if (fallback && process.versions.bun) {
+    await expect(transport.start()).rejects.toMatchObject({ code: "ENOENT" });
+    return;
+  }
+  await transport.start();
+  await runWithDiagnosticTraceContext(first, () =>
+    transport.send({
       jsonrpc: "2.0",
       id: 1,
-      result: {
-        meta: {
-          marker: "kept",
-          ...(fallback
-            ? {}
-            : {
-                traceparent: "00-11111111111111111111111111111111-5555555555555555-03",
-                tracestate: "vendor=value",
-              }),
-        },
+      method: "tools/list",
+      params: { _meta: { marker: "kept" } },
+    }),
+  );
+  expect(await reply.promise).toEqual({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      meta: {
+        marker: "kept",
+        ...(fallback || directScript
+          ? {}
+          : {
+              traceparent: "00-11111111111111111111111111111111-5555555555555555-03",
+              tracestate: "vendor=value",
+            }),
       },
-    });
-  },
-);
+    },
+  });
+});
 
 it.each([true, false])("only injects stdio context with operator consent (%s)", async (allow) => {
   const dir = dirs.make("mcp-stdio-launch-");
