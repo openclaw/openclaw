@@ -2,13 +2,16 @@ import nodePath from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { readObjectPath } from "../shared/dot-path.js";
 import { isRecord } from "../utils.js";
 import {
   INCLUDE_KEY,
   isInternalIncludeWriteTarget,
   type ConfigIncludeOwnership,
 } from "./includes.js";
-import type { ConfigFileSnapshot } from "./types.openclaw.js";
+import { normalizeConfigIoDeps, resolveConfigIncludesForRead } from "./io.read-helpers.js";
+import { resolvePersistCandidateForWrite } from "./io.write-prepare.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
 
 export type IncludeWriteBoundary = {
   boundaryPath: readonly string[];
@@ -211,4 +214,31 @@ export function resolveKeyedAgentEntryIncludePreservation(params: {
     includePaths.push([...entry.path]);
   }
   return { includePaths };
+}
+
+export function canRepairMainConfig(
+  snapshot: ConfigFileSnapshot,
+  nextConfig: OpenClawConfig,
+): boolean {
+  const { parsed, path: configPath, sourceConfig, includeProvenance: provenance } = snapshot;
+  const { paths } = collectChangedConfigPaths(sourceConfig, nextConfig);
+  const pick = (root: unknown) => paths.map((path) => readObjectPath(root, path, "bounded"));
+  const keyed = resolveKeyedAgentEntryIncludePreservation({ configPath, provenance });
+  const deps = normalizeConfigIoDeps({ configPath, observe: false });
+  try {
+    const written = resolvePersistCandidateForWrite({
+      ...snapshot,
+      inputBasis: { kind: "source", config: sourceConfig },
+      nextConfig,
+      rootAuthoredConfig: parsed,
+      keyedAgentEntryIncludePaths: keyed?.includePaths,
+      persistCanonicalAgentRoster: true,
+    });
+    const reloaded = resolveConfigIncludesForRead(written, configPath, deps);
+    const authored = pick(parsed);
+    const owned = pick(sourceConfig).every((v, i) => v === undefined || authored[i] !== undefined);
+    return owned && isDeepStrictEqual(pick(reloaded), pick(nextConfig));
+  } catch {
+    return false;
+  }
 }
