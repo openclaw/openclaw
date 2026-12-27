@@ -9,6 +9,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { ExecApprovalsMigrationRequiredError } from "../infra/exec-approvals-migration-gate.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
 import type { GatewayOwnerLeaseIdentity } from "../infra/gateway-owner-lease.types.js";
+import { findUnconfirmedStateOwnerError } from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { readStateLeaseProcessOwnerStatus } from "../infra/state-lease-process-owner.js";
@@ -140,6 +141,7 @@ export function classifyDoctorMaintenanceRefusal(error: unknown): DoctorMaintena
     reason: causes.some((cause) => cause instanceof GatewayStateOwnerContentionError)
       ? "coordinator-contention"
       : "admission-unavailable",
+    ...(findUnconfirmedStateOwnerError(error) ? { holder: "unconfirmed" as const } : {}),
   };
 }
 

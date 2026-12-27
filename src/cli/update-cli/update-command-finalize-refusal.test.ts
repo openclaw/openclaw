@@ -9,7 +9,9 @@ import {
   recordDeferredPluginMigrations,
 } from "../../infra/deferred-plugin-migrations.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
+import * as gatewayLock from "../../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../infra/gateway-shutdown-budget.js";
+import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as ports from "../../infra/ports-inspect.js";
 import * as updateCheck from "../../infra/update-check.js";
@@ -49,6 +51,7 @@ const native = vi.hoisted(() => ({
   elapsedMs: 0,
   root: "",
   realOwner: false,
+  leaseMissing: false,
   blockCode: undefined as string | undefined,
 }));
 vi.mock("../../config/paths.js", async (original) => ({
@@ -63,14 +66,14 @@ vi.mock("../../commands/doctor-service-repair-policy.js", async (original) => ({
 vi.mock("../../infra/gateway-owner-lease.js", async (original) => ({
   ...(await original<typeof import("../../infra/gateway-owner-lease.js")>()),
   readGatewayOwnerLease: () =>
-    native.inspecting && !native.stopped
+    native.inspecting && !native.stopped && !native.leaseMissing
       ? { state: "live", mode: "supervised", pid: 4242 }
       : undefined,
 }));
 vi.mock("../../commands/doctor-maintenance-inspection.js", async (original) => ({
   ...(await original<typeof import("../../commands/doctor-maintenance-inspection.js")>()),
   readDoctorGatewayOwnerLease: async () =>
-    native.inspecting && !native.stopped
+    native.inspecting && !native.stopped && !native.leaseMissing
       ? { state: "live", mode: "supervised", pid: 4242 }
       : undefined,
 }));
@@ -207,6 +210,7 @@ beforeEach(async () => {
   mockSystemAccountHome();
   native.root = path.join(base, "package");
   native.realOwner = false;
+  native.leaseMissing = false;
   native.blockCode = undefined;
   await fs.mkdir(native.root);
   await prepareFinalizationPackage(native.root);
@@ -359,6 +363,62 @@ it("reports retained update custody beside deferred Doctor maintenance", async (
       retainedUpdateCustody: retained.retainedUpdateCustody,
     }),
   );
+});
+
+function printedOutput() {
+  return [
+    ...vi.mocked(defaultRuntime.error).mock.calls,
+    ...vi.mocked(defaultRuntime.log).mock.calls,
+    ...vi.mocked(defaultRuntime.writeJson).mock.calls.map((call) => JSON.stringify(call)),
+  ]
+    .flat()
+    .join("\n");
+}
+
+it("keeps the unconfirmed refusal when Doctor cannot reread the Gateway lock", async () => {
+  native.leaseMissing = true;
+  vi.spyOn(gatewayLock, "acquireGatewayLock").mockRejectedValue(
+    new gatewayLock.GatewayLockError(
+      "lock",
+      new GatewayStateOwnerContentionError(
+        "/synthetic/openclaw.sqlite",
+        undefined,
+        "recovery steps",
+        { pid: 42, role: "gateway" },
+        "unconfirmed",
+      ),
+    ),
+  );
+  const reread = vi
+    .spyOn(gatewayLock, "readActiveGatewayLockIdentity")
+    .mockRejectedValue(new gatewayLock.GatewayLockError("identity could not be verified"));
+
+  const error = await updateRepairCommand(repairOptions).catch((cause: unknown) => cause);
+  const output = `${String(error)}\n${printedOutput()}`;
+
+  expect(error).toMatchObject({
+    cause: { refusal: { kind: "data-at-risk", reason: "gateway-state-unverified" } },
+  });
+  expect(reread).toHaveBeenCalled();
+  expect(native.stopped).toBe(false);
+  expect(output).toContain("recovery steps");
+  expect(output).not.toMatch(/gateway stop|stop the gateway/iu);
+});
+
+it("prints no stop advice for an unconfirmed holder reported by a fresh Doctor", async () => {
+  inheritUpdateRun();
+  vi.mocked(freshDoctor.runUpdateFinalizationDoctorInFreshProcess).mockRejectedValueOnce(
+    new DoctorMaintenanceRefusalError("recovery steps", {
+      kind: "deferred",
+      reason: "coordinator-contention",
+      holder: "unconfirmed",
+    }),
+  );
+
+  await expect(updateFinalizeCommand(repairOptions)).resolves.toBeUndefined();
+
+  expect(printedOutput()).toContain("recovery steps");
+  expect(printedOutput()).not.toMatch(/gateway stop|stop the gateway/iu);
 });
 
 function inheritUpdateRun() {

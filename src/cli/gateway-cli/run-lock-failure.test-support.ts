@@ -8,6 +8,7 @@ import {
   GatewayLockError,
   type GatewayLockOptions,
 } from "../../infra/gateway-lock.js";
+import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { getFreePort } from "../../test-utils/ports.js";
 import type { GatewayLoopParams } from "./run-cleanup-receipt.test-support.js";
@@ -95,6 +96,29 @@ export function registerGatewayLockFailureTests(f: {
       expect(output).toContain("gateway stop");
     },
   );
+
+  it("gives no service stop advice when the state owner cannot be confirmed", async () => {
+    f.runGatewayLoop.mockRejectedValueOnce(
+      new GatewayLockError(
+        "failed to acquire gateway state ownership: recovery steps",
+        new GatewayStateOwnerContentionError(
+          "/synthetic/openclaw.sqlite",
+          undefined,
+          "recovery steps",
+          { pid: 42, role: "gateway" },
+          "unconfirmed",
+        ),
+      ),
+    );
+
+    await withEnvAsync(f.withoutSupervisorEnv, () => f.expectExit(1));
+
+    expect(f.runtimeErrors).toEqual([
+      "Gateway failed to start: failed to acquire gateway state ownership: recovery steps | OpenClaw state database is busy at /synthetic/openclaw.sqlite. recovery steps",
+    ]);
+    const { inspectPortUsage } = await import("../../infra/ports-inspect.js");
+    expect(inspectPortUsage).not.toHaveBeenCalled();
+  });
 
   it("keeps an explicitly selected default profile in port recovery commands", async () => {
     f.runGatewayLoop.mockRejectedValueOnce(

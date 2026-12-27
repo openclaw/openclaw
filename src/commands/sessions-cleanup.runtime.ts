@@ -13,6 +13,7 @@ import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/sess
 import { resolveMaintenanceConfig } from "../config/sessions/store-maintenance-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
+import { findUnconfirmedStateOwnerError } from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { withActivatedPluginIds } from "../plugins/activation-context.js";
 import { resolveManifestActivationPluginIds } from "../plugins/activation-planner.js";
@@ -214,7 +215,8 @@ export async function runLocalSessionsCleanup(
   } catch (error) {
     if (
       !(error instanceof DoctorSqliteMaintenanceLockUnavailableError) ||
-      !(error.cause.cause instanceof GatewayStateOwnerContentionError)
+      !(error.cause.cause instanceof GatewayStateOwnerContentionError) ||
+      findUnconfirmedStateOwnerError(error)
     ) {
       throw error;
     }

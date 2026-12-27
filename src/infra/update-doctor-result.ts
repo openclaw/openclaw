@@ -72,6 +72,7 @@ const DoctorMaintenanceRefusalSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("deferred"),
     reason: z.enum(["coordinator-contention", "agent-database-in-use", "admission-unavailable"]),
+    holder: z.literal("unconfirmed").optional().catch(undefined),
   }),
   z.object({
     kind: z.literal("data-at-risk"),

@@ -16,6 +16,7 @@ import type { DatabaseEngineSelection } from "../infra/database-engine/context.j
 import type { DatabasePortRecoveryIntent } from "../infra/database-port-recovery.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayLockOwnerIdentity } from "../infra/gateway-lock.js";
+import { findUnconfirmedStateOwnerError } from "../infra/gateway-state-owner-errors.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
@@ -158,7 +159,7 @@ export async function runWithLocalStateOwner<T>(params: {
     const refuse = (cause: unknown): never => {
       throw new LocalStateOwnerError(
         "OWNER_UNAVAILABLE",
-        `Cannot admit ${params.method} for ${params.target} in state root ${paths.stateDir}: ${redactSensitiveUrlLikeString(formatErrorMessage(cause))}. No local mutation was attempted. Inspect openclaw gateway status. ${guidance}`,
+        `Cannot admit ${params.method} for ${params.target} in state root ${paths.stateDir}: ${redactSensitiveUrlLikeString(formatErrorMessage(cause))}. No local mutation was attempted.${findUnconfirmedStateOwnerError(cause) ? "" : ` Inspect openclaw gateway status. ${guidance}`}`,
         cause,
       );
     };

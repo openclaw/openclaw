@@ -211,14 +211,20 @@ describe("post-plugin update readiness", () => {
   it.each([
     { phase: "pre-plugin", kind: "deferred", reason: "coordinator-contention" },
     { phase: "post-plugin", kind: "deferred", reason: "coordinator-contention" },
+    {
+      phase: "post-plugin",
+      kind: "deferred",
+      reason: "coordinator-contention",
+      holder: "unconfirmed",
+    },
     { phase: "post-plugin", kind: "data-at-risk", reason: "active-mutation" },
     { phase: "post-plugin", kind: "data-at-risk", reason: "unreadable-state" },
     { phase: "post-plugin", kind: "data-at-risk", reason: "incomplete-migration" },
     { phase: "post-plugin", kind: "data-at-risk", reason: "gateway-state-unverified" },
   ] as const)(
     "preserves $phase $kind maintenance refusal: $reason",
-    async ({ phase, kind, reason }) => {
-      const refusal = { kind, reason };
+    async ({ phase, ...refusal }) => {
+      const { kind } = refusal;
       const warning =
         "Doctor maintenance is deferred; stop other OpenClaw processes and run openclaw doctor --fix.";
       const childFailure = Object.assign(new Error("Doctor exited with unsafe maintenance."), {

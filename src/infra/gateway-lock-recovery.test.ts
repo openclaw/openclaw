@@ -209,7 +209,7 @@ describe("explicit Gateway lock recovery", () => {
     const inspection = await inspectGatewayLockRecovery({ env });
     const legacyHolders = inspection.holders.filter((holder) => holder.startsWith(legacyPath));
     expect(legacyHolders).toHaveLength(listed);
-    expect(legacyHolders.join("\n")).not.toContain("Stop the holder");
+    expect(inspection.holders.join("\n")).not.toContain("Stop the holder");
     expect((inspection.notes ?? []).filter((note) => note.includes(legacyPath))).toHaveLength(
       1 - listed,
     );

@@ -208,22 +208,16 @@ export async function inspectGatewayLockRecovery(
   const confirmation = createHash("sha256")
     .update(JSON.stringify({ databasePath, files, lease, postgres }))
     .digest("hex");
-  const holderState = ({ path: pathname, holder }: ObservedFile) =>
-    process.platform === "linux" &&
-    holder?.processNamespace == null &&
-    resolvedLockPath(pathname) === resolvedLockPath(legacyLockPath)
-      ? "unverifiable"
-      : "unknown";
   const holders = files.flatMap(({ observed }) =>
     observed
       ? [
-          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed === reservation ? undefined : observed.path, holderState(observed))}`,
+          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed === reservation ? undefined : observed.path, "unverifiable")}`,
         ]
       : [],
   );
   if (lease) {
     holders.push(
-      `${postgres ? "PostgreSQL" : "SQLite"} Gateway owner lease: ${describeGatewayLockHolder(decodeGatewayOwnerLease(lease) ?? {}, undefined, "unknown")}`,
+      `${postgres ? "PostgreSQL" : "SQLite"} Gateway owner lease: ${describeGatewayLockHolder(decodeGatewayOwnerLease(lease) ?? {}, undefined, "unverifiable")}`,
     );
   }
   return {
@@ -380,7 +374,7 @@ export async function recoverGatewayLock(
         observed.holder.processNamespace === undefined)
     ) {
       throw new Error(
-        `Gateway holder ${observed.holder.pid} ${status === "alive" ? "is still live" : "could not be verified dead"}; stop it before recovering its lock.`,
+        `Gateway holder ${observed.holder.pid} ${status === "alive" ? "is still live" : "could not be verified dead"}. If that process uses this state directory, stop it before recovering its lock. If it does not, leave it running and retry recovery after it exits.`,
       );
     }
   }

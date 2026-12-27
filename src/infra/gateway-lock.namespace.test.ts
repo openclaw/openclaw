@@ -7,12 +7,14 @@ import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { formatCliFailureLines } from "../cli/failure-output.js";
 import { acquireDoctorGatewayMaintenanceOwner } from "../commands/doctor-maintenance-foreground.js";
 import { resolveStateDir } from "../config/paths.js";
 import * as processIdentity from "../shared/pid-alive.js";
 import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import * as containerEnvironment from "./container-environment.js";
 import * as machineIdentity from "./current-machine-identity.js";
+import { formatErrorMessage } from "./errors.js";
 import { mockLinuxNamespace } from "./gateway-lock-namespace.test-support.js";
 import {
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
@@ -645,7 +647,34 @@ describe("gateway lock namespaces", () => {
       }
       return;
     }
-    await expect(acquireForTest(env)).rejects.toThrow("failed to acquire gateway state ownership");
+    const refusal = await acquireForTest(env).catch((error: unknown) => error);
+    if (startTime === undefined) {
+      const namespace = `${processNamespace.host}/pid-ns ${processNamespace.pidNsInode}`;
+      const databasePath = path.join(paths.stateDir, "state", "openclaw.sqlite");
+      const steps = `OpenClaw state database is busy at ${databasePath}. holder 42 at ${namespace}, last renewed N s ago. OpenClaw cannot confirm that PID 42 is still the holder. Check which program uses that PID before you stop anything, then see https://docs.openclaw.ai/gateway/gateway-lock#recovering-an-older-legacy-record.`;
+      const printed = formatCliFailureLines({
+        title: "The CLI command failed.",
+        error: refusal,
+        argv: ["node", "openclaw", "gateway", "run"],
+        env,
+      });
+      const stable = (value: string) =>
+        value
+          .replace(/renewed \d+ s/u, "renewed N s")
+          .replace(/; waited \d+ms for Gateway state ownership/u, "");
+      expect(stable(formatErrorMessage(refusal))).toBe(
+        `failed to acquire gateway state ownership at ${paths.stateLockPath}: ${steps}`,
+      );
+      expect(printed.map(stable)).toEqual([
+        "[openclaw] The CLI command failed.",
+        `[openclaw] Reason: ${steps}`,
+      ]);
+    } else {
+      expect(formatErrorMessage(refusal)).toContain(
+        "The holder 42 is alive on this host, stop it first",
+      );
+      expect(formatErrorMessage(refusal)).toContain("openclaw gateway stop");
+    }
     for (const file of files) {
       expect(fsSync.readFileSync(file, "utf8")).toBe(record);
     }
