@@ -379,18 +379,20 @@ class ChatControllerStreamReplayTest {
           tool("a", "one")
           assertTrue(send("b"))
           text("b")
-          gateway.respondWith(
-            "chat.history",
-            """{"sessionId":"session-concurrent","inFlightRun":{"runId":"b","text":"Original output"},"messages":[
-          {"role":"user","content":"a","idempotencyKey":"a:user"},
-          {"role":"user","content":"b","idempotencyKey":"b:user"},
-          {"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}
-        ]}""",
-          )
+          val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
+          val saved = """,{"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}"""
+          var available = !offline
+          gateway.respond("chat.history") {
+            """{"sessionId":"session-concurrent","inFlightRun":{"runId":"b","text":"Original output"},"messages":[$users${if (available) saved else ""}]}"""
+          }
           val id = noteId
           if (offline) {
             controller.onDisconnected("offline")
             controller.onGatewayConnected()
+            runCurrent()
+            assertEquals(id, pendingNotes.single().message.id)
+            available = true
+            controller.refresh()
           } else {
             terminal("a", "lifecycle-end")
           }
@@ -421,6 +423,39 @@ class ChatControllerStreamReplayTest {
         val rows = withStreamingNotes(controller.messages.value, notes)
         assertEquals(pendingNotes.single().message.id, live.visibleNotes.single().afterId)
         assertEquals(listOf("a", "b", "Checking.", "Editing."), rows.map { it.content.first().text })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun secondToolDuringRecoveryOnlySealsTheNewSuffix() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        assertTrue(send("a"))
+        emit("a", "Starting.")
+        tool("a", "first")
+        val id = noteId
+        assertTrue(send("b"))
+        val gate = CompletableDeferred<Unit>()
+        gateway.respond("chat.history") {
+          gate.await()
+          historyResponse("session-concurrent", emptyList(), inFlightRun = "a" to "Starting.")
+        }
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        emit("a", "Starting.\n\nHalfway.")
+        tool("a", "second")
+
+        fun checkRows() {
+          val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
+          assertEquals(listOf("a", "Starting.", "b", "Halfway."), rows.map { it.content.first().text })
+          assertEquals(id, rows[1].id)
+          assertEquals("", live.text)
+        }
+        checkRows()
+        gate.complete(Unit)
+        runCurrent()
+        checkRows()
       }
     }
 

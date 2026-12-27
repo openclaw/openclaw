@@ -5096,14 +5096,14 @@ class ChatController internal constructor(
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
-                val interrupted = if (reconcileRunState) recoverInterruptedStreams(history) else emptyList()
+                if (reconcileRunState) recoverInterruptedStreams(history)
 
                 fun hasActiveNotes(id: String) = id in history.sessionInfo?.activeRunIds.orEmpty() && cliStreams[liveRunOwner(id)]?.notes?.isNotEmpty() == true
                 if (history.sessionId != null && refreshingRepliesState.value.isNotEmpty()) {
                   refreshingRepliesState.update { replies -> replies.filter { it.transcriptId == null || it.transcriptId == history.sessionId } }
                 }
                 val finishing = refreshingRepliesState.value.filter { it.run.owner == currentChatComposerRoutingOwner() }
-                val saved = withStreamingNotes(history.messages, visibleNotes() + interrupted, includePending = false)
+                val saved = withStreamingNotes(history.messages, visibleNotes(), includePending = false)
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
@@ -7827,7 +7827,10 @@ class ChatController internal constructor(
   ) {
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
-      val previous = cliStreams[owner] ?: streamingAssistantState.value?.takeIf { it.owner == owner }
+      // The subscription can deliver the next cumulative item before history answers.
+      val previous =
+        cliStreams[owner] ?: interruptedStreams.entries.firstOrNull { it.key.second == owner }?.value
+          ?: streamingAssistantState.value?.takeIf { it.owner == owner }
       val runtime = currentSelectedSession()?.agentRuntimeId ?: historyWindow?.history?.defaultRuntimeId
       val provider = runtime ?: (_selectedModelRef.value ?: _defaultModelRef.value)?.substringBefore('/')
       val cli = previous?.cli == true || ((cumulative || history != null) && provider.equals("claude-cli", ignoreCase = true))
@@ -7890,34 +7893,33 @@ class ChatController internal constructor(
 
   private fun visibleNotes() = visibleNarration(streamingAssistantState.value, refreshingRepliesState.value, currentChatComposerRoutingOwner())
 
-  private fun recoverInterruptedStreams(history: ChatHistory): List<StreamingNote> {
-    if (interruptedStreams.isEmpty()) return emptyList()
+  private fun recoverInterruptedStreams(history: ChatHistory) {
+    if (interruptedStreams.isEmpty()) return
     val active = history.sessionInfo?.activeRunIds.orEmpty() + listOfNotNull(history.inFlightRun?.runId)
     val owner = currentChatComposerRoutingOwner()
-    val saved = interruptedStreams.filterKeys { (transcript, run) -> transcript == history.sessionId && run.owner == owner }
-    interruptedStreams = emptyMap()
-    val foreground = streamingAssistantState.value
-    for ((key, prior) in saved) {
-      val run = key.second
-      if (run.runId !in active || hasTerminalRunTelemetry(run.runId)) continue
-      val current = cliStreams[run] ?: foreground?.takeIf { it.owner == run }
-      val text = current?.text.orEmpty().replaceFirst(cliReplyDirective, "")
-      cliStreams[run] =
-        prior.copy(
-          text = text.removePrefix(prior.sealedPrefix),
-          notes = prior.notes + current?.notes.orEmpty(),
-          sealedPrefix = current?.sealedPrefix?.takeIf { it.startsWith(prior.sealedPrefix) } ?: prior.sealedPrefix,
-        )
+    for ((key, prior) in interruptedStreams) {
+      val (transcript, run) = key
+      if (transcript != history.sessionId || run.owner != owner) {
+        cliStreams.remove(run)
+        continue
+      }
+      if (run.runId in active && !hasTerminalRunTelemetry(run.runId)) {
+        cliStreams.putIfAbsent(run, prior)
+      } else if (refreshingRepliesState.value.none { it.run == run }) {
+        val completed = cliStreams.remove(run) ?: prior
+        holdReply(ReplyRefresh(run, localRunKey(run.runId), completed.notes.values.toList(), transcript))
+      }
     }
-    publishStream(cliStreams[foreground?.owner] ?: foreground)
-    // Completion while offline needs the same row identities, without restarting the run.
-    return saved.values.flatMap { it.notes.values }
+    val foreground = streamingAssistantState.value
+    val resuming = interruptedStreams.keys.any { it.second == foreground?.owner }
+    interruptedStreams = emptyMap()
+    publishStream(if (resuming) cliStreams[foreground?.owner] else foreground)
   }
 
   private fun rememberInterruptedStreams() {
     val transcript = _sessionId.value ?: return
     if (cliStreams.isEmpty()) return
-    interruptedStreams = cliStreams.filterValues { it.notes.isNotEmpty() }.mapKeys { transcript to it.key }
+    interruptedStreams = cliStreams.filterValues { it.notes.isNotEmpty() }.mapKeys { transcript to it.key }.mapValues { it.value.copy(text = "") }
   }
 
   private fun clearLiveRunUi(
@@ -8583,6 +8585,13 @@ class ChatController internal constructor(
       )
       return
     }
+    holdReply(finalReply) { refresh() }
+  }
+
+  private fun holdReply(
+    finalReply: ReplyRefresh?,
+    refresh: suspend () -> Unit = {},
+  ) {
     if (finalReply != null) refreshingRepliesState.update { it + finalReply }
     val job =
       scope.launch {
