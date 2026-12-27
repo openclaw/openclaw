@@ -86,9 +86,17 @@ describe("resolveMcpTransportConfig", () => {
       if (name === "server") {
         expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
         const preferred = mcpStdioTraceTarget("probe", probe);
-        expect(preferred).toMatch(/^stdio:/);
+        if (process.versions.bun && !probe.command.includes("/")) {
+          expect(preferred).toBeUndefined();
+        } else {
+          expect(preferred).toMatch(/^stdio:/);
+        }
         fs.unlinkSync(file);
-        expect(mcpStdioTraceTarget("probe", probe)).toBe(preferred);
+        const onlyCom = mcpStdioTraceTarget("probe", probe);
+        expect(onlyCom).toMatch(/^stdio:/);
+        if (preferred) {
+          expect(onlyCom).toBe(preferred);
+        }
         fs.unlinkSync(com);
       } else {
         expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
@@ -99,9 +107,47 @@ describe("resolveMcpTransportConfig", () => {
     });
   });
 
+  it.runIf(Boolean(process.versions.bun)).each(["exe", "cmd", "bat"])(
+    "does not transfer Windows Bun consent when a preferred .%s appears",
+    (extension) => {
+      const cwd = dirs.make("mcp-bun-suffix-");
+      const command = ".\\probe";
+      const probe = { cwd, command, env: { PATH: cwd } };
+      const file = path.resolve(cwd, command);
+      fs.writeFileSync(file + ".com", "", { mode: 0o755 });
+      withMockedWindowsPlatform(() => {
+        const grant = mcpStdioTraceTarget("probe", probe);
+        expect(grant).toMatch(/^stdio:/);
+        const mcp = { servers: { probe }, traceContextTargets: { probe: grant! } };
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, probe.env)?.target).toBe("stdio");
+        fs.writeFileSync(file + "." + extension, "", { mode: 0o755 });
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, probe.env)).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", { ...probe, command: command + ".com" })).toMatch(
+          /^stdio:/,
+        );
+      });
+    },
+  );
+
+  it.runIf(Boolean(process.versions.bun))(
+    "withholds consent for conflicting trailing-dot Windows launches",
+    () => {
+      const cwd = dirs.make("mcp-bun-dot-");
+      const command = ".\\probe.";
+      const file = path.resolve(cwd, command);
+      for (const suffix of ["exe", ".exe"]) {
+        fs.writeFileSync(file + suffix, "", { mode: 0o755 });
+      }
+      withMockedWindowsPlatform(() => {
+        expect(mcpStdioTraceTarget("probe", { cwd, command, env: { PATH: cwd } })).toBeUndefined();
+      });
+    },
+  );
+
   it("reuses a trailing Windows dot when selecting the executable for consent", () => {
     const cwd = dirs.make("mcp-trailing-dot-");
-    const probe = { cwd, command: "." + path.sep + "probe." };
+    const probe = { cwd, command: "./probe." };
     const selected = path.join(cwd, "probe.exe");
     fs.writeFileSync(selected, "", { mode: 0o755 });
     fs.writeFileSync(path.join(cwd, "probe..exe"), "", { mode: 0o755 });

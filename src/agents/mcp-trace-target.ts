@@ -16,7 +16,10 @@ import { parseMcpDockerCommand } from "./mcp-docker-command.js";
 import { normalizedStdioLaunch, sameMcpStdioLaunch } from "./mcp-stdio.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
-function resolveWindowsTraceExecutable(program: string, cwd: string) {
+function resolveWindowsTraceExecutable(
+  program: string,
+  cwd: string,
+): string | { reason: "windows-suffix" } | undefined {
   const { root, dir, base } = path.win32.parse(program);
   if (!dir || (root && root !== path.parse(cwd).root && root.length < 3)) {
     return undefined;
@@ -27,7 +30,14 @@ function resolveWindowsTraceExecutable(program: string, cwd: string) {
     return /\.(exe|com)$/iu.test(base) ? file : undefined;
   }
   const prefix = file.endsWith(".") ? file : file + ".";
-  return isExecutableFile(prefix + "com") ? prefix + "com" : prefix + "exe";
+  const native = isExecutableFile(prefix + "com") ? prefix + "com" : prefix + "exe";
+  if (process.versions.bun && !program.includes("/") && !/\.(exe|com)$/iu.test(base)) {
+    const bun = [".exe", ".cmd", ".bat", ".com"].map((suffix) => file + suffix).find(isRegularFile);
+    if (bun !== native && (bun || isRegularFile(native))) {
+      return { reason: "windows-suffix" };
+    }
+  }
+  return native;
 }
 
 export function mcpStdioTraceTarget(
@@ -42,7 +52,10 @@ export function resolveStdioTraceTarget(
   server: unknown,
   launchEnv?: NodeJS.ProcessEnv,
   started?: { pid?: number },
-): { target: string } | { reason: "ambiguous" | "docker" | "windows-wrapper" } | undefined {
+):
+  | { target: string }
+  | { reason: "ambiguous" | "docker" | "windows-wrapper" | "windows-suffix" }
+  | undefined {
   const launch = normalizedStdioLaunch(server);
   if (!launch) {
     return undefined;
@@ -71,7 +84,11 @@ export function resolveStdioTraceTarget(
       if (candidate.resolution !== "direct" || isWindowsBatchCommand(program)) {
         return { reason: "windows-wrapper" };
       }
-      executable = resolveWindowsTraceExecutable(program, launchCwd);
+      const resolved = resolveWindowsTraceExecutable(program, launchCwd);
+      if (typeof resolved !== "string") {
+        return resolved;
+      }
+      executable = resolved;
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;
     } else if (env.PATH !== undefined) {

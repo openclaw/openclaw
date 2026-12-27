@@ -1031,6 +1031,25 @@ it.each(["probe.cmd", "probe.bat", "probe.js", "npm"])(
   },
 );
 
+it.runIf(Boolean(process.versions.bun))(
+  "asks for an explicit Windows path when runtimes disagree",
+  async () => {
+    const cwd = path.dirname(configPath);
+    const command = ".\\probe";
+    for (const suffix of [".com", ".exe"]) {
+      await fs.writeFile(path.resolve(cwd, command + suffix), "", { mode: 0o755 });
+    }
+    await writeMcpServers({ local: { command, cwd, env: { PATH: cwd } } });
+    const failure = await withMockedPlatform("win32", () =>
+      readJsonFailure("show", "local", "--trace-target"),
+    );
+    expect(failure).toMatchObject({
+      error: { message: expect.stringMatching(/Windows.*absolute path.*extension/i) },
+    });
+    expect(JSON.stringify(failure)).not.toContain(cwd);
+  },
+);
+
 it("asks for a name when showing a trace target", async () => {
   expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
     error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },
