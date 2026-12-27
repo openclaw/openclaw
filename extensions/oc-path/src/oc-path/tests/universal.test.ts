@@ -330,6 +330,19 @@ describe("setOcPath", () => {
     },
   );
 
+  it.each([
+    ["a block and a line comment", "1 /* old */ // keep with 1", "1, /* old */ // keep with 1"],
+    ["two block comments", "1 /* a */ /* b */", "1, /* a */ /* b */"],
+    ["a trailing comma and two comments", "1, /* old */ // keep", "1, /* old */ // keep"],
+  ])("keeps %s with the last entry when appending", (_case, last, kept) => {
+    const raw = `{\n  "items": [\n    0,\n    ${last}\n  ]\n}\n`;
+    const result = edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2");
+    expect(result.raw).toBe(
+      `{\n  "items": [\n    0,\n    ${kept}\n    2${last.startsWith("1,") ? "," : ""}\n  ]\n}\n`,
+    );
+    expect(parseJsoncValue(result.raw).items).toEqual([0, 1, 2]);
+  });
+
   it("appends a JSONC array item after a CRLF trailing comment", () => {
     const raw = '{\r\n  "items": [\r\n    1 // one\r\n  ]\r\n}\r\n';
     expect(edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2").raw).toBe(

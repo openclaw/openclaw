@@ -158,7 +158,7 @@ function insertEntryOnOwnLine(
     const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
   }
-  const tail = /^[ \t]*(,?)[ \t]*(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/[ \t]*)?$/.exec(
+  const tail = /^[ \t]*(,?)[ \t]*(?:\/\*(?:(?!\*\/).)*\*\/[ \t]*)*(?:\/\/.*)?$/.exec(
     raw.slice(anchorEnd, lineEnd),
   );
   if (!tail) {
