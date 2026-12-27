@@ -1358,6 +1358,43 @@ describe("Barnacle maintainer handoffs", () => {
     });
   }
 
+  it("reconstructs a dismissed writer request only during its verified interval", async () => {
+    const seed = requestedChanges("2026-10-04T00:00:00Z", READY);
+    const review = seed.reviews[0];
+    review.state = "DISMISSED";
+    seed.timeline.push({
+      event: "review_dismissed",
+      actor: human,
+      created_at: "2026-10-10T00:00:00Z",
+      dismissed_review: { review_id: String(review.id), state: "changes_requested" },
+    });
+    const start = "2026-10-06T00:00:00.000Z";
+    seed.workflowRuns = [{ ...blockedCi(), created_at: start }];
+    const h = harness(seed);
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).maintainerQueue;
+    const due = Date.parse(start) + 7 * DAY;
+    assert.deepEqual(await scan(due - 1), []);
+    assert.partialDeepStrictEqual((await scan(due))[0], {
+      task: "authorize CI",
+      since: start,
+      priority: "remind",
+    });
+    const dismissal = h.state.timeline.at(-1);
+    dismissal.created_at = "2026-10-05T00:00:00Z";
+    assert.equal((await scan(due))[0]?.since, "2026-10-05T00:00:00.000Z");
+    dismissal.dismissed_review.review_id = 99;
+    assert.equal((await scan(due))[0]?.since, "2026-09-01T00:00:00.000Z");
+    dismissal.dismissed_review.review_id = review.id;
+    dismissal.dismissed_review.state = "approved";
+    assert.equal((await scan(due))[0]?.since, "2026-09-01T00:00:00.000Z");
+    dismissal.dismissed_review.state = "changes_requested";
+    h.state.workflowRuns = [];
+    assert.equal((await runStaleLifecycle(h.options)).decisions[0].reason, "maintainer-handoff");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("checks each outstanding writer return at the start of CI approval", async () => {
     const seed = requestedChanges("2026-10-02T00:00:00Z", READY);
     seed.workflowRuns = [{ ...blockedCi(), created_at: "2026-10-12T00:00:00Z" }];
@@ -2199,6 +2236,18 @@ describe("Barnacle maintainer handoffs", () => {
     const due = Date.parse(RECENT) + 7 * DAY;
     assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
     assert.equal((await scan(due)).action, "warn");
+    const prior = { ...blockedCi(), id: 899, created_at: OLD };
+    h.state.workflowRuns.push(prior);
+    const pulls = h.options.github.rest.pulls;
+    const listPulls = pulls.list;
+    pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12, state: "closed" }],
+    });
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    prior.created_at = new Date(NOW).toISOString();
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.state.workflowRuns.pop();
+    pulls.list = listPulls;
     h.run.actor = human;
     assert.equal((await scan()).action, "close");
     h.state.workflowRuns.unshift({

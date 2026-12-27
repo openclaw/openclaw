@@ -437,6 +437,17 @@ function latestForcePush(snapshot, through = Infinity) {
 }
 
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
+  const start = reviewWaitStart(snapshot, marker, since, status, end);
+  const reviewed = marker.at <= end ? marker.at : (marker.prior ?? start);
+  return Math.max(
+    start,
+    ...(snapshot.changeRequests ?? [])
+      .filter((request) => request.dismissed && request.at > reviewed && request.until <= end)
+      .map((request) => request.until),
+  );
+}
+
+function reviewWaitStart(snapshot, marker, since, status, end) {
   const pushed = time(latestForcePush(snapshot)?.created_at);
   const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
   let first = marker.at <= end && marker.state !== "needs-changes" ? marker.at : 0;
@@ -939,10 +950,11 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   if (!marker || marker.head !== snapshot.pr.head.sha) {
     return approvalStart;
   }
+  const changeRequests = (snapshot.changeRequests ?? []).filter(({ at }) => at <= approvalStart);
   const changeRequestedAt = Math.max(
     0,
-    ...(snapshot.changeRequests ?? [])
-      .filter(({ at, until }) => at <= approvalStart && (!until || until > approvalStart))
+    ...changeRequests
+      .filter(({ until }) => !until || until > approvalStart)
       .map((request) => request.at),
   );
   const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= approvalStart);
@@ -951,7 +963,13 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     snapshot.timeline.filter((entry) => time(entry.created_at) > approvalStart),
     new Set([...PR_HANDOFFS, ...AUTHOR_STATUSES]),
   );
-  const historical = { ...snapshot, timeline, pr: { ...snapshot.pr, labels }, changeRequestedAt };
+  const historical = {
+    ...snapshot,
+    timeline,
+    pr: { ...snapshot.pr, labels },
+    changeRequestedAt,
+    changeRequests: changeRequests.filter(({ until }) => !until || until <= approvalStart),
+  };
   if (marker.at > approvalStart) {
     const active = PR_HANDOFFS.filter((name) => labels.includes(name));
     if (active.length !== 1) {

@@ -166,7 +166,18 @@ function hasReviewHandoff(pr, timeline) {
   );
 }
 
-async function outstandingChangeRequests(io, pr, reviews) {
+async function outstandingChangeRequests(io, pr, reviews, timeline) {
+  const dismissals = new Map();
+  for (const event of timeline) {
+    const dismissed = event.dismissed_review;
+    if (
+      event.event === "review_dismissed" &&
+      dismissed?.state === "changes_requested" &&
+      time(event.created_at)
+    ) {
+      dismissals.set(String(dismissed.review_id), time(event.created_at));
+    }
+  }
   const decisions = reviews.filter(
     ({ state, author, commit_id, submittedAt }) =>
       commit_id === pr.head.sha &&
@@ -184,7 +195,14 @@ async function outstandingChangeRequests(io, pr, reviews) {
         Number(b.state === "CHANGES_REQUESTED") - Number(a.state === "CHANGES_REQUESTED"),
     );
     const login = ordered.at(-1).author.login;
-    if (!login || !ordered.some((review) => review.state === "CHANGES_REQUESTED")) {
+    const dismissedAt = (review) =>
+      review.state === "DISMISSED" && Number.isSafeInteger(review.id) && review.id > 0
+        ? dismissals.get(String(review.id))
+        : 0;
+    if (
+      !login ||
+      !ordered.some((review) => review.state === "CHANGES_REQUESTED" || dismissedAt(review))
+    ) {
       continue;
     }
     const permission = await repositoryPermission(io, login);
@@ -192,11 +210,14 @@ async function outstandingChangeRequests(io, pr, reviews) {
       continue;
     }
     for (const [index, review] of ordered.entries()) {
+      const at = time(review.submittedAt);
+      const next = time(ordered[index + 1]?.submittedAt);
+      const dismissal = dismissedAt(review);
       if (review.state === "CHANGES_REQUESTED") {
-        requested.push({
-          at: time(review.submittedAt),
-          until: time(ordered[index + 1]?.submittedAt),
-        });
+        requested.push({ at, until: next });
+      } else if (dismissal > at) {
+        const until = next && next < dismissal ? next : dismissal;
+        requested.push({ at, until, dismissed: until === dismissal });
       }
     }
   }
@@ -530,9 +551,15 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
       uniqueSource: true,
       unexecuted,
     });
+    const boundary = confirmed.forkRun
+      ? time(confirmed.forkRun.created_at)
+      : (confirmed.released ?? 0);
     if (
       !confirmed.task &&
-      ordered.some((run) => !run.pull_requests?.length && approvalCapable(run))
+      ordered.some(
+        (run) =>
+          !run.pull_requests?.length && approvalCapable(run) && time(run.created_at) >= boundary,
+      )
     ) {
       return { ...unknown, needsSourceCheck: true };
     }
@@ -979,7 +1006,9 @@ export async function snapshotOf(
   const ci = inspectChecks
     ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
     : {};
-  const changeRequests = checkReview ? await outstandingChangeRequests(io, pr, reviews) : [];
+  const changeRequests = checkReview
+    ? await outstandingChangeRequests(io, pr, reviews, timeline)
+    : [];
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
