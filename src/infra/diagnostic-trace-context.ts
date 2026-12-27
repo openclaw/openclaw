@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
 import { AsyncContext } from "../shared/async-context.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const TRACEPARENT_VERSION = "00";
 const DEFAULT_TRACE_FLAGS = "01";
@@ -16,6 +17,7 @@ export type DiagnosticTraceContext = {
   readonly traceId: string;
   readonly spanId?: string;
   readonly parentSpanId?: string;
+  readonly localParent?: true;
   readonly traceFlags?: string;
 };
 
@@ -36,6 +38,27 @@ function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("
 }
 
 const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_SCOPE_STATE_KEY);
+const localSpans = resolveGlobalSingleton(
+  Symbol.for("openclaw.diagnosticTrace.localSpans"),
+  () => new WeakSet<object>(),
+);
+
+function withSpanOrigin(context: DiagnosticTraceContext, local: boolean): DiagnosticTraceContext {
+  if (local) {
+    localSpans.add(context);
+  }
+  return context;
+}
+
+export function copyDiagnosticTraceOrigin(source: object, snapshot: object): void {
+  if (!("trace" in snapshot) || typeof snapshot.trace !== "object" || snapshot.trace === null) {
+    return;
+  }
+  const original = Object.getOwnPropertyDescriptor(source, "trace")?.value;
+  if (localSpans.has(original)) {
+    localSpans.add(snapshot.trace);
+  }
+}
 
 export function isValidDiagnosticTraceId(value: unknown): value is string {
   return typeof value === "string" && TRACE_ID_RE.test(value) && isNonZeroHex(value);
@@ -65,12 +88,16 @@ export function normalizeDiagnosticTraceContext(
   if (candidate.traceFlags !== undefined && !isValidDiagnosticTraceFlags(candidate.traceFlags)) {
     return undefined;
   }
-  return {
-    traceId: candidate.traceId,
-    ...(candidate.spanId ? { spanId: candidate.spanId } : {}),
-    ...(candidate.parentSpanId ? { parentSpanId: candidate.parentSpanId } : {}),
-    ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
-  };
+  return withSpanOrigin(
+    {
+      traceId: candidate.traceId,
+      ...(candidate.spanId ? { spanId: candidate.spanId } : {}),
+      ...(candidate.parentSpanId ? { parentSpanId: candidate.parentSpanId } : {}),
+      ...(candidate.localParent === true ? { localParent: true } : {}),
+      ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
+    },
+    localSpans.has(candidate),
+  );
 }
 
 function normalizeTraceField(
@@ -134,19 +161,26 @@ export function createDiagnosticTraceContext(
   const parsed = parseDiagnosticTraceparent(input.traceparent);
   let traceId = normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ?? parsed?.traceId;
   let spanId = normalizeTraceField(input.spanId, isValidDiagnosticSpanId) ?? parsed?.spanId;
+  const localSpan = !spanId || localSpans.has(input);
   const bytes = !traceId && !spanId ? randomBytes(24) : undefined;
   traceId ??= randomNonZeroHex(16, bytes?.toString("hex", 0, 16));
   spanId ??= randomNonZeroHex(8, bytes?.toString("hex", 16));
   const parentSpanId = normalizeTraceField(input.parentSpanId, isValidDiagnosticSpanId);
-  return {
-    traceId,
-    spanId,
-    ...(parentSpanId && parentSpanId !== spanId ? { parentSpanId } : {}),
-    traceFlags:
-      normalizeTraceField(input.traceFlags, isValidDiagnosticTraceFlags) ??
-      parsed?.traceFlags ??
-      DEFAULT_TRACE_FLAGS,
-  };
+  return withSpanOrigin(
+    {
+      traceId,
+      spanId,
+      ...(input.localParent && parentSpanId && parentSpanId !== spanId
+        ? { localParent: true }
+        : {}),
+      ...(parentSpanId && parentSpanId !== spanId ? { parentSpanId } : {}),
+      traceFlags:
+        normalizeTraceField(input.traceFlags, isValidDiagnosticTraceFlags) ??
+        parsed?.traceFlags ??
+        DEFAULT_TRACE_FLAGS,
+    },
+    localSpan,
+  );
 }
 
 export function createChildDiagnosticTraceContext(
@@ -160,6 +194,8 @@ export function createChildDiagnosticTraceContext(
     traceId: parent.traceId,
     spanId: input.spanId,
     parentSpanId,
+    localParent:
+      parentSpanId === parent.spanId && localSpans.has(parent) ? true : input.localParent,
     traceFlags: input.traceFlags ?? parent.traceFlags,
   });
 }
@@ -177,12 +213,16 @@ export function createDiagnosticTraceContextFromActiveScope(
 export function freezeDiagnosticTraceContext(
   context: DiagnosticTraceContext,
 ): DiagnosticTraceContext {
-  return Object.freeze({
-    traceId: context.traceId,
-    ...(context.spanId ? { spanId: context.spanId } : {}),
-    ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
-    ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
-  });
+  return withSpanOrigin(
+    Object.freeze({
+      traceId: context.traceId,
+      ...(context.spanId ? { spanId: context.spanId } : {}),
+      ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
+      ...(context.localParent ? { localParent: true as const } : {}),
+      ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
+    }),
+    localSpans.has(context),
+  );
 }
 
 export function getActiveDiagnosticTraceContext(): DiagnosticTraceContext | undefined {

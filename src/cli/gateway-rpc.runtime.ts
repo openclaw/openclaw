@@ -5,6 +5,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway, isImplicitLocalGatewayTarget } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { assertGatewayCliMessageContext } from "../gateway/operator-cli-message-input.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
@@ -92,6 +93,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     },
     async () =>
       await callGateway<T>({
+        ...cliGatewayTraceOptions(),
         config: opts.config,
         url: opts.url,
         expectUrl: opts.expectUrl,

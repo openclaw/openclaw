@@ -10,6 +10,11 @@ import {
 type PropagatedTraceContext = DiagnosticTraceContext & { readonly exportEligible?: boolean };
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
+  startGatewayHttpSpan?: (
+    trace: DiagnosticTraceContext,
+    method: string,
+    scheme: "http" | "https",
+  ) => (statusCode?: number, failed?: boolean) => void;
   postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
@@ -45,6 +50,28 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {
   return tracePropagationState.activeBridge?.prepareEvent !== undefined;
+}
+
+export function startDiagnosticGatewayHttpSpan(
+  trace: DiagnosticTraceContext,
+  method: string,
+  scheme: "http" | "https",
+) {
+  try {
+    const end = tracePropagationState.activeBridge?.startGatewayHttpSpan?.(trace, method, scheme);
+    if (end) {
+      return (statusCode: number | undefined, failed: boolean) => {
+        try {
+          end(statusCode, failed);
+        } catch {
+          console.error("[diagnostic-trace-propagation] failed to finish HTTP span");
+        }
+      };
+    }
+  } catch {
+    console.error("[diagnostic-trace-propagation] failed to start HTTP span");
+  }
+  return undefined;
 }
 
 export function registerDiagnosticTracePropagationBridge(

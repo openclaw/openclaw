@@ -373,6 +373,26 @@ it.each([
   },
 );
 
+it("passes TRACEPARENT through an agent model override without changing backend authority", async () => {
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  vi.stubEnv("TRACEPARENT", traceparent);
+  mockConfig(testStore.store, { agents: { ownership: "explicit", entries: { solo: {} } } });
+  callGateway.mockResolvedValue(gatewaySuccessReply("done"));
+  await agentCliCommand({ message: "hi", to: "+1555", model: "test/example" }, runtime);
+  const request = gatewayRequest();
+  expect(request).toMatchObject({
+    ...backendAuthority,
+    method: "agent",
+    params: { model: "test/example" },
+  });
+  const traceRequest = request.traceRequest;
+  if (typeof traceRequest !== "function") {
+    throw new Error("Expected the CLI trace callback on the agent RPC");
+  }
+  expect(traceRequest("connect")).toBeUndefined();
+  expect(traceRequest("agent")).toMatchObject({ traceparent });
+});
+
 it("keeps ordinary gateway URL override runs least-privilege", async () => {
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://gateway-override.example");
   mockRemoteGatewayRoster("sole");

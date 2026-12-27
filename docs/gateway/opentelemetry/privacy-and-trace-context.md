@@ -1,5 +1,5 @@
 ---
-summary: "Continue an upstream W3C trace through the Gateway WebSocket, and control what content leaves the process"
+summary: "Continue a W3C trace through Gateway HTTP, WebSocket and CLI requests, and control what content leaves the process"
 title: "Privacy and trace context"
 sidebarTitle: "Privacy and trace context"
 read_when:
@@ -7,6 +7,16 @@ read_when:
   - You need to know exactly what prompt, response, or tool content is exported
   - You are approving `captureContent` against a retention policy
 ---
+
+## Continue an HTTP or CLI trace
+
+HTTP requests start local traces by default, including after an upgrade. To continue a W3C trace through a webhook, OpenAI-compatible request or WebSocket handshake, first configure your reverse proxy to strip untrusted `traceparent` values and supply only trusted ones. Then add its IP address or CIDR to `diagnostics.otel.httpTraceparentProxies`.
+
+The direct peer on an ordinary HTTP connection must match **both** that list and `gateway.trustedProxies`. Forwarded addresses do not count. Other connections and missing or malformed headers start a new trace. A handshake header never applies to later RPCs.
+
+The Gateway reads this header before authentication. It can affect trace grouping and sampling, never access. Do not broaden [trusted proxy access](/gateway/trusted-proxy-auth) just to enable tracing. The Gateway does not import `tracestate` or `baggage`.
+
+For scripts, set `TRACEPARENT` in the environment of the `openclaw` command. The CLI sends a valid value on each Gateway RPC after connecting. It ignores malformed values. This does not trace commands that run entirely locally.
 
 ## Continue an upstream WebSocket trace
 

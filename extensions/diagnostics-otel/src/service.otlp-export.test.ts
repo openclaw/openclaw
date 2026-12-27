@@ -565,6 +565,10 @@ test("leaves message and exec spans parentless when no ancestor was exported", a
 
   const spans = sdk.exporter.getFinishedSpans();
   expect(spans.map((span) => span.name)).toEqual(["openclaw.message.processed", "openclaw.exec"]);
+  expect(spans.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    true,
+  ]);
   for (const span of spans) {
     expect(span.parentSpanContext).toBeUndefined();
     expect(span.spanContext().traceId).not.toBe(requestScope.traceId);

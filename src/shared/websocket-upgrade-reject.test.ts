@@ -9,6 +9,8 @@ import {
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import {
+  markWebSocketUpgradeAccepted,
+  observeWebSocketUpgrade,
   rejectWebSocketUpgrade,
   type WebSocketUpgradeRejection,
 } from "../shared/websocket-upgrade-reject.js";
@@ -93,6 +95,27 @@ describe("rejectWebSocketUpgrade", () => {
     },
   );
 
+  it.each([0, 128])(
+    "waits for deferred acceptance after the route writes %i bytes",
+    async (bytes) => {
+      const socket = Object.assign(new Duplex({ read() {} }), { bytesWritten: 0 });
+      const finish = vi.fn();
+      const complete = observeWebSocketUpgrade(socket, finish);
+      const closed = once(socket, "close");
+      try {
+        socket.bytesWritten += bytes;
+        complete();
+        expect(finish).not.toHaveBeenCalled();
+        markWebSocketUpgradeAccepted(socket);
+        expect(finish.mock.calls).toEqual([[101, false]]);
+      } finally {
+        socket.destroy();
+        await closed;
+      }
+      expect(finish).toHaveBeenCalledOnce();
+    },
+  );
+
   it("flushes a custom reason and headers before destroying the socket", async () => {
     let response = "";
     let flush = () => {};
@@ -109,7 +132,11 @@ describe("rejectWebSocketUpgrade", () => {
       reason: "WebSocket Required",
       headers: { Upgrade: "websocket", "Retry-After": "1" },
     };
+    const finish = vi.fn();
+    const complete = observeWebSocketUpgrade(socket, finish);
     rejectWebSocketUpgrade(socket, rejection);
+    complete();
+    expect(finish).not.toHaveBeenCalled();
     expect(response).toBe(
       "HTTP/1.1 426 WebSocket Required\r\nConnection: close\r\n" +
         "Upgrade: websocket\r\nRetry-After: 1\r\n\r\n",
@@ -117,7 +144,27 @@ describe("rejectWebSocketUpgrade", () => {
     expect(socket.destroyed).toBe(false);
     flush();
     await closed;
+    expect(finish.mock.calls).toEqual([[426, false]]);
     expect(socket.destroyed).toBe(true);
+  });
+
+  it("does not report delivery when a rejection fails to flush", async () => {
+    const socket = new Duplex({
+      read() {},
+      write(_chunk, _encoding, callback) {
+        callback(new Error("interrupted"));
+      },
+    });
+    const finish = vi.fn();
+    const complete = observeWebSocketUpgrade(socket, finish);
+    const closed = new Promise<void>((resolve) => {
+      socket.once("close", resolve);
+    });
+    socket.once("error", () => socket.destroy());
+    rejectWebSocketUpgrade(socket, { status: 401 });
+    complete();
+    await closed;
+    expect(finish.mock.calls).toEqual([[undefined, true]]);
   });
 
   it("destroys the socket when writing throws", () => {

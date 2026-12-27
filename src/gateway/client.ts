@@ -6,7 +6,10 @@ import type {
   GatewayClientOptions as BaseGatewayClientOptions,
   GatewayClientRequestOptions,
 } from "../../packages/gateway-client/src/client.js";
-import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_MODES,
+} from "../../packages/gateway-protocol/src/client-info.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   clearDeviceAuthToken,
@@ -37,6 +40,7 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { type DeviceAuthEntry, normalizeDeviceAuthRole } from "../shared/device-auth.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import { VERSION } from "../version.js";
+import { cliGatewayTraceOptions, getCliGatewayTrace } from "./cli-trace.js";
 import type { GatewaySshRoute } from "./connection-details.js";
 
 export {
@@ -226,6 +230,11 @@ export class GatewayClient {
     }
     return new BaseGatewayClient({
       ...baseOptions,
+      traceRequest:
+        baseOptions.traceRequest ??
+        (baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
+          ? cliGatewayTraceOptions(baseOptions.env).traceRequest
+          : getCliGatewayTrace()),
       ...((baseOptions.role ?? "operator") === "operator" &&
         !baseOptions.onEvent &&
         !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {

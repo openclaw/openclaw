@@ -550,7 +550,10 @@ export function createDiagnosticsOtelService(
       const tracer = active.traceProvider
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
-      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
+      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
+        captureContent,
+        sdkPreloaded,
+      });
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
@@ -638,6 +641,7 @@ export function createDiagnosticsOtelService(
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
             postgresTraceComment: otel.postgresTraceComment === true,
+            startGatewayHttpSpan: diagnosticsTrace.startGatewayHttpSpan,
             shouldPrepareEvent(event) {
               return (
                 event.type === "model.call.started" ||
@@ -679,9 +683,8 @@ export function createDiagnosticsOtelService(
                     exportEligible:
                       spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&
-                      diagnosticsTrace.activeTrustedSpans
-                        .get(traceContext.spanId)
-                        ?.isRecording() === true,
+                      diagnosticsTrace.activeExportedSpan(traceContext.spanId)?.isRecording() ===
+                        true,
                   }
                 : undefined;
             },
