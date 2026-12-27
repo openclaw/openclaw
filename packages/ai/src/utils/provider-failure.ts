@@ -153,7 +153,10 @@ export function retryDetailKeys(response: boolean) {
 // entire list. Field selection still requires a single response object.
 function readRetryDiagnostic(text: string) {
   const status = extractErrorHttpStatus(text, "rejection");
-  const body = status ? status.rest.replace(RETRY_REASON_PREFIX_RE, "") : text;
+  const message = status ? status.rest.replace(RETRY_REASON_PREFIX_RE, "") : text;
+  // The Google Gen AI SDK prefixes an error chunk with its RPC status.
+  // Projection can add an HTTP status before the same SDK message.
+  const body = message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;

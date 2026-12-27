@@ -197,10 +197,11 @@ export function resolveRetryAfterMs(
 ): number | undefined {
   const body = typeof errorBody === "string" ? safeParseJsonRecord(errorBody) : errorBody;
   const headers = parseRetryAfterErrorTiming(body, nowMs);
+  const { retryMessage, retryDiagnostic } = resolveRetryEvidence(message, errorBody);
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
-      retryTextSeconds(resolveRetryMessage(message, errorBody), nowMs, message),
+      retryTextSeconds(retryMessage, nowMs, retryDiagnostic),
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
@@ -212,12 +213,16 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
 
 // Use the same attempt for the retry floor and the quota window. SDKs may
 // keep its details separate from the headline, including on a thrown error.
-export function resolveRetryMessage(message: string | undefined, source?: unknown) {
+function resolveRetryEvidence(message: string | undefined, source?: unknown) {
   const details = typeof source === "string" ? [source] : readDirectErrorDetails(source, "timing");
   return resolveFailoverEvidence({
     message,
     details: details?.filter((text) => text.includes("attempts")),
-  }).retryMessage;
+  });
+}
+
+export function resolveRetryMessage(message: string | undefined, source?: unknown) {
+  return resolveRetryEvidence(message, source).retryMessage;
 }
 
 export function hasLongWindowRateLimitEvidence(raw: string | undefined): boolean {

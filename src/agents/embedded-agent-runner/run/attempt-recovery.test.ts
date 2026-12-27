@@ -1152,6 +1152,41 @@ describe("recoverEmbeddedRunAttempt", () => {
     }
   });
 
+  it.each([
+    [1, 2_000],
+    [12, 12_000],
+    [75, null],
+  ] as const)(
+    "paces SDK attempts with a %i-second delay behind a headline",
+    async (seconds, expectedMs) => {
+      const error = new APIError(
+        429,
+        {
+          message: "Too many requests",
+          attempts: [{ status: 429, details: { details: [{ retryDelay: seconds + "s" }] } }],
+        },
+        undefined,
+        new Headers({ "retry-after": "2" }),
+      );
+      const recovery = recoverAfterTransportDrop({
+        ...promptError(error),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxDelayMs:
+          SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+        content: [],
+        diagnostics: [],
+      });
+      if (expectedMs === null) {
+        await expect(recovery).rejects.toBe(error);
+        expect(sleepWithAbort).not.toHaveBeenCalled();
+      } else {
+        expect((await recovery).recovery).toMatchObject({ action: "retry" });
+        expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(expectedMs, undefined);
+      }
+    },
+  );
+
   it.each([undefined, "Busy"])(
     "scopes structured delays before and after SDK projection (%s)",
     async (message) => {

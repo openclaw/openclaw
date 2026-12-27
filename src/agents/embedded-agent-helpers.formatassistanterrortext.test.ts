@@ -1267,6 +1267,8 @@ describe("formatAssistantErrorText", () => {
     "429 RESOURCE_EXHAUSTED: ",
     "429 status code (exceeded limit)\n",
     "503 status code (no body)\r\n",
+    "got status: RESOURCE_EXHAUSTED. ",
+    "429: got status: RESOURCE_EXHAUSTED. ",
   ])("preserves a structured retry floor after %s", (prefix) => {
     const body = JSON.stringify({
       error: {
