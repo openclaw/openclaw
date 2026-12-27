@@ -40,6 +40,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 4_096,
   },
   {
+    id: "promised_work",
+    owner: "promised-work-prompt.ts",
+    region: "stable",
+    includedWhen: "always",
+    budgetBytes: 224,
+  },
+  {
     id: "provider_stable_prefix",
     owner: "provider contribution (stablePrefix)",
     region: "stable",

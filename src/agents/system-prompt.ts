@@ -36,6 +36,7 @@ import type {
   EmbeddedSandboxInfo,
 } from "./embedded-agent-runner/types.js";
 import { filterProjectScopedCuratedContextFiles } from "./project-memory-bootstrap.js";
+import { buildPromisedWorkPromptSection } from "./promised-work-prompt.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 import {
   buildProjectContextSection,
@@ -473,6 +474,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
     interaction_style: () => providerSectionOverrides.interaction_style,
     execution_bias: () => providerSectionOverrides.execution_bias,
+    promised_work: () => buildPromisedWorkPromptSection(),
     provider_stable_prefix: () => providerStablePrefix,
     runtime_context: () => buildRuntimeContextSection(),
     workspace: () => [directorySection, workspaceOnlyGuidance, workspaceNotes],
