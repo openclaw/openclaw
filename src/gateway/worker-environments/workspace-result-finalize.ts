@@ -155,6 +155,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
       (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
     );
     const aborted = params.signal?.aborted && error === params.signal.reason;
+    let abandoned = false;
     if (
       !disconnected &&
       !aborted &&
@@ -172,10 +173,10 @@ export async function recoverWorkspaceBeforeTurn(params: {
         !(await hasUnfinishedWorkspaceSave(params.placements, pending))
       ) {
         await params.placements.abandonWorkspaceResult(pending, assertCurrent);
-        return;
+        abandoned = true;
       }
     }
-    if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
+    if (!abandoned && params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
       const cancelled =
         disconnected &&
         (await params.placements

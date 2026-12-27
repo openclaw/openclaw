@@ -16,7 +16,7 @@ export async function requestCloudWorkerStop(
   client: Pick<GatewayBrowserClient, "request">,
   session: { key: string; agentId?: string },
   startup: Pick<ApplicationPlacementStartup, "pause">,
-  discardUnsaved = false,
+  discardUnsavedGeneration?: number,
 ): Promise<void> {
   startup.pause(session.key, t("sessionsView.initialTurnPausedByWorkerStop"), recoveryAccess);
   await client.request(
@@ -24,7 +24,9 @@ export async function requestCloudWorkerStop(
     {
       key: session.key,
       ...(session.agentId ? { agentId: session.agentId } : {}),
-      ...(discardUnsaved ? { discardUnsaved: true } : {}),
+      ...(discardUnsavedGeneration === undefined
+        ? {}
+        : { discardUnsaved: { expectedGeneration: discardUnsavedGeneration } }),
     },
     { timeoutMs: null },
   );
@@ -32,7 +34,7 @@ export async function requestCloudWorkerStop(
 
 export function stopCloudWorkerMessage(action: CloudWorkerStopAction): string {
   const description = t(`${action.copyKey}Description`);
-  return action.discardsUnsaved
+  return action.discardUnsavedGeneration !== undefined
     ? `${description} ${t("sessionsView.stopDiscardsUnsaved")}`
     : description;
 }

@@ -115,13 +115,15 @@ function expectFilesStay({ service, environmentId }: PairedDevice) {
 
 type PairedDevice = Awaited<ReturnType<typeof pairedDevice>>;
 
-const STOP = { ...REQUEST, discardUnsaved: true };
+function confirmedStop(generation: number) {
+  return { ...REQUEST, discardUnsaved: { expectedGeneration: generation } };
+}
 
 it("stops a chat whose device files cannot be saved and discards them", async () => {
   const device = await pairedDevice();
   const { harness, placements, active } = device;
 
-  await expect(harness.service.reclaim(STOP)).resolves.toMatchObject({
+  await expect(harness.service.reclaim(confirmedStop(active.generation))).resolves.toMatchObject({
     state: "reclaimed",
     turnClaim: null,
   });
@@ -151,10 +153,27 @@ it("keeps the chat running with its files when a cleanup stops it without the pe
   expectFilesStay(device);
 });
 
+it("keeps the files of a placement that replaced the one the person confirmed", async () => {
+  const device = await pairedDevice();
+  const { harness, placements, active } = device;
+
+  await expect(harness.service.reclaim(confirmedStop(active.generation - 1))).rejects.toThrow();
+
+  expect(placements.get(REQUEST.sessionId)).toMatchObject({ state: "active", turnClaim: null });
+  expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+    expect.objectContaining({
+      unsaved: { directory: active.remoteWorkspaceDir, chat: "running" },
+    }),
+  );
+  expectFilesStay(device);
+});
+
 it("keeps the device files when the device is offline during Stop", async () => {
   const device = await pairedDevice({ offline: true });
 
-  await expect(device.harness.service.reclaim(STOP)).rejects.toThrow();
+  await expect(
+    device.harness.service.reclaim(confirmedStop(device.active.generation)),
+  ).rejects.toThrow();
 
   expect(device.harness.reportWorkspaceResultRecoveryFailure).not.toHaveBeenCalledWith(
     expect.objectContaining({ unsaved: expect.anything() }),
@@ -173,7 +192,9 @@ it("stops a chat whose save from before a restart cannot finish", async () => {
   const device = await pairedDevice();
   await leaveSaveFromBeforeRestart(device);
 
-  await expect(device.harness.service.reclaim(STOP)).resolves.toMatchObject({
+  await expect(
+    device.harness.service.reclaim(confirmedStop(device.active.generation)),
+  ).resolves.toMatchObject({
     state: "reclaimed",
   });
 
@@ -221,6 +242,8 @@ it("keeps an idle chat that cannot be saved running with its files until someone
   expect(placements.get(active.sessionId)).toMatchObject({ state: "active", turnClaim: null });
   expectFilesStay(device);
 
-  await expect(harness.service.reclaim(STOP)).resolves.toMatchObject({ state: "reclaimed" });
+  await expect(harness.service.reclaim(confirmedStop(active.generation))).resolves.toMatchObject({
+    state: "reclaimed",
+  });
   expectFilesDiscarded(device);
 });

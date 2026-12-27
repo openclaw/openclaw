@@ -262,12 +262,18 @@ it("reports an input refresh failure without claiming the turn ran", async () =>
   expect(pending).toMatchObject({ claimId: claim.claimId, workspaceAcceptedAtMs: null });
 });
 
-it("starts a device turn while the previous files still cannot be saved", async () => {
+it("keeps a device chat on its device without starting a turn its new inputs missed", async () => {
   const f = await fixture(new Error("permission denied, open 'private.txt'"), "remote-exec");
+  await f.stage();
   const claim = await f.claim("repair-turn");
-  await expect(f.execute(claim, true)).resolves.toBeUndefined();
+  await expect(f.execute(claim, true)).rejects.toMatchObject({
+    name: "WorkerWorkspaceReconciliationError",
+  });
   expect(placements.validateTurnClaim(claim)).toBe(true);
   expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  await expect(fs.stat(path.join(f.remote, "incoming/file.txt"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
 it("classifies an offline node during input refresh while retaining recovery custody", async () => {

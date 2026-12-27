@@ -484,7 +484,9 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                 ) &&
                 !options.isShuttingDown?.() &&
                 !wasAccepted();
-              if (saveFailed && request.discardUnsaved !== true) {
+              const discardConfirmed =
+                request.discardUnsaved?.expectedGeneration === current.generation;
+              if (saveFailed && !discardConfirmed) {
                 const resumed = await resumeUnsavedDeviceWorkspace(options, {
                   placement: current,
                   recovery,
@@ -501,7 +503,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                   throw error;
                 }
               }
-              if (saveFailed && request.discardUnsaved === true) {
+              if (saveFailed && discardConfirmed) {
                 const released = await discardUnsavedDeviceWorkspace(options, {
                   placement: current,
                   recovery,

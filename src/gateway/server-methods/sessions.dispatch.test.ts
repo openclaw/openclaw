@@ -792,12 +792,12 @@ describe("sessions.dispatch", () => {
         reclaimContext(() => reclaimed, reclaim),
         undefined,
         {
-          discardUnsaved: true,
+          discardUnsaved: { expectedGeneration: 4 },
         },
       );
 
       expect(reclaim).toHaveBeenCalledExactlyOnceWith(
-        { sessionId, sessionKey, agentId: "main", discardUnsaved: true },
+        { sessionId, sessionKey, agentId: "main", discardUnsaved: { expectedGeneration: 4 } },
         undefined,
       );
     });

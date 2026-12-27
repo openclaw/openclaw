@@ -151,6 +151,15 @@ describe("chat pane worker stop", () => {
     );
     expect(resolveCloudWorkerStopAction(undefined)).toBeNull();
   });
+  it("asks to discard unsaved files only for a synchronized paired-device workspace", () => {
+    const device = activePlacementSession().placement;
+    device.runner = { kind: "device", status: "available" };
+    expect(resolveCloudWorkerStopAction(device)?.discardUnsavedGeneration).toBe(device.generation);
+    expect(
+      resolveCloudWorkerStopAction(device, { deviceId: "device-1", path: "/home/me/project" })
+        ?.discardUnsavedGeneration,
+    ).toBeUndefined();
+  });
   it.each([
     [0, "device", "Runs on device", "Stop session on device…"],
     [0, "profile", "Cloud device", "Stop cloud device…"],
@@ -275,7 +284,11 @@ describe("chat pane worker stop", () => {
       expect(pausesBeforeConfirmation).toBe(0);
       expect(request).toHaveBeenCalledWith(
         "sessions.reclaim",
-        { key: session.key, agentId: "main", discardUnsaved: true },
+        {
+          key: session.key,
+          agentId: "main",
+          discardUnsaved: { expectedGeneration: session.placement.generation },
+        },
         { timeoutMs: null },
       );
       expect(pane.context.placementStartup.pause).toHaveBeenCalledExactlyOnceWith(

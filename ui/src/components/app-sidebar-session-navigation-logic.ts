@@ -286,7 +286,7 @@ export function buildSidebarSessionNavigationState(input: {
                   row.placement.workspaceResultConflict?.totalCount ?? 0,
                 ) || undefined
               : undefined,
-          cloudWorkerStopAction: resolveCloudWorkerStopAction(row.placement),
+          cloudWorkerStopAction: resolveCloudWorkerStopAction(row.placement, row.deviceFolder),
           hasAutomation: row.hasAutomation === true,
           pullRequest,
           outboxAttentionCount,

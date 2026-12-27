@@ -542,7 +542,7 @@ export async function stopCloudWorker(
     return;
   }
   if (
-    stopAction.discardsUnsaved &&
+    stopAction.discardUnsavedGeneration !== undefined &&
     !isSameCloudWorkerStopTarget(
       stopAction,
       scope.sessions.state.result?.sessions.find((row) => row.key === session.key)?.placement,
@@ -563,7 +563,7 @@ export async function stopCloudWorker(
         agentId,
       },
       scope.context.placementStartup,
-      stopAction.discardsUnsaved === true,
+      stopAction.discardUnsavedGeneration,
     );
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       return;

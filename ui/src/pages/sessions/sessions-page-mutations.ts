@@ -369,7 +369,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   async function stopCloudWorker(row: GatewaySessionRow) {
-    const stopAction = resolveCloudWorkerStopAction(row.placement);
+    const stopAction = resolveCloudWorkerStopAction(row.placement, row.deviceFolder);
     if (!stopAction || (stopAction.blocksActiveRun && row.hasActiveRun === true)) {
       return;
     }
@@ -391,7 +391,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     }
     const current = state.result?.sessions.find((entry) => entry.key === row.key);
     if (
-      stopAction.discardsUnsaved &&
+      stopAction.discardUnsavedGeneration !== undefined &&
       !isSameCloudWorkerStopTarget(stopAction, current?.placement)
     ) {
       return publishRequestError(scope, t("sessionsView.stopCloudWorkerStale", { session }));
@@ -405,7 +405,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
           ...(agentId ? { agentId } : {}),
         },
         scope.context.placementStartup,
-        stopAction.discardsUnsaved === true,
+        stopAction.discardUnsavedGeneration,
       );
       if (isRequestScopeCurrent(scope)) {
         await refreshSessionList(scope);

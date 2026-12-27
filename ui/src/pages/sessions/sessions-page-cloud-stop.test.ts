@@ -123,7 +123,11 @@ describe("sessions page cloud stop", () => {
       if (sendsStop) {
         expect(request).toHaveBeenCalledWith(
           "sessions.reclaim",
-          { key: target.key, agentId: "main", discardUnsaved: true },
+          {
+            key: target.key,
+            agentId: "main",
+            discardUnsaved: { expectedGeneration: placement.generation },
+          },
           { timeoutMs: null },
         );
       } else {

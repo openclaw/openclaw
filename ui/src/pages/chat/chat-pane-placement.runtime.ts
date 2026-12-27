@@ -32,7 +32,7 @@ export async function reclaimChatPanePlacement(params: {
   reconcileMutation: SessionCapability["reconcileMutation"];
 }): Promise<void> {
   const client = params.client;
-  const action = resolveCloudWorkerStopAction(params.row.placement);
+  const action = resolveCloudWorkerStopAction(params.row.placement, params.row.deviceFolder);
   const reclaiming = params.reclaimingKey === params.row.key;
   const placement = params.row.placement;
   const deviceOffline =
@@ -76,7 +76,12 @@ export async function reclaimChatPanePlacement(params: {
     title: t(`sessionsView.workerStop${copyKind}Title`),
     description: `${t(`sessionsView.workerStop${copyKind}Description`, {
       device: params.machineName || t("sessionsView.workerStopDeviceFallback"),
-    })}${resolveCloudWorkerStopAction(placement)?.discardsUnsaved ? ` ${t("sessionsView.stopDiscardsUnsaved")}` : ""}`,
+    })}${
+      resolveCloudWorkerStopAction(placement, params.row.deviceFolder)?.discardUnsavedGeneration !==
+      undefined
+        ? ` ${t("sessionsView.stopDiscardsUnsaved")}`
+        : ""
+    }`,
     confirm: async () => {
       if (!params.isCurrent()) {
         params.publishError(t("sessionsView.actionUnavailable"));
@@ -85,7 +90,7 @@ export async function reclaimChatPanePlacement(params: {
       const snapshot = params.currentGatewaySnapshot();
       const current = params.currentRow();
       const currentPlacement = current?.placement;
-      const currentAction = resolveCloudWorkerStopAction(currentPlacement);
+      const currentAction = resolveCloudWorkerStopAction(currentPlacement, current?.deviceFolder);
       const currentEnvironmentId =
         currentPlacement && "environmentId" in currentPlacement
           ? currentPlacement.environmentId
@@ -123,7 +128,7 @@ export async function reclaimChatPanePlacement(params: {
           client,
           { key, ...(agentId ? { agentId } : {}) },
           params.placementStartup,
-          currentAction.discardsUnsaved === true,
+          currentAction.discardUnsavedGeneration,
         );
         stopped = true;
         if (params.isCurrent()) {
