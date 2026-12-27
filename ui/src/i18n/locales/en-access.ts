@@ -30,19 +30,22 @@ const enAccess = {
     deny: "Deny",
     approveMatching: "Codes match — approve",
     kitSave: "Save recovery kit",
-    kitReplace: "Replace recovery kit",
-    kitClear: "Clear recovery kit",
-    kitClearConfirm: "Disable this recovery kit",
+    kitReplace: "Get a new recovery kit",
+    kitReplaceEffect: "Your old kit stops working.",
+    kitClear: "Turn off recovery kit",
+    kitClearEffect: "Your kit stops working, and you won’t have one until you make a new one.",
+    kitClearMemberEffect:
+      "Their kit stops working, and they won’t have one until they make a new one.",
+    kitClearConfirm: "Turn off this recovery kit",
     kitBrowserHandoff:
-      "To save or replace your recovery kit, open {hostname} in a browser approved for your account. Go to People → Remote access → Your devices.",
-    kitHelp:
-      "Use your kit to add a device without waiting for approval. Replacing or clearing it stops the previous kit from working.",
+      "To save a recovery kit or get a new one, open {hostname} in a browser approved for your account. Go to People → Remote access → Your devices.",
+    kitHelp: "Use your kit to add a device without waiting for approval.",
     kitMisuse: "If someone else used your recovery kit, removing the device isn’t enough.",
     kitMisuseWhat: "What to do",
     kitMisuseOwner:
       "Reset remote access on the computer that runs this claw. Until then, the kit still works.",
     kitMisuseMember:
-      "Replace or clear your kit first, so it stops working. Then remove the device, or ask the claw’s owner to.",
+      "Get a new recovery kit first, or turn yours off, so the old one stops working. Then remove the device, or ask the claw’s owner to.",
     deviceRequests: "Waiting for your approval",
     deviceRequestOwn: "A new device wants to use your account",
     deviceRequestMember: "{name} wants to use a new device",

@@ -142,7 +142,7 @@ it.each([false, true])(
   "explains a misused recovery kit whenever the account has one (member: %s)",
   async (member) => {
     const advice = member
-      ? "Replace or clear your kit first, so it stops working. Then remove the device"
+      ? "Get a new recovery kit first, or turn yours off, so the old one stops working. Then remove the device"
       : "Reset remote access on the computer that runs this claw";
     const show = (hasKit: boolean) => {
       const view = setup(member);

@@ -104,6 +104,15 @@
   flex-wrap: wrap;
 }
 
+.ocid-access__kit-action {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.ocid-access__actions:has(> .ocid-access__kit-action) {
+  align-items: flex-start;
+}
+
 .ocid-access__profile-select {
   display: grid;
   gap: var(--space-2);

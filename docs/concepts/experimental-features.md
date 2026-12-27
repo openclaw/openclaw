@@ -269,7 +269,7 @@ If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` remo
 
 Under **Your devices**:
 
-- Save an optional recovery kit. It restores your access until you replace or clear it, the owner removes you, or remote access is reset.
+- Save an optional recovery kit. It restores your access until you get a new one or turn it off, the owner removes you, or remote access is reset.
 - To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
 - [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
