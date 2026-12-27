@@ -673,7 +673,7 @@ function assignedInInterval(snapshot, marker, status, applied, removed = Infinit
   );
 }
 
-function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HANDOFFS) {
+function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HANDOFFS, after = 0) {
   if (!removed) {
     return {};
   }
@@ -695,6 +695,12 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
     }
   }
   for (const interval of intervals.toReversed()) {
+    if (time(interval.event.created_at) <= after) {
+      break;
+    }
+    if (interval.applied && interval.applied <= after) {
+      continue;
+    }
     const outcome = removedInterval(snapshot, interval, witnesses, marker);
     if (outcome.released || outcome.protection) {
       return outcome;
@@ -781,9 +787,30 @@ function labelHandoff(snapshot, witnesses) {
   if (!pr.head) {
     return issueHandoff(snapshot);
   }
+  const marker = reviewMarker(snapshot);
+  const handoff = prLabelHandoff(snapshot, witnesses, marker);
+  if (!handoff.released || labelTime(snapshot, PR_HANDOFFS, "labeled") <= handoff.released) {
+    return handoff;
+  }
+  const removed = labelTime(snapshot, PR_HANDOFFS, "unlabeled");
+  if (!Number.isFinite(removed)) {
+    return UNKNOWN_HANDOFF;
+  }
+  const later = clearedPrHandoff(
+    snapshot,
+    removed,
+    witnesses,
+    marker,
+    PR_HANDOFFS,
+    handoff.released,
+  );
+  return later.protection || later.released > handoff.released ? later : handoff;
+}
+
+function prLabelHandoff(snapshot, witnesses, marker) {
+  const { pr } = snapshot;
   const labels = labelsOf(pr);
   const active = PR_HANDOFFS.filter((name) => labels.includes(name));
-  const marker = reviewMarker(snapshot);
   if (marker?.handback && marker.head === pr.head.sha && active.length <= 1) {
     const outgoing = [marker.handback];
     const applied = labelTime(snapshot, outgoing, "labeled");

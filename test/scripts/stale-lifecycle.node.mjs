@@ -1511,6 +1511,35 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("checks a later ready interval before reusing a proof handback", async () => {
+    const h = harness(handOff(snapshot(), DECISION, firstProof));
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = "2026-10-02T00:00:00Z";
+    marker.body = authorVerdict(
+      marker.updated_at,
+      ` handback=${proofKind} handoff_reviewed_at=${firstProof}`,
+    );
+    h.state.comments[0] = comment(1, noticeBody(h.state.pr), "2026-10-09T00:00:00Z");
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    const due = Date.parse("2026-10-16T00:00:00Z");
+    assert.equal((await scan(due)).action, "close");
+    const applied = statusEvent(READY, "2026-10-10T00:00:00Z");
+    const removed = statusEvent(READY, RECENT, "unlabeled");
+    h.state.timeline.push(applied, removed);
+    for (const retained of [true, false]) {
+      if (!retained) {
+        h.state.pr.labels = ["stale"];
+        h.state.timeline.push(statusEvent(DECISION, "2026-10-15T00:00:00Z", "unlabeled"));
+      }
+      applied.actor = removed.actor = { id: 79, type: "Bot" };
+      assert.equal((await scan(due)).reason, "unknown-maintainer-handoff");
+      applied.actor = removed.actor = human;
+      assert.equal((await scan(due)).eligibleAt, "2026-10-21T10:00:00.000Z");
+    }
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps the leased ready start beyond eight visible confirmations", async () => {
     const h = harness(handOff(snapshot(), READY, firstProof));
     const marker = h.state.comments.at(-1);
