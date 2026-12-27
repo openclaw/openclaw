@@ -542,19 +542,19 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         callerOrigin: activation ? undefined : job.toolsAllowProvenance?.callerOrigin,
       };
       const prepare = async (attempt: number): ReturnType<typeof resolveCachedRuntime> => {
-        const canRetry = attempt < MAX_TRIGGER_PREPARATION_ATTEMPTS;
         try {
           const retained = await resolveCachedRuntime(
             { ...request, runtimeConfig: readCurrentConfig() },
             evaluationScope,
             { cancelSignal: params.abortSignal, wallClockMs: params.wallClockMs },
           );
-          if (!canRetry || retained.runtime.isCurrent()) {
+          if (retained.runtime.isCurrent()) {
             return retained;
           }
           retained.release();
+          throw new PluginInventoryRetiredError();
         } catch (error) {
-          if (!canRetry || !isPluginReloadInterruption(error)) {
+          if (attempt >= MAX_TRIGGER_PREPARATION_ATTEMPTS || !isPluginReloadInterruption(error)) {
             throw error;
           }
         }

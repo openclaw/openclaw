@@ -132,6 +132,16 @@ it("never replays a script that fails after a tool effect and plugin retirement"
   expect(effects).toBe(1);
 });
 
+function retireInventoryDuringLoad(): never {
+  throw new PluginInventoryRetiredError();
+}
+
+function retireFinishedLoad() {
+  const { prepared, registry } = preparePluginRuntime(1);
+  markPluginRegistryRetired(registry);
+  return prepared;
+}
+
 function replaceChannelOwnerDuringLoad(): never {
   const plugin = createChannelTestPluginBase({ id: "probe-channel" });
   const createChannelRegistry = () =>
@@ -146,12 +156,7 @@ function replaceChannelOwnerDuringLoad(): never {
 
 it.each([
   ["replaces the channel owner", replaceChannelOwnerDuringLoad],
-  [
-    "retires the plugin inventory",
-    () => {
-      throw new PluginInventoryRetiredError();
-    },
-  ],
+  ["retires the plugin inventory", retireInventoryDuringLoad],
   [
     "retires the inventory of several loading plugins",
     () => {
@@ -159,14 +164,7 @@ it.each([
       throw new AggregateError([cause, cause], "rollback failed", { cause });
     },
   ],
-  [
-    "retires a plugin that finished loading",
-    () => {
-      const { prepared, registry } = preparePluginRuntime(1);
-      markPluginRegistryRetired(registry);
-      return prepared;
-    },
-  ],
+  ["retires a plugin that finished loading", retireFinishedLoad],
 ] as const)(
   "keeps the occurrence when a reload %s during preparation",
   async (_name, interrupt) => {
@@ -187,13 +185,21 @@ it.each([
   },
 );
 
-it("reports a retryable failure when reloads interrupt every preparation attempt", async () => {
+it.each([
+  ["interrupt every load", retireInventoryDuringLoad],
+  ["retire every finished load", retireFinishedLoad],
+] as const)("reports a retryable failure when reloads %s", async (_name, prepare) => {
   let preparations = 0;
+  let runs = 0;
   const runtime = createCronScriptRuntime({
     config: {},
     prepareRuntime: async () => {
       preparations += 1;
-      throw new PluginInventoryRetiredError();
+      return prepare();
+    },
+    runHeadless: async () => {
+      runs += 1;
+      throw new Error("Expected no script run");
     },
   });
   const failed = await runtime.executePayload(request);
@@ -201,6 +207,7 @@ it("reports a retryable failure when reloads interrupt every preparation attempt
     throw new Error("Expected the retired inventory to stop preparation");
   }
   expect(preparations).toBe(3);
+  expect(runs).toBe(0);
   expect(
     resolveTransientCronRetryDecision({
       ...cronScriptFailureMetadata("payload", failed.code),
