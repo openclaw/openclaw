@@ -55,25 +55,31 @@ export function outboxPayloadStorageFailure(error: unknown): {
 
 type PayloadTotals = { count: number; bytes: bigint };
 
-async function readPayloadTotals(
+type StoredPayloadTotals = PayloadTotals | typeof OUTBOX_BACKFILL_PENDING;
+
+async function readPayloadTotals(usage: IDBObjectStore): Promise<StoredPayloadTotals> {
+  const stored: unknown = await requestResult(usage.get(OUTBOX_TOTALS_KEY));
+  if (stored === OUTBOX_BACKFILL_PENDING) {
+    return stored;
+  }
+  if (
+    !isRecord(stored) ||
+    typeof stored.count !== "number" ||
+    !Number.isSafeInteger(stored.count) ||
+    stored.count < 0 ||
+    typeof stored.bytes !== "bigint" ||
+    stored.bytes < 0n ||
+    (stored.count === 0 && stored.bytes !== 0n)
+  ) {
+    throw new Error("Invalid outbox payload totals");
+  }
+  return { count: stored.count, bytes: stored.bytes };
+}
+
+async function backfillPayloadTotals(
   payloads: IDBObjectStore,
   usage: IDBObjectStore,
 ): Promise<PayloadTotals> {
-  const stored: unknown = await requestResult(usage.get(OUTBOX_TOTALS_KEY));
-  if (stored !== OUTBOX_BACKFILL_PENDING) {
-    if (
-      !isRecord(stored) ||
-      typeof stored.count !== "number" ||
-      !Number.isSafeInteger(stored.count) ||
-      stored.count < 0 ||
-      typeof stored.bytes !== "bigint" ||
-      stored.bytes < 0n ||
-      (stored.count === 0 && stored.bytes !== 0n)
-    ) {
-      throw new Error("Invalid outbox payload totals");
-    }
-    return { count: stored.count, bytes: stored.bytes };
-  }
   const totals = { count: 0, bytes: 0n };
   const request = payloads.openCursor();
   await new Promise<void>((resolve, reject) => {
@@ -127,7 +133,7 @@ async function updatePayloadUsage<T>(
   change: (
     payloads: IDBObjectStore,
     usage: IDBObjectStore,
-    totals: PayloadTotals,
+    totals: StoredPayloadTotals,
   ) => T | Promise<T>,
   options?: IDBTransactionOptions,
 ): Promise<T> {
@@ -142,7 +148,7 @@ async function updatePayloadUsage<T>(
     const payloads = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
     const usage = transaction.objectStore(OUTBOX_USAGE_STORE);
     const [result] = await Promise.all([
-      readPayloadTotals(payloads, usage).then((totals) => change(payloads, usage, totals)),
+      readPayloadTotals(usage).then((totals) => change(payloads, usage, totals)),
       completed,
     ]);
     return result;
@@ -174,7 +180,11 @@ export async function writeOutboxPayload(
           )
         : attachments;
     return await updatePayloadUsage<PayloadResult<PayloadReference>>(
-      (payloads, usage, totals) => {
+      async (payloads, usage, storedTotals) => {
+        const totals =
+          storedTotals === OUTBOX_BACKFILL_PENDING
+            ? await backfillPayloadTotals(payloads, usage)
+            : storedTotals;
         const nextBytes = totals.bytes + BigInt(bytes);
         if (totals.count >= MAX_RETAINED_PAYLOADS || nextBytes > MAX_RETAINED_BYTES) {
           return { status: "failed", reason: "capacity" };
@@ -208,6 +218,22 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
       return;
     }
     await updatePayloadUsage(async (payloads, usage, totals) => {
+      if (totals === OUTBOX_BACKFILL_PENDING) {
+        // No charges exist yet. The first writer will account for the surviving rows.
+        for (const { key, recoveryScope } of owned) {
+          const row: unknown = await requestResult(payloads.get(key));
+          if (
+            isRecord(row) &&
+            isRecord(row.owner) &&
+            row.owner.tabId === tabId &&
+            typeof row.owner.recoveryScope === "string" &&
+            row.owner.recoveryScope === recoveryScope
+          ) {
+            payloads.delete(key);
+          }
+        }
+        return;
+      }
       for (const { key, recoveryScope } of owned) {
         const payloadKey = payloads.getKey(key);
         const chargeRow = usage.get([key]);

@@ -165,22 +165,26 @@ it("keeps the per-payload limit and rejects overflow before scanning storage", a
   expect(await count()).toBe(1);
 });
 
-it("reports a later read abort even when an earlier row exceeds quota", async () => {
-  await seed([retainedLimit + 1, 0]);
+function abortPayloadScanAt(key: string) {
   const openCursor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "openCursor")
     ?.value as IDBObjectStore["openCursor"];
-  vi.spyOn(IDBObjectStore.prototype, "openCursor").mockImplementation(function (
+  return vi.spyOn(IDBObjectStore.prototype, "openCursor").mockImplementation(function (
     this: IDBObjectStore,
     ...args
   ) {
     const request = openCursor.apply(this, args);
     request.addEventListener("success", () => {
-      if (this.name === "outboxPayloads" && request.result?.key === "0001") {
+      if (this.name === "outboxPayloads" && request.result?.key === key) {
         this.transaction.abort();
       }
     });
     return request;
   });
+}
+
+it("reports a later read abort even when an earlier row exceeds quota", async () => {
+  await seed([retainedLimit + 1, 0]);
+  abortPayloadScanAt("0001");
   expect(await writeOutboxPayload(owner, attachment(1))).toEqual({
     status: "failed",
     reason: "unavailable",
@@ -393,10 +397,89 @@ it("releases only committed charges for distinct owned rows across handles", asy
   });
 });
 
+it("discards an owned legacy payload when an unrelated row blocks backfill", async () => {
+  const mine = { ...owner, tabId: await outboxPayloadTab() };
+  const owners = [
+    mine,
+    mine,
+    { ...mine, tabId: "other tab" },
+    { ...mine, recoveryScope: "other scope" },
+  ];
+  const ref = (key: string, { tabId, recoveryScope } = mine) => ({ key, tabId, recoveryScope });
+  const legacy = await seed([]);
+  const tx = legacy.transaction("outboxPayloads", "readwrite");
+  const completed = transactionComplete(tx);
+  owners.forEach((rowOwner, index) => {
+    const bytes = index + 1;
+    tx.objectStore("outboxPayloads").add({
+      key: String(index),
+      owner: rowOwner,
+      bytes,
+      attachments: [
+        { mimeType: "application/octet-stream", blob: new Uint8Array(bytes).fill(bytes).buffer },
+      ],
+    });
+  });
+  await completed;
+  expect((await readOutboxPayload(mine, ref("0"))).status).toBe("ready");
+  const cursor = abortPayloadScanAt("1");
+  const admit = () => writeOutboxPayload(mine, attachment(2));
+  expect(await admit()).toEqual({ status: "failed", reason: "unavailable" });
+  cursor.mockClear();
+  const reads = vi.spyOn(IDBObjectStore.prototype, "get");
+  await removeOutboxPayloads([ref("0"), ref("missing"), ref("0"), ref("2"), ref("3")]);
+  expect(await readOutboxPayload(mine, ref("0"))).toEqual({ status: "failed", reason: "missing" });
+  expect(cursor).not.toHaveBeenCalled();
+  expect(reads.mock.calls.map(([key]) => key)).not.toContain("1");
+  expect(await count()).toBe(3);
+  expect(await storedTotals()).toBe("backfill-pending");
+
+  cursor.mockRestore();
+  expect((await admit()).status).toBe("ready");
+  expect(await storedTotals()).toEqual({ count: 4, bytes: 11n });
+  for (const [index, rowOwner] of owners.entries()) {
+    if (index === 0) {
+      continue;
+    }
+    const retained = await readOutboxPayload(rowOwner, ref(String(index), rowOwner));
+    assert(retained.status === "ready");
+    expect(new Uint8Array(await retained.value[0]!.blob.arrayBuffer())).toEqual(
+      new Uint8Array(index + 1).fill(index + 1),
+    );
+  }
+});
+
+it("rolls back pending discards if a later requested delete throws", async () => {
+  const tabId = await outboxPayloadTab();
+  await seed([1, 2], { ...owner, tabId });
+  const remove = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "delete")
+    ?.value as IDBObjectStore["delete"];
+  const deletion = vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (
+    this: IDBObjectStore,
+    ...args
+  ) {
+    if (this.name === "outboxPayloads" && args[0] === "0001") {
+      throw new Error("Cannot enqueue second delete");
+    }
+    return remove.apply(this, args);
+  });
+  await removeOutboxPayloads(
+    ["0000", "0001"].map((key) => ({ key, tabId, recoveryScope: owner.recoveryScope })),
+  );
+  expect(deletion).toHaveBeenCalledWith("0000");
+  expect(deletion).toHaveBeenCalledWith("0001");
+  expect(await count()).toBe(2);
+  expect(await storedTotals()).toBe("backfill-pending");
+});
+
 it("removes the exact migrated charge even for malformed or extremely large legacy rows", async () => {
   const tabId = await outboxPayloadTab();
   const mine = { ...owner, tabId };
   await seed([Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, -1, 1, 0], mine);
+  expect(await writeOutboxPayload(mine, attachment(0))).toEqual({
+    status: "failed",
+    reason: "capacity",
+  });
   await removeOutboxPayloads([{ key: "0004", tabId, recoveryScope: mine.recoveryScope }]);
   expect(await storedTotals()).toEqual({
     count: 4,
