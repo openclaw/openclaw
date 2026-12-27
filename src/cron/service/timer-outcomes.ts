@@ -1,12 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { RETRY_AFTER_TEXT_RE } from "@openclaw/ai/internal/retry-after";
+import { RETRY_AFTER_TEXT_RE, parseRetryAfterTextSeconds } from "@openclaw/ai/internal/retry-after";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   isBillingErrorMessage,
-  isProviderRequestSizeCeilingError,
   isRateLimitErrorMessage,
 } from "../../agents/failover/message-patterns.js";
-import { resolveRetryAfterMs } from "../../agents/failover/retry-evidence.js";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
@@ -80,26 +78,40 @@ function learningLimitOutcome(
   if (reason !== "rate_limit") {
     return rateLimitResetAt !== undefined || isRateLimitErrorMessage(error) ? pause : undefined;
   }
-  const retryAfter = resolveRetryAfterMs(error, endedAt);
-  const ceiling = error
-    .replace(/tokens per (?:min|sec(?:ond)?)\b/gi, "tokens per minute")
-    .replace(/\b(limit|requested)\s*[:=]\s*/gi, "$1 ");
   if (
     result.deliveryError ||
     result.errorKind === "delivery-target" ||
-    !/\b(?:(?:tokens?|requests?) per (?:min(?:ute)?|sec(?:ond)?)|[tr]pm)\b/i.test(error) ||
-    /(?:quota|daily|weekly|monthly|subscription|usage[_ -]limit|per day|too large)/i.test(error) ||
-    isProviderRequestSizeCeilingError(ceiling) ||
-    (RETRY_AFTER_TEXT_RE.test(error) &&
-      (retryAfter === undefined ||
-        /\d\s*[a-z]+[ ,]+(?:and )?\d+\s*(?:ms|s|m|h|d)\w*\b/i.test(error)))
+    /all (?:image )?models failed|quota|daily|weekly|monthly|subscription|usage[_ -]limit|per day|too large/i.test(
+      error,
+    )
   ) {
     return pause;
   }
-  const due = Math.max(
-    rateLimitResetAt ?? 0,
-    endedAt + Math.max(errorBackoffMs(attempts), retryAfter ?? 0),
-  );
+  const detail = error.split(/\nError details:\s*/i).at(-1) ?? error;
+  if (!/\b(?:(?:tokens?|requests?) per (?:min(?:ute)?|sec(?:ond)?)|[tr]pm)\b/i.test(detail)) {
+    return pause;
+  }
+  const limit = /\blimit\s*[:=]?\s*([\d,]+)/i.exec(detail);
+  const requested = /\brequested\s*[:=]?\s*([\d,]+)/i.exec(detail);
+  if (limit || requested || /\brequested\b/i.test(detail)) {
+    const max = Number(limit?.[1]?.replaceAll(",", ""));
+    const size = Number(requested?.[1]?.replaceAll(",", ""));
+    if (!(max > 0 && size > 0 && size <= max)) {
+      return pause;
+    }
+  }
+  let due = Math.max(rateLimitResetAt ?? 0, endedAt + errorBackoffMs(attempts));
+  for (const [, value] of detail.matchAll(new RegExp(RETRY_AFTER_TEXT_RE, "gi"))) {
+    const duration = value?.trim().split(/\.(?:\s|$)|\s+\|/u, 1)[0];
+    if (!duration || !/^\d+(?:\.\d+)?\s*[a-z]*$/i.test(duration)) {
+      return pause;
+    }
+    const seconds = parseRetryAfterTextSeconds(duration, endedAt);
+    if (seconds === undefined) {
+      return pause;
+    }
+    due = Math.max(due, endedAt + Math.ceil(seconds * 1000));
+  }
   return asDateTimestampMs(due + ACTIVE_WINDOW_LOOKAHEAD_MS) === undefined ? pause : due;
 }
 
