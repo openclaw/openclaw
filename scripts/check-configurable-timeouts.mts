@@ -287,6 +287,7 @@ async function shellScanner(resources: DisposableStack) {
           };
         });
         let wrapper = true;
+        let duration = false;
         let wrapperOption: RegExp | undefined;
         let shell = false;
         let takesValue: RegExp | undefined;
@@ -302,6 +303,11 @@ async function shellScanner(resources: DisposableStack) {
               operand = wrapperOption?.test(value) ?? false;
               continue;
             }
+            if (duration) {
+              duration = false;
+              wrapperOption = undefined;
+              continue;
+            }
             const executable = value.slice(value.lastIndexOf("/") + 1);
             if (/^(?:command|env|exec|sudo|time|nice|nohup)$/u.test(executable)) {
               wrapperOption = commandOptions.get(executable);
@@ -312,6 +318,9 @@ async function shellScanner(resources: DisposableStack) {
             }
             if (executable === "timeout") {
               argumentsAt.add(start + value.length - executable.length);
+              duration = true;
+              wrapperOption = /^(?:-k|--kill-after|-s|--signal)$/u;
+              continue;
             }
             takesValue = commandOptions.get(executable);
             shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
@@ -720,19 +729,29 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     excludeAmbiguousBindings(source);
   }
   function hasJsonValue(value: ts.Expression | undefined): boolean {
-    const node = value && unwrapExpression(value);
-    return (
-      node !== undefined &&
-      (ts.isNumericLiteral(node) ||
-        ts.isStringLiteral(node) ||
-        node.kind === ts.SyntaxKind.TrueKeyword ||
-        node.kind === ts.SyntaxKind.FalseKeyword ||
-        node.kind === ts.SyntaxKind.NullKeyword ||
-        (ts.isBinaryExpression(node) &&
-          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
-          hasJsonValue(node.right)) ||
-        fixedValue(node) !== undefined)
-    );
+    const seen = new Set<ts.Expression>();
+    let node = value && unwrapExpression(value);
+    while (node && !seen.has(node)) {
+      seen.add(node);
+      if (ts.isIdentifier(node) && !isNullish(node, checker)) {
+        node = resolveObjectInitializer(node);
+      } else if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+      ) {
+        node = unwrapExpression(node.right);
+      } else {
+        return (
+          ts.isNumericLiteral(node) ||
+          ts.isStringLiteral(node) ||
+          node.kind === ts.SyntaxKind.TrueKeyword ||
+          node.kind === ts.SyntaxKind.FalseKeyword ||
+          node.kind === ts.SyntaxKind.NullKeyword ||
+          fixedValue(node) !== undefined
+        );
+      }
+    }
+    return false;
   }
   let lists: ReturnType<typeof namedJsonLists> | undefined;
   const namedList = (name: ts.Identifier) =>
@@ -976,7 +995,16 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (
       !clause ||
       clause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
-      !["bun", "axios", "child_process", "node:child_process"].includes(module)
+      ![
+        "bun",
+        "axios",
+        "child_process",
+        "node:child_process",
+        "node:http",
+        "node:https",
+        "http",
+        "https",
+      ].includes(module)
     ) {
       continue;
     }
@@ -1048,11 +1076,19 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         : -1;
     }
     const receiver = owner ?? callee;
+    const sourceName =
+      origin?.module ??
+      (ts.isIdentifier(receiver) &&
+      /^(?:https?|axios)$/u.test(receiver.text) &&
+      !checker.getSymbolAtLocation(receiver)
+        ? receiver.text
+        : undefined);
+    if (sourceName && /^(?:node:)?https?$/u.test(sourceName) && /^(?:get|request)$/u.test(method)) {
+      return [0, 1];
+    }
     const axios = origin
       ? origin.module === "axios" && origin.method === undefined
-      : ts.isIdentifier(receiver) &&
-        receiver.text === "axios" &&
-        !checker.getSymbolAtLocation(receiver);
+      : sourceName === "axios";
     if (owner) {
       if (/^(?:post|put|patch)(?:Form)?$/u.test(method)) {
         return ts.isPropertyAccessExpression(owner) && owner.name.text === "request" ? 1 : 2;
@@ -1070,7 +1106,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       ) {
         return last;
       }
-      if (method === "send" && (!ts.isIdentifier(owner) || !/client$/iu.test(owner.text))) {
+      if (method === "send") {
         return -1;
       }
     }

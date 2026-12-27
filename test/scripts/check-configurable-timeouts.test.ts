@@ -28,6 +28,34 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "known-options",
+      "const body=JSON.stringify({timeoutMs:5000});const init=JSON.parse(body);client.request(init);",
+      true,
+    ],
+    ["ts", "opaque-send", "const payload={};payload.timeoutMs=5000;client.send(payload);", false],
+    ["ts", "callback-http", "http.request(url, {timeout:5000}, onResponse)", true],
+    [
+      "ts",
+      "callback-https",
+      "import net from 'node:https';net.get({timeout:5000}, onResponse)",
+      true,
+    ],
+    [
+      "ts",
+      "callback-named",
+      "import {request as req} from 'node:http';req(url, {timeout:5000}, onResponse)",
+      true,
+    ],
+    [
+      "ts",
+      "disabled-override",
+      "const zero=0;const disabled=zero;axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:disabled}))})",
+      false,
+    ],
+    ["sh", "timeout-wrapper", 'timeout "$budget" curl --max-time 30 "$url"', true],
+    ["sh", "timeout-options", 'timeout -k 5 "$budget" wget --timeout 20 "$url"', true],
+    [
+      "ts",
       "own-read",
       "const settings={timeout:configured}; const o={timeout:5000};while(true){try{o.timeout=settings.timeout;connect();break;}catch{break;}finally{close();}}axios.get(url,o)",
       false,
@@ -597,7 +625,7 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       "ts",
       "parsed-copy",
       "const body = JSON.stringify({timeoutMs:5000}); const init=JSON.parse(body); client.send(init);",
-      true,
+      false,
     ],
     [
       "ts",
