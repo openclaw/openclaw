@@ -6,18 +6,8 @@ import {
 } from "./schema-walk.js";
 import { inheritToolSchemaTruncation, truncateToolSchemaDepth } from "./tool-schema-depth.js";
 
-type RetainConstraint = (
-  parent: Record<string, unknown>,
-  removed: unknown,
-  visit: (value: unknown) => unknown,
-) => void;
-
-function stripSchemaKeywords(
-  schema: unknown,
-  unsupportedKeywords: ReadonlySet<string>,
-  retain?: RetainConstraint,
-): unknown {
-  const visit = (value: unknown) => stripSchemaKeywords(value, unsupportedKeywords, retain);
+function stripSchemaKeywords(schema: unknown, unsupportedKeywords: ReadonlySet<string>): unknown {
+  const visit = (value: unknown) => stripSchemaKeywords(value, unsupportedKeywords);
   return walkSchemaValue(schema, (obj) => {
     const cleaned: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(obj)) {
@@ -40,11 +30,6 @@ function stripSchemaKeywords(
         cleaned[key] = value;
       }
     }
-    if (retain && unsupportedKeywords.has("allOf") && Array.isArray(obj.allOf)) {
-      for (const part of obj.allOf) {
-        retain(cleaned, part, visit);
-      }
-    }
     return cleaned;
   });
 }
@@ -53,17 +38,6 @@ export function stripUnsupportedSchemaKeywords(
   schema: unknown,
   unsupportedKeywords: ReadonlySet<string>,
 ): unknown {
-  return filterToolSchemaKeywords(schema, unsupportedKeywords);
-}
-
-export function filterToolSchemaKeywords(
-  schema: unknown,
-  unsupportedKeywords: ReadonlySet<string>,
-  retain?: RetainConstraint,
-): unknown {
   const bounded = truncateToolSchemaDepth(schema);
-  return inheritToolSchemaTruncation(
-    bounded,
-    stripSchemaKeywords(bounded, unsupportedKeywords, retain),
-  );
+  return inheritToolSchemaTruncation(bounded, stripSchemaKeywords(bounded, unsupportedKeywords));
 }

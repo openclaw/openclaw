@@ -1083,30 +1083,6 @@ describe("streamOpenAICodexResponses transport", () => {
     });
   });
 
-  it("filters configured tool keywords only on the requested ChatGPT route", async () => {
-    const query = { type: "string", pattern: "^[A-Z]+$", maxLength: 8 };
-    const lookup = {
-      ...context,
-      tools: [
-        {
-          name: "lookup",
-          description: "Look up a code.",
-          parameters: { type: "object", properties: { query }, required: ["query"] },
-        },
-      ],
-    };
-    const filtered = {
-      ...model,
-      compat: { ...model.compat, unsupportedToolSchemaKeywords: ["pattern"] },
-    };
-    const path = "tools.0.parameters.properties.query";
-    expect(await capturePayload(lookup, {}, filtered)).toHaveProperty(path, {
-      type: "string",
-      maxLength: 8,
-    });
-    expect(await capturePayload(lookup)).toHaveProperty(path, query);
-  });
-
   it("keeps tool controls when a tool schema is usable", async () => {
     const payload = await capturePayload({
       ...context,

@@ -1,4 +1,3 @@
-import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   getPublishedRuntimeToolInputSchema,
   normalizeToolParameterSchema,
@@ -159,16 +158,11 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   if (pluginMetadataSnapshot) {
     snapshotSchemas.set(pluginMetadataSnapshot, memo);
   }
-  const modelCompat =
-    options.modelCompat?.unsupportedToolSchemaKeywords?.length &&
-    isOpenAIResponsesApi(options.modelApi)
-      ? { ...options.modelCompat, unsupportedToolSchemaKeywords: undefined }
-      : options.modelCompat;
   const key = JSON.stringify([
     options.modelProvider,
     options.modelId,
     options.modelApi,
-    modelCompat,
+    options.modelCompat,
   ]);
   const normalized = options.tools.map((tool) => {
     if (!tool.parameters || typeof tool.parameters !== "object") {
@@ -186,7 +180,7 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
         normalizeToolParameterSchema(tool.parameters, {
           modelProvider: options.modelProvider,
           modelId: options.modelId,
-          modelCompat,
+          modelCompat: options.modelCompat,
           toolName: tool.name,
         }),
         tool,

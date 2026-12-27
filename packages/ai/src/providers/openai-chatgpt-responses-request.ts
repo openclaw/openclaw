@@ -81,7 +81,6 @@ function buildRequestBody(
 
   if (context.tools) {
     const tools = convertResponsesToolPayload(context.tools, {
-      model,
       strict: false,
       mutableParameters: Boolean(options?.onPayload),
     });

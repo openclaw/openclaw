@@ -19,7 +19,6 @@ import {
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
 import type { BundleMcpToolRuntime, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
-import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
@@ -558,118 +557,6 @@ describe("createBundleMcpToolRuntime", () => {
       } else {
         expect(validate("en-US")).toEqual({ language: "en-US" });
       }
-    },
-  );
-
-  it("uses each embedded resource's dialect and local definitions for MCP arguments", () => {
-    const resource = (id: string, dialect?: string) => ({
-      $id: `https://example.invalid/${id}`,
-      ...(dialect ? { $schema: dialect } : {}),
-      type: "object",
-      definitions: { Locale: { type: "string", enum: ["en", "en-US"] } },
-      properties: { language: { $ref: "#/definitions/Locale", maxLength: 2 } },
-      required: ["language"],
-    });
-    const inputSchema = {
-      $schema: "https://json-schema.org/draft/2020-12/schema",
-      type: "object",
-      $defs: {
-        Billing: resource("billing", "http://json-schema.org/draft-07/schema#"),
-        Shipping: resource("shipping"),
-      },
-      properties: { billing: { $ref: "#/$defs/Billing" }, shipping: { $ref: "#/$defs/Shipping" } },
-      required: ["billing", "shipping"],
-    };
-    const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
-    const tool = firstTool({ tools: buildBundleMcpToolsFromCatalog({ catalog }) });
-    const validate = (billing: string, shipping: string) =>
-      validateToolArguments(tool, {
-        type: "toolCall",
-        id: "lookup",
-        name: tool.name,
-        arguments: { billing: { language: billing }, shipping: { language: shipping } },
-      });
-    expect(validate("en-US", "en")).toMatchObject({ billing: { language: "en-US" } });
-    expect(() => validate("en", "en-US")).toThrow(/shipping/);
-    expect(() => validate("xx", "en")).toThrow(/billing/);
-  });
-
-  it("checks MCP arguments before applying Responses keyword exclusions", () => {
-    const inputSchema = {
-      type: "object",
-      required: ["id"],
-      properties: { id: { type: "string" } },
-      unevaluatedProperties: false,
-      anyOf: [{}, { patternProperties: { "^x-": { type: "string" } } }],
-    };
-    const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
-    const tools = buildBundleMcpToolsFromCatalog({ catalog });
-    for (const unsupportedToolSchemaKeywords of [["not"], ["not", "if", "then", "allOf"]]) {
-      const tool = firstTool({
-        tools: finalizeAgentTools({
-          tools,
-          modelApi: "openai-responses",
-          modelCompat: { unsupportedToolSchemaKeywords },
-          hookContext: {},
-          wrapBeforeToolCallHook: false,
-        }),
-      });
-      const validate = (name: string) =>
-        validateToolArguments(tool, {
-          type: "toolCall",
-          id: "call",
-          name: tool.name,
-          arguments: { id: "1", [name]: "Oslo" },
-        });
-      expect(validate("x-city")).toEqual({ id: "1", "x-city": "Oslo" });
-      expect(() => validate("other")).toThrow(/validation/i);
-    }
-  });
-
-  it.each(["anyOf", "oneOf"])(
-    "requires MCP fields shared by viable object branches of %s",
-    (keyword) => {
-      const place = {
-        type: "object",
-        properties: { city: { type: "string" } },
-        required: ["city"],
-      };
-      const check = (alternative: unknown) => {
-        const inputSchema = {
-          type: "object",
-          unevaluatedProperties: false,
-          [keyword]: [place, alternative],
-        };
-        const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
-        const tool = firstTool({
-          tools: finalizeAgentTools({
-            tools: buildBundleMcpToolsFromCatalog({ catalog }),
-            modelApi: "openai-responses",
-            hookContext: {},
-            wrapBeforeToolCallHook: false,
-          }),
-        });
-        return (args: Record<string, unknown>) =>
-          validateToolArguments(tool, {
-            type: "toolCall",
-            id: "call",
-            name: tool.name,
-            arguments: args,
-          });
-      };
-      for (const other of [
-        { type: "null" },
-        { type: ["array", "string"] },
-        { const: null },
-        { enum: [1, 2] },
-        { anyOf: [{ type: "null" }, { type: "array" }] },
-        { not: { type: "object" } },
-      ]) {
-        const validate = check(other);
-        expect(validate({ city: "Oslo" })).toEqual({ city: "Oslo" });
-        expect(() => validate({})).toThrow(/validation/i);
-      }
-      expect(check({ type: ["object", "null"] })({})).toEqual({});
     },
   );
 

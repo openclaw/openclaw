@@ -1,6 +1,7 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
+  normalizeToolParameterSchema,
   prepareToolParameterSchemaNormalizer,
   type ToolSchemaModelCompat,
 } from "./agent-tools-parameter-schema.js";
@@ -36,8 +37,6 @@ function resolveToolSchemaModelCompat(
   };
 }
 
-const normalizeOpenAIParameters = prepareToolParameterSchemaNormalizer(undefined, "openai");
-
 export function prepareOpenAIToolParameterNormalizer(
   modelCompat?: ToolSchemaCompatInput | null,
   mode: "direct" | "managed" = "managed",
@@ -49,8 +48,8 @@ export function prepareOpenAIToolParameterNormalizer(
     return <T>(schema: T) => schema;
   }
   const normalize = compat
-    ? prepareToolParameterSchemaNormalizer({ modelCompat: compat }, "openai")
-    : normalizeOpenAIParameters;
+    ? prepareToolParameterSchemaNormalizer({ modelCompat: compat })
+    : normalizeToolParameterSchema;
   return <T>(schema: T): T => normalize(schema ?? {}) as T;
 }
 
