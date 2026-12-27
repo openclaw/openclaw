@@ -593,6 +593,20 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun savedRawDenialKeepsAnExplicitBlockOrSkipUntilHistoryClassifiesIt() {
+    val denied = ChatToolActivity("exec", "exec", null, "Not executed", true)
+    val saved = result("exec").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = denied)))
+    for (status in listOf("blocked", "skipped")) {
+      val item = ChatAgentActivity("tool:exec", "tool", "end", "Exec", toolCallId = "exec", status = status)
+      val live = second.copy(activity = item, isComplete = true, isError = true)
+      val group = timeline(listOf(user, saved), listOf(live)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      val receipt = completedToolResultPresentation(group.tools.single().activity)
+      assertEquals("Not executed", receipt.output)
+      assertEquals(status.replaceFirstChar { it.titlecase() }, receipt.outcome)
+      assertNull(receipt.outputLabel)
+    }
+  }
+
   @Test fun savedFailureSettlesTheLiveRunningRowWithoutLosingItsErrorLabel() = assertSavedFailure(completed = false)
 
   @Test fun savedFailureReplacesALiveCompletionWithoutLosingItsErrorLabel() = assertSavedFailure(completed = true)

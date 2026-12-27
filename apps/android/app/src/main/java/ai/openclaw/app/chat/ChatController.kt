@@ -7708,16 +7708,25 @@ class ChatController internal constructor(
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
           val owner = liveToolOwner(runId, toolCallId)
-          if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
+          val terminal = owner != null && hasTerminalRunTelemetry(owner.runId)
           val remote = runId != null && !isLocallyOwnedRun(runId)
           if (remote && activity != null && (activity.kind != "tool" || activity.toolCallId.isNullOrBlank())) return
-          if ((sessionTool || remote) && (owner == null || !matchesSelectedSession(owner, payload))) return
+          if ((sessionTool || remote || terminal) && (owner == null || !matchesSelectedSession(owner, payload))) return
+          val retired =
+            if (terminal) {
+              if (runId == null || activity != null || phase != "result" || awaitingToolHistory()) return
+              val shown = selectedActiveRunPresentationState.value.tools ?: return
+              if (shown.owner != owner?.owner || shown.selectionGeneration != chatSelectionGeneration.value || shown.sessionId == null || shown.sessionId != _sessionId.value) return
+              shown.calls.singleOrNull { it.runId == runId && it.toolCallId == toolCallId && it.isComplete && it.result == null && it.isError == null && !it.exitedNonzero } ?: return
+            } else {
+              null
+            }
           val key = owner to toolCallId
-          val awaiting = if (remote && owner != null && (awaitingToolHistory() || !currentSelectedSession().advertisesRun(owner.runId))) owner to toolCallId else null
+          val awaiting = if (!terminal && remote && owner != null && (awaitingToolHistory() || !currentSelectedSession().advertisesRun(owner.runId))) owner to toolCallId else null
           val sessionId = payload.nonBlankString("sessionId") ?: _sessionId.value.takeUnless { awaitingToolHistory() }
           val staged = awaiting?.let(toolsAwaitingRun::get)?.takeIf { it.scope == currentCacheScope() && (it.sessionId == null || sessionId == null || it.sessionId == sessionId) }
           if (staged?.finishedIn != null) return
-          val existing = if (awaiting != null) staged?.call else turnToolCallsById[key]
+          val existing = retired ?: if (awaiting != null) staged?.call else turnToolCallsById[key]
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
           val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope.takeUnless { awaitingToolHistory() })
           val args = data["args"].asObjectOrNull()
@@ -7736,7 +7745,7 @@ class ChatController internal constructor(
                 if (call.isComplete) {
                   val start = unwrapToolCallForDisplay(name, args, call.activity?.name)
                   val completed = unwrapToolCallForDisplay(call.name, call.args, start.name)
-                  call.copy(name = completed.name, args = mergeToolArgs(start.args, completed.args))
+                  call.copy(name = completed.name, args = mergeToolArgs(start.args, completed.args), startedAtMs = minOf(ts, call.startedAtMs))
                 } else {
                   call.copy(name = name, args = mergeToolArgs(call.args, args))
                 }
@@ -7774,14 +7783,20 @@ class ChatController internal constructor(
                 return
               }
             }
-          val rawPoll = name.equals("process", ignoreCase = true) && data.isProcessPoll()
+          val display = unwrapToolCallForDisplay(merged.name, merged.args, merged.activity?.name)
+          val rawPoll = display.name.equals("process", ignoreCase = true) && data.isProcessPoll(display.args)
           val quiet = activity == null && (rawPoll || data["hideFromChannelProgress"].asBooleanOrNull() == true)
           val updated = if (quiet) merged.copy(hideFromChannelProgress = true) else merged
-          if (awaiting != null) {
-            val display = unwrapToolCallForDisplay(updated.name, updated.args)
+          if (retired != null || awaiting != null) {
+            val bounded = updated.copy(name = display.name, args = toolPresentationArguments(display.args))
+            if (awaiting == null) {
+              toolBridge.remember(bounded)
+              publishPendingToolCalls()
+              return
+            }
             toolsAwaitingRun[awaiting] =
               UnconfirmedTool(
-                updated.copy(name = display.name, args = toolPresentationArguments(display.args)),
+                bounded,
                 currentCacheScope() ?: return,
                 sessionId ?: staged?.sessionId,
               )
@@ -9901,8 +9916,8 @@ private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentA
     ?: ChatAgentActivity("tool:$toolCallId", "tool", "end", name.replaceFirstChar { it.titlecase() }, toolCallId, name, status)
 }
 
-private fun JsonObject.isProcessPoll(): Boolean {
-  val action = this["args"].asObjectOrNull().nonBlankString("action")
+private fun JsonObject.isProcessPoll(args: JsonObject?): Boolean {
+  val action = args.nonBlankString("action")
   if (action != null) return action == "poll"
   val details = this["result"].asObjectOrNull()?.get("details").asObjectOrNull() ?: return false
   return (details["sessionId"] as? JsonPrimitive)?.isString == true &&

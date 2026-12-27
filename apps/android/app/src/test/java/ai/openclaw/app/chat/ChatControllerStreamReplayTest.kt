@@ -995,6 +995,27 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun lateResultCanFillOnlyItsConfirmedRetiredReceipt() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"start","name":"exec","toolCallId":"call","args":{"command":"check report"}}""")
+      controller.attachedFrame("lifecycle", """{"phase":"end"}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"unknown","result":"unrelated"}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"call","result":"foreign"}""", "other-session")
+      assertNull(controller.attachedRows().single().result)
+      controller.handleGatewayEvent("session.tool", remoteResult)
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"call","result":"duplicate"}""")
+      val row = controller.attachedRows().single()
+      assertEquals("check report", completedCommandText(row))
+      assertEquals("refused", row.result)
+      assertEquals("Failed", completedToolResultPresentation(row).outcome)
+      assertTrue(controller.toolActivities.value.isEmpty())
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      assertEquals(0, controller.selectedActiveRunPresentation.value.count)
+    }
+
+  @Test
   fun remoteCompletionBeforeTheFirstToolFrameKeepsOnlyTheOngoingRun() =
     runTest {
       withPendingRunReplay {
@@ -1378,6 +1399,45 @@ class ChatControllerStreamReplayTest {
           .single()
           .showsProgress,
       )
+    }
+
+  @Test
+  fun dispatchedPollUsesTheProcessActionWithoutDroppingFailedDiagnostics() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      for (name in listOf("dispatch_action", "tool_call")) {
+        controller.attachedFrame("tool", """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:process","args":{"action":"poll","sessionId":"build"}}}""")
+        assertTrue(controller.attachedRows().isEmpty())
+        val failed = name == "tool_call"
+        controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":$failed,"result":"Process details"}""")
+        if (!failed) assertTrue(controller.attachedRows().isEmpty())
+      }
+      val rows = controller.attachedRows()
+      assertEquals("Process details", rows.single { it.toolCallId == "dispatch_action" }.result)
+      assertEquals("Failed", completedToolResultPresentation(rows.single { it.toolCallId == "tool_call" }).outcome)
+    }
+
+  @Test
+  fun earlierStartAfterTheResultRestoresInvocationOrderWithoutReopeningTheCall() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun frame(
+        id: String,
+        phase: String,
+        time: Int,
+      ) = controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"remote","ts":$time,"stream":"tool","data":{"phase":"$phase","toolCallId":"$id","name":"exec","args":{"command":"check $id"},"result":"$id done"}}""",
+      )
+      frame("second", "start", 20)
+      frame("first", "result", 30)
+      frame("first", "start", 10)
+      assertEquals(listOf("first", "second"), controller.attachedRows().map { it.toolCallId })
+      assertEquals("first done", controller.attachedRows().first().result)
+      assertEquals(listOf("second"), controller.pendingToolCalls.value.map { it.toolCallId })
     }
 
   @Test
