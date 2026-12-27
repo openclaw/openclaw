@@ -1688,7 +1688,7 @@ it.each([true, false])(
   },
 );
 
-it.each(["full", "partial", "getter", "list", "discarded"])(
+it.each(["full", "partial", "getter", "list", "discarded", "shared"])(
   "only accepts complete data in detached formatting (%s)",
   async (style) => {
     const model = makeProviderModelFixture<"openai-completions">({
@@ -1710,7 +1710,9 @@ it.each(["full", "partial", "getter", "list", "discarded"])(
       const edit = { ...layout, compact: false };
       const option = {
         layout: style === "partial" ? { compact: false } : edit,
-        columns: [style === "list" ? { compact: false } : { ...layout }],
+        columns: [
+          style === "list" ? { compact: false } : style === "shared" ? edit : { ...layout },
+        ],
       };
       const copy = { ...body, chat_template_kwargs: { formatting: option } };
       if (style === "discarded" || style === "getter") {
@@ -1734,6 +1736,55 @@ it.each(["full", "partial", "getter", "list", "discarded"])(
       },
     });
     expect(await send(stream)).toMatchObject({ chat_template_kwargs: { formatting } });
+  },
+);
+
+it.each(["template", "option", "reasoning", "thinking"])(
+  "discards a detached %s proxy without running its traps",
+  async (control) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: "qwen",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: binaryTemplate,
+    });
+    const template = { formatting: { compact: true } };
+    const stream = configuredTransport(model, "high", {
+      extra_body: {
+        ...clearEffort,
+        chat_template_kwargs: template,
+        reasoning: { detail: "brief" },
+        thinking: { type: "enabled" },
+      },
+    });
+    const { send } = captureCompletion(model, "high");
+    const original = await send(stream);
+    const baseline = await send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return { ...input };
+    });
+    const trap = (): never => {
+      throw new Error("discarded proxy");
+    };
+    const proxy = new Proxy(
+      {},
+      { getPrototypeOf: trap, getOwnPropertyDescriptor: trap, ownKeys: trap },
+    );
+    const sent = await send(stream, (input) => {
+      assert(input && typeof input === "object");
+      if (control === "thinking" || control === "reasoning") {
+        return { ...input, [control]: proxy };
+      }
+      return {
+        ...input,
+        chat_template_kwargs: control === "template" ? proxy : { formatting: proxy },
+      };
+    });
+    expect(sent).toMatchObject({ chat_template_kwargs: { formatting: { compact: true } } });
+    expect(sent).toEqual(baseline);
+    expect(await send(stream)).toEqual(original);
   },
 );
 
@@ -2183,6 +2234,26 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
+    for (const replaceTemplate of [false, true]) {
+      const replaced = await send(stream, (source) => {
+        assert(source && typeof source === "object" && "chat_template_kwargs" in source);
+        const args = source.chat_template_kwargs;
+        assert(args && typeof args === "object");
+        const edit = { formatting: { compact: false } };
+        if (replaceTemplate) {
+          source.chat_template_kwargs = { ...args, ...edit };
+        } else {
+          Object.assign(args, edit);
+        }
+        return { ...source };
+      });
+      expect(replaced).toMatchObject({
+        reasoning_effort: null,
+        chat_template_kwargs: { formatting: { compact: false }, language: "en" },
+      });
+      expect(await send(stream)).toEqual(original);
+    }
+
     for (const result of ["in-place", "shallow", "deep", "edit-copy"]) {
       const edited = await send(stream, async (source) => {
         const { input } = editFormatting(result === "edit-copy" ? structuredClone(source) : source);
@@ -2217,6 +2288,23 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
         key === "extra_body" ? qwenTemplateCopy(original, true) : original,
       );
     }
+
+    const list = configuredTransport(model, "high", params({ stop_sequences: ["END", "STOP"] }));
+    for (const values of [["DONE", "STOP"], ["SHORT"]]) {
+      const sent = await send(list, (source) => {
+        const copy = structuredClone(source);
+        assert(copy && typeof copy === "object" && "chat_template_kwargs" in copy);
+        const args = copy.chat_template_kwargs;
+        assert(args && typeof args === "object");
+        Object.assign(args, { stop_sequences: values });
+        return copy;
+      });
+      expect(sent).toHaveProperty(
+        "chat_template_kwargs.stop_sequences",
+        values.length === 2 ? values : ["END", "STOP"],
+      );
+    }
+    expect(await send(list)).toHaveProperty("chat_template_kwargs.stop_sequences", ["END", "STOP"]);
 
     const offTemplate = { ...template, enable_thinking: false };
     const off = configuredTransport(model, "off", params(offTemplate));

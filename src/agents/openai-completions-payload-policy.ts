@@ -75,6 +75,20 @@ function hasCustomSerialization(value: object): boolean {
   return !field || !("value" in field) || typeof field.value === "function";
 }
 
+// Reject custom receivers before property inspection. A discarded proxy
+// may reject even a descriptor lookup that the configured merge never needed.
+function isDataContainer(value: object) {
+  if (isProxy(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return (
+    (prototype === null ||
+      prototype === (Array.isArray(value) ? Array.prototype : Object.prototype)) &&
+    !hasCustomSerialization(value)
+  );
+}
+
 // Keys alone do not prove a complete edit. A nested replacement can
 // drop settings or introduce getters that run only at serialization.
 // Validate a whole data field before accepting it, without merging trees.
@@ -102,8 +116,7 @@ function completeCopiedValue(saved: unknown, value: unknown): boolean {
     }
     if (
       seen.has(copy) ||
-      isProxy(copy) ||
-      hasCustomSerialization(copy) ||
+      !isDataContainer(copy) ||
       (original &&
         (Array.isArray(original) !== Array.isArray(copy) || !retainsConfiguredKeys(original, copy)))
     ) {
@@ -145,11 +158,7 @@ function copiedValues(source: Record<string, unknown>, saved: object): Record<st
 // accessor can install a serializer or update private state. Let the normal
 // provider patch handle those objects on their original receiver.
 function retainsCopiedClear(copy: Record<string, unknown>): boolean {
-  if (isProxy(copy)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(copy);
-  if ((prototype !== null && prototype !== Object.prototype) || hasCustomSerialization(copy)) {
+  if (!isDataContainer(copy)) {
     return false;
   }
   const effort = Object.getOwnPropertyDescriptor(copy, "reasoning_effort");
@@ -173,8 +182,12 @@ function captureCopiedEdits(
   const configuredReasoning = asOptionalRecord(body.reasoning);
   // A replacement getter may require the configured assignment first.
   // Only own data fields can carry detached edits across that assignment.
-  const copiedRecord = (owner: object, key: string) =>
-    asOptionalRecord(Object.getOwnPropertyDescriptor(owner, key)?.value);
+  const copiedRecord = (owner: object, key: string) => {
+    const value: unknown = Object.getOwnPropertyDescriptor(owner, key)?.value;
+    return value && typeof value === "object" && isDataContainer(value)
+      ? asOptionalRecord(value)
+      : undefined;
+  };
   const input = configured && copiedRecord(merged, "chat_template_kwargs");
   const returnedThinking = thinking && copiedRecord(merged, "thinking");
   const returnedReasoning = configuredReasoning && copiedRecord(merged, "reasoning");
@@ -224,20 +237,24 @@ function captureCopiedEdits(
     }
     const prior = copiedRecord(original, "chat_template_kwargs");
     const mergedTemplate = writableRecord("chat_template_kwargs");
-    if (prior && mergedTemplate && input !== prior && retainsConfiguredKeys(configured, input)) {
-      // The configured option wins on replacement. A clone has no usable
-      // identity, so it must keep all configured keys to carry nested edits.
+    if (
+      prior &&
+      mergedTemplate &&
+      input !== mergedTemplate &&
+      retainsConfiguredKeys(configured, input)
+    ) {
+      // A shallow copy shares the hook's template, but the second merge can
+      // still overwrite an option assigned before that copy. Compare against
+      // the merged value and validate each complete option as one JSON tree.
       const edited = { ...mergedTemplate };
       for (const key of Object.keys(configured)) {
-        const option = asOptionalRecord(configured[key]);
-        const issuedOption = copiedRecord(prior, key);
-        if (!option || !issuedOption || issuedOption !== copiedRecord(mergedTemplate, key)) {
+        const option = configured[key];
+        if (!option || typeof option !== "object") {
           continue;
         }
-        const returned = copiedRecord(input, key);
-        const values = returned && copiedValues(returned, option);
-        if (values && retainsConfiguredKeys(option, values)) {
-          edited[key] = values;
+        const returned: unknown = Object.getOwnPropertyDescriptor(input, key)?.value;
+        if (returned !== edited[key] && completeCopiedValue(option, returned)) {
+          edited[key] = returned;
         }
       }
       merged.chat_template_kwargs = edited;
