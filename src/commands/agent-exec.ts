@@ -389,6 +389,13 @@ export async function agentExecCommand(
     });
   }
 
+  if (
+    temporaryDatabaseScope &&
+    (retireSandbox || (!sandboxCleanupError && runtimeCleanup.outcome === "closed"))
+  ) {
+    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+    await runtimeCleanup.run(() => waitForLocalBackgroundWork(abortSignal, retireSandbox));
+  }
   let cleanupError: unknown =
     sandboxCleanupError ??
     (runtimeCleanup.outcome === "uncertain"
@@ -399,11 +406,6 @@ export async function agentExecCommand(
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
-  if (temporaryDatabaseScope && (!cleanupError || retireSandbox)) {
-    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
-    await waitForLocalBackgroundWork(abortSignal, retireSandbox);
-    cleanupError ??= sandboxCleanupError;
-  }
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =
       await import("../state/openclaw-agent-db-lifecycle.js");
@@ -452,7 +454,8 @@ export async function agentExecCommand(
     recordAgentCleanupFailure();
     const cleanupFailure = new Error(
       `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}` +
-        ((sandboxCleanupError || receivedSignal) && temporaryStateDir
+        ((sandboxCleanupError || receivedSignal || runtimeCleanup.outcome === "uncertain") &&
+        temporaryStateDir
           ? ` Retained state: ${temporaryStateDir}`
           : ""),
     );

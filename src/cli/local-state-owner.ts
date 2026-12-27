@@ -485,9 +485,13 @@ export async function runWithLocalStateOwner<T>(params: {
         throw error;
       } finally {
         if (resources) {
-          await waitForLocalBackgroundWork(
-            params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
-            params.getLocalWorkRetirement?.(),
+          await cleanup.run(() =>
+            waitForLocalBackgroundWork(
+              params.signal
+                ? AbortSignal.any([controller.signal, params.signal])
+                : controller.signal,
+              params.getLocalWorkRetirement?.(),
+            ),
           );
         }
         uncertainCleanup ||= cleanup.outcome === "uncertain";

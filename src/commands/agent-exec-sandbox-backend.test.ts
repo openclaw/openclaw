@@ -11,6 +11,7 @@ import {
   makeManagerRuntime,
   unopenedMcpConfig,
 } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { createAgentCleanupScope } from "../agents/run-cleanup-timeout.js";
 import { getSandboxBackendFactory, registerSandboxBackend } from "../agents/sandbox/backend.js";
 import { hasExecutionIdentityAdmissionSink } from "../audit/execution-identity-admission.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -41,7 +42,15 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout"] as const)(
+it.each([
+  "normal",
+  "persistent",
+  "interrupted",
+  "unsettled",
+  "retirement-timeout",
+  "temporary-mcp-error",
+  "persistent-mcp-error",
+] as const)(
   "retires the invocation factory according to admitted work settlement (%s)",
   async (mode) => {
     const factory = vi.fn();
@@ -90,9 +99,14 @@ it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout
     const previous = getSandboxBackendFactory(id);
     const plugin = fileURLToPath(new URL("../../extensions/mxc", import.meta.url));
     const operator = dirs.make("exec-backend-operator-");
-    const persistent = mode === "persistent" ? dirs.make("exec-backend-state-") : undefined;
+    const persistent = mode.startsWith("persistent") ? dirs.make("exec-backend-state-") : undefined;
     const drainMcp = vi.spyOn(mcpCleanup, "peekSessionMcpRuntimeManager");
-    const lateClientCleanup = vi.fn(async () => {});
+    const mcpFailure = mode.endsWith("-mcp-error");
+    const lateClientCleanup = vi.fn(async () => {
+      if (mcpFailure) {
+        throw new Error("fixture MCP cleanup failed");
+      }
+    });
     const scheduler = createTestGatewayScheduler();
     const lateManager = createSessionMcpRuntimeManager({
       scheduler,
@@ -115,39 +129,42 @@ it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout
       }),
     );
     let runState = "";
-    const owner = runAgentExecWithMock(
-      "review",
-      { cwd: operator, config, json: true, stateDir: persistent },
-      runtime,
-      async () => {
-        const state = resolveStateDir();
-        if (persistent) {
-          expect(state).toBe(path.resolve(persistent));
-        } else {
-          expect(path.dirname(state)).toBe(path.resolve(os.tmpdir()));
-          expect(path.basename(state)).toMatch(/^openclaw-agent-exec-/);
-        }
-        runState = state;
-        detached = runWithGatewayDetachedWorkAdmission(async () => {
-          entered.resolve();
-          await allowRead.promise;
-          if (audit) {
-            expect(hasExecutionIdentityAdmissionSink()).toBe(true);
+    const cleanupReceipt = createAgentCleanupScope();
+    const owner = cleanupReceipt.run(() =>
+      runAgentExecWithMock(
+        "review",
+        { cwd: operator, config, json: true, stateDir: persistent },
+        runtime,
+        async () => {
+          const state = resolveStateDir();
+          if (persistent) {
+            expect(state).toBe(path.resolve(persistent));
+          } else {
+            expect(path.dirname(state)).toBe(path.resolve(os.tmpdir()));
+            expect(path.basename(state)).toMatch(/^openclaw-agent-exec-/);
           }
-          if (mode === "interrupted") {
-            await lateManager.getOrCreate({
-              sessionId: "late-admitted",
-              workspaceDir: operator,
-              cfg: unopenedMcpConfig,
-              manifestRegistry: { plugins: [] },
-            });
-            drainMcp.mockReturnValue(lateManager);
-          }
-          detachedState = resolveStateDir();
-          observed = getSandboxBackendFactory(id);
-        }, "test:one-shot-sandbox");
-        return { payloads: [{ text: "reviewed", mediaUrl: null }], meta: { durationMs: 1 } };
-      },
+          runState = state;
+          detached = runWithGatewayDetachedWorkAdmission(async () => {
+            entered.resolve();
+            await allowRead.promise;
+            if (audit) {
+              expect(hasExecutionIdentityAdmissionSink()).toBe(true);
+            }
+            if (mode === "interrupted" || mcpFailure) {
+              await lateManager.getOrCreate({
+                sessionId: "late-admitted",
+                workspaceDir: operator,
+                cfg: unopenedMcpConfig,
+                manifestRegistry: { plugins: [] },
+              });
+              drainMcp.mockReturnValue(lateManager);
+            }
+            detachedState = resolveStateDir();
+            observed = getSandboxBackendFactory(id);
+          }, "test:one-shot-sandbox");
+          return { payloads: [{ text: "reviewed", mediaUrl: null }], meta: { durationMs: 1 } };
+        },
+      ),
     );
     try {
       await Promise.race([
@@ -182,6 +199,14 @@ it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout
         expect(resolveStateDir()).toBe(operator);
         finishDisposal.resolve();
         await expect(resumedState.promise).resolves.toBe(runState);
+      } else if (mcpFailure) {
+        allowRead.resolve();
+        await expect(owner).resolves.toMatchObject({
+          exitCode: 1,
+          envelope: { final: "reviewed", status: "error", error: { kind: "cleanup" } },
+        });
+        expect(cleanupReceipt.outcome).toBe("uncertain");
+        expect((await fs.stat(runState)).isDirectory()).toBe(true);
       } else if (mode === "interrupted" || mode === "unsettled") {
         if (mode === "unsettled") {
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -217,7 +242,7 @@ it.each(["normal", "persistent", "interrupted", "unsettled", "retirement-timeout
     expect(observed).toBe(mode === "unsettled" ? null : factory);
     expect(release).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
     expect(drainMcp).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
-    if (mode === "interrupted") {
+    if (mode === "interrupted" || mcpFailure) {
       expect(lateClientCleanup).toHaveBeenCalledOnce();
     }
     if (audit) {
