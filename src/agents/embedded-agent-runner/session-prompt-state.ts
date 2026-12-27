@@ -170,7 +170,11 @@ export function matchesSystemPromptModel(
   );
 }
 
-function sameSystemPromptRoute(previous: unknown, current: string): boolean {
+function sameSystemPromptRoute(
+  previous: unknown,
+  current: string,
+  options?: { ignoreChatAudience?: boolean },
+): boolean {
   if (previous === current) {
     return true;
   }
@@ -179,7 +183,19 @@ function sameSystemPromptRoute(previous: unknown, current: string): boolean {
   return Boolean(
     before &&
     after &&
-    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => part === null || before[part] === after[part]),
+    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => {
+      if (part === null || before[part] === after[part]) {
+        return true;
+      }
+      return (
+        part === "surface" &&
+        options?.ignoreChatAudience === true &&
+        typeof before.surface === "string" &&
+        typeof after.surface === "string" &&
+        (before.surface === `${after.surface}:shared` ||
+          after.surface === `${before.surface}:shared`)
+      );
+    }),
   );
 }
 
@@ -375,10 +391,12 @@ export function readSessionToolSnapshot(params: ToolScope) {
       modelChanged,
     };
   }
-  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey);
   const requesterChanged =
     params.requesterMcpListingKey !== undefined &&
     params.requesterMcpListingKey !== pin.requesterMcpListingKey;
+  const sameRoute =
+    !modelChanged &&
+    sameSystemPromptRoute(pin.routeKey, params.routeKey, { ignoreChatAudience: requesterChanged });
   const bindings = savedToolBindings(pin, sameRoute);
   return {
     ...source,
@@ -861,7 +879,9 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
       : undefined;
   const requesterMcpListingChanged =
     previousSurface?.tools !== undefined &&
-    previousSurface.routeKey === params.routeKey &&
+    sameSystemPromptRoute(previousSurface.routeKey, params.routeKey, {
+      ignoreChatAudience: true,
+    }) &&
     previousSurface.historyId === historyId &&
     previousSurface.requesterMcpListingKey !== params.requesterMcpListingKey;
   const restart =

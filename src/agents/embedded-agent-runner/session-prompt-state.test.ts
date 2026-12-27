@@ -16,6 +16,7 @@ import { canonicalizeSessionEntry } from "../sessions/session-manager-persistenc
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
+import { createMcpStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
@@ -957,6 +958,41 @@ describe("session tool surface", () => {
       await persist(entries);
       fixture.reload();
       expect(definitions(listing(undefined, [bob]))).toEqual(definitions([bob]));
+    },
+  );
+
+  it.each([false, true])(
+    "uses the current requester MCP tool when the chat becomes shared (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const alice = createMcpStubTool("accounts", "whoami", "Alice's account");
+      const bob = createMcpStubTool("accounts", "whoami", "Bob's account");
+      const input = (chatSurface: string, requesterMcpListingKey: string) => ({
+        state: fixture.state,
+        routeKey: buildSystemPromptRouteKey({ surface: chatSurface }),
+        toolPolicy: "policy-a",
+        entries,
+        requesterMcpListingKey,
+      });
+      const first = input("direct", "alice");
+      prepareSessionSystemPrompt({ ...first, systemPrompt: "Private chat." }).commit();
+      prepareSessionToolSurface({ ...first, tools: [alice] });
+      await fixture.persist(entries);
+      if (restored) {
+        fixture.reload();
+      }
+      const second = input("direct:shared", "bob");
+      const tools = [bob];
+      const legacyRefusalAliases = readSessionToolReservations(second, tools);
+      const prompt = prepareSessionSystemPrompt({ ...second, systemPrompt: "Shared chat." });
+      expect(prompt).toMatchObject({
+        seriesStatus: "restarted:requester-mcp-listing",
+        systemPrompt: "Shared chat.",
+      });
+      const listed = prepareSessionToolSurface({ ...second, tools, legacyRefusalAliases });
+      expect(listed).toMatchObject([
+        { name: bob.name, description: bob.description, execute: bob.execute },
+      ]);
     },
   );
 
