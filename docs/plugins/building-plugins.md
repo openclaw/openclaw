@@ -342,6 +342,13 @@ receive:
 | `sandbox`        | `run({ argv })` executes a literal argument vector in the turn's sandbox. `workspaceDir` is a sandbox path, not a host path. `installedSkillRoots` lists the exposed skill directories.                             |
 | `modelExecution` | `run(selection, action)` checks the selection against the caller's model policy, then passes the effective model, agent, and abort signal to `action`. `cliEntryPath` is the running host installation's CLI entry. |
 
+A sandbox with protected native installations can also provide `runInstalledSkillExchange`.
+Read the selected path from `installedSkillRoots` in the factory, then pass its skill name,
+a relative executable path, argument vector, and per-frame byte limits. The callback reads
+and writes UTF-8 records terminated by LF and calls `finish()` to check process completion.
+Its methods expire when the callback ends. Caller cancellation terminates the process.
+MXC supplies this capability during execution of an admitted version 2 tool registered with `workspaceAccess: "execute"`.
+
 A sensitive local tool should still require explicit plugin or operator opt-in, and refuse to
 run when `activeModel` is missing or unsuitable.
 

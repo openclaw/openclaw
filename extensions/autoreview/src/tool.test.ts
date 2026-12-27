@@ -456,3 +456,108 @@ it("stays pending past its own pace without timeoutSeconds until the caller canc
   authority.abort(abortError);
   await expect(pending).rejects.toBe(abortError);
 });
+
+const windowsRoot = "C:\\protected\\autoreview";
+function windowsExchange(records: unknown[], code: number, receipt = "autoreview-stdio-v1") {
+  const sandbox = context.sandbox!;
+  sandbox.installedSkillRoots = { autoreview: windowsRoot };
+  sandbox.run = vi.fn(async () => ({ code: 0, stdout: receipt, stderr: "" }));
+  const replies: string[] = [];
+  const selected = vi.fn();
+  sandbox.runInstalledSkillExchange = async (options, action) => {
+    selected(options);
+    return await action({
+      exited: new AbortController().signal,
+      readFrame: async () => (records.length ? JSON.stringify(records.shift()) : null),
+      writeFrame: async (reply) => {
+        replies.push(reply);
+      },
+      finish: async () => {
+        if (records.length) {
+          throw new Error("trailing output");
+        }
+        return { code, stderr: "" };
+      },
+    });
+  };
+  return { selected, replies };
+}
+
+it("uses the verified Windows stream helper and returns findings when its process exits with 1", async () => {
+  const status = {
+    effective_models: ["fixture/preferred"],
+    report_produced: true,
+    exit_code: 1,
+    status: "findings",
+  };
+  const { selected, replies } = windowsExchange([request, { code: 1, report, status }], 1);
+  expect((await execute({ mode: "local" })).details).toEqual({ report, status });
+  expect(context.sandbox!.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      argv: [windowsRoot + "\\scripts\\autoreview.exe", "guest", "verify-stream-v1", windowsRoot],
+    }),
+  );
+  expect(selected).toHaveBeenCalledWith(
+    expect.objectContaining({
+      skillName: "autoreview",
+      executable: "scripts/autoreview.exe",
+      args: ["guest", "stream-v1", "--mode", "local"],
+      maxReadBytes: 8 * 1024 * 1024,
+      maxWriteBytes: 2_000_000,
+    }),
+  );
+  expect(replies.map((raw) => JSON.parse(raw))).toEqual([
+    expect.objectContaining({
+      pass: 1,
+      model: "fixture/preferred",
+      status: "done",
+      prompt_sha256: request.prompt_sha256,
+    }),
+  ]);
+});
+
+it.each([
+  { records: [], code: 0, message: "without a final report" },
+  {
+    records: [{ code: 0, report, status: { report_produced: true }, extra: true }],
+    code: 0,
+    message: "invalid final report",
+  },
+  {
+    records: [{ code: 1, report, status: { report_produced: true } }],
+    code: 0,
+    message: "did not produce",
+  },
+  {
+    records: [{ code: 1, report, status: { report_produced: false } }],
+    code: 1,
+    message: "did not produce",
+  },
+  {
+    records: [{ code: 1, report, status: { report_produced: true } }, {}],
+    code: 1,
+    message: "trailing output",
+  },
+])("rejects a failed Windows final delivery: $message", async ({ records, code, message }) => {
+  windowsExchange([...records], code);
+  await expect(execute({})).rejects.toThrow(message);
+  expect(command).not.toHaveBeenCalled();
+});
+
+it("requires the stream receipt before model admission and launch", async () => {
+  const { selected } = windowsExchange([], 1, "autoreview-exec-v1");
+  await expect(execute({})).rejects.toThrow(/verify its Windows stream helper/);
+  expect(selected).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+});
+
+it.each(["C:relative", "C:\\outside\\file", "..\\outside.txt"])(
+  "rejects Windows paths outside the repository: %s",
+  async (file) => {
+    const { selected } = windowsExchange([], 0);
+    await expect(execute({ promptFiles: [file] })).rejects.toThrow(
+      /path inside the current repository/,
+    );
+    expect(selected).not.toHaveBeenCalled();
+  },
+);

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -60,6 +61,74 @@ type PreparedPass = {
   engine_timeout_seconds?: number | null;
   timeout_owner?: string;
 };
+
+type ReviewTransport = {
+  exited: AbortSignal;
+  stop?: () => Promise<void>;
+  read: (pass: number, activeSignal: AbortSignal) => Promise<string | undefined>;
+  submit: (request: PreparedPass, response: string, signal: AbortSignal) => Promise<void>;
+  finish: () => Promise<{ stdout: string; stderr: string; code: number }>;
+};
+
+type RunExchange = NonNullable<
+  NonNullable<OpenClawPluginToolContext<2>["sandbox"]>["runInstalledSkillExchange"]
+>;
+type Exchange = Parameters<Parameters<RunExchange>[1]>[0];
+
+function matchesStreamStatus(value: unknown, code: number, model?: string): boolean {
+  if (
+    !isRecord(value) ||
+    value.report_produced !== true ||
+    value.exit_code !== code ||
+    value.status === "incomplete"
+  ) {
+    return false;
+  }
+  const models = value.effective_models;
+  return model === undefined
+    ? models === undefined || (Array.isArray(models) && models.length === 0)
+    : Array.isArray(models) &&
+        models.length > 0 &&
+        models.every((effective) => effective === model);
+}
+
+function createStreamTransport(exchange: Exchange): ReviewTransport {
+  let terminal: string | undefined;
+  const read = async () => {
+    const raw = await exchange.readFrame();
+    if (raw === null) throw new Error("Auto Review exited without a final report.");
+    const value: unknown = JSON.parse(raw);
+    if (isRecord(value) && Object.hasOwn(value, "code")) {
+      if (
+        !Number.isSafeInteger(value.code) ||
+        !Object.hasOwn(value, "report") ||
+        !Object.hasOwn(value, "status") ||
+        Object.keys(value).length !== 3
+      ) {
+        throw new Error("Auto Review returned an invalid final report envelope.");
+      }
+      terminal = raw;
+      return undefined;
+    }
+    if (Buffer.byteLength(raw) > 4_000_000)
+      throw new Error("Auto Review request exceeds its byte limit.");
+    return raw;
+  };
+  return {
+    exited: exchange.exited,
+    read,
+    async submit(_request, response, signal) {
+      signal.throwIfAborted();
+      await exchange.writeFrame(response);
+    },
+    async finish() {
+      if (terminal === undefined && (await read()) !== undefined)
+        throw new Error("Auto Review emitted an unexpected extra request.");
+      const completed = await exchange.finish();
+      return { ...completed, stdout: terminal! };
+    },
+  };
+}
 
 const PYTHON = "/usr/bin/python3";
 const MAX_RESULT_BYTES = 2_000_000;
@@ -124,7 +193,7 @@ finally:
  shutil.rmtree(directory)
 `;
 
-function helperArgs(params: ReviewParams): string[] {
+function helperArgs(params: ReviewParams, windows: boolean): string[] {
   const args: string[] = [];
   for (const [flag, value] of [
     ["--model", params.model],
@@ -148,7 +217,11 @@ function helperArgs(params: ReviewParams): string[] {
     ["--source-context-file", params.sourceContextFiles],
   ] as const) {
     for (const value of values ?? []) {
-      if (path.posix.isAbsolute(value) || value.split("/").includes("..")) {
+      if (
+        path.posix.isAbsolute(value) ||
+        value.split("/").includes("..") ||
+        (windows && (path.win32.parse(value).root || value.split(/[\\/]/).includes("..")))
+      ) {
         throw new Error(`${flag} requires a path inside the current repository.`);
       }
       args.push(flag, value);
@@ -230,17 +303,22 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
   const sandbox = context.sandbox;
   const modelExecution = context.modelExecution;
   const skillRoot = sandbox?.installedSkillRoots.autoreview;
+  const runExchange = sandbox?.runInstalledSkillExchange;
   const assertCompleteResult = context.assertCompleteResult;
+  const windows = Boolean(skillRoot && /^[a-z]:[\\/]/i.test(skillRoot));
   if (
     !sandbox ||
     !modelExecution ||
-    !skillRoot?.startsWith("/") ||
-    skillRoot.startsWith("//") ||
+    !skillRoot ||
+    (windows ? !runExchange : !skillRoot.startsWith("/") || skillRoot.startsWith("//")) ||
     !assertCompleteResult
   ) {
     return null;
   }
-  const helper = `${skillRoot}/scripts/autoreview`;
+  const executable = "scripts/autoreview.exe";
+  const helper = windows
+    ? path.win32.join(skillRoot, executable)
+    : `${skillRoot}/scripts/autoreview`;
   const entry = modelExecution.cliEntryPath;
   const python = (
     code: string,
@@ -287,26 +365,13 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
               budgetTimer.unref?.();
             });
       const work = async () => {
-        const directory = `/tmp/openclaw-autoreview-${randomUUID()}`;
         const hostDirectory = await fs.mkdtemp(
           path.join(resolvePreferredOpenClawTmpDir(), "autoreview-"),
         );
-        let helperRun: ReturnType<typeof python> | undefined;
-        let nativeGuest: boolean;
-        const helperSettled = new AbortController();
-        const finishHelper = async () => {
-          if (!helperSettled.signal.aborted) {
-            operation.abort();
-          }
-          await helperRun?.catch((error: unknown) => {
-            if (!isAbort(error, callerSignal)) {
-              throw error;
-            }
-          });
-        };
         const completeResult = (
           completed: Awaited<ReturnType<typeof python>>,
           engineFailure?: string,
+          model?: string,
         ) => {
           context.assertInvocationCurrent();
           const failureMessage =
@@ -318,7 +383,11 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           const result: { code: number; report: unknown; status: unknown } = JSON.parse(
             completed.stdout,
           );
-          if (result.code !== completed.code || !result.report) {
+          if (
+            result.code !== completed.code ||
+            !result.report ||
+            (windows && !matchesStreamStatus(result.status, completed.code, model))
+          ) {
             throw new Error(failureMessage);
           }
           const details = { report: result.report, status: result.status };
@@ -326,105 +395,20 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           assertCompleteResult(text);
           return { content: [{ type: "text" as const, text }], details };
         };
-        const readRequest = async (
-          pass: number,
-          activeSignal: AbortSignal,
-          plan?: PreparedPass,
-        ) => {
-          const requestSignal = AbortSignal.any([activeSignal, helperSettled.signal]);
-          const reading = nativeGuest
-            ? sandbox.run({
-                argv: [helper, "guest", "request", directory, String(pass)],
-                signal: requestSignal,
-                maxOutputBytes: 4_000_000,
-              })
-            : python(
-                waitForRequest,
-                [`${directory}/handoff/${pass}.request.json`],
-                requestSignal,
-                undefined,
-                4_000_000,
-              );
-          const read = await reading.catch((error: unknown) => {
-            if (!activeSignal.aborted && isAbort(error, helperSettled.signal)) {
-              return undefined;
-            }
-            throw error;
-          });
-          if (!read) {
-            return undefined;
-          }
-          if (read.code !== 0) {
-            throw new Error(read.stderr || "Auto Review request read failed.");
-          }
-          return readPreparedPass(read.stdout, params, pass, plan);
-        };
-        try {
-          context.assertInvocationCurrent();
-          const selected = await sandbox.run({
-            argv: ["/bin/sh", "-c", selectGuest, "autoreview", skillRoot, helper, PYTHON],
-            signal: callerSignal,
-            maxOutputBytes: 4_096,
-          });
-          if (selected.code === 2) {
-            throw new Error(
-              "Auto Review is missing skill.json and could not verify the released Python helper. Reinstall the complete native skill for the sandbox OS and architecture, or install the released Python skill with /usr/bin/python3.",
-            );
-          }
-          if (selected.code !== 0 || !["native", "python"].includes(selected.stdout)) {
-            throw new Error(
-              "Auto Review could not verify its installed guest helper. Install the skill for the sandbox OS and architecture.",
-            );
-          }
-          nativeGuest = selected.stdout === "native";
-          context.assertInvocationCurrent();
-          stalledPhase = "capturing review changes in the sandbox helper";
-          const settings = helperArgs(params);
-          const captureArgs = nativeGuest
-            ? [helper, "guest", "run", directory, ...settings]
-            : [
-                PYTHON,
-                "-I",
-                "-c",
-                runReview,
-                skillRoot,
-                helper,
-                directory,
-                "--engine",
-                "openclaw",
-                "--native-handoff",
-                `${directory}/handoff`,
-                "--json-output",
-                `${directory}/report.json`,
-                "--status-output",
-                `${directory}/status.json`,
-                ...settings,
-              ];
-          helperRun = sandbox.run({
-            argv: [
-              "/bin/sh",
-              "-c",
-              'export TMPDIR="$1" TMP="$1" TEMP="$1"; shift; exec "$@"',
-              "autoreview-capture",
-              directory,
-              ...captureArgs,
-            ],
-            signal: callerSignal,
-            maxOutputBytes: MAX_REPORT_BYTES,
-          });
-          void helperRun.then(
-            () => {
-              helperSettled.abort();
-            },
-            () => {
-              helperSettled.abort();
-            },
-          );
+        const review = async ({ exited, read, submit, finish, stop }: ReviewTransport) => {
+          const readRequest = async (
+            pass: number,
+            activeSignal: AbortSignal,
+            plan?: PreparedPass,
+          ) => {
+            const raw = await read(pass, activeSignal);
+            return raw === undefined ? undefined : readPreparedPass(raw, params, pass, plan);
+          };
           stalledPhase = "waiting for the helper to prepare pass 1";
           const first = await readRequest(1, callerSignal);
           stalledPhase = "waiting for the helper to deliver the final report";
           if (!first) {
-            return completeResult(await helperRun);
+            return completeResult(await finish());
           }
           return await modelExecution.run(
             { model: first.model, explicit: params.model !== undefined },
@@ -467,7 +451,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                 };
                 const timeoutSeconds = first.engine_timeout_seconds ?? null;
                 let engineFailure: string | undefined;
-                for (let pass = 1; pass <= first.passes && !helperSettled.signal.aborted; pass++) {
+                for (let pass = 1; pass <= first.passes && !exited.aborted; pass++) {
                   scope.assertCurrent();
                   if (pass > 1) {
                     stalledPhase = `waiting for the helper to prepare pass ${pass}`;
@@ -504,14 +488,14 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     );
                   }
                   scope.assertCurrent();
-                  if (helperSettled.signal.aborted) {
+                  if (exited.aborted) {
                     break;
                   }
                   stalledPhase = `running reviewer pass ${pass}`;
                   const result = await runCommandWithTimeout(argv, {
                     cwd,
                     input: request.prompt,
-                    signal: AbortSignal.any([scope.signal, helperSettled.signal]),
+                    signal: AbortSignal.any([scope.signal, exited]),
                     timeoutMs: timeoutSeconds === null ? undefined : timeoutSeconds * 1000,
                     env: { OPENCLAW_NO_RESPAWN: "1" },
                     outputCapture: "head",
@@ -521,16 +505,16 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     killGraceMs: 5_000,
                     beforeInput: () => {
                       scope.assertCurrent();
-                      helperSettled.signal.throwIfAborted();
+                      exited.throwIfAborted();
                     },
                   }).catch((error: unknown) => {
-                    if (!scope.signal.aborted && helperSettled.signal.aborted) {
+                    if (!scope.signal.aborted && exited.aborted) {
                       return undefined;
                     }
                     throw error;
                   });
                   scope.assertCurrent();
-                  if (!result || helperSettled.signal.aborted) {
+                  if (!result || exited.aborted) {
                     break;
                   }
                   const succeeded =
@@ -566,29 +550,12 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                       "Auto Review's complete engine result exceeds the exchange limit.",
                     );
                   }
-                  const spool = `${directory}/handoff.${request.run_id}.${pass}.response.json`;
                   stalledPhase = `delivering the response for reviewer pass ${pass}`;
                   try {
-                    const submitted = nativeGuest
-                      ? await sandbox.run({
-                          argv: [helper, "guest", "respond", directory, String(pass)],
-                          signal: scope.signal,
-                          input: response,
-                        })
-                      : await python(
-                          submitResponse,
-                          [skillRoot, helper, "--native-submit", `${directory}/handoff`, spool],
-                          scope.signal,
-                          response,
-                        );
-                    if (submitted.code !== 0) {
-                      throw new Error(
-                        submitted.stderr || "Auto Review rejected the response submission.",
-                      );
-                    }
+                    await submit(request, response, scope.signal);
                   } catch (error) {
-                    if (!scope.signal.aborted && helperSettled.signal.aborted) {
-                      return completeResult(await helperRun!, engineFailure);
+                    if (!scope.signal.aborted && exited.aborted) {
+                      return completeResult(await finish(), engineFailure, scope.model);
                     }
                     if (!scope.signal.aborted && engineFailure) {
                       const submissionFailure =
@@ -604,12 +571,12 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   }
                 }
                 stalledPhase = "waiting for the helper to deliver the final report";
-                const completed = await helperRun!;
+                const completed = await finish();
                 scope.assertCurrent();
-                return completeResult(completed, engineFailure);
+                return completeResult(completed, engineFailure, scope.model);
               } finally {
                 try {
-                  await finishHelper();
+                  await stop?.();
                 } finally {
                   scope.signal.removeEventListener("abort", revoke);
                 }
@@ -617,22 +584,188 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             },
             callerSignal,
           );
+        };
+        let activeReview: ReturnType<typeof review> | undefined;
+        try {
+          const settings = helperArgs(params, windows);
+          context.assertInvocationCurrent();
+          if (windows && runExchange) {
+            const receipt = await sandbox.run({
+              argv: [helper, "guest", "verify-stream-v1", skillRoot],
+              signal: callerSignal,
+              maxOutputBytes: 4_096,
+            });
+            if (receipt.code !== 0 || receipt.stdout !== "autoreview-stdio-v1") {
+              throw new Error(
+                "Auto Review could not verify its Windows stream helper. Install the complete native skill for this sandbox.",
+              );
+            }
+            stalledPhase = "capturing review changes in the sandbox helper";
+            return await runExchange(
+              {
+                skillName: "autoreview",
+                executable,
+                args: ["guest", "stream-v1", ...settings],
+                signal: callerSignal,
+                maxReadBytes: MAX_REPORT_BYTES,
+                maxWriteBytes: MAX_RESULT_BYTES,
+              },
+              async (exchange) => {
+                activeReview = review(createStreamTransport(exchange));
+                return activeReview;
+              },
+            );
+          }
+          const directory = `/tmp/openclaw-autoreview-${randomUUID()}`;
+          let helperRun: ReturnType<typeof python> | undefined;
+          let nativeGuest: boolean;
+          const helperSettled = new AbortController();
+          const finishHelper = async () => {
+            if (!helperSettled.signal.aborted) {
+              operation.abort();
+            }
+            await helperRun?.catch((error: unknown) => {
+              if (!isAbort(error, callerSignal)) {
+                throw error;
+              }
+            });
+          };
+          const read = async (pass: number, activeSignal: AbortSignal) => {
+            const requestSignal = AbortSignal.any([activeSignal, helperSettled.signal]);
+            const reading = nativeGuest
+              ? sandbox.run({
+                  argv: [helper, "guest", "request", directory, String(pass)],
+                  signal: requestSignal,
+                  maxOutputBytes: 4_000_000,
+                })
+              : python(
+                  waitForRequest,
+                  [`${directory}/handoff/${pass}.request.json`],
+                  requestSignal,
+                  undefined,
+                  4_000_000,
+                );
+            const read = await reading.catch((error: unknown) => {
+              if (!activeSignal.aborted && isAbort(error, helperSettled.signal)) {
+                return undefined;
+              }
+              throw error;
+            });
+            if (!read) {
+              return undefined;
+            }
+            if (read.code !== 0) {
+              throw new Error(read.stderr || "Auto Review request read failed.");
+            }
+            return read.stdout;
+          };
+          try {
+            context.assertInvocationCurrent();
+            const selected = await sandbox.run({
+              argv: ["/bin/sh", "-c", selectGuest, "autoreview", skillRoot, helper, PYTHON],
+              signal: callerSignal,
+              maxOutputBytes: 4_096,
+            });
+            if (selected.code === 2) {
+              throw new Error(
+                "Auto Review is missing skill.json and could not verify the released Python helper. Reinstall the complete native skill for the sandbox OS and architecture, or install the released Python skill with /usr/bin/python3.",
+              );
+            }
+            if (selected.code !== 0 || !["native", "python"].includes(selected.stdout)) {
+              throw new Error(
+                "Auto Review could not verify its installed guest helper. Install the skill for the sandbox OS and architecture.",
+              );
+            }
+            nativeGuest = selected.stdout === "native";
+            context.assertInvocationCurrent();
+            stalledPhase = "capturing review changes in the sandbox helper";
+            const captureArgs = nativeGuest
+              ? [helper, "guest", "run", directory, ...settings]
+              : [
+                  PYTHON,
+                  "-I",
+                  "-c",
+                  runReview,
+                  skillRoot,
+                  helper,
+                  directory,
+                  "--engine",
+                  "openclaw",
+                  "--native-handoff",
+                  `${directory}/handoff`,
+                  "--json-output",
+                  `${directory}/report.json`,
+                  "--status-output",
+                  `${directory}/status.json`,
+                  ...settings,
+                ];
+            helperRun = sandbox.run({
+              argv: [
+                "/bin/sh",
+                "-c",
+                'export TMPDIR="$1" TMP="$1" TEMP="$1"; shift; exec "$@"',
+                "autoreview-capture",
+                directory,
+                ...captureArgs,
+              ],
+              signal: callerSignal,
+              maxOutputBytes: MAX_REPORT_BYTES,
+            });
+            void helperRun.then(
+              () => {
+                helperSettled.abort();
+              },
+              () => {
+                helperSettled.abort();
+              },
+            );
+            return await review({
+              exited: helperSettled.signal,
+              stop: finishHelper,
+              read,
+              finish: () => helperRun!,
+              async submit(request, response, activeSignal) {
+                const spool = `${directory}/handoff.${request.run_id}.${request.pass}.response.json`;
+                const submitted = nativeGuest
+                  ? await sandbox.run({
+                      argv: [helper, "guest", "respond", directory, String(request.pass)],
+                      signal: activeSignal,
+                      input: response,
+                    })
+                  : await python(
+                      submitResponse,
+                      [skillRoot, helper, "--native-submit", `${directory}/handoff`, spool],
+                      activeSignal,
+                      response,
+                    );
+                if (submitted.code !== 0) {
+                  throw new Error(
+                    submitted.stderr || "Auto Review rejected the response submission.",
+                  );
+                }
+              },
+            });
+          } finally {
+            await finishHelper();
+          }
         } finally {
           operation.abort();
-          try {
-            await finishHelper();
-          } finally {
-            await fs.rm(hostDirectory, { recursive: true, force: true });
-          }
+          // The supervisor can revoke the exchange before the nested reviewer finishes exiting.
+          await activeReview?.catch(() => {});
+          await fs.rm(hostDirectory, { recursive: true, force: true });
         }
       };
       if (!budgetExceeded) {
         return await work();
       }
+      const pending = work();
       try {
-        return await Promise.race([work(), budgetExceeded]);
+        return await Promise.race([pending, budgetExceeded]);
       } finally {
         clearTimeout(budgetTimer);
+        if (windows) {
+          await pending.catch(() => {});
+        }
       }
     },
   };

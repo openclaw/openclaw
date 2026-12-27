@@ -461,7 +461,7 @@ export function createMxcSandboxBackendHandle(params: {
         throw err;
       }
     },
-    capabilities: {},
+    capabilities: { installedSkillExchange: true },
     attestInstalledSkill: installedSkills.attest,
 
     async buildExecSpec({ command, argv, workdir, env, usePty, stdin }) {

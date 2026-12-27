@@ -1,0 +1,184 @@
+import { describe, expect, it, vi } from "vitest";
+import { withPluginExecCall } from "../plugin-session-exec.js";
+import type {
+  SandboxBackendHandle,
+  SandboxInstalledSkillAttestation,
+} from "./backend-handle.types.js";
+import { bindInstalledSkillExchange } from "./installed-skill-exchange.js";
+import { SkillFrameReader } from "./skill-frame-reader.js";
+
+describe("installed skill records", () => {
+  it("decodes a fragmented multibyte record up to its byte cap and consumes EOF", async () => {
+    const frames = new SkillFrameReader(4);
+    const read = frames.read();
+    const encoded = Buffer.from("🦊\n");
+    frames.push(encoded.subarray(0, 1));
+    frames.push(encoded.subarray(1, 3));
+    frames.push(encoded.subarray(3));
+    expect(await read).toBe("🦊");
+    frames.close();
+    expect(await frames.read()).toBeNull();
+    frames.assertDrained();
+  });
+
+  it("rejects oversized, incomplete, invalid UTF-8 and trailing records", async () => {
+    expect(() => new SkillFrameReader(2).push(Buffer.from("abc"))).toThrow(/byte limit/);
+    expect(() => new SkillFrameReader(4).push(Buffer.from([0xff, 10]))).toThrow();
+    expect(() => new SkillFrameReader(4).push(Buffer.from("a\r\n"))).toThrow(/invalid/);
+    const partial = new SkillFrameReader(4);
+    partial.push(Buffer.from("ab"));
+    expect(() => partial.close()).toThrow(/unterminated/);
+    const trailing = new SkillFrameReader(4);
+    trailing.push(Buffer.from("one\n"));
+    expect(await trailing.read()).toBe("one");
+    trailing.push(Buffer.from("two\n"));
+    trailing.close();
+    expect(() => trailing.assertDrained()).toThrow(/trailing/);
+  });
+});
+
+const root = "C:\\protected\\fixture";
+const options = {
+  skillName: "fixture",
+  executable: "scripts/fixture.exe",
+  args: ["review"],
+  maxReadBytes: 128,
+  maxWriteBytes: 128,
+};
+
+function fixture(source: string, authority = new AbortController()) {
+  const attest = vi.fn<SandboxInstalledSkillAttestation["assertCommand"]>();
+  const selected = new Set([attest]);
+  const finalizeExec = vi.fn();
+  const buildExecSpec = vi.fn<SandboxBackendHandle["buildExecSpec"]>(async () => ({
+    argv: [process.execPath, "-e", source],
+    env: {},
+    stdinMode: "pipe-open",
+    finalizeToken: 1,
+  }));
+  const backend: SandboxBackendHandle = {
+    id: "fixture",
+    runtimeId: "fixture",
+    runtimeLabel: "fixture",
+    workdir: root,
+    buildExecSpec,
+    runShellCommand: vi.fn(),
+    finalizeExec,
+  };
+  const owner = () => authority.signal.throwIfAborted();
+  const exchange = bindInstalledSkillExchange(
+    backend,
+    root,
+    { fixture: root },
+    new Map([["fixture", attest]]),
+    selected,
+    authority.signal,
+    owner,
+  );
+  const run: typeof exchange = (options, action) =>
+    withPluginExecCall(owner, authority.signal, () => exchange(options, action));
+  return { run, exchange, owner, selected, attest, buildExecSpec, finalizeExec };
+}
+
+it("supervises a selected installation through literal argv, half-close and process exit", async () => {
+  const { run, buildExecSpec, attest, finalizeExec } = fixture(
+    "process.stdout.write('request\\n'); process.stdin.once('data', b => process.stdout.write(b)); process.stdin.on('end', () => process.exitCode = 1);",
+  );
+  let lateRead: (() => Promise<string | null>) | undefined;
+  const result = await run(options, async (exchange) => {
+    lateRead = exchange.readFrame;
+    expect(await exchange.readFrame()).toBe("request");
+    await exchange.writeFrame("response");
+    expect(await exchange.readFrame()).toBe("response");
+    return exchange.finish();
+  });
+  expect(result).toMatchObject({ code: 1, stderr: "" });
+  expect(buildExecSpec).toHaveBeenCalledWith(
+    expect.objectContaining({ argv: [root + "\\scripts\\fixture.exe", "review"] }),
+  );
+  expect(attest).toHaveBeenCalledOnce();
+  expect(finalizeExec).toHaveBeenCalledWith({
+    status: "completed",
+    exitCode: 1,
+    timedOut: false,
+    token: 1,
+  });
+  await expect(lateRead!()).rejects.toThrow();
+});
+
+it("checks the exact selected installation before preparing the command", async () => {
+  const { run, selected, buildExecSpec } = fixture("");
+  await expect(run({ ...options, executable: "../fixture.exe" }, async () => 0)).rejects.toThrow(
+    /relative Windows/,
+  );
+  selected.clear();
+  await expect(run(options, async () => 0)).rejects.toThrow(/protected native/);
+  expect(buildExecSpec).not.toHaveBeenCalled();
+});
+
+it("reclaims a still-running process on caller revocation", async () => {
+  const authority = new AbortController();
+  const { run, finalizeExec } = fixture(
+    "process.stdout.write('ready\\n'); setInterval(() => {}, 1000);",
+    authority,
+  );
+  await expect(
+    run(options, async (exchange) => {
+      expect(await exchange.readFrame()).toBe("ready");
+      const read = exchange.readFrame();
+      authority.abort(new Error("authority revoked"));
+      await read;
+    }),
+  ).rejects.toThrow();
+  expect(finalizeExec).toHaveBeenCalledWith(
+    expect.objectContaining({ status: "failed", token: 1 }),
+  );
+});
+
+it("refuses factory-time and foreign tool calls before preparing a guest", async () => {
+  const { exchange, buildExecSpec } = fixture("");
+  await expect(exchange(options, async () => 0)).rejects.toThrow(/its own active tool call/);
+  await expect(
+    withPluginExecCall({}, undefined, () => exchange(options, async () => 0)),
+  ).rejects.toThrow(/its own active tool call/);
+  expect(buildExecSpec).not.toHaveBeenCalled();
+});
+
+it("reclaims an exchange left running when its invoking tool returns", async () => {
+  const { exchange, owner, finalizeExec } = fixture(
+    "process.stdout.write('ready\\n'); setInterval(() => {}, 1000);",
+  );
+  const ready = Promise.withResolvers<void>();
+  let stopped: Promise<unknown> | undefined;
+  await withPluginExecCall(owner, undefined, async () => {
+    stopped = exchange(options, async (session) => {
+      expect(await session.readFrame()).toBe("ready");
+      ready.resolve();
+      await session.readFrame();
+    }).catch((error: unknown) => error);
+    await ready.promise;
+  });
+  expect(await stopped).toBeInstanceOf(Error);
+  expect(finalizeExec).toHaveBeenCalledWith(
+    expect.objectContaining({ status: "failed", token: 1 }),
+  );
+});
+
+it.each([
+  ["process.stdout.write('terminal\\nextra\\n')", /trailing|unconsumed/],
+  ["process.stdout.write('terminal\\npartial')", /unterminated|aborted/],
+] as const)(
+  "rejects trailing or partial output before reporting a settled process",
+  async (source, reason) => {
+    const { run, finalizeExec } = fixture(source);
+    await expect(
+      run(options, async (session) => {
+        await session.readFrame();
+        return session.finish();
+      }),
+    ).rejects.toThrow(reason);
+    expect(finalizeExec).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "failed", token: 1 }),
+    );
+  },
+);

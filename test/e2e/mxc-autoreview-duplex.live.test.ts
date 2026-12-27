@@ -1,0 +1,332 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { promisify } from "node:util";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { expect, it, vi } from "vitest";
+import mxc from "../../extensions/mxc/index.js";
+import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
+import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
+import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
+import { resolveOpenClawPluginToolsForOptionsAsync } from "../../src/agents/openclaw-plugin-tools.js";
+import {
+  acquireOwner,
+  createConfig,
+} from "../../src/agents/sandbox/context-custody.test-support.js";
+import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
+import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
+import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
+import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
+import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
+import {
+  buildFakeProvider,
+  readWireRequest,
+  writeReply,
+} from "../helpers/fake-model-transports.js";
+import { listenLoopback } from "../helpers/gateway-integration-fixtures.js";
+
+const state = useSandboxRegistryState("mxc-autoreview-duplex-");
+const api = "openai-completions";
+const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
+const marker = "private workspace instructions must stay out of the reviewer";
+const base = "function discount(total) {\n  // inclusive threshold\n  return total >= 100;\n}\n";
+
+it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
+  "runs the installed Rust guest through Windows MXC with caller model and cancellation policy",
+  async () => {
+    expect(process.platform).toBe("win32");
+    if (!externalSkill || !path.isAbsolute(externalSkill)) {
+      throw new Error(
+        "Set OPENCLAW_E2E_AUTOREVIEW_SKILL to the absolute exported Windows skill directory.",
+      );
+    }
+    await using resources = new AsyncDisposableStack();
+    const previous = CONFIG_DIR;
+    resources.defer(async () => {
+      await closeSkillsWatchers(true);
+      pinConfigDir({ OPENCLAW_STATE_DIR: previous });
+    });
+    expect(pinConfigDir()).toBe(state.root);
+    resources.use(acquireOwner(state.root));
+    mxc.register(
+      createTestPluginApi({
+        id: "mxc",
+        registerRuntimeLifecycle: (lifecycle) =>
+          resources.defer(() => lifecycle.cleanup?.({ reason: "disable" })),
+      }),
+    );
+    const external = await fs.realpath(externalSkill);
+    const installed = path.join(state.root, "skills", "autoreview");
+    await fs.mkdir(path.dirname(installed));
+    await fs.cp(external, installed, { recursive: true, errorOnExist: true, force: false });
+    const workspace = path.join(state.root, "agent");
+    await fs.mkdir(workspace);
+    await fs.writeFile(path.join(workspace, "AGENTS.md"), marker);
+
+    let phase: "allowed" | "denied" | "revoked" | "interrupted" = "allowed";
+    let abortOnRequest: (() => void) | undefined;
+    let wireFailure: unknown;
+    let calls = 0;
+    let delivered = 0;
+    const server = createServer(async (req, res) => {
+      try {
+        expect(req.method).toBe("POST");
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        for await (const chunk of req) {
+          bytes += chunk.length;
+          if (bytes > 4_000_000) throw new Error("Oversize reviewer request");
+          chunks.push(Buffer.from(chunk));
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        const wire = readWireRequest(api, body);
+        calls++;
+        expect(body.model).toBe(provider.config.models[0]!.id);
+        expect(wire.tools).toBe("[]");
+        expect(wire.text).not.toContain(marker);
+        expect(wire.text).toContain("+  return total > 100;");
+        expect(phase).not.toBe("denied");
+        if (abortOnRequest) {
+          abortOnRequest();
+          return;
+        }
+        const finding = {
+          title: "Restore the inclusive threshold",
+          body: "An order of exactly 100 loses its discount.",
+          priority: "P2",
+          confidence: 1,
+          category: "regression",
+          code_location: { file_path: "discount.js", line: 3 },
+          source_attribution: {
+            record_id: /record_id=([a-f0-9]{64})/.exec(wire.text)?.[1],
+            target: "index",
+            source_id: /index source_id=([a-f0-9]{64})/.exec(wire.text)?.[1],
+            side: "present",
+            column: 3,
+            excerpt: "return total > 100;",
+          },
+        };
+        expect(finding.source_attribution.record_id).toBeTruthy();
+        expect(finding.source_attribution.source_id).toBeTruthy();
+        const report = {
+          review_completion: "complete",
+          findings: [finding],
+          overall_correctness: "patch is incorrect",
+          overall_explanation: "The staged threshold excludes an eligible order.",
+          overall_confidence: 1,
+        };
+        const content = JSON.stringify(report);
+        if (body.stream) {
+          writeReply(api, res, { text: content }, calls, { model: String(body.model) });
+        } else {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "chatcmpl-review",
+              object: "chat.completion",
+              created: 1,
+              model: body.model,
+              choices: [
+                { index: 0, message: { role: "assistant", content }, finish_reason: "stop" },
+              ],
+            }),
+          );
+        }
+        delivered++;
+      } catch (error) {
+        wireFailure = error;
+        res.writeHead(400);
+        res.end("Reviewer fixture rejected this request.");
+      }
+    });
+    const origin = await listenLoopback(server);
+    resources.defer(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    });
+    const provider = buildFakeProvider(api, origin);
+    const model = provider.config.models[0]!.id;
+    const config = createConfig(
+      {
+        backend: "mxc",
+        scope: "session",
+        workspaceAccess: "none",
+        workspaceRoot: path.join(state.root, "guests"),
+      },
+      {
+        agents: {
+          defaults: {
+            workspace,
+            skipBootstrap: true,
+            model: { primary: provider.modelRef },
+            models: {
+              [provider.modelRef]: { agentRuntime: { id: "openclaw" } },
+              [provider.smallModelRef]: { agentRuntime: { id: "openclaw" } },
+            },
+          },
+        },
+        update: { checkOnStart: false },
+        skills: { load: { watch: false } },
+        models: { providers: { [provider.providerId]: provider.config } },
+        plugins: {
+          allow: ["autoreview", "mxc"],
+          entries: { autoreview: { enabled: true }, mxc: { enabled: true } },
+        },
+        tools: { allow: ["autoreview"], sandbox: { tools: { allow: ["autoreview"] } } },
+      },
+    );
+    const configFile = path.join(state.root, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
+    await fs.writeFile(configFile, JSON.stringify(config));
+    const sessionKey = "agent:main:mxc-autoreview";
+    const snapshot = await buildSkillSnapshot(workspace, { config, skillFilter: ["autoreview"] });
+    const sandbox = await resolveSandboxContext({
+      config,
+      workspaceDir: workspace,
+      sessionKey,
+      skillsSnapshot: snapshot,
+    });
+    expect(sandbox?.attestedSkills?.map((skill) => skill.name)).toContain("autoreview");
+    if (!sandbox?.backend) throw new Error("Expected the live MXC sandbox");
+    resources.defer(() => sandbox[Symbol.dispose]?.());
+    const selected = resolveSandboxSkillRuntimeInputs({
+      sandbox,
+      skillsAnchorWorkspace: workspace,
+      skillsSnapshot: snapshot,
+    });
+    const specs = vi.spyOn(sandbox.backend, "buildExecSpec");
+    const git = (...args: string[]) =>
+      promisify(execFile)(
+        "git",
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgSign=false",
+          ...args,
+        ],
+        { cwd: sandbox.workspaceDir },
+      );
+    // This is the actual sandbox repository. Its working copy is clean relative to HEAD; only the index contains the regression.
+    await git("init", "--template=", "-b", "main");
+    // MXC also materializes the installed skills in this directory. They are outside the review target.
+    await fs.mkdir(path.join(sandbox.workspaceDir, ".git", "info"), { recursive: true });
+    await fs.writeFile(
+      path.join(sandbox.workspaceDir, ".git", "info", "exclude"),
+      "/*\n!/discount.js\n",
+    );
+    const source = path.join(sandbox.workspaceDir, "discount.js");
+    await fs.writeFile(source, base);
+    await git("config", "core.autocrlf", "false");
+    await git("add", "discount.js");
+    await git("commit", "-qm", "Inclusive threshold");
+    await fs.writeFile(source, base.replace(">= 100", "> 100"));
+    await git("add", "discount.js");
+    await fs.writeFile(source, base);
+    expect((await git("diff", "HEAD", "--", "discount.js")).stdout).toBe("");
+    expect((await git("diff", "--cached", "--", "discount.js")).stdout).toContain(
+      "+  return total > 100;",
+    );
+
+    async function resolve(caller: AbortController, authority: AbortController, denied = false) {
+      const tools = await resolveOpenClawPluginToolsForOptionsAsync({
+        options: {
+          config,
+          workspaceDir: workspace,
+          agentSessionKey: sessionKey,
+          sessionId: sessionKey,
+          runId: "mxc-review",
+          sandbox,
+          sandboxed: true,
+          pluginToolAllowlist: ["autoreview"],
+          pluginToolDenylist: denied ? ["autoreview"] : [],
+          abortSignal: caller.signal,
+          assertInvocationCurrent: () => caller.signal.throwIfAborted(),
+          pluginExecutionSkillsSnapshot: selected.skillsSnapshot,
+          pluginExecutionAuthority: createTestOperatorAuthority({
+            profileId: "reviewer",
+            scopes: [],
+            signal: authority.signal,
+            modelPolicy: {
+              models: [{ provider: provider.providerId, model }],
+              allows: (ref) => ref.provider === provider.providerId && ref.model === model,
+            },
+          }),
+        },
+      });
+      return tools.find((tool) => tool.name === "autoreview");
+    }
+    expect(await resolve(new AbortController(), new AbortController(), true)).toBeUndefined();
+    expect(specs).not.toHaveBeenCalled();
+    for (const next of ["allowed", "denied", "revoked", "interrupted"] as const) {
+      phase = next;
+      const caller = new AbortController();
+      const authority = new AbortController();
+      const before = calls;
+      const tool = await resolve(caller, authority);
+      if (!tool)
+        throw new Error("The registered Auto Review tool was unavailable in the MXC sandbox.");
+      abortOnRequest =
+        phase === "revoked"
+          ? () => authority.abort(new Error("Model authority revoked"))
+          : phase === "interrupted"
+            ? () => caller.abort(new Error("Tool invocation interrupted"))
+            : undefined;
+      const run = tool.execute(
+        phase,
+        {
+          mode: "local",
+          passes: 1,
+          timeoutSeconds: 90,
+          maxPriority: "P3",
+          model: phase === "denied" ? provider.smallModelRef : provider.modelRef,
+        },
+        caller.signal,
+      );
+      if (phase === "allowed") {
+        expect((await run).details).toMatchObject({
+          report: { findings: [{ code_location: { file_path: "discount.js", line: 3 } }] },
+          status: {
+            status: "findings",
+            report_produced: true,
+            effective_models: [provider.modelRef],
+          },
+        });
+      } else {
+        await expect(run).rejects.toThrow(
+          phase === "denied"
+            ? /permitted|denied|allowed/i
+            : /aborted|revoked|interrupted|cancelled/i,
+        );
+      }
+      if (wireFailure) throw wireFailure;
+      expect(calls - before).toBe(phase === "denied" ? 0 : 1);
+      expect(delivered).toBe(1);
+      expect(await fs.readFile(source, "utf8")).toBe(base);
+      for (const name of ["report.json", "status.json"]) {
+        await expect(fs.stat(path.join(sandbox.workspaceDir, name))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
+    }
+    const helpers = specs.mock.calls.map(([spec]) => spec.argv?.slice(1, 3));
+    expect(helpers.filter((args) => args?.join(" ") === "guest stream-v1")).toHaveLength(4);
+    expect(helpers.filter((args) => args?.join(" ") === "guest verify-stream-v1")).toHaveLength(4);
+    for (const value of specs.mock.results) {
+      if (value.type !== "return") continue;
+      const token = (await value.value).finalizeToken as {
+        payloadDir: string;
+        sandboxTempDir: string;
+      };
+      for (const directory of [token.payloadDir, token.sandboxTempDir]) {
+        await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+  },
+  420_000,
+);

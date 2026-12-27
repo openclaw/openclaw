@@ -22,6 +22,23 @@ export type OpenClawPluginToolDelivery = {
 export type OpenClawPluginToolSandbox = {
   workspaceDir: string;
   installedSkillRoots: Readonly<Record<string, string>>;
+  /** Exchange bounded LF-terminated UTF-8 records with an attested native skill. */
+  runInstalledSkillExchange?: <T>(
+    params: {
+      skillName: string;
+      executable: string;
+      args: readonly string[];
+      signal?: AbortSignal;
+      maxReadBytes: number;
+      maxWriteBytes: number;
+    },
+    action: (exchange: {
+      readonly exited: AbortSignal;
+      readFrame: () => Promise<string | null>;
+      writeFrame: (frame: string) => Promise<void>;
+      finish: () => Promise<{ code: number; stderr: string }>;
+    }) => Promise<T>,
+  ) => Promise<T>;
   run: (params: {
     argv: readonly string[];
     input?: string;
