@@ -74,6 +74,11 @@ type PromptCacheTracker = {
   lastMeasuredRequestedAt?: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
+  // Changes from requests that never settled (aborted attempt, replaced
+  // observer). Kept only to decide whether a declaration label is safe;
+  // never reported as drop changes, so an unsettled change cannot promote
+  // an otherwise unattributed partial drop from debug to warn (#219137).
+  unsettledChanges?: PromptCacheChange[] | null;
   toolPinChanged?: boolean;
   systemPromptRebuilt?: boolean;
   declaredToolsChange?: boolean;
@@ -341,16 +346,34 @@ export function beginPromptCacheObservation(
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
   const declaredRewrite = Boolean(previous?.declaredRewrites?.size);
   // A non-null pendingChanges means the previous request never settled
-  // (aborted attempt, replaced observer): carry it like an unmeasured
-  // request so an intervening undeclared change is not lost.
+  // (aborted attempt, replaced observer). Its changes still decide whether
+  // a declaration label is safe, but they are not reported as drop
+  // changes: reporting them would reclassify an otherwise unattributed
+  // partial drop as tracked-input-change and promote it from debug to
+  // warn, undoing #219137 (only complete loss after a cold write warns;
+  // other unattributed drops stay at debug). The one pre-existing
+  // exception is aggregateToolResultTruncation, which base already
+  // carried into the reported list.
+  const unsettledChanges = previous
+    ? [
+        ...new Map(
+          [...(previous.unsettledChanges ?? []), ...(previous.pendingChanges ?? [])].map(
+            (change) => [change.code, change],
+          ),
+        ).values(),
+      ]
+    : [];
   const carriedChanges = previous
-    ? [...(previous.unmeasuredChanges ?? []), ...(previous.pendingChanges ?? [])]
+    ? [...(previous.unmeasuredChanges ?? []), ...unsettledChanges]
     : [];
   const changes = previous
     ? [
-        ...carriedChanges.filter(
+        ...(previous.unmeasuredChanges?.filter(
           (change) => !declaredRewrite || change.code !== "historyRewrite",
-        ),
+        ) ?? []),
+        ...(previous.pendingChanges?.filter(
+          (change) => change.code === "aggregateToolResultTruncation",
+        ) ?? []),
         ...immediate,
       ]
     : [];
@@ -415,6 +438,7 @@ export function beginPromptCacheObservation(
     declaredToolsChange,
     declaredSystemPromptChange,
     pendingChanges: pendingChanges.length > 0 ? pendingChanges : null,
+    unsettledChanges: unsettledChanges.length > 0 ? unsettledChanges : null,
   };
   trackers.delete(key);
   trackers.set(key, tracker);
@@ -620,6 +644,7 @@ export function completePromptCacheObservation(
     return null;
   }
   tracker.unmeasuredChanges = null;
+  tracker.unsettledChanges = null;
   const previousCacheRead = tracker.lastCacheRead;
   const previousReusable = tracker.lastReusable;
   const previousSnapshot = tracker.lastCacheReadSnapshot;

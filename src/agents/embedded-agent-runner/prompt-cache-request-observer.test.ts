@@ -268,6 +268,48 @@ describe("prompt cache request observer", () => {
     );
   });
 
+  it("keeps an unsettled change from promoting an unattributed partial drop to warn", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const sessionId = scopedKey("aborted-then-same-tools-new-observer");
+    const first = createObserver(sessionId);
+    await requestWithTools(first, "original system", ["read", "write"]);
+    first.onModelUsage({ cacheRead: 9_000 });
+    // Changed tool set, then the attempt aborts before terminal usage.
+    await requestWithTools(first, "original system", ["read"]);
+    // Fresh attempt repeats the aborted request's tool set: no immediate
+    // change and no final wire comparison, so the partial drop stays
+    // unattributed at debug (#219137), exactly as on base.
+    const second = createObserver(sessionId);
+    await requestWithTools(second, "original system", ["read"]);
+    second.onModelUsage({ cacheRead: 2_000 });
+    const observation = second.getObservation()!;
+    expect(observation).toMatchObject({
+      broke: true,
+      previousCacheRead: 9_000,
+      cacheRead: 2_000,
+      dropCause: "unattributed:provider-prompt-unavailable",
+    });
+    expect(observation.changes ?? []).toEqual([]);
+    expect(shouldWarnPromptCacheDrop(observation)).toBe(false);
+  });
+
+  it("withholds a declared mark after repeated aborted attempts", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const sessionId = scopedKey("aborted-twice-then-declared");
+    const first = createObserver(sessionId);
+    await requestWithTools(first, "original system", ["read", "write"]);
+    first.onModelUsage({ cacheRead: 9_000 });
+    await requestWithTools(first, "original system", ["read"]);
+    const second = createObserver(sessionId);
+    await requestWithTools(second, "original system", ["read"]);
+    const third = createObserver(sessionId);
+    declarePromptToolPin({ sessionId });
+    await requestWithTools(third, "original system", ["exec", "read"]);
+    third.onModelUsage({ cacheRead: 2_000 });
+    const changes = third.getObservation()?.changes ?? [];
+    expect(changes.find((change) => change.code === "tools")?.detail).not.toContain("declared");
+  });
+
   it("strips a declared suffix mark when an undeclared prefix change follows", async () => {
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
     const sessionId = scopedKey("declared-suffix-then-undeclared-prefix");
