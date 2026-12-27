@@ -714,6 +714,7 @@ describe("createCopilotToolBridge tool conversion", () => {
         toolId: "openclaw:core:skills_read",
         source: "openclaw",
         sourceName: "core",
+        coreTool: true,
         toolCallId: "catalog-skill-1",
         parentToolCallId: "dispatch-1",
         input: { name: "missing-skill" },
@@ -737,12 +738,65 @@ describe("createCopilotToolBridge tool conversion", () => {
       toolId: "openclaw:core:write",
       source: "openclaw",
       sourceName: "core",
+      coreTool: true,
       toolCallId: "catalog-write-1",
       parentToolCallId: "dispatch-2",
       input: { path: "note.txt", content: "ok" },
       acceptResultBeforeProjection: async (result) => result,
     });
     expect(observeCatalog.mock.results[1]?.value?.lastToolError).toBeUndefined();
+
+    const nonNativeObserver = createContractToolTerminalObserver(
+      "copilot-non-native-skill-catalog",
+    );
+    const observeNonNative = vi.fn(nonNativeObserver);
+    const nonNativeOpts = await captureOptions(
+      { attemptParams: { ...searchAttempt, observeToolTerminal: observeNonNative } },
+      makeTools("tool_search"),
+    );
+    const executeNonNativeCatalog = expectDefined(
+      nonNativeOpts.toolSearchCatalogExecutor,
+      "Copilot non-native catalog executor",
+    );
+    const unwrappedPluginSkill = makeTool({
+      name: "skills_read",
+      execute: vi.fn().mockRejectedValue(new Error("plugin catalog skills_read failed")),
+    });
+    await expect(
+      executeNonNativeCatalog({
+        tool: unwrappedPluginSkill,
+        toolName: "skills_read",
+        toolId: "openclaw:core:skills_read",
+        source: "openclaw",
+        sourceName: "core",
+        coreTool: false,
+        toolCallId: "catalog-non-native-skill-1",
+        parentToolCallId: "dispatch-3",
+        input: { name: "missing-skill" },
+        acceptResultBeforeProjection: async (result) => result,
+      }),
+    ).rejects.toThrow("plugin catalog skills_read failed");
+    const nonNativeFirstObservation = observeNonNative.mock.calls[0]?.[0];
+    expect(nonNativeFirstObservation).toMatchObject({
+      toolName: "skills_read",
+      outcome: "failure",
+    });
+    expect(nonNativeFirstObservation).not.toHaveProperty("coreTool");
+    await executeNonNativeCatalog({
+      tool: nativeWrite,
+      toolName: "write",
+      toolId: "openclaw:core:write",
+      source: "openclaw",
+      sourceName: "core",
+      coreTool: true,
+      toolCallId: "catalog-non-native-write-1",
+      parentToolCallId: "dispatch-4",
+      input: { path: "note.txt", content: "ok" },
+      acceptResultBeforeProjection: async (result) => result,
+    });
+    expect(observeNonNative.mock.results[1]?.value).toMatchObject({
+      lastToolError: { toolName: "skills_read", error: "plugin catalog skills_read failed" },
+    });
   });
 
   it("retains plugin-registered skills_read failures without a side-effect owner after a write", async () => {

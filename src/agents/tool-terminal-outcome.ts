@@ -107,6 +107,10 @@ export function createToolTerminalObserver(
     const executionPrevented = observation.toolCallId
       ? peekPreExecutionBlockedToolCall(observation.toolCallId, runId)
       : false;
+    const executionStartedConfirmed =
+      (trackedExecutionStarted ?? observation.executionStarted) === true &&
+      !executionPrevented &&
+      effectReceipt?.state !== "not_started";
     const executionStarted =
       (trackedExecutionStarted ?? observation.executionStarted ?? true) &&
       !executionPrevented &&
@@ -160,6 +164,11 @@ export function createToolTerminalObserver(
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
     const targetEffectReceipt = isDispatch ? readToolEffectReceipt(targetResult) : undefined;
+    const targetExecutionStartedConfirmed = isDispatch
+      ? executionStartedConfirmed &&
+        trackedDispatchedTarget?.executionStarted === true &&
+        targetEffectReceipt?.state !== "not_started"
+      : executionStartedConfirmed;
     const targetExecutionStarted = isDispatch
       ? executionStarted &&
         (trackedDispatchedTarget?.executionStarted ?? true) &&
@@ -208,7 +217,7 @@ export function createToolTerminalObserver(
         !dispatchedSideEffectPluginId &&
         isRecoverableSkillToolName(trackedDispatchedTarget.name);
       const skillLookupRecoverable =
-        targetExecutionStarted &&
+        targetExecutionStartedConfirmed &&
         !mutatingAction &&
         (isDispatch
           ? dispatchedSkillRecoverable

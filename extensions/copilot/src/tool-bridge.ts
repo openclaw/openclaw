@@ -556,7 +556,7 @@ async function executeCatalogTool(
   const sourceTool = params.tool as AnyAgentTool;
   const ownerKey = getPluginToolSideEffectOwnerKey(sourceTool);
   const ownerMutation = ownerKey ? { ownerKey } : undefined;
-  const coreTool = isCoreOpenClawTool(sourceTool);
+  const coreTool = params.coreTool === true;
   const startedAt = Date.now();
   let preparedArgs: unknown = params.input;
   let executionStarted = false;
