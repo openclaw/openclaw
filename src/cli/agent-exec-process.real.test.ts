@@ -1,0 +1,58 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { runSupervisedAgentExec } from "./agent-exec-process.js";
+import { AGENT_EXEC_WORKER_ARG } from "./argv-invocation.js";
+
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("settles a naturally exited command's unref'd child and preserves ordinary exit codes", async () => {
+  const root = dirs.make("agent-exec-process-");
+  const script = path.join(root, "command.mjs");
+  const receipt = path.join(root, "child.pid");
+  await fs.writeFile(
+    script,
+    `
+    import { spawn } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    if (process.argv[2] === ${JSON.stringify(AGENT_EXEC_WORKER_ARG)}) {
+      process.once("message", (start) => {
+        if (start.type !== "openclaw.agent-exec.start") throw new Error("Missing owner");
+        const mode = process.argv[5];
+        if (mode === "orphan") {
+          // The finite timer also retires this fixture if an older supervisor leaves it alive.
+          const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {stdio:"ignore"});
+          child.once("spawn", () => { writeFileSync(process.argv[6], String(child.pid)); child.unref(); });
+        } else {
+          process.exitCode = Number(mode);
+        }
+        process.channel.unref();
+      });
+      process.send({type:"openclaw.agent-exec.ready"});
+    }
+  `,
+  );
+  const run = (mode: string) =>
+    runSupervisedAgentExec([process.execPath, script, "agent", "exec", mode, receipt]);
+  const samples = { direct: [] as number[], supervised: [] as number[] };
+  for (const code of [0, 1, 2]) {
+    const direct = performance.now();
+    await promisify(execFile)(process.execPath, [...process.execArgv, script]);
+    samples.direct.push(performance.now() - direct);
+    const supervised = performance.now();
+    expect(await run(String(code))).toBe(code);
+    samples.supervised.push(performance.now() - supervised);
+  }
+  const median = (values: number[]) => Math.round(values.toSorted((a, b) => a - b)[1]!);
+  console.info(
+    `[agent-exec] cold process median: direct ${median(samples.direct)} ms, supervised ${median(samples.supervised)} ms (3 pairs)`,
+  );
+  expect(await run("orphan")).toBe(0);
+  const pid = Number(await fs.readFile(receipt, "utf8"));
+  expect(pid).toBeGreaterThan(1);
+  expect(isPidDefinitelyDead(pid)).toBe(true);
+}, 30_000);

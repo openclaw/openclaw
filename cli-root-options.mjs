@@ -141,6 +141,44 @@ export function getCommandPositionalsWithRootOptions(argv, options) {
   return parseCommandArgsWithRootOptions(argv, options, false);
 }
 
+// The loader-free launcher and the command parser must consume agent's parent
+// options identically before deciding who owns signal delivery for an exec.
+export function getAgentSubcommand(argv) {
+  return getCommandPositionalsWithRootOptions(argv, {
+    commandPath: ["agent"],
+    booleanFlags: ["--local", "--deliver", "--json"],
+    valueFlags: [
+      "-m",
+      "--message",
+      "--message-file",
+      "-t",
+      "--to",
+      "--session-key",
+      "--session-id",
+      "--agent",
+      "--model",
+      "--thinking",
+      "--verbose",
+      "--channel",
+      "--reply-to",
+      "--reply-channel",
+      "--reply-account",
+      "--timeout",
+    ],
+    maxPositionals: 1,
+    mode: "command-path",
+  })?.[0];
+}
+
+export function isAgentExecCommandArgv(argv) {
+  if (getAgentSubcommand(argv) !== "exec") {
+    return false;
+  }
+  const end = argv.indexOf(FLAG_TERMINATOR, 2);
+  const options = argv.slice(2, end < 0 ? undefined : end);
+  return !options.includes("-h") && !options.includes("--help");
+}
+
 /** Preserve the leaf's raw arguments after consuming its root and parent options. */
 export function getCommandArgsWithRootOptions(argv, options) {
   return parseCommandArgsWithRootOptions(argv, options, true);

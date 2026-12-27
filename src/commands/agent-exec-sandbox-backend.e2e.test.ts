@@ -10,7 +10,7 @@ import { buildFakeProvider, writeReply } from "../../test/helpers/fake-model-tra
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readRegistry } from "../agents/sandbox/registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { isPidAlive } from "../shared/pid-alive.js";
+import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -47,6 +47,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           durable: { type: "boolean" },
           failCleanup: { enum: ["error", "falsy"] },
           failRegistration: { type: "boolean" },
+          slowDisposal: { type: "boolean" },
         },
       },
     }),
@@ -77,6 +78,12 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           unregister(); record("released");
           if (api.pluginConfig?.failCleanup === "error") throw new Error("fixture release failed");
           if (api.pluginConfig?.failCleanup === "falsy") return Promise.reject(false);
+          if (api.pluginConfig?.slowDisposal) {
+            return new Promise((resolve) => setTimeout(() => {
+              record("slow disposal complete " + process.pid);
+              resolve();
+            }, 3_000));
+          }
         },
       });
       if (api.pluginConfig?.failRegistration) {
@@ -230,6 +237,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         durable?: boolean;
         failCleanup?: "error" | "falsy";
         failRegistration?: boolean;
+        slowDisposal?: boolean;
       }) => override({ plugins: { entries: { [id]: { config } } } });
       expect(await declined(...pluginConfig({ durable: true }))).toMatchObject({
         status: "error",
@@ -310,7 +318,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       const started = rollbackEvents.match(/^registration rollback (\d+) (\d+)$/m);
       expect(started).toBeTruthy();
       expect(childExitedAt - Number(started![1])).toBeLessThan(15_000);
-      expect(isPidAlive(Number(started![2]))).toBe(false);
+      expect(isPidDefinitelyDead(Number(started![2]))).toBe(true);
       expect(rollbackEvents).not.toContain("rollback finished");
       expect(rollbackEvents).not.toContain("provisioned");
       expect(requests).toEqual([[], [], [], []]);
@@ -332,7 +340,8 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
             ["SIGTERM", 143],
           ] as const) {
             pendingModel = createDeferredCore();
-            const running = review();
+            const beforeSignal = await fs.readFile(receipt, "utf8");
+            const running = review(...pluginConfig({ slowDisposal: true }));
             const result = running.then(
               () => undefined,
               (error: unknown) => error,
@@ -345,6 +354,10 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
             ]);
             expect(running.child.kill(signal)).toBe(true);
             expect(await result).toMatchObject({ code, signal: null });
+            const afterSignal = (await fs.readFile(receipt, "utf8")).slice(beforeSignal.length);
+            const worker = afterSignal.match(/^slow disposal complete (\d+)$/m);
+            expect(worker).toBeTruthy();
+            expect(isPidDefinitelyDead(Number(worker![1]))).toBe(true);
           }
         }
       } finally {

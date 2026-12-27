@@ -9,6 +9,9 @@ const defaultSignals: NodeJS.Signals[] =
 export function attachChildProcessBridge(
   child: ChildProcess,
   onSignal?: (signal: NodeJS.Signals) => void,
+  forward: (signal: NodeJS.Signals) => void = (signal) => {
+    child.kill(signal);
+  },
 ): { detach: () => void } {
   const listeners = new Map<NodeJS.Signals, () => void>();
   let childExited = false;
@@ -19,7 +22,7 @@ export function attachChildProcessBridge(
       }
       onSignal?.(signal);
       try {
-        child.kill(signal);
+        forward(signal);
       } catch {}
     };
     try {

@@ -6,6 +6,8 @@ export {
   getRootOptionAwareCommandPath,
   getCommandPositionalsWithRootOptions,
   getCommandArgsWithRootOptions,
+  getAgentSubcommand,
+  isAgentExecCommandArgv,
   isUpdateCommandArgv,
   isValueToken,
   rewriteUpdateFlagArgv,

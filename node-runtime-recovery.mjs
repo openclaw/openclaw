@@ -6,7 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveOpenClawCliRespawn } from "./cli-invocation.mjs";
 import {
+  bindAgentExecParentSignals,
+  forwardAgentExecSignal,
+  isAgentExecParentSignal,
+} from "./cli-parent-lifetime.mjs";
+import {
   consumeRootOptionToken as consumeLauncherRootOptionToken,
+  isAgentExecCommandArgv,
   isUpdateCommandArgv,
 } from "./cli-root-options.mjs";
 import { isForegroundGatewayRunArgv } from "./gateway-run-argv.mjs";
@@ -76,8 +82,10 @@ export const runRespawnedChild = ({ command, args, env }) => {
   // supervisor's exit margin, after that owner has had its full shutdown budget.
   // An already-running older macOS launcher can still enforce its shorter timer;
   // the serving Gateway retains that cap until it can identify the parent version.
+  const agentExec = isAgentExecCommandArgv(process.argv);
   const launcherStopTimeoutMs = resolveLauncherStopTimeoutMs({
     platform: process.platform,
+    agentExec,
     foreground: isForegroundGatewayRunArgv(process.argv),
     update: isUpdateCommandArgv(process.argv),
   });
@@ -88,7 +96,15 @@ export const runRespawnedChild = ({ command, args, env }) => {
     env,
     windowsHide: !stdioIsTerminal,
   });
-  const sendToChild = (message) => child.connected && child.send(message, () => {});
+  const sendToChild = (message) => {
+    if (agentExec && isAgentExecParentSignal(message)) {
+      // The signal owner forwards this once and arms this launcher's deadline.
+      return;
+    }
+    if (child.connected) {
+      child.send(message, () => {});
+    }
+  };
   const answerForLostParent = () => sendToChild({ type: "openclaw.trial", trial: null });
   if (process.send) {
     process.on("message", sendToChild).once("disconnect", answerForLostParent);
@@ -118,6 +134,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
   };
   const detach = () => {
     clearEscalation();
+    unbindParent?.();
     process.off("message", sendToChild).off("disconnect", answerForLostParent);
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
@@ -160,7 +177,11 @@ export const runRespawnedChild = ({ command, args, env }) => {
         return;
       }
       try {
-        child.kill(signal);
+        if (agentExec) {
+          forwardAgentExecSignal(child, signal);
+        } else {
+          child.kill(signal);
+        }
       } catch {
         // Best-effort signal forwarding.
       }
@@ -173,6 +194,9 @@ export const runRespawnedChild = ({ command, args, env }) => {
       // Unsupported signal on this platform.
     }
   }
+  const unbindParent = agentExec
+    ? bindAgentExecParentSignals((signal) => listeners.get(signal)?.())
+    : undefined;
   return new Promise((resolve) => {
     let failed = false;
     child.once("error", (error) => {

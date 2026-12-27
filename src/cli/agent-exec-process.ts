@@ -3,8 +3,14 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
-import { requestCliParentTermination } from "../../cli-parent-lifetime.mjs";
-import { GATEWAY_SHUTDOWN_RESERVE_MS } from "../infra/gateway-shutdown-budget.js";
+import {
+  bindAgentExecParentSignals,
+  requestCliParentTermination,
+} from "../../cli-parent-lifetime.mjs";
+import {
+  AGENT_EXEC_RETIRE_TIMEOUT_MS,
+  GATEWAY_SHUTDOWN_RESERVE_MS,
+} from "../infra/gateway-shutdown-budget.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { AGENT_EXEC_WORKER_ARG, isStandaloneAgentExec } from "./argv-invocation.js";
@@ -88,6 +94,7 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     detached: process.platform !== "win32",
     windowsHide: !process.stdin.isTTY && !process.stdout.isTTY,
   };
+  const cancelController = new AbortController();
   const posix =
     process.platform === "win32" ? undefined : await import("../process/exec-termination.js");
   const windows =
@@ -103,7 +110,9 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
       "Agent exec could not acquire its Windows Job. Repair the OpenClaw installation and retry.",
     );
   }
-  const child = windows?.child ?? spawn(invocation.command, invocation.args, options);
+  const child =
+    windows?.child ??
+    spawn(invocation.command, invocation.args, { ...options, signal: cancelController.signal });
   let closed = false;
   let failure: Error | undefined;
   const closedResult = createDeferredCore<{ code: number | null; signal: NodeJS.Signals | null }>();
@@ -116,7 +125,7 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
   });
   const group = posix?.createCommandTerminationController({
     child,
-    cancelController: new AbortController(),
+    cancelController,
     processTree: { mode: "force" },
     killGraceMs: 0,
     isChildExited: () => closed,
@@ -140,7 +149,7 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
         : group!.settle().then((result) => result !== "uncertain");
       const confirmed = Promise.all([extinction, closedResult.promise]);
       if (
-        !(await settlesWithin(confirmed, GATEWAY_SHUTDOWN_RESERVE_MS + 2_000)) ||
+        !(await settlesWithin(confirmed, AGENT_EXEC_RETIRE_TIMEOUT_MS)) ||
         !(await confirmed)[0]
       ) {
         throw new Error(
@@ -213,29 +222,13 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     process.on(signal, receive);
     listeners.set(signal, receive);
   }
+  const unbindParent = bindAgentExecParentSignals((signal) => listeners.get(signal)?.());
   try {
     const result = await Promise.race([closedResult.promise, retirementFailure.promise]);
-    if (interrupted && !windows) {
-      stop();
-    }
-    if (stopping) {
-      await stopping;
-    } else if (windows) {
-      // The Job handle remains ours until every admitted process is gone.
-      const extinction = windows.job.certify();
-      if (!(await settlesWithin(extinction, GATEWAY_SHUTDOWN_RESERVE_MS))) {
-        stop();
-        await stopping;
-        throw new Error(
-          "Agent exec exited with live child processes. Inspect retained state before retrying.",
-        );
-      }
-      if ((await extinction).status !== "confirmed") {
-        throw new Error(
-          "Agent exec could not confirm Windows Job cleanup. Inspect retained state before retrying.",
-        );
-      }
-    }
+    // An unref'd plugin child can outlive a normally exiting CLI worker. Settle the
+    // exact Job or process group even when the leader already wrote a successful result.
+    stop();
+    await stopping;
     if (interrupted) {
       return 128 + constants.signals[interrupted];
     }
@@ -247,6 +240,7 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     );
   } finally {
     clearTimeout(cancellationTimer);
+    unbindParent();
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
     }

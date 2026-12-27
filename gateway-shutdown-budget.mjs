@@ -59,15 +59,28 @@ const RESPAWN_LAUNCHER_MARKER_ENV_VARS = [
 export const isRespawnedByLauncher = (env) =>
   RESPAWN_LAUNCHER_MARKER_ENV_VARS.some((name) => env[name] === "1");
 
+// A supervised agent exec first cancels the command, then certifies its own tree.
+// Keep a wrapping runtime respawn alive through both phases.
+export const AGENT_EXEC_RETIRE_TIMEOUT_MS =
+  GATEWAY_SHUTDOWN_RESERVE_MS + 2 * RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
 // New launchers use the shared service policy. A serving Gateway separately
 // retains the shorter deadline of an unidentified, already-running old launcher.
-export const resolveLauncherStopTimeoutMs = ({ platform, foreground, update = false }) => {
-  const signalExitGraceMs = update
-    ? UPDATE_SIGNAL_EXIT_GRACE_MS
-    : platform !== "win32" && foreground
-      ? GATEWAY_SERVICE_STOP_TIMEOUT_MS -
-        RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS -
-        RESPAWN_SIGNAL_HARD_EXIT_GRACE_MS
-      : RESPAWN_SIGNAL_EXIT_GRACE_MS;
+export const resolveLauncherStopTimeoutMs = ({
+  platform,
+  foreground,
+  update = false,
+  agentExec = false,
+}) => {
+  const signalExitGraceMs = agentExec
+    ? GATEWAY_SHUTDOWN_RESERVE_MS +
+      AGENT_EXEC_RETIRE_TIMEOUT_MS +
+      RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS
+    : update
+      ? UPDATE_SIGNAL_EXIT_GRACE_MS
+      : platform !== "win32" && foreground
+        ? GATEWAY_SERVICE_STOP_TIMEOUT_MS -
+          RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS -
+          RESPAWN_SIGNAL_HARD_EXIT_GRACE_MS
+        : RESPAWN_SIGNAL_EXIT_GRACE_MS;
   return signalExitGraceMs + RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
 };

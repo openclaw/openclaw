@@ -14,6 +14,8 @@ export function consumeKnownOptionToken(
 export function getRootOptionAwareCommandPath(argv: readonly string[], depth: number): string[];
 export function rewriteUpdateFlagArgv(argv: string[]): string[];
 export function isUpdateCommandArgv(argv: string[]): boolean;
+export function getAgentSubcommand(argv: readonly string[]): string | undefined;
+export function isAgentExecCommandArgv(argv: readonly string[]): boolean;
 
 type CommandPositionalsParseOptions = {
   commandPath: ReadonlyArray<string>;

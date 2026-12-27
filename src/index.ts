@@ -34,17 +34,17 @@ const isMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
 });
 const packageRootUrl = new URL("../", import.meta.url);
-const forwarded = isMain && (await forwardToReleaseLauncher(packageRootUrl));
 const reportRetained =
-  isMain && !forwarded && process.argv[2] === AGENT_EXEC_WORKER_ARG
+  isMain && process.argv[2] === AGENT_EXEC_WORKER_ARG
     ? await (await import("./cli/agent-exec-process.js")).admitAgentExecWorker(process.argv)
     : undefined;
-if (isMain && !forwarded) {
+if (isMain) {
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
 }
 const handledAdmission =
   isMain &&
-  (forwarded || (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv))));
+  ((await forwardToReleaseLauncher(packageRootUrl)) ||
+    (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv))));
 if (
   !handledAdmission &&
   !existsSync(new URL("entry.ts", import.meta.url)) &&

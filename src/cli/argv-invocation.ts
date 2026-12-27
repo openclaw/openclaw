@@ -1,4 +1,8 @@
-import { consumeRootOptionToken, FLAG_TERMINATOR } from "../infra/cli-root-options.js";
+import {
+  consumeRootOptionToken,
+  FLAG_TERMINATOR,
+  isAgentExecCommandArgv,
+} from "../infra/cli-root-options.js";
 import {
   getCommandPathWithRootOptions,
   getPrimaryCommand,
@@ -14,8 +18,7 @@ const HELP_FLAGS = new Set(["-h", "--help"]);
 export const AGENT_EXEC_WORKER_ARG = "--openclaw-agent-exec-worker";
 
 export function isStandaloneAgentExec(argv: string[]): boolean {
-  const { commandPath, hasHelpOrVersion } = resolveCliArgvInvocation(argv);
-  return commandPath[0] === "agent" && commandPath[1] === "exec" && !hasHelpOrVersion;
+  return isAgentExecCommandArgv(argv) && !isHelpOrVersionInvocation(argv);
 }
 
 const ROOT_COMMAND_DESCRIPTORS = [...CORE_CLI_COMMAND_DESCRIPTORS, ...SUB_CLI_COMMAND_METADATA];

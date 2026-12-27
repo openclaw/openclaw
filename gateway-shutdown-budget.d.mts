@@ -1,4 +1,5 @@
 export const GATEWAY_SHUTDOWN_RESERVE_MS: number;
+export const AGENT_EXEC_RETIRE_TIMEOUT_MS: number;
 export const GATEWAY_SUPERVISOR_EXIT_MARGIN_MS: number;
 export const GATEWAY_SHUTDOWN_TIMEOUT_MS: number;
 export const GATEWAY_SERVICE_STOP_TIMEOUT_MS: number;
@@ -13,4 +14,5 @@ export function resolveLauncherStopTimeoutMs(params: {
   platform: NodeJS.Platform;
   foreground: boolean;
   update?: boolean;
+  agentExec?: boolean;
 }): number;
