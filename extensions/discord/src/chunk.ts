@@ -466,6 +466,9 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
     return safe;
   };
   const render = (start: number, end: number) => {
+    if (spans.length === 0 && labels.length === 0) {
+      return source.slice(start, end);
+    }
     let cursor = start,
       text = "";
     for (let index = firstSpanEndingAfter(start); index < spans.length; index += 1) {
@@ -514,6 +517,9 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
       )
     ];
   const fenceAt = (position: number) => {
+    if (fences.length === 0) {
+      return undefined;
+    }
     const range = fenceEndingAtOrAfter(position);
     return range &&
       range.bodyStart - 1 <= position &&
