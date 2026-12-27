@@ -132,7 +132,6 @@ type SidebarPresentationHost = Pick<
   readonly sessionOwnershipVisibility: { filters: boolean; avatars: boolean };
   readonly sidebarMenus: { agentMenuPosition: { x: number; top: number } | null };
   readonly rosterSessionSource: {
-    result: SessionsListResult | null;
     agentIds: readonly string[];
     collapsedAgentIds: ReadonlySet<string>;
   } | null;
@@ -428,20 +427,12 @@ export class SidebarSessionProjection {
       : [host.expandedAgentId()];
     const revalidating = new Set<string>();
     const { highlightedKey } = host.sidebarRouteSelection();
-    const { sessionData } = host;
     const shown = new Set(rows.map((session) => session.key));
-    for (const result of [
-      grouped?.result,
-      sessionData.sessionsResult,
-      ...Object.values(sessionData.sessionResultsByAgent),
-    ]) {
-      for (const row of result?.sessions ?? []) {
-        shown.delete(row.key);
-      }
-    }
-    for (const [parentKey, childRows] of Object.entries(sessionData.childSessionRowsByParent)) {
+    for (const [parentKey, childRows] of Object.entries(
+      host.sessionData.childSessionRowsByParent,
+    )) {
       if (
-        sessionData.loadedChildSessionKeys.has(parentKey) &&
+        host.sessionData.loadedChildSessionKeys.has(parentKey) &&
         childRows.some((row) => shown.has(row.key))
       ) {
         revalidating.add(parentKey);
