@@ -1570,7 +1570,17 @@ it("keeps value delivery whole while an ordinary Scribe read signals incomplete 
   expect((await readHistory(tool, { ...recovery, limit: 2 })).contentTruncated).toBe(true);
 });
 
-it("measures the intermediate Scribe envelope without page navigation", async () => {
+it.each(["metadata", "standalone commentary"])("finishes Scribe paging with %s", async (kind) => {
+  const text = kind === "metadata" ? "x".repeat(900) : "c".repeat(24000);
+  const row =
+    kind === "metadata"
+      ? { ...largeRow, content: text, extra: "p".repeat(15400) }
+      : {
+          ...largeRow,
+          role: "assistant",
+          content: [{ type: "text", text }],
+          openclawStreamFallback: { source: "segment", itemId: "comment", replacementText: text },
+        };
   const { olderCursor, newerCursor } = resolveChatHistoryPageCursors(
     {
       sessionId: "session",
@@ -1584,7 +1594,7 @@ it("measures the intermediate Scribe envelope without page navigation", async ()
     [],
   );
   const page = {
-    messages: [{ ...largeRow, extra: "p".repeat(15400) }],
+    messages: [row],
     offset: 0,
     hasMore: true,
     nextOffset: 1,
@@ -1592,16 +1602,35 @@ it("measures the intermediate Scribe envelope without page navigation", async ()
     newerCursor,
   };
   const { tool } = scribeFixture(page, { modelContextWindowTokens: 98000 });
-  const first = await readHistory(tool, recovery);
-  const cursor = historyPart(first)?.nextCursor;
-  expect(cursor).toBeDefined();
-  expect(first.bytes).toBe(Buffer.byteLength(JSON.stringify(first)));
-  expect(JSON.stringify(first).length).toBeLessThanOrEqual(16000);
-  for (const field of ["hasMore", "nextOffset", "olderCursor", "newerCursor"]) {
-    expect(first).not.toHaveProperty(field);
-  }
-  const next = await readHistory(tool, { ...recovery, partCursor: cursor });
-  expect(historyPart(next)?.offset).toBe(Number(cursor?.split(".")[1]));
+  let joined = "";
+  let partCursor: string | undefined;
+  do {
+    const result = await readHistory(tool, { ...recovery, partCursor });
+    expect(result.error).toBeUndefined();
+    const part = historyPart(result);
+    expect(part?.offset).toBe(joined.length);
+    const [message] = result.messages as { content: string | { text: string }[] }[];
+    const content = message!.content;
+    const chunk = typeof content === "string" ? content : content[0]!.text;
+    expect(chunk.length).toBeGreaterThan(0);
+    if (kind === "standalone commentary") {
+      expect(message).toMatchObject({
+        openclawStreamFallback: { source: "segment", itemId: "comment" },
+      });
+      expect(message).not.toHaveProperty("openclawStreamFallback.replacementText");
+    }
+    joined += chunk;
+    expect(result.bytes).toBe(Buffer.byteLength(JSON.stringify(result)));
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(16000);
+    expect(result).not.toHaveProperty("olderCursor");
+    expect(result).not.toHaveProperty("newerCursor");
+    partCursor = part?.nextCursor;
+    expect(result.contentTruncated).toBe(Boolean(partCursor));
+    expect(result.hasMore).toBe(partCursor ? undefined : true);
+    expect(result.nextOffset).toBe(partCursor ? undefined : 1);
+  } while (partCursor && joined.length < text.length);
+  expect(partCursor).toBeUndefined();
+  expect(joined).toBe(text);
 });
 
 it("keeps Scribe incomplete when the reader cannot fit metadata", async () => {

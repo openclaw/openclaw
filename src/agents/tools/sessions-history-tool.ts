@@ -349,7 +349,7 @@ function readConversationPart(
     }
     collect(copy, "text");
     const fallback = asOptionalRecord(row.openclawStreamFallback);
-    if (fallback?.source === "segment" && payload.messages.length > 1) {
+    if (fallback?.source === "segment") {
       const metadata = { ...fallback };
       delete metadata.replacementText;
       copy.openclawStreamFallback = metadata;
@@ -357,11 +357,14 @@ function readConversationPart(
   }
   const first = messages[0]!;
   const meta = asOptionalRecord(first["__openclaw"]);
-  const intermediate = { ...payload, messages, truncated: true, contentTruncated: true };
+  const final = { ...payload, messages };
+  delete final.olderCursor;
+  delete final.newerCursor;
+  const intermediate = { ...final, truncated: true, contentTruncated: true };
   delete intermediate.nextOffset;
   delete intermediate.hasMore;
-  delete intermediate.olderCursor;
-  delete intermediate.newerCursor;
+  const fitsPart = (result: typeof final) =>
+    measureHistoryPayload(result) <= SESSIONS_HISTORY_MAX_BYTES && fits(result);
   const sha256 = createHash("sha256")
     .update(JSON.stringify([...identity, ...payload.messages]))
     .digest("hex");
@@ -370,6 +373,10 @@ function readConversationPart(
     field[key] = "";
   }
   const maxOffset = combined.length;
+  first["__openclaw"] = { ...meta, part: { offset: maxOffset, sha256 } };
+  if (!cursor && !fitsPart(final)) {
+    return undefined;
+  }
   first["__openclaw"] = {
     ...meta,
     part: { offset: maxOffset, sha256, nextCursor: `${sha256}.${maxOffset}` },
@@ -412,8 +419,8 @@ function readConversationPart(
     const nextCursor = end < combined.length ? `${sha256}.${end}` : undefined;
     const part = { offset, sha256, ...(nextCursor ? { nextCursor } : {}) };
     first["__openclaw"] = { ...meta, part };
-    const result = nextCursor ? intermediate : { ...payload, messages };
-    if (measureHistoryPayload(result) <= SESSIONS_HISTORY_MAX_BYTES && fits(result)) {
+    const result = nextCursor ? intermediate : final;
+    if (fitsPart(result)) {
       return result;
     }
   }
