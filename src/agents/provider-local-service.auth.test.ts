@@ -216,7 +216,9 @@ describe("local service credential authority", () => {
     "revalidates every health redirect while preserving a live credential (revoke=%s)",
     async (revoke) => {
       const { state, acquire } = fixture;
+      const received: (string | undefined)[] = [];
       state.onProbe = (request, response) => {
+        received.push(request.headers.authorization);
         if (request.url === "/v1/models") {
           state.current = !revoke;
           response.writeHead(302, { location: "/healthy" });
@@ -234,6 +236,7 @@ describe("local service credential authority", () => {
         expect(state.probes).toEqual(["Bearer redirect-key", "Bearer redirect-key"]);
         lease?.release();
       }
+      expect(received).toEqual(state.probes);
       expect(state.revokedProbes).toBe(0);
     },
   );
