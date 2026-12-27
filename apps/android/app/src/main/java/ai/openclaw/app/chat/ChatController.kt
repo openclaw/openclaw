@@ -5024,7 +5024,7 @@ class ChatController internal constructor(
                 latestAppliedHistoryRequest = requestSequence
                 val currentWindow = historyWindow?.takeIf { it.owner == windowOwner }
                 val paging = currentWindow?.paging == true
-                val olderPagesLoaded = if (currentWindow != null && currentWindow.history.sessionId == history.sessionId) historyPagingMutable.value.olderPagesLoaded else 0
+                val previousPaging = historyPagingMutable.value.takeIf { currentWindow != null && currentWindow.history.sessionId == history.sessionId }
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
@@ -5038,7 +5038,8 @@ class ChatController internal constructor(
                     hasNewer = history.newerCursor != null,
                     loading = paging,
                     olderComplete = history.olderComplete,
-                    olderPagesLoaded = olderPagesLoaded,
+                    failed = history.isDelta && previousPaging?.failed == true,
+                    olderPagesLoaded = previousPaging?.olderPagesLoaded ?: 0,
                   )
                 _defaultModelRef.value = history.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {

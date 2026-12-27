@@ -536,7 +536,8 @@ internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int = items.read
 internal fun PreparedChatHistory.foldedReadingItem(state: ChatReaderState): String? {
   if (workSpans.isEmpty()) return null
   val index = rows.readingIndex(state)
-  return workSpans.firstOrNull { index in it.workRowIndexes }?.key
+  val span = workSpans.firstOrNull { index in it.workRowIndexes } ?: return null
+  return workDisclosureKey(span)
 }
 
 private fun List<ChatTimelineItem>.readingIndex(state: ChatReaderState): Int {

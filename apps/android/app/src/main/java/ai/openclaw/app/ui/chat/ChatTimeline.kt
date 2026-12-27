@@ -72,6 +72,7 @@ internal sealed class ChatTimelineItem {
     val durationMs: Long?,
     val expanded: Boolean,
     val outcomes: Map<WorkedToolOutcome, Int>,
+    val disclosureKey: String,
   ) : ChatTimelineItem()
 
   data class TurnRecapSummary(
@@ -124,6 +125,14 @@ internal data class PreparedChatHistory(
   val liveDisclosureKeys: Map<String, String>,
 ) {
   val toolGroups = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
+  private val workAliases =
+    workSpans
+      .filter { it.identity.timestampMs != null || !it.identity.idempotencyKey.isNullOrBlank() }
+      .groupBy { "worked:${it.identity.readingVersion()}" }
+      .mapNotNull { (alias, spans) -> spans.singleOrNull()?.let { it.key to alias } }
+      .toMap()
+
+  fun workDisclosureKey(span: PreparedChatWorkSpan): String = workAliases[span.key] ?: span.key
 }
 
 internal fun prepareChatHistory(
@@ -189,7 +198,6 @@ internal fun PreparedChatHistory.buildTimeline(
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
 ): ChatTimeline {
-  val expandedRows = resolveExpandedWorkKeys(expandedWorkKeys)
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
   val sourceItems =
@@ -213,8 +221,10 @@ internal fun PreparedChatHistory.buildTimeline(
             for (index in rowIndex downTo span.start) add(rows[index])
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
-            if (span.key in expandedRows) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
-            add(ChatTimelineItem.WorkedSummary(span.key, span.identity, span.durationMs, span.key in expandedRows, span.outcomes))
+            val disclosureKey = workDisclosureKey(span)
+            val expanded = span.key in expandedWorkKeys || disclosureKey in expandedWorkKeys
+            if (expanded) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
+            add(ChatTimelineItem.WorkedSummary(span.key, span.identity, span.durationMs, expanded, span.outcomes, disclosureKey))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -451,22 +461,9 @@ private fun ChatMessage.readingVersion(): String {
   return stableMessageVersion(copy(entryId = null))
 }
 
-internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = item.readingVersion { it.readingVersion() }
+internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = if (item is ChatTimelineItem.WorkedSummary) item.disclosureKey.takeIf { it != item.key } else item.readingVersion { it.readingVersion() }
 
-internal fun ChatTimelineItem.WorkedSummary.toggleWorkKeys(keys: Set<String>): Set<String> {
-  val alias = chatTimelineItemVersion(this)
-  return when {
-    expanded -> keys - listOfNotNull(key, alias).toSet()
-    identity.entryId == null && alias != null && (identity.timestampMs != null || !identity.idempotencyKey.isNullOrBlank()) -> keys + key + alias
-    else -> keys + key
-  }
-}
-
-private fun PreparedChatHistory.resolveExpandedWorkKeys(expanded: Set<String>): Set<String> {
-  if (expanded.none { it.startsWith("worked:") }) return expanded
-  val aliases = workSpans.groupBy { "worked:${it.identity.readingVersion()}" }
-  return expanded + expanded.mapNotNull { aliases[it]?.singleOrNull()?.key }
-}
+internal fun ChatTimelineItem.WorkedSummary.toggleWorkKeys(keys: Set<String>): Set<String> = if (expanded) keys - key - disclosureKey else keys + disclosureKey
 
 internal fun ChatTimelineItem.ToolActivity.containsSourceVersion(
   version: String,

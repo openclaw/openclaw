@@ -527,6 +527,43 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun emptyLiveDeltaKeepsFailedOlderPageAvailableForRetry() =
+    runTest {
+      val requests = mutableListOf<String?>()
+      var attempts = 0
+      val controller =
+        backgroundScope.createChatController { method, params ->
+          if (method != "chat.history") {
+            emptyChatGatewayResponse(method)
+          } else {
+            val data = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+            val cursor = data["cursor"]?.jsonPrimitive?.content
+            requests += cursor
+            when (cursor) {
+              null -> page(row("tail"), """, "deltaCursor":"d1", "olderCursor":"o1"""")
+              "d1" -> delta("")
+              "o1" -> if (attempts++ == 0) error("interrupted") else page(row("head"))
+              else -> error("Unexpected page")
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      controller.loadHistoryPage(older = true, restoring = true)
+      runCurrent()
+      assertTrue(controller.historyPaging.value.failed)
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf(null, "o1", "d1"), requests)
+      assertTrue(controller.historyPaging.value.failed)
+      controller.loadHistoryPage(older = true, restoring = true)
+      runCurrent()
+      assertFalse(controller.historyPaging.value.failed)
+      assertEquals(listOf(null, "o1", "d1", "o1"), requests)
+      assertEquals(listOf("head", "tail"), controller.messages.value.map { it.entryId })
+    }
+
+  @Test
   fun liveDeltaKeepsTheProgressOfCursorOnlyRestorePages() =
     runTest {
       val requests = mutableListOf<String?>()

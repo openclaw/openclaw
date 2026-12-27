@@ -470,6 +470,18 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun aNamespacedCallAndALiteralIdWithTheSamePresentationKeyHaveIndependentResults() {
+    val disclosure = ChatToolDisclosure(null, null, 20, null)
+    val read = "run:read" to "read"
+    val other = "run:read" to "run:read"
+    disclosure.toggle(read)
+    assertEquals(setOf(read), disclosure.openResults)
+    disclosure.toggle(other)
+    disclosure.toggle(read)
+    assertEquals(setOf(other), disclosure.openResults)
+  }
+
+  @Test
   fun identicalCachedToolGroupsDoNotShareOpenResultsAcrossTurns() {
     val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read", "read", "report", "done", false))
     val messages = listOf(1, 3).flatMap { listOf(row(it, "user").copy(entryId = null), row(it + 1).copy(content = listOf(call), timestampMs = null, entryId = null)) }
@@ -483,12 +495,12 @@ class ChatHistoryReaderLayoutTest {
     val (second, first) = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>()
     composeRule.runOnIdle {
       reader.expandedTools[first] = 20
-      checkNotNull(reader.expandedTools[first]).toggle("read")
+      checkNotNull(reader.expandedTools[first]).toggle("read" to "read")
       assertEquals(null, reader.expandedTools[second])
       reader.expandedTools[second] = 20
       assertTrue(checkNotNull(reader.expandedTools[second]).openResults.isEmpty())
       reader.expandedTools.close(second)
-      assertTrue("read" in checkNotNull(reader.expandedTools[first]).openResults)
+      assertTrue(("read" to "read") in checkNotNull(reader.expandedTools[first]).openResults)
       history = timeline(messages.map { it.copy(id = "reload-" + it.id) })
     }
     composeRule.runOnIdle {
@@ -502,9 +514,15 @@ class ChatHistoryReaderLayoutTest {
   @Test
   fun partialToolPreviewAboveTheReadingAnchorKeepsItsLastOpenResult() = checkOpenToolRows(20)
 
-  private fun checkOpenToolRows(limit: Int) {
+  @Test
+  fun fullPreviewAboveTheReadingAnchorKeepsItsLastOpenResultWhenItGrowsPastTwenty() = checkOpenToolRows(20, last = 22)
+
+  private fun checkOpenToolRows(
+    limit: Int,
+    last: Int = 24,
+  ) {
     fun tool(index: Int) = row(index).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read-$index", "read", "report-$index", "done", false))))
-    val rows = listOf(row(1, "user")) + (2..24).map(::tool) + row(25)
+    val rows = listOf(row(1, "user")) + (2..last).map(::tool) + row(25)
     val cached = rows.filterNot { it.id == "row-2" }.map { it.copy(id = "cache-" + it.id, entryId = null) }
     var live = false
     val group = prepareChatHistory(cached, "thread", "main").rows.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
@@ -518,7 +536,7 @@ class ChatHistoryReaderLayoutTest {
           val disclosure = (item as? ChatTimelineItem.ToolActivity)?.let { reader.expandedTools[it] }
           val expectedLast = if (limit == Int.MAX_VALUE) "read-24" else "read-22"
           if (
-            item is ChatTimelineItem.ToolActivity && disclosure != null && "read-22" in disclosure.openResults &&
+            item is ChatTimelineItem.ToolActivity && disclosure != null && ("read-22" to "read-22") in disclosure.openResults &&
             item.tools
               .take(disclosure.limit)
               .last()
@@ -533,7 +551,7 @@ class ChatHistoryReaderLayoutTest {
     }
     composeRule.runOnIdle {
       reader.expandedTools[group] = limit
-      checkNotNull(reader.expandedTools[group]).toggle("read-22")
+      checkNotNull(reader.expandedTools[group]).toggle("read-22" to "read-22")
     }
     composeRule.onNodeWithText("Open report").assertIsDisplayed()
     restoration.emulateSavedInstanceStateRestore()
@@ -603,7 +621,7 @@ class ChatHistoryReaderLayoutTest {
               val disclosure = reader.expandedTools[item]
               if (disclosure != null) {
                 item.tools.take(disclosure.limit).forEach { entry ->
-                  val height = if (entry.key in disclosure.openResults) 125.dp else 60.dp
+                  val height = if (entry.identity in disclosure.openResults) 125.dp else 60.dp
                   Text(checkNotNull(entry.activity.detail), modifier = disclosure.measure(entry.key, 0).height(height))
                 }
               }
@@ -619,7 +637,7 @@ class ChatHistoryReaderLayoutTest {
     composeRule.runOnIdle {
       expandedWork = setOf(beforeKey)
       reader.expandedTools[group] = 20
-      checkNotNull(reader.expandedTools[group]).toggle(group.tools[19].key)
+      checkNotNull(reader.expandedTools[group]).toggle(group.tools[19].identity)
     }
     composeRule.waitForIdle()
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(start.items.indexOf(group), 37) } }
@@ -675,6 +693,46 @@ class ChatHistoryReaderLayoutTest {
     val original = (1..18).map { row(it) } + row(19, "user") + work + tail
     val summary = timeline(original).items.single { it is ChatTimelineItem.WorkedSummary }
     checkCollapsedHistoryRestore(original, listOf(tail, original), chatTimelineItemKey(summary))
+  }
+
+  @Test
+  fun closingRekeyedWorkAlsoClosesItsCachedCopy() = checkWorkRoundTrip(startCached = true)
+
+  @Test
+  fun workOpenedLiveStaysOpenInCacheUntilExplicitlyClosed() = checkWorkRoundTrip(startCached = false)
+
+  private fun checkWorkRoundTrip(startCached: Boolean) {
+    val live = listOf(row(1, "user"), row(2).copy(phase = "commentary"), row(3), row(4, "user"))
+    val cache = live.map { it.copy(entryId = null, id = "cache-" + it.id) }
+
+    fun summary(
+      cached: Boolean,
+      opened: Set<String>,
+    ): ChatTimelineItem.WorkedSummary =
+      prepareChatHistory(if (cached) cache else live, "session", "session")
+        .buildTimeline(0, emptyList(), null, expandedWorkKeys = opened)
+        .items
+        .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+        .single()
+    val first = summary(startCached, emptySet())
+    val keys = first.toggleWorkKeys(emptySet())
+    val second = summary(!startCached, keys)
+    assertTrue(second.key != first.key && second.expanded)
+    val closed = second.toggleWorkKeys(keys)
+    assertTrue(closed.isEmpty())
+    assertTrue(!summary(startCached, closed).expanded)
+  }
+
+  @Test
+  fun aDifferentTimestampFreeWorkSummaryCannotEndTheSavedRowSearch() {
+    val cached =
+      listOf(row(1, "user"), row(2).copy(phase = "commentary"), row(3), row(4, "user"))
+        .map { it.copy(entryId = null, timestampMs = null) }
+    val summary = timeline(cached).items.single { it is ChatTimelineItem.WorkedSummary }
+    val saved = ChatReaderState(readingItemKey = chatTimelineItemKey(summary), readingItemVersion = chatTimelineItemVersion(summary))
+    val other = timeline(cached.map { it.copy(id = "other-" + it.id, entryId = "entry-" + it.id) })
+    assertEquals(-1, other.readingIndex(saved))
+    assertTrue(timeline(cached).readingIndex(saved) >= 0)
   }
 
   @Test

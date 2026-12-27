@@ -2882,7 +2882,7 @@ private fun ToolActivityItem(
   val context = LocalContext.current
   val toolDisplayConfig = remember(context) { (context.applicationContext as NodeApp).toolDisplayConfig }
   val reader = LocalChatReaderNavigation.current
-  val expanded = saveableKey.first in disclosure.openResults
+  val expanded = saveableKey in disclosure.openResults
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
   val outcome = resultPresentation.outcome ?: if (live?.isComplete == false) nativeString("OpenClaw is working") else null
@@ -2912,7 +2912,7 @@ private fun ToolActivityItem(
             if (expandable) {
               Modifier.clickable {
                 reader?.pause()
-                disclosure.toggle(saveableKey.first)
+                disclosure.toggle(saveableKey)
               }
             } else {
               Modifier
