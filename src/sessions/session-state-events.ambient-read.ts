@@ -5,7 +5,6 @@ import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 
 const log = createSubsystemLogger("sessions/state-events");
-// Only live prompt-read admissions are retained, never watch rows or cached grants.
 const ambientWatchReads = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionState.ambientWatchReads"),
   () => ({
@@ -22,7 +21,6 @@ function invalidateAmbientWatchReads(source: string) {
   }
 }
 
-/** Pruning can remove watches; newly admitted reads must also remain undisclosable until settlement. */
 export function beginAmbientWatchPrune(source: string): () => void {
   ambientWatchReads.pruning.set(source, (ambientWatchReads.pruning.get(source) ?? 0) + 1);
   invalidateAmbientWatchReads(source);
@@ -36,7 +34,6 @@ export function beginAmbientWatchPrune(source: string): () => void {
   };
 }
 
-/** List durable ambient-group targets owned by one watcher; failures grant nothing. */
 export function prepareAmbientGroupWatchTargetsRead(
   watcherSessionKey: string,
   options: OpenClawStateDatabaseOptions = {},

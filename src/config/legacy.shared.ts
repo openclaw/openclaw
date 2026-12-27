@@ -9,14 +9,10 @@ export type LegacyConfigRule = {
   path: string[];
   message: string;
   match?: (value: unknown, root: Record<string, unknown>) => boolean;
-  // If true, only report when the legacy value is present in the original parsed
-  // source (not only after include/env resolution).
   requireSourceLiteral?: boolean;
-  /** Valid config Doctor reports for operator review; it never blocks automatic repair. */
   reviewOnly?: true;
 };
 
-/** Evaluate exactly the rules selected by the migration owner. */
 export function findLegacyConfigRuleIssues(
   raw: unknown,
   rules: readonly LegacyConfigRule[],
@@ -64,12 +60,11 @@ export const createLegacyConfigRule = (
 });
 
 export type LegacyConfigMigrationContext = {
-  /** Parsed configuration exactly as authored in the root config file. */
   authoredRaw: unknown;
-  /** Configuration after include and environment resolution. */
   resolvedRaw: unknown;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
+  preserveImplicitPrimary?: boolean;
 };
 
 export type LegacyConfigMigrationSpec = {

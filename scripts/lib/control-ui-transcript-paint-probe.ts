@@ -1,4 +1,3 @@
-/** Capture-only probe. Never use its layout reads or paint markers for CPU proof. */
 export function observeTranscriptPaint() {
   const thread = document.querySelector<HTMLElement>(
     ".chat-pane-cache__pane--active .chat-thread",
@@ -134,9 +133,8 @@ export function observeTranscriptPaint() {
     const at = performance.now(),
       viewport = thread.getBoundingClientRect(),
       offset = thread.scrollTop;
-    // Read stored facts only: getVirtualItems/calculateRange mutate virtual-core memo dependencies.
     // SAFETY: The fixture hook supplies ChatTranscriptRenderer. Its active keys are
-    // committed, but its virtualizer is live; copy both facts in this synchronous sample.
+
     const snapshot = renderer
       ? (Reflect.get(renderer, "committed") as Snapshot | undefined)
       : undefined;
@@ -178,8 +176,6 @@ export function observeTranscriptPaint() {
       const textRects: number[][] | null =
         !hidden && rect.bottom > viewport.top && rect.top < viewport.bottom ? [] : null;
       const textHiddenBy: string[] = [];
-      // Offscreen forecasts must not pay forced text layout just for this probe.
-      // Null records omitted geometry, distinct from a measured row with no text.
       if (textRects) {
         for (const text of row.querySelectorAll<HTMLElement>(".chat-text")) {
           let textHidden = false;

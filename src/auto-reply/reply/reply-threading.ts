@@ -44,7 +44,6 @@ function resolveConfiguredReplyToMode(
       )
     : undefined;
   if (chatType === "direct" || chatType === "group" || chatType === "channel") {
-    // Exhaust account policy before channel defaults so a routed account cannot silently inherit.
     return (
       accountConfig?.replyToModeByChatType?.[chatType] ??
       accountConfig?.replyToMode ??
@@ -72,7 +71,6 @@ export function resolveReplyToMode(
   );
 }
 
-/** Resolve the account that routed reply delivery will use when none is explicit. */
 export function resolveReplyDeliveryAccountId(
   cfg: OpenClawConfig,
   channel?: OriginatingChannelType,
@@ -126,7 +124,6 @@ export function createReplyToModeFilterForChannel(
 ) {
   const normalized = normalizeOptionalLowercaseString(channel);
   const adapter = getLoadedChannelThreadingAdapter(normalized);
-  // Named channels allow explicit tags even when their plugin is not loaded.
   const allowExplicitReplyTagsWhenOff =
     adapter?.allowExplicitReplyTagsWhenOff ?? adapter?.allowTagsWhenOff ?? Boolean(normalized);
   let hasThreaded = false;
@@ -137,7 +134,6 @@ export function createReplyToModeFilterForChannel(
     }
     if (mode === "off") {
       const isExplicit = Boolean(payload.replyToTag) || Boolean(payload.replyToCurrent);
-      // Explicit tags cannot override off-mode for transient status notices.
       if (allowExplicitReplyTagsWhenOff && isExplicit && !isStatusNotice) {
         return payload;
       }
@@ -150,7 +146,6 @@ export function createReplyToModeFilterForChannel(
     if (mode === "all") {
       return payload;
     }
-    // Status notices keep their target without consuming the first-reply slot.
     if (isSingleUseReplyToMode(mode) && !isStatusNotice) {
       if (hasThreaded) {
         return setReplyPayloadMetadata(
@@ -169,7 +164,6 @@ export function createReplyToModeFilterForChannel(
     }
     return payload;
   };
-  // Dedupe must inspect the actual transport route without spending a first-reply slot.
   return Object.assign((payload: ReplyPayload) => apply(payload), {
     preview: (payload: ReplyPayload) => apply(payload, true),
   });

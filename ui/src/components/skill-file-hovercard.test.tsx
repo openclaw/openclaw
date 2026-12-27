@@ -111,7 +111,7 @@ describe("skill file hover preview", () => {
     anchor.click();
     await waitForSolid(() =>
       expect(document.querySelector(".skill-file-hovercard")?.textContent).toContain(
-        "Skill file unavailable",
+        "Couldn’t load the skill preview",
       ),
     );
     const retry = [

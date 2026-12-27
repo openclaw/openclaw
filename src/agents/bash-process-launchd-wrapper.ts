@@ -1,16 +1,3 @@
-/**
- * launchd runs this standalone CommonJS program as each durable job. launchd keeps a job's
- * last exit status, but only `launchctl print` (documented as "NOT API") exposes the whole
- * outcome, so the wrapper records its own: the process group at start, then the command's
- * exit the moment the command itself exits. Processes the command left running keep
- * running; launchd does not stop a group it did not start, even at bootout. The wrapper
- * also owns the timeout because launchd has no lifetime bound. Signal names, not numbers,
- * are recorded; Node reports exits that way.
- *
- * The spec file carries argv and environment values (credentials included); the wrapper
- * removes it before starting the command. Keep this dependency-free: it runs from a
- * content-addressed copy that must outlive OpenClaw updates.
- */
 export const DURABLE_LAUNCHD_WRAPPER_SOURCE = String.raw`"use strict";
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");

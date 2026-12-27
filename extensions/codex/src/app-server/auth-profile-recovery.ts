@@ -1,5 +1,3 @@
-// CLI-only: the doctor fix hint. Run errors reach chat, so their message names no command.
-// `--method device-code` (the hint shipped through v2026.11.6) still resolves to this login.
 export const CODEX_NATIVE_PROFILE_IMPORT_COMMAND =
   "openclaw models auth login --provider openai --method oauth";
 

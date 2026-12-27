@@ -197,16 +197,13 @@ it("retains the cache count across writes and reloads after rollback or an unsco
     expect(write(["a"])).toMatchObject({ ok: true });
     expect(hashes()).toEqual([{ hash: "a" }, { hash: "b" }]);
     expect(counts()).toBe(coldCounts);
-    // Replacements may inflate the retained upper bound but must not evict live rows.
     expect(prune(2)).toMatchObject({ ok: true });
     expect(hashes()).toEqual([{ hash: "a" }, { hash: "b" }]);
     expect(prune(2)).toMatchObject({ ok: true, value: false });
 
-    // One insert succeeds before the second aborts: neither the rows nor count may leak.
     expect(write(["c", "fail"], 4)).toMatchObject({ ok: false, committed: false });
     expect(prune(2)).toMatchObject({ ok: true, value: false });
     expect(hashes()).toEqual([{ hash: "a" }, { hash: "b" }]);
-    // Failed writes invalidate receipts even when SQLite rolls back all rows.
     const settledCounts = counts();
 
     expectResult({
@@ -218,7 +215,6 @@ it("retains the cache count across writes and reloads after rollback or an unsco
     expect(counts()).toBe(settledCounts);
 
     expect(write(["a", "b"])).toMatchObject({ ok: true });
-    // Forget/repair writers are deliberately unscoped and invalidate the retained count.
     db.exec("DELETE FROM memory_embedding_cache");
     expect(prune(0)).toMatchObject({ ok: true, value: false });
     expect(counts()).toBeGreaterThan(settledCounts);
@@ -268,7 +264,6 @@ it("reuses exact cache counts through capacity writes and bounded prune batches"
   const { db, backend, writeCache: write } = fixture;
   let executedCounts = 0;
   const sql = observeHostDataSql((query, database) => {
-    // Prepare callbacks carry a database; only native statement executions omit it.
     if (database === undefined && /select count\(\*\).*memory_embedding_cache/i.test(query)) {
       executedCounts += 1;
     }
@@ -288,13 +283,11 @@ it("reuses exact cache counts through capacity writes and bounded prune batches"
       { hash: "e" },
     ]);
 
-    // An ordinary replacement produces an upper bound, so correct it once before pruning.
     expect(write(["d"], 10)).toMatchObject({ ok: true });
     expect(prune(2)).toMatchObject({ ok: true });
     expect(executedCounts).toBe(admittedCounts + 1);
     expect(prune(2)).toMatchObject({ ok: true, value: false });
 
-    // A sibling write invalidates both the size and its precision through the existing receipt.
     db.exec("DELETE FROM memory_embedding_cache");
     expect(
       write(

@@ -1,4 +1,3 @@
-// Audit command registration for privacy-preserving activity history.
 import type { Command } from "commander";
 import {
   AUDIT_ACTIVITY_DIRECTIONS,
@@ -14,7 +13,6 @@ import { formatDocsHelp } from "../help-format.js";
 type AuditCliOptions = AuditListCommandOptions &
   Partial<Record<"agent" | "session" | "run" | "execution", string>>;
 
-/** Register the bounded operator audit query command. */
 export function registerAuditCommand(program: Command): void {
   program
     .command("audit")

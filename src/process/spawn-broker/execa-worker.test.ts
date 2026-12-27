@@ -70,7 +70,6 @@ describe("broker execution deadline", () => {
           expect(vi.getTimerCount()).toBe(0);
         }
       }
-      // The result remains pending while either termination or output drain is stalled.
       await vi.advanceTimersByTimeAsync(1_002);
       expect(fixture.kill).toHaveBeenCalledTimes(timedOut || state === "kill" ? 1 : 0);
       if (timedOut) {

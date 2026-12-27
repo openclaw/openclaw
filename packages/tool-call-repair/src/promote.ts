@@ -5,19 +5,16 @@ import {
 } from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks, type PlainTextToolCallBlock } from "./payload.js";
 
-/** Resolves model-emitted tool names to the exact names allowed by the provider request. */
 export type ToolCallRepairNameResolver = (
   rawName: string,
   allowedToolNames: Set<string>,
 ) => string | null;
 
-/** Builds a provider-native tool-call block from a repaired plain-text payload. */
 export type PromotedPlainTextToolCallBlockFactory = (
   block: PlainTextToolCallBlock,
   resolvedName: string,
 ) => Record<string, unknown>;
 
-/** Controls when standalone assistant text may be rewritten as tool-call content. */
 export type PlainTextToolCallPromotionOptions = {
   allowedStopReasons?: ReadonlySet<unknown>;
   allowedToolNames: Set<string>;
@@ -34,7 +31,6 @@ export type PlainTextToolCallMessageProjection = {
   sourceToProjectedContentIndex: ReadonlyMap<number, number>;
 };
 
-/** Builds the shared assistant-message shape for a repaired text tool call. */
 export function createPromotedPlainTextToolCallBlock(
   block: PlainTextToolCallBlock,
   name: string,
@@ -47,7 +43,6 @@ export function createPromotedPlainTextToolCallBlock(
   };
 }
 
-/** Emits the complete provider-neutral lifecycle for promoted tool-call blocks. */
 export function createPromotedPlainTextToolCallEvents(
   message: Record<string, unknown>,
 ): Record<string, unknown>[] {
@@ -109,7 +104,6 @@ function createPromotedToolCallBlocks(
   return toolCalls;
 }
 
-/** Promotes text calls and maps source blocks retained in the projected message. */
 export function projectStandalonePlainTextToolCallMessage(
   options: PlainTextToolCallPromotionOptions,
 ): PlainTextToolCallMessageProjection | undefined {

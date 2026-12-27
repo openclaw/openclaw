@@ -9,9 +9,7 @@ import type {
 type Availability = SessionWorkspaceStatResult["files"][number]["status"] | "pending";
 type Reference = { path: string; messageEntryId?: string };
 
-// Matches the Gateway's sessions.files.stat request bound.
 const MAX_FILES_PER_REQUEST = 64;
-// Answers belong to a workspace and its permission scope; failed checks are forgotten.
 const checksByWorkspace = new WeakMap<
   SessionWorkspaceState,
   {
@@ -21,7 +19,6 @@ const checksByWorkspace = new WeakMap<
   }
 >();
 
-/** Checks which settled transcript file links `openSessionWorkspaceFile` would open. */
 export async function checkFileLinkAvailability(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
@@ -58,10 +55,7 @@ export async function checkFileLinkAvailability(
     if (!target || target.documentRelative) {
       continue;
     }
-    // Matches openFile's owner resolution for a link without a containing document.
     const sessionKey = target.sessionKey ?? workspace.sessionKey;
-    // The session row already says this viewer cannot read its workspace: opening the
-    // link shows that reason, and a stat probe would only be refused.
     if (sessionKey === workspace.sessionKey && state.sessionWorkspaceReadDisabledReason) {
       continue;
     }
@@ -127,7 +121,6 @@ const unavailableFileLinks = new WeakMap<
   { anchor: HTMLAnchorElement; checks: object }
 >();
 
-/** Demoted references retain their anchor for a subsequent owner-driven recheck. */
 function unlink(anchor: HTMLAnchorElement, checks: object) {
   if (!anchor.isConnected) {
     return;

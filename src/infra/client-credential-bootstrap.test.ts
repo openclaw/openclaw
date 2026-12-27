@@ -449,7 +449,6 @@ describe("fresh SQLite client credential binding", () => {
         { readOnly: true },
       ),
     ).toEqual({ kind: "identity", identity: null });
-    // Restore the same replacement generation for retry after proving rollback readability.
     expect(localSnapshot(f.env)).toEqual(previous);
     fs.renameSync(f.sourcePath, previousPath);
     fs.renameSync(replacementPath, f.sourcePath);
@@ -648,7 +647,6 @@ describe("fresh SQLite client credential binding", () => {
       expect(first.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 17 });
       expectCredentialsReadable(f);
 
-      // The historical same-file bootstrap remains eligible for provenance enrichment.
       bind(first, f);
       expect(localSnapshot(f.env)).toMatchObject({
         receipt: {

@@ -97,8 +97,6 @@ export function startSqliteConcurrentWriter(
   journal: "WAL" | "MEMORY",
   busyTimeoutMs = 30_000,
 ) {
-  // Snapshot header reads close raw descriptors. A thread would share the
-  // writer's POSIX locks with those reads; a separate process owns its locks.
   const child = spawn(
     process.execPath,
     ["--input-type=commonjs", "-e", writerScript, databasePath, journal, String(busyTimeoutMs)],
@@ -125,8 +123,6 @@ export function startSqliteConcurrentWriter(
     failure = error;
     wake();
   });
-  // Record failure, rather than rejecting a detached lifetime Promise. Every
-  // barrier and stop observes it, including errors after readiness.
   const exited = new Promise<void>((resolve) => {
     child.once("close", (code, signal) => {
       closed = true;

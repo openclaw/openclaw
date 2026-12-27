@@ -76,3 +76,37 @@ export function ChatToolIcon(
     </openclaw-chat-tool-icon>
   );
 }
+
+export function LoadingToolRow(props: {
+  icon: JSX.Element;
+  iconLabel?: string;
+  running?: boolean;
+  outcome?: JSX.Element;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      class={[
+        "chat-inline-disclosure chat-tool-msg-summary",
+        { "chat-tool-row": props.running !== undefined, "chat-tool-row--running": props.running },
+      ]}
+      type="button"
+      disabled
+      aria-busy="true"
+    >
+      <span
+        class="chat-tool-msg-summary__icon"
+        role={props.iconLabel ? "img" : undefined}
+        aria-label={props.iconLabel}
+        title={props.iconLabel}
+      >
+        {props.icon}
+      </span>
+      <span class="chat-tool-disclosure__content">{props.children}</span>
+      {props.outcome}
+      <span class="chat-tool-row__chevron" aria-hidden="true">
+        <Icon name="chevronRight" />
+      </span>
+    </button>
+  );
+}

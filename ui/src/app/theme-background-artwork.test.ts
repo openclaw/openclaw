@@ -67,7 +67,6 @@ it("ignores a slower superseded image", async () => {
     url === DARK ? slow.promise : "blob:current",
   );
   sync(darkTheme, "dark");
-  // Serialize mocked dynamic imports; concurrent imports can resolve to the real module in Vitest.
   await vi.waitFor(() =>
     expect(fetchArtwork).toHaveBeenCalledExactlyOnceWith({ url: DARK, background: true }),
   );

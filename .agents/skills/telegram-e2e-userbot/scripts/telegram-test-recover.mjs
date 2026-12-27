@@ -145,7 +145,11 @@ runTelegramCli(async (signal) => {
           throw new Error(result.stderr || "Retained Telegram state recovery failed.");
         const evidence = JSON.parse(result.stdout);
         if (evidence.ok !== true)
-          throw new Error("Retained Telegram state recovery was not confirmed.");
+          throw new Error(
+            ["Retained Telegram state recovery was not confirmed.", evidence.error]
+              .filter(Boolean)
+              .join(" "),
+          );
         return evidence;
       };
       if (command === "status") return { ...(await runDriver("status")), leaseReleased: false };

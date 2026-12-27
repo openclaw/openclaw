@@ -1,4 +1,3 @@
-// Control UI tests cover the generated row's one-line summary and its on-demand help.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectElement, renderAnalyzedFormFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { analyzeConfigSchema } from "./config-form.analyze.ts";
@@ -9,7 +8,7 @@ const LONG_HELP =
 
 let container: HTMLElement;
 
-function render(properties: Record<string, JsonSchema>, value: Record<string, unknown> = {}) {
+function render(properties: Record<string, JsonSchema>) {
   container = document.createElement("div");
   document.body.append(container);
   const onPatch = vi.fn();
@@ -19,7 +18,7 @@ function render(properties: Record<string, JsonSchema>, value: Record<string, un
       type: "object",
       properties: { lab: { type: "object", properties } },
     }),
-    { value: { lab: value }, onPatch },
+    { value: { lab: {} }, onPatch },
   );
   return onPatch;
 }

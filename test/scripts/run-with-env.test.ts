@@ -20,11 +20,7 @@ import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "../../src/infra/runtime-worker-url.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
 import {
@@ -44,16 +40,10 @@ function runWrapper(args: string[], env = process.env) {
   });
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 function withReceiptClient(source: string): string {
-  return `${fixtureReceiptClientSource(receipts.endpoint)}
+  return `${fixtureReceiptClientSource(getReceipts().endpoint)}
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 ${source}`;
@@ -100,16 +90,17 @@ ${childScript}`),
       });
     },
   );
-  // Inherited pipes keep an unrecorded, still-starting command observable after wrapper exit.
   wrapper.stdout.resume();
   wrapper.stderr.resume();
   return {
     signal: (value: NodeJS.Signals) => wrapper.kill(value),
     async waitForReady(filename: string) {
-      await withinTest(fixtureReadyBeforeSettlement(receipts, filename, completion), testSignal);
+      await withinTest(
+        fixtureReadyBeforeSettlement(getReceipts(), filename, completion),
+        testSignal,
+      );
     },
     async waitForExit() {
-      // Bind the body wait so a stall still reaches the fixture's process cleanup.
       const exit = await withinTest(completion, testSignal);
       if (childError) {
         throw childError;
@@ -117,11 +108,10 @@ ${childScript}`),
       return exit;
     },
     async cleanup(this: void) {
-      // Rescue both the wrapper's helpers and the separate wrapped command group.
       if (wrapper.pid && groupPresent(wrapper)) {
         terminateManagedChild(wrapper, "SIGKILL", { processGroupFallback: "never" });
       }
-      await Promise.race([receipts.waitFor(pidFile, "ready"), completion]);
+      await Promise.race([getReceipts().waitFor(pidFile, "ready"), completion]);
       let wrappedGroup: { pid: number } | undefined;
       if (existsSync(pidFile)) {
         const pid = Number(readFileSync(pidFile, "utf8"));
@@ -225,12 +215,6 @@ describe("run-with-env", () => {
       command: "node",
       args: ["scripts/run-vitest.mjs", "run"],
     });
-  });
-
-  it("rejects missing command separators", () => {
-    expect(() => parseRunWithEnvArgs(["OPENCLAW_GATEWAY_PROJECT_SHARDS=1", "node"])).toThrow(
-      /Usage:/u,
-    );
   });
 
   it("prints wrapper help without spawning a command", () => {

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { WorkerSshEndpoint } from "../../plugins/types.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import {
   prepareWorkerSsh,
   resolveWorkerSshSandboxSettings,
@@ -27,10 +28,7 @@ const KNOWN_HOSTS = [
   "",
 ].join("\n");
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 async function prepareTestWorkerSsh(params: Partial<Parameters<typeof prepareWorkerSsh>[0]> = {}) {
   const prepared = await prepareWorkerSsh({

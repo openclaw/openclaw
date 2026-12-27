@@ -1,0 +1,20 @@
+title: ACP tool replay after bridge reconnect
+
+scenario:
+  id: acp-offline-tool-replay
+  surface: app-sdk
+  category: app-sdk.compatibility
+  coverage:
+    secondary:
+      - app-sdk.acp-acpx-harness-sessions
+  objective: Verify the ACP translator replays a tool call that starts and finishes while only the ACP bridge is disconnected.
+  successCriteria:
+    - The translator emits the missed tool start and completion once, in order, before the reconnected prompt ends.
+  docsRefs:
+    - docs/cli/acp.md
+  codeRefs:
+    - src/acp/translator.commentary.test.ts
+  execution:
+    kind: vitest
+    path: src/acp/translator.commentary.test.ts
+    testNamePattern: ^delivers missed tool calls and results once before ending a reconnected prompt$

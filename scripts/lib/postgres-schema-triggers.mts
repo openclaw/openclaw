@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
+import {
+  openVoiceFunction,
+  openVoiceTrigger,
+} from "../../src/state/openclaw-agent-cache-projection.ts";
 import { quote, type Catalog, type Item } from "./postgres-schema-catalog.mts";
+
+const afterTriggerEvent = z.enum(["INSERT", "UPDATE", "DELETE"]);
 
 export type TriggerDefinition = {
   name: string;
   table: string;
-  event: string;
+  event: z.infer<typeof afterTriggerEvent>;
   columns: string[];
   condition: string | null;
   body: string;
   functionName: string;
 };
 
-// This is the canonical non-search UPDATE-trigger subset, not arbitrary SQLite SQL.
 function parseTrigger(item: Item, data: Catalog): TriggerDefinition {
   const source = item.source.replace(/\s+/g, " ").trim();
   const match =
@@ -48,7 +53,7 @@ function parseTrigger(item: Item, data: Catalog): TriggerDefinition {
   return {
     name: name!,
     table: table!,
-    event: event!.toUpperCase(),
+    event: afterTriggerEvent.parse(event!.toUpperCase()),
     columns: watched?.split(/,\s*/) ?? [],
     condition,
     body: body!,
@@ -108,7 +113,6 @@ export async function assertPostgresTriggers(
   JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
   JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace pn ON pn.oid=p.pronamespace
   JOIN pg_language l ON l.oid=p.prolang WHERE n.nspname=${literal} AND NOT t.tgisinternal`);
-  // Ignore PostgreSQL's redundant deparser parentheses/identifier case, never string contents.
   const condition = (value: string | null) =>
     value
       ?.replace(/\b(\w+\.\w+) IS NOT DISTINCT FROM (\w+\.\w+)/gi, "NOT ($1 IS DISTINCT FROM $2)")
@@ -116,13 +120,24 @@ export async function assertPostgresTriggers(
       .toLowerCase() ?? null;
   const expected = data.objects
     .filter((item) => item.kind === "trigger" && !item.pendingCapability)
-    .map((item) => parseTrigger(item, data))
+    .map((item) =>
+      item.name === openVoiceTrigger
+        ? {
+            name: openVoiceTrigger,
+            table: "cache_entries",
+            columns: [],
+            functionName: openVoiceFunction,
+            event: "BEFORE INSERT OR UPDATE" as const,
+            condition: null,
+          }
+        : parseTrigger(item, data),
+    )
     .map((item) => ({
       name: item.name,
       table: item.table,
       columns: item.columns,
       functionName: item.functionName,
-      event: { INSERT: 5, UPDATE: 17, DELETE: 9 }[item.event],
+      event: { INSERT: 5, UPDATE: 17, DELETE: 9, "BEFORE INSERT OR UPDATE": 23 }[item.event],
       condition: condition(item.condition),
       body: data.objects.find(
         (entry) => entry.kind === "triggerFunction" && entry.name === item.functionName,
@@ -130,7 +145,11 @@ export async function assertPostgresTriggers(
       enabled: "O",
       language: "plpgsql",
       functionSchema: data.schema,
-      config: [`search_path=${quote(data.schema)}`],
+      config: [
+        item.name === openVoiceTrigger
+          ? "search_path=pg_catalog"
+          : `search_path=${quote(data.schema)}`,
+      ],
     }));
   const facts = z
     .array(

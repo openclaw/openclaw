@@ -2,7 +2,6 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { loadSettings, saveSettings, type UiSettings } from "../app/settings.ts";
 import { createStorageMock } from "./storage.ts";
 
-/** Points the node-environment settings suites at a synthetic Control UI page URL. */
 export function setTestLocation(params: { protocol: string; host: string; pathname: string }) {
   vi.stubGlobal("location", {
     protocol: params.protocol,
@@ -59,11 +58,6 @@ export function makeUiSettings(
   };
 }
 
-/**
- * Gives each settings suite owned storage globals and drains the module-level
- * in-memory settings cache afterwards: without the trailing save/load pass a
- * leaked selection from one file would surface as another file's default.
- */
 export function installSettingsStorageLifecycle(): void {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());

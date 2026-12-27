@@ -3,7 +3,6 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "../../../src/agents/ha
 import { createStubTool } from "../../../src/agents/test-helpers/agent-tool-stubs.js";
 import { LOCAL_OLLAMA_PROMPT_SNAPSHOT_DIR } from "./prompt-snapshot-paths.js";
 
-/** Snapshot the native surface with lightweight schemas; live proofs measure provider token cost. */
 export function createLocalOllamaToolSurfaceSnapshotFiles() {
   const runtime = createAgentHarnessToolSurfaceRuntimeCore({
     config: {},

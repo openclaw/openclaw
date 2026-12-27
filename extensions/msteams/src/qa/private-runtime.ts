@@ -71,7 +71,6 @@ function createPrivateQaClientOptions(connectorUrl: string, nonce: string): Clie
     interceptors: [
       {
         request: ({ config }) => {
-          // The SDK owns token resolution, middleware and clones; only the transport is private QA.
           config.adapter = request;
           return config;
         },

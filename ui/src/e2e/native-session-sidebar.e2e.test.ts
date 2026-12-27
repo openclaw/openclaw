@@ -130,6 +130,57 @@ suite.define(() => {
     });
   });
 
+  it("includes adopted Claude sessions in batch actions from ordinary chats", async () => {
+    await withCatalogPage(async (page) => {
+      const adoptedKey = "agent:main:adopted-claude";
+      const keys = ["agent:main:design", "agent:main:notes", adoptedKey] as const;
+      const adopted = session("claude-thread", "Navigation labels", {
+        source: "claude-cli",
+        sessionKey: adoptedKey,
+        canArchive: false,
+      });
+      const claude = {
+        id: "claude",
+        label: "Claude Code",
+        capabilities: readOnlyCapabilities,
+        hosts: [localHost([adopted])],
+      };
+      const gateway = await installCatalog(page, [claude], {
+        sessionKey: "agent:main:main",
+        sessions: ["agent:main:main", ...keys].map((key, updatedAt) => ({
+          key,
+          kind: "direct",
+          label: key,
+          updatedAt,
+        })),
+        featureMethods: [...defaultControlUiFeatureMethods],
+      });
+
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const sidebar = page.locator("openclaw-app-sidebar");
+      const section = sidebar.locator('[data-session-section="catalog:claude"]');
+      const link = (key: string) =>
+        (key === adoptedKey ? section : sidebar).locator(
+          `[data-session-key="${key}"] .sidebar-recent-session__link`,
+        );
+      for (const key of keys) {
+        await link(key).click({ modifiers: ["Alt"] });
+      }
+      expect(await sidebar.locator(".sidebar-recent-session--selected").count()).toBe(3);
+      await link(keys[0]).click({ button: "right" });
+      const unread = page.locator('openclaw-session-menu [data-value="toggle-unread"]');
+      await unread.waitFor();
+      expect.soft(await unread.textContent()).toContain("Mark 3 as unread");
+      await unread.click();
+      const { params } = await gateway.waitForRequest("sessions.patchMany");
+      expect(params).toMatchObject({
+        patch: { unread: true },
+        targets: expect.arrayContaining(keys.map((key) => expect.objectContaining({ key }))),
+      });
+      expect(params).toHaveProperty("targets.length", 3);
+    });
+  });
+
   it.each([false, true])(
     "uses native actions for adopted sessions (touch: %s)",
     async (hasTouch) => {
@@ -138,7 +189,7 @@ suite.define(() => {
       const proofDir = proofRoot
         ? createControlUiE2eArtifactDir("adopted-session-menu", proofRoot)
         : undefined;
-      const adopted = session("adopted-thread", "Adopted native session", {
+      const adopted = session("adopted-thread", "Stale provider title", {
         status: "stored",
         sessionKey: adoptedKey,
         canOpenTerminal: true,
@@ -150,7 +201,12 @@ suite.define(() => {
           terminalEnabled: true,
           sessions: [
             { key: "agent:main:main", kind: "direct", label: "Main session", updatedAt: 2 },
-            { key: adoptedKey, kind: "direct", label: "Adopted native session", updatedAt: 1 },
+            {
+              key: adoptedKey,
+              kind: "direct",
+              derivedTitle: "Adopted native session",
+              updatedAt: 1,
+            },
           ],
           featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
         });
@@ -158,6 +214,9 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}chat`);
         const row = page.locator(`[data-session-key="${adoptedKey}"]`);
         await row.waitFor({ state: "visible" });
+        expect(await row.locator(".sidebar-recent-session__name").textContent()).toBe(
+          "Adopted native session",
+        );
         const menuTrigger = row.locator(".sidebar-recent-session__link");
         const nativeMenu = () => page.locator("openclaw-session-menu");
         const menuValues = async () =>
@@ -192,6 +251,9 @@ suite.define(() => {
 
         const touchMenu = row.locator("[data-sidebar-session-menu]");
         if (hasTouch) {
+          expect(await touchMenu.getAttribute("aria-label")).toBe(
+            "Open session menu: Adopted native session",
+          );
           await touchMenu.tap();
           await assertNativeMenu("touch");
         } else {

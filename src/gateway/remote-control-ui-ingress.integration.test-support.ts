@@ -240,7 +240,6 @@ export function heldMutationBarrier(count: number) {
   return { ...heldReadBarrier(), remaining: count, unsettled: count, settled: createDeferred() };
 }
 
-/** Signed membership and its canonical profile join, independent of a live tunnel. */
 export async function prepareIngressMember(
   config: OpenClawConfig,
   configure: (config: OpenClawConfig) => Promise<void>,

@@ -1,4 +1,3 @@
-// Writes canonical package build provenance for runtime and release diagnostics.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,6 +23,7 @@ export type BuildInfo = {
   version: string | null;
   commit: string | null;
   builtAt: string;
+  modelCatalogUpdatedAt: string;
   buildId: string;
 };
 
@@ -89,6 +89,32 @@ function resolveGitCommit(rootDir: string, execFileSyncImpl: ExecFileSync): stri
   return normalizeBuildCommit(raw, "git rev-parse HEAD");
 }
 
+const MODEL_CATALOG_PATHSPEC = ":(glob)extensions/*/openclaw.plugin.json";
+
+function resolveModelCatalogUpdatedAt(
+  rootDir: string,
+  execFileSyncImpl: ExecFileSync,
+  builtAt: string,
+): string {
+  const git = (args: string[]) =>
+    execFileSyncImpl("git", args, {
+      cwd: rootDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+  try {
+    if (git(["status", "--porcelain", "--", MODEL_CATALOG_PATHSPEC])) {
+      return builtAt;
+    }
+    const changedAt = Date.parse(git(["log", "-1", "--format=%cI", "--", MODEL_CATALOG_PATHSPEC]));
+    return changedAt < Date.parse(builtAt) ? new Date(changedAt).toISOString() : builtAt;
+  } catch {
+    return builtAt;
+  }
+}
+
 export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildInfo {
   const rootDir = options.rootDir ?? defaultRootDir;
   const env = options.env ?? process.env;
@@ -96,11 +122,9 @@ export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildIn
   const explicitSha = env.GIT_SHA?.trim();
   const githubSha = env.GITHUB_SHA?.trim();
   const explicitTimestamp = env.OPENCLAW_BUILD_TIMESTAMP?.trim();
+  const execFileSyncImpl = options.execFileSync ?? execFileSync;
   const checkedOutCommit =
-    explicitCommit || explicitSha
-      ? null
-      : resolveGitCommit(rootDir, options.execFileSync ?? execFileSync);
-  // GITHUB_SHA names the workflow invocation and can differ from a checked-out tag.
+    explicitCommit || explicitSha ? null : resolveGitCommit(rootDir, execFileSyncImpl);
   const commit = explicitCommit
     ? normalizeBuildCommit(explicitCommit)
     : explicitSha
@@ -125,6 +149,7 @@ export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildIn
     version: readPackageVersion(rootDir),
     commit,
     builtAt,
+    modelCatalogUpdatedAt: resolveModelCatalogUpdatedAt(rootDir, execFileSyncImpl, builtAt),
     buildId,
   };
 }

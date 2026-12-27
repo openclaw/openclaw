@@ -14,7 +14,6 @@ export default definePluginEntry({
       label: "Celeris",
       docsPath: "/providers/celeris",
       envVars: ["CELERIS_API_KEY"],
-      // Connecting credentials never changes either model selection.
       auth: [
         createProviderApiKeyAuthMethod({
           providerId: "celeris",

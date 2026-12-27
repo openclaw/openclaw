@@ -47,7 +47,6 @@ it("drains deferred reconciliation after the caller retires its timer queue", as
   fixtures.markRebuild(database.db);
 
   signal.throwIfAborted();
-  // A failing regression must release the withheld callback before fixture teardown.
   signal.addEventListener("abort", release, { once: true });
   const realSetImmediate = globalThis.setImmediate;
   const immediate = vi.spyOn(globalThis, "setImmediate").mockImplementationOnce((callback) => {

@@ -145,6 +145,10 @@ describe("mergeAttemptToolMediaPayloads", () => {
     const [reply] = merge([selected, unselected], [visibleReply], { toolTrustedLocalMedia: true });
     expect(reply).toEqual(media(selected, { text: "Our agent.", trustedLocalMedia: true }));
     expect(getReplyPayloadMetadata(reply ?? {})).toEqual({ assistantMessageIndex: 7 });
+    expect(merge([selected, unselected], [{ ...visibleReply, isCommentary: true }])).toEqual([
+      { text: "Our agent.", isCommentary: true },
+      media(selected),
+    ]);
   });
 
   it("keeps unmatched local Markdown visible without selecting it", () => {

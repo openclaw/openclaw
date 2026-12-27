@@ -55,7 +55,6 @@ async function runMaintenanceScope<T>(
         owner.assertOwned();
       }
     } catch (error) {
-      // One failed ownership observation retires every scope under the same owner.
       materializeErrorStack(error);
       scope.ownership.failure = { error };
       throw error;
@@ -122,7 +121,6 @@ async function runMaintenanceScope<T>(
   }
 }
 
-/** Retain one real lease through nested Doctor work; serialized selectors grant no authority. */
 export function withAgentDatabaseMaintenanceLease<T>(
   options: Pick<OpenClawStateDatabaseOptions, "env"> & {
     schemaPolicy?: "existing";

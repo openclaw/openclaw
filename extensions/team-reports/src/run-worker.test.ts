@@ -69,7 +69,6 @@ it.each([
         }
         observeAbort(args[2]?.signal);
         const result = await execute(...args);
-        // SQLite committed; the host still owns delivery of the accepted result.
         await hold();
         return result;
       });
@@ -123,7 +122,6 @@ it.each([
         closeSettled = true;
       });
       await Promise.all([cancelled.promise, exited.promise]);
-      // Drain native-exit cleanup without a timer or polling.
       await setImmediate();
       expect([runSettled, closeSettled]).toEqual([false, false]);
       released.resolve();

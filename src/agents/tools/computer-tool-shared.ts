@@ -30,8 +30,6 @@ const COMPUTER_OBSERVATION_ACTIONS = new Set<string>([
   "get_recording_state",
 ] satisfies ComputerToolAction[]);
 
-// Observations may refresh frame/ref caches, but do not perform setup or input.
-// Keep result handling and replay classification on the same action contract.
 export function isComputerObservationAction(
   action: string | undefined,
   dialogAction?: unknown,
@@ -43,7 +41,6 @@ export function isComputerObservationAction(
   );
 }
 
-/** The owner binds the execution target and revalidates its authority before every dispatch. */
 export type ComputerToolTransport = {
   readonly computerUse?: ComputerUseCapabilityDescriptor;
   resolveNode: (
@@ -103,11 +100,52 @@ export type ComputerObservationState = {
 
 export type ComputerContextEpoch = {
   value: number;
-  /** Tool result whose screenshot currently authorizes coordinates. */
   frameToolCallId?: string;
-  /** Digest of the exact sanitized image the model received for that result. */
   frameImageIdentity?: string;
 };
+
+export type ComputerFrameDelivery = (
+  toolCallId: string,
+  content: AgentToolResult<unknown>["content"],
+) => void;
+
+const computerFrameDeliveries = new WeakMap<AgentToolResult<unknown>, ComputerFrameDelivery>();
+
+export function trackComputerFrameDelivery(
+  result: AgentToolResult<unknown>,
+  contextEpoch: ComputerContextEpoch,
+): void {
+  const identity = contextEpoch.frameImageIdentity;
+  computerFrameDeliveries.set(result, (toolCallId, content) => {
+    if (
+      identity !== undefined &&
+      contextEpoch.frameImageIdentity === identity &&
+      containsComputerFrameImage(content, identity)
+    ) {
+      contextEpoch.frameToolCallId = toolCallId;
+    }
+  });
+}
+
+export function readComputerFrameDelivery(
+  result: AgentToolResult<unknown>,
+): ComputerFrameDelivery | undefined {
+  return computerFrameDeliveries.get(result);
+}
+
+function containsComputerFrameImage(
+  content: AgentToolResult<unknown>["content"],
+  identity: string | undefined,
+): boolean {
+  return (
+    identity !== undefined &&
+    content.some(
+      (block) =>
+        block.type === "image" &&
+        sha256Hex(JSON.stringify([block.mimeType, block.data])) === identity,
+    )
+  );
+}
 
 export function computerFrameImageIdentity(
   content: AgentToolResult<unknown>["content"],
@@ -129,10 +167,6 @@ function invalidateComputerFrame(contextEpoch: ComputerContextEpoch): boolean {
   return true;
 }
 
-/**
- * Invalidate screenshot coordinates when the final model context no longer
- * contains the image produced by the tracked computer tool result.
- */
 export function invalidateComputerFrameIfMissing(params: {
   contextEpoch: ComputerContextEpoch;
   messages: AgentMessage[];
@@ -144,16 +178,11 @@ export function invalidateComputerFrameIfMissing(params: {
   }
   const frameMessage = params.messages.findLast(
     (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
-      message?.role === "toolResult" &&
-      message.toolName === "computer" &&
-      message.toolCallId === frameToolCallId,
+      message?.role === "toolResult" && message.toolCallId === frameToolCallId,
   );
-  const frameImageIdentity = frameMessage
-    ? computerFrameImageIdentity(frameMessage.content)
-    : undefined;
   if (
-    frameImageIdentity !== undefined &&
-    frameImageIdentity === params.contextEpoch.frameImageIdentity
+    frameMessage &&
+    containsComputerFrameImage(frameMessage.content, params.contextEpoch.frameImageIdentity)
   ) {
     return false;
   }

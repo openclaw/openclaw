@@ -4,7 +4,6 @@ import {
 } from "./session-participant-input.js";
 import { recordSessionParticipantBestEffort } from "./session-participant-recording.js";
 
-/** Call only after admission and final target selection; never creates a session to count input. */
 export function recordAcceptedSessionParticipantInput(
   ctx: SessionParticipantInputContext,
   target: Omit<Parameters<typeof recordSessionParticipantBestEffort>[0], "identity" | "promptedAt">,

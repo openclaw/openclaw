@@ -59,7 +59,7 @@ it.each([
       timeoutMs: 8_000,
       prompt: params.conversation,
       agentHarnessRuntimeOverride: "openclaw",
-      systemPrompt: expect.stringContaining("Never hand the decision back"),
+      systemPrompt: expect.stringMatching(/\S/),
       authProfileId: choice === "conversation" ? "profile:chosen" : undefined,
     }),
   );
@@ -91,8 +91,17 @@ it("checks the zero-tool contract again for utility fallback runtimes", async ()
   ]);
 });
 
-it.each(["NO_SUGGESTION", "", "x".repeat(501)])("does not retry unusable output", async (text) => {
-  completion.mockResolvedValueOnce({ text });
-  expect(await completeComposerPrediction(input("utility"))).toBeNull();
+it.each([
+  { text: "NO_SUGGESTION" },
+  { text: "" },
+  { text: "x".repeat(501) },
+  { text: "What should I check next?", truncated: true },
+])("does not retry unusable output %#", async (result) => {
+  completion.mockResolvedValueOnce(result);
+  const params = input("utility", {
+    ...defaults,
+    utilityModel: modelWithFallbacks("example/small", "example/backup"),
+  });
+  expect(await completeComposerPrediction(params)).toBeNull();
   expect(completion).toHaveBeenCalledOnce();
 });

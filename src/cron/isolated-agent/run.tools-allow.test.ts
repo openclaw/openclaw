@@ -76,8 +76,30 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
     expect(call).toBeDefined();
     expect(call.toolsAllow).toEqual(["cron"]);
+    expect(call.prompt).toContain("record_result");
     expect(call.scheduledToolPolicy).toBeUndefined();
   });
+
+  it.each(["knowledge:scribe:conversations", "unrelated-daily-report"])(
+    "scopes a detached run by its stored declaration (%s), never its name, message or tool cap",
+    options,
+    async (declarationKey) => {
+      const scribe = declarationKey === "knowledge:scribe:conversations";
+      await runTurn(
+        ["read"],
+        { message: scribe ? "Edited run instructions" : "Use knowledge_plan_conversations" },
+        {
+          declarationKey,
+          name: scribe ? "Renamed automation" : "Knowledge scribe · Learn from conversations",
+        },
+      );
+      const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+      expect(call?.toolsAllow).toEqual(["read"]);
+      expect(call?.toolBindings).toEqual(
+        scribe ? { knowledge_scribe: "conversations" } : undefined,
+      );
+    },
+  );
 
   it("preserves local provenance for scheduled message tools", options, async () => {
     await runTurn(
@@ -103,7 +125,9 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       message: command,
     });
     expect(result.status).toBe("ok");
-    expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.toolsAllow).toEqual(["*"]);
+    const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+    expect(call.toolsAllow).toEqual(["*"]);
+    expect(call.prompt).toContain("record_result");
   });
 
   it.each([
@@ -119,7 +143,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       expected: ["message", "read"],
     },
   ])("an automatic creator snapshot $label", options, async ({ job, expected }) => {
-    // Older builds saved this snapshot without the creator's native shell.
     await runTurn(["message", "read"], { toolsAllowIsDefault: true }, job);
     expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.toolsAllow).toEqual(expected);
   });
@@ -161,10 +184,31 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
       expect(call.jobId).toBe("tools-allow");
       expect(call.toolsAllow).toEqual(toolsAllow);
+      expect(call.prompt).toContain("NO_REPLY");
+      expect(call.prompt).not.toContain("record_result");
       expect(call.scheduledToolPolicy).toEqual({
         ...policy,
         ownerOrigin: { kind: "external", channel: "whatsapp" },
       });
+    },
+  );
+
+  it(
+    "finishes an exec-only quiet check without requesting outcome recording",
+    options,
+    async () => {
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        meta: { terminalReply: { disposition: "silent" } },
+      });
+      const result = await runTurn(["exec"], { message: command });
+      expect(result.status).toBe("ok");
+      expect(result.delivered).not.toBe(true);
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
+      const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+      expect(call.toolsAllow).toEqual(["exec"]);
+      expect(call.prompt).toContain("NO_REPLY");
+      expect(call.prompt).not.toContain("record_result");
     },
   );
 
@@ -214,7 +258,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       expect(dispose).toHaveBeenCalledOnce();
     } finally {
       diagnostics.resolve(false);
-      // The baseline reaches this reader only after diagnostics finish.
       delivery.reject(failure);
       await running;
     }
@@ -248,7 +291,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     expect(hasUsableWebSearchProviderMock).toHaveBeenCalledWith(
       expect.objectContaining({
         agentDir: "/tmp/agent-dir",
-        preferRuntimeProviders: true,
         runtimeWebSearch: expect.objectContaining({ selectedProvider: "brave" }),
       }),
     );

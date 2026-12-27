@@ -14,13 +14,14 @@ services:
       # into runtime code that resolves these env vars inside the container.
       # Without this override, a macOS host path like /Users/<you>/.openclaw/...
       # imported from .env caused first-reply `mkdir '/Users'` EACCES failures
-      # in Linux Docker (#77436).
+      # in Linux Docker.
       OPENCLAW_STATE_DIR: /home/node/.openclaw
       OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.json
       OPENCLAW_CONFIG_DIR: /home/node/.openclaw
       OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
       # .env controls host publishing; in-container clients use the fixed listener.
       OPENCLAW_GATEWAY_PORT: "18789"
+      OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT: ${OPENCLAW_GATEWAY_PORT:-18789}
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
       OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: ${OPENCLAW_ALLOW_INSECURE_PRIVATE_WS:-}
       # Empty means auto: Bonjour disables itself in detected containers.
@@ -112,7 +113,7 @@ services:
       OPENCLAW_HOME: /home/node
       TERM: xterm-256color
       # Pin container-side state, workspace, and config paths so host values written to
-      # `.env` cannot leak into runtime code via the env_file import (#77436).
+      # `.env` cannot leak into runtime code via the env_file import.
       OPENCLAW_STATE_DIR: /home/node/.openclaw
       OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.json
       OPENCLAW_CONFIG_DIR: /home/node/.openclaw

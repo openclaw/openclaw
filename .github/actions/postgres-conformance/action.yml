@@ -20,7 +20,10 @@ runs:
       env:
         POSTGRES_IMAGE: ${{ inputs.image }}
       run: |
-        docker run --detach --name openclaw-postgres --publish 127.0.0.1:5432:5432 \
+        docker_config="$(mktemp -d)"
+        trap 'rm -rf "$docker_config"' EXIT
+        printf '{"auths":{"https://index.docker.io/v1/":{}}}\n' > "$docker_config/config.json"
+        DOCKER_AUTH_CONFIG= docker --config "$docker_config" run --detach --name openclaw-postgres --publish 127.0.0.1:5432:5432 \
           --shm-size=1g --user postgres "$POSTGRES_IMAGE" bash -ec \
           'initdb -A trust -U postgres -D /tmp/openclaw-pg >/dev/null;
            echo "host all all all trust" >> /tmp/openclaw-pg/pg_hba.conf;

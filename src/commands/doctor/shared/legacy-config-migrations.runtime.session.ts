@@ -3,7 +3,6 @@ import { parseDurationMs } from "../../../cli/parse-duration.js";
 import { getRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 import { deleteRetiredPath, moveLegacyConfigKey } from "./legacy-config-record-shared.js";
 
-/** Match only parser-valid values that resolve to an unsafe zero-duration cutoff. */
 function isZeroDuration(val: unknown): boolean {
   if (val === false) {
     return false;

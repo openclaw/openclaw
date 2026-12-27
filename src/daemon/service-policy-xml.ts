@@ -1,6 +1,5 @@
 import { DOMParser } from "linkedom";
 
-/** Preserve audited native policy nodes without decoding plist data/date values as JSON. */
 export function preserveServicePolicyXml(
   generated: string,
   previous: string,

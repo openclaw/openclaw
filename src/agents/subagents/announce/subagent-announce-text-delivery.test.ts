@@ -12,7 +12,6 @@ import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.
 import { deliverCompletionDirect } from "./subagent-announce-completion-delivery.js";
 
 const content = "Long child result. ".repeat(180).trim();
-// Each completion is a distinct delivery; a reused identity is deduplicated by design.
 let nextDeliveryId = 0;
 
 afterEach(() => {

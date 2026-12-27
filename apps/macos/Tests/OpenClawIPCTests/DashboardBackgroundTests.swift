@@ -3,7 +3,7 @@ import Testing
 import WebKit
 @testable import OpenClaw
 
-@Suite(.serialized)
+@Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardBackgroundTests {
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])

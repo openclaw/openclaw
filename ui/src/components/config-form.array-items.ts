@@ -79,7 +79,6 @@ export function objectAdditionalPropertiesSchema(
 }
 
 export function objectPropertySchema(schema: JsonSchema, key: string): JsonSchema | undefined {
-  // Ordinary objects need one lookup, not an enumeration of every sibling for each field.
   if (!schema.allOf?.length) {
     return ownPropertySchema(schema, key);
   }

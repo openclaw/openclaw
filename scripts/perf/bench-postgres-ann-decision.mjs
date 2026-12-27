@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Native SQL decision workload; production publication and Gateway proof remain separate.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -171,9 +170,7 @@ async function measureDdl(label, sql) {
         peakRssKiB,
         Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()),
       );
-    } catch {
-      /* SQL records a backend failure. */
-    }
+    } catch {}
   }, 200);
   const start = performance.now();
   let maintenanceWorkMem;

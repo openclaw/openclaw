@@ -125,13 +125,11 @@ suite.define(() => {
         expect(
           await shell.evaluate((element) => getComputedStyle(element, "::after").content),
         ).toBe("none");
-        // Crossing nested controls must not clear the shared drag depth.
         await drag(input.locator(".agent-chat__composer-footer"), "dragenter");
         await drag(message, "dragleave");
         expect(await shell.getAttribute("data-attachment-drop-active")).toBe("");
         await drag(input.locator(".agent-chat__composer-footer"), "dragleave");
         await expect.poll(() => shell.getAttribute("data-attachment-drop-active")).toBeNull();
-        // The whole shell remains a drop target, including the context tray.
         const tray = shell.locator(".new-session-page__context-tray");
         await drag(tray, "dragenter");
         await expect.poll(overlay).toMatchObject({ opacity: 0.1 });

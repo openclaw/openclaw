@@ -1,4 +1,3 @@
-// Exercise the file API with real cache, filesystem, root policy, and MIME detection.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";

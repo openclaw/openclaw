@@ -1,4 +1,3 @@
-// Verifies every bundled channel schema accepts the documented configWrites policy key.
 import { describe, expect, it } from "vitest";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../config/bundled-channel-config-metadata.generated.js";
 
@@ -26,7 +25,6 @@ function schemasAtLevel(schema: JsonSchemaLike | undefined): JsonSchemaLike[] {
   ];
 }
 
-/** Any closed alternative silently refuses the whole config when the documented key is missing. */
 function rejectsKey(schema: JsonSchemaLike | undefined, key: string): boolean {
   return schemasAtLevel(schema).some(
     (candidate) =>

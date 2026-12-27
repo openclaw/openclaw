@@ -2,7 +2,7 @@ import type {
   PermissionHandler,
   PermissionRequest as SdkPermissionRequest,
   PermissionRequestResult as SdkPermissionRequestResult,
-} from "@github/copilot-sdk";
+} from "@microsoft/copilot-sdk";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 
 interface CopilotPermissionContext {
@@ -10,7 +10,6 @@ interface CopilotPermissionContext {
   request: SdkPermissionRequest;
 }
 
-/** Undefined decisions fail closed, as do policy errors. */
 export type CopilotPermissionPolicy = (
   ctx: CopilotPermissionContext,
 ) => SdkPermissionRequestResult | undefined | Promise<SdkPermissionRequestResult | undefined>;

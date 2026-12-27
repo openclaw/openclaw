@@ -2,7 +2,6 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 
 type LearnContribution = Parameters<OpenClawPluginApi["registerLearnContribution"]>[0];
 
-/** Tools a /learn turn needs to build subject pages, attached claims and supersession. */
 const KNOWLEDGE_LEARN_TOOL_NAMES = [
   "knowledge_attach_file",
   "knowledge_publish_batch",
@@ -14,10 +13,8 @@ const KNOWLEDGE_LEARN_TOOL_NAMES = [
   "knowledge_ontology",
 ] as const;
 
-/** Writes without which a learning turn would only produce unlinked notes. */
 const REQUIRED = ["knowledge_save_page", "knowledge_create_claim", "knowledge_grep"];
 
-/** /learn guidance for Knowledge; the method lives in knowledge-ingest's learning section. */
 const buildKnowledgeLearnGuidance: LearnContribution["buildGuidance"] = ({ availableTools }) => {
   const supersede = availableTools.has("knowledge_correct")
     ? " When someone explicitly replaces an earlier standing statement, supersede the old claim with `knowledge_correct`."
@@ -29,7 +26,6 @@ const buildKnowledgeLearnGuidance: LearnContribution["buildGuidance"] = ({ avail
   };
 };
 
-/** Knowledge's /learn contribution as the selected memory slot owner. */
 export const knowledgeLearnContribution: LearnContribution = {
   medium: "memory",
   toolNames: KNOWLEDGE_LEARN_TOOL_NAMES,

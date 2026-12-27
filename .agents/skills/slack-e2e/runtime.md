@@ -42,10 +42,7 @@ reuse a personal Gateway, claim a port by killing its holder, or start a separat
 lease heartbeat. A custom config that disables the SUT connection must make its
 own expected-unready assertion rather than calling a connected-readiness helper.
 
-Use `--provider-mode mock-openai` for deterministic routing/restart work. A real
-model/tool-choice question needs the authorized `live-frontier` lane and actual
-model/tool transcript evidence. A successful fixture send or direct Gateway RPC
-cannot substitute for that proof.
+Use `--provider-mode mock-openai` for deterministic routing/restart checks. For real model decisions, follow [model proof](features.md#gatewaymodel-versus-fixture-actions).
 
 ## Artifacts and cancellation
 

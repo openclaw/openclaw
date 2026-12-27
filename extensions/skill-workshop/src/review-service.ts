@@ -6,6 +6,7 @@ import {
   hasActiveSessionRuns,
   listWorkshopChanges,
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
+import { noteUnusedArchiveTurn } from "./cleanup-baseline.js";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import {
   createSkillExperienceReviewScheduler,
@@ -15,9 +16,6 @@ import { getWorkshopRuntime, readWorkshopRuntimeConfig, workshopLog } from "./ru
 
 const MAINTENANCE_INTERVAL_MS = 24 * 60 * 60_000;
 const lastMaintenanceByAgent = new Map<string, number>();
-// The running service's Gateway-owned scheduler. Its callbacks run in this plugin's call scope,
-// which review runs need; a detached timer would lose it. Stopping the service (Gateway
-// shutdown, restart, or plugin unload) aborts its signal and waits for running callbacks.
 let serviceScheduler: PluginServiceSchedulerV1 | undefined;
 
 const defaultScheduler = createSkillExperienceReviewScheduler({
@@ -36,7 +34,6 @@ const defaultScheduler = createSkillExperienceReviewScheduler({
   },
 });
 
-/** Counts the finished turn toward a background review; never affects the turn's result. */
 function scheduleSkillExperienceReview(
   params: Omit<SkillExperienceReviewParams, "workshopMutated">,
 ): void {
@@ -45,8 +42,6 @@ function scheduleSkillExperienceReview(
     defaultScheduler.schedule(params);
     return;
   }
-  // The change feed records the run that made each edit; a foreground turn that saved
-  // its own learning resets the session's review counter.
   void listWorkshopChanges(params.ctx.agentId, { runId, limit: 1 })
     .then((changes) =>
       defaultScheduler.schedule({ ...params, workshopMutated: changes.length > 0 }),
@@ -56,11 +51,6 @@ function scheduleSkillExperienceReview(
     });
 }
 
-/**
- * Explicit Stop: drops every stopped session's queued review, aborts its in-flight review, and
- * suppresses the stopped runs until their own aborted completions arrive. Best-effort so review
- * bookkeeping never fails Stop; `run_stopped` fires only after the Stop's authority is confirmed.
- */
 function stopSkillExperienceReview(params: {
   sessions: readonly { agentId?: string; sessionKey?: string }[];
   runIds: Iterable<string>;
@@ -87,13 +77,6 @@ function stopSkillExperienceReview(params: {
   }
 }
 
-/**
- * Daily Workshop maintenance in auto mode, at most once a day per agent: archive long-unused
- * learned skills, then diet one oversized skill. An agent whose tool policy denies
- * skill_workshop opted out and gets no maintenance. Runs detached from the finished turn and
- * never affects its result. It runs as a job of the plugin service's scheduler, so a graceful
- * restart waits for a running archive while the stop signal ends the diet's model call.
- */
 function scheduleDailyWorkshopMaintenance(config: OpenClawConfig, agentId: string): void {
   if (resolveSkillWorkshopConfig(config).autonomous.mode !== "auto") {
     return;
@@ -123,7 +106,6 @@ async function runDailyWorkshopMaintenance(
   abortSignal: AbortSignal,
 ): Promise<void> {
   try {
-    // Maintenance loads the library and runtime policy; most turns never need them.
     const runtime = getWorkshopRuntime();
     const { isSkillWorkshopDeniedForAgent } = await import("./tool-policy-diagnostic.js");
     if (
@@ -147,7 +129,6 @@ async function runDailyWorkshopMaintenance(
         `archived ${archived.length} unused learned skill(s) for ${agentId}: ${archived.map((change) => change.skillName).join(", ")}`,
       );
     }
-    // A stopping service waited for the archive; it skips the diet's model call.
     if (abortSignal.aborted) {
       return;
     }
@@ -163,10 +144,6 @@ async function runDailyWorkshopMaintenance(
   }
 }
 
-/**
- * Background learning: after each finished turn, daily maintenance and the review counter;
- * an explicit Stop drops that session's queued and in-flight reviews.
- */
 export function registerSkillWorkshopReview(api: OpenClawPluginApi): void {
   api.registerService({
     apiVersion: 2,
@@ -180,16 +157,18 @@ export function registerSkillWorkshopReview(api: OpenClawPluginApi): void {
       }
     },
   });
-  api.on("agent_end", (event, ctx) => {
+  api.on("agent_end", async (event, ctx) => {
     const agentId = ctx.agentId;
     if (!agentId) {
       return;
     }
     try {
+      await noteUnusedArchiveTurn(agentId, ctx).catch((error: unknown) => {
+        workshopLog().warn(`unused skill archive turn note failed: ${formatErrorMessage(error)}`);
+      });
       const config = readWorkshopRuntimeConfig();
       scheduleDailyWorkshopMaintenance(config, agentId);
       const { completedTurn, sessionKey } = ctx;
-      // Runtimes that recorded no reviewable final entry leave completedTurn unset.
       if (!completedTurn || !sessionKey) {
         return;
       }

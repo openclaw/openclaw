@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stripMarkdown } from "../shared/text/strip-markdown.js";
 import { normalizeProgressCardInput, ProgressCardInputError } from "./progress-card-input.js";
 
-/** Projects checklist counts or readable notes through the shared Markdown owner. */
 export function projectProgressCardChannelUpdate(input: unknown) {
   const record = asOptionalRecord(input);
   if (!record) {

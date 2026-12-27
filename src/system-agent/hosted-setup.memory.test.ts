@@ -56,8 +56,6 @@ it("rechecks inference authority immediately before a hosted memory copy", async
     if (!confirmed) {
       return { status: "skipped", providers: [] };
     }
-    // Route changes mid-wizard, after the turn gate: only the copy-boundary
-    // recheck can catch it.
     await configFixture.write({ agents: { defaults: { model: "anthropic/claude-opus-4-8" } } });
     await params.beforeApply?.();
     copyEffect();

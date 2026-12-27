@@ -7,7 +7,6 @@ type SharedOwnerProjection<T> = {
   subscribe(this: void, listener: () => void): () => void;
 };
 
-/** Each fixed contract shares one lazy projection per source, independently of its consumers. */
 export function createSharedSourceProjection<S extends object, T>(contract: {
   read(source: S): T;
   subscribe(source: S, notify: () => void): () => void;
@@ -18,7 +17,6 @@ export function createSharedSourceProjection<S extends object, T>(contract: {
     if (!projection) {
       projection = createDetachedRoot(() => {
         const shared = projectSource(source, { ...contract, equality: "revision" });
-        // Consumers may observe this projection, but cannot replace or dispose its shared owner.
         return { read: shared.read, revision: shared.revision, subscribe: shared.subscribe };
       });
       projections.set(source, projection);

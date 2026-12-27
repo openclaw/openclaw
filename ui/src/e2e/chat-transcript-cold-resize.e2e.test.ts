@@ -61,7 +61,6 @@ suite.define(() => {
           )
           .toBeLessThanOrEqual(2);
 
-        // Observe actual DOM geometry; do not drive the virtualizer or its measurement owner.
         const probe = await thread.evaluateHandle((element) => {
           const rows = Array.from(
             element.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
@@ -101,7 +100,6 @@ suite.define(() => {
           const finished = new Promise<ReturnType<typeof read>[]>((resolve) => {
             const sample = () => {
               const observed = read();
-              // Start the observation budget at the resize, not at a remote action deadline.
               if (observed.viewportHeight > initial.viewportHeight) {
                 frames.push(observed);
               }
@@ -125,7 +123,6 @@ suite.define(() => {
         });
         try {
           const initial = await probe.evaluate((value) => value.initial);
-          // A native window resize exposes predecessors without a first reader gesture.
           await page.setViewportSize({ width: 1200, height: 1000 });
           const frames = await probe.evaluate((value) => value.finished);
           const inputs = await probe.evaluate((value) => value.inputs);

@@ -5,11 +5,6 @@ import {
   validateRequestFrame,
 } from "../packages/gateway-protocol/src/validator-registry.js";
 
-// Compare the same entry on the base and candidate, with five interleaved process
-// samples. Keep first-check setup separate from warm checks; report medians/p95.
-// Acceptance: identical positive/negative controls, no runtime compiler in the
-// candidate, lower AOT check cost, and no unexplained >20% plain-runtime regression.
-// --walker reproduces the standalone builder's existing TypeBox fallback policy.
 if (process.argv.includes("--walker")) {
   Settings.Set({ useAcceleration: false });
 }

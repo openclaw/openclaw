@@ -10,10 +10,10 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { ExecPolicyCeiling } from "../infra/exec-policy.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 
-/** Retain a recovered source and its new exact invocation restriction as one producer. */
 export function retainGatewayOperatorInvocation(
   captured: { authority: AdmittedRunOperatorAuthority; release: () => void },
   invocation: AdmittedRunInvocationAuthority | undefined,
+  held?: boolean,
 ) {
   if (!invocation) {
     return captured;
@@ -36,7 +36,7 @@ export function retainGatewayOperatorInvocation(
     };
   };
   const assertCurrent = composeSessionSourceAssertion(
-    [() => captured.authority.signal?.throwIfAborted(), invocation.assertCurrent],
+    [() => captured.authority.signal?.throwIfAborted(), invocation.assertFenceCurrent],
     (assertSources) => {
       if (!references) {
         throw new Error("Operator invocation was released");
@@ -47,6 +47,7 @@ export function retainGatewayOperatorInvocation(
     { synchronousCheck: true },
   );
   assertCurrent();
+  invocation.assertCurrent();
   const signals = [captured.authority.signal, invocation.signal].filter(
     (signal): signal is AbortSignal => signal !== undefined,
   );
@@ -63,10 +64,8 @@ export function retainGatewayOperatorInvocation(
   );
   const authority = createAdmittedRunOperatorAuthority({
     ...source,
-    invocation,
     scopes,
     participationCeiling,
-    signal: AbortSignal.any(signals),
     get modelPolicy() {
       return invocation.participationAuthority
         ? intersectOperatorModelPolicy(
@@ -75,16 +74,19 @@ export function retainGatewayOperatorInvocation(
           )
         : captured.authority.modelPolicy;
     },
-    retain: () => {
-      assertCurrent();
-      references++;
-      return releaseHold();
-    },
+    ...(!held && {
+      invocation,
+      signal: AbortSignal.any(signals),
+      retain: () => {
+        assertCurrent();
+        references++;
+        return releaseHold();
+      },
+    }),
   });
   return { authority, release: releaseHold() };
 }
 
-/** Child execution restrictions produce one live authority and matching durable source. */
 export function deriveGatewayOperatorAuthorityForDelegation(
   authority: AdmittedRunOperatorAuthority,
   restrictions: { permission?: SessionPermissionMode; execPolicy?: ExecPolicyCeiling },

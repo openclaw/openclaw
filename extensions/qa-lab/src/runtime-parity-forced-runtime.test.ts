@@ -38,6 +38,7 @@ describe("runtime parity forced runtime observer", () => {
       {
         role: "assistant",
         content: [{ type: "text", text: "Codex mirror" }],
+        usage: { input: 10, output: 2, totalTokens: 12 },
         provider: "openai",
         api: "openai-responses",
         stopReason: "stop",
@@ -47,6 +48,7 @@ describe("runtime parity forced runtime observer", () => {
     );
 
     expect(cell.runtimeErrorClass).toBeUndefined();
+    expect(cell.usageRuntimes).toEqual(["codex"]);
   });
 
   it("fails a forced-Codex mock cell that selects the OpenClaw fallback", async () => {

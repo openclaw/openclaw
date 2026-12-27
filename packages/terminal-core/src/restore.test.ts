@@ -1,4 +1,3 @@
-// Terminal Core tests cover restore behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const clearActiveProgressLine = vi.hoisted(() => vi.fn());

@@ -33,7 +33,6 @@ describe("model exec ceiling", () => {
     [exact("allowlist"), ["auto"], exact("allowlist")],
     [exact("full"), ["auto", "allowlist"], exact("allowlist")],
     [{ security: "full", ask: "on-miss" }, ["ask"], exact("ask")],
-    // Mandatory approval survives: no canonical mode may erase ask=always.
     [{ ask: "always" }, ["auto"], { mode: undefined, security: "allowlist", ask: "always" }],
     [
       { security: "allowlist", ask: "always" },

@@ -18,7 +18,6 @@ export {
   type PluginMetadataStateSelector,
 } from "./plugin-metadata-state.kernel.js";
 
-/** Shared inspection commands use the same existing-only, artifact-preserving reader. */
 export function readPluginMetadataStateRowSync(
   selector: PluginMetadataStateSelector,
   databaseOptions: Parameters<typeof withExistingOpenClawStateDatabaseReadOnly>[1],
@@ -36,7 +35,6 @@ export function readPluginMetadataStateRowSync(
   return row ? { value_json: row.value_json } : undefined;
 }
 
-/** Acquire related metadata facts from the same prepared database bytes. */
 export function readPluginMetadataStateRowsSync(
   stateKeys: readonly PluginMetadataStateKey[],
   databaseOptions: Parameters<typeof withExistingOpenClawStateDatabaseReadOnly>[1],

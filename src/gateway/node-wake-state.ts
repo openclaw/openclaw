@@ -1,4 +1,3 @@
-// Gateway-owned APNs wake, reconnect nudge, and cancellation state.
 import {
   nodeWakeOwnerBySignal,
   nodeWakeStateByOwner,
@@ -102,7 +101,6 @@ export function releaseNodeWakeLifecycle(nodeId: string, lifecycle: NodeWakeLife
   deleteIdleNodeWakeOwner(owner);
 }
 
-/** Owns wake dedupe and throttle state while the caller owns APNs policy and I/O. */
 export async function runNodeWakeAttempt(params: {
   nodeId: string;
   pairingGeneration?: string;
@@ -136,7 +134,6 @@ export async function runNodeWakeAttempt(params: {
   }
 }
 
-/** Owns reconnect-nudge throttling while the caller owns APNs policy and I/O. */
 export async function runNodeWakeNudgeAttempt(params: {
   nodeId: string;
   pairingGeneration?: string;

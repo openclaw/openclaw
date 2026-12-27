@@ -81,7 +81,6 @@ export function hydrateLinkFavicons(root: ParentNode, fetchFavicon?: LinkFavicon
       release();
     }
   }
-  // Markdown owns these image nodes; this hydrator supplies their one-shot load/error state.
   for (const image of root.querySelectorAll<HTMLImageElement>(
     "img.markdown-link-favicon[data-link-favicon-host]",
   )) {
@@ -135,7 +134,6 @@ export function hydrateLinkFavicons(root: ParentNode, fetchFavicon?: LinkFavicon
       image.dataset.linkFaviconState = "loading";
       apply();
     };
-    // Reusing admitted work needs no second viewport wait on row remounts.
     if (hasLinkFavicon(hostname, fetchFavicon)) {
       load();
     } else {

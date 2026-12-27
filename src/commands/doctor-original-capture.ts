@@ -9,15 +9,14 @@ import {
   DoctorMaintenanceRefusalError,
   type UpdateDoctorWriteAuthority,
 } from "../infra/update-doctor-result.js";
+import type { UpdateRecoveryBaselineRef } from "../infra/update-recovery-baseline-capture.js";
 import { readUpdateRunDriver } from "../infra/update-run-driver.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveDoctorUpdateAdmission } from "./doctor-maintenance-admission.js";
 
-// Allow slow hosts to finish verified original capture; repair backups still apply.
 const ORIGINAL_CAPTURE_TIMEOUT_MS = 20 * 60_000;
 
-/** Preserve evidence before repair; neither a capture nor its lineage authorizes restoration. */
 export async function preserveDoctorOriginalState(params: {
   root: string | null;
   env: NodeJS.ProcessEnv;
@@ -25,6 +24,7 @@ export async function preserveDoctorOriginalState(params: {
   assertCurrent: () => void;
   writeAuthority?: UpdateDoctorWriteAuthority;
   fullIntegrityCheck?: boolean;
+  recovery?: { originalCapture?: UpdateRecoveryBaselineRef };
 }): Promise<{ findings: readonly HealthFinding[]; warnings: readonly string[] }> {
   const log = createSubsystemLogger("doctor");
   const findings: HealthFinding[] = [];
@@ -52,7 +52,6 @@ export async function preserveDoctorOriginalState(params: {
     admission?.assertCurrent();
   };
   try {
-    // Older drivers may lack capture lineage; repair keeps its live maintenance and write authority.
     admission =
       updateInProgress && runId
         ? resolveDoctorUpdateAdmission(params.env, original?.runId)
@@ -74,6 +73,9 @@ export async function preserveDoctorOriginalState(params: {
           ? `Original update recovery copy retained. For manual recovery: ${retained.ref.manifestPath}.`
           : "Original update recovery copy is unavailable. Doctor will continue without creating another copy or replacing retained originals.",
       );
+      if (params.recovery) {
+        params.recovery.originalCapture = retained?.ref;
+      }
       return { findings, warnings };
     }
     const { captureUpdateRecoveryBaseline } =
@@ -130,7 +132,6 @@ export async function preserveDoctorOriginalState(params: {
     let standaloneRunId: string;
     try {
       const assertCaptureCurrent = () => {
-        // Synchronous admission/hash work must also observe the deadline before its timer fires.
         if (performance.now() >= deadline) {
           controller.abort(timeout);
         }
@@ -138,8 +139,6 @@ export async function preserveDoctorOriginalState(params: {
         assertCurrent();
       };
       const signal = AbortSignal.any([params.signal, controller.signal]);
-      // Explicit full verification keeps its database-integrity work. Ordinary
-      // repair can retain the newest standalone original only after exact proof.
       reused = params.fullIntegrityCheck
         ? undefined
         : await findReusableDoctorCapture({
@@ -151,7 +150,6 @@ export async function preserveDoctorOriginalState(params: {
           });
       assertCaptureCurrent();
       standaloneRunId = reused ? path.basename(reused.directory) : `doctor-${randomUUID()}`;
-      // Await cancellation settlement; racing a timeout could release repair while copies still run.
       captured = reused
         ? { ref: reused, warnings: [], diagnostics: { databaseWarnings: [] } }
         : await captureUpdateRecoveryBaseline({
@@ -191,6 +189,9 @@ export async function preserveDoctorOriginalState(params: {
         ? `Unchanged original recovery copy verified and retained before repair. For manual recovery: ${captured.ref.manifestPath}.`
         : `Recovery copy saved before repair. No action needed. For manual recovery: ${captured.ref.manifestPath}.`,
     );
+    if (params.recovery) {
+      params.recovery.originalCapture = captured.ref;
+    }
     await retireExpiredCaptures(standaloneRunId);
     warnings.push(...captured.diagnostics.databaseWarnings);
     findings.push(
@@ -213,8 +214,6 @@ export async function preserveDoctorOriginalState(params: {
       throw error;
     }
     if (original?.ref) {
-      // An admitted baseline is part of this repair's contract, not optional
-      // diagnostics. Never replace lost evidence with a capture of changed state.
       throw new DoctorMaintenanceRefusalError(
         `Doctor could not verify its admitted original recovery copy: ${formatErrorMessage(error)}. State repair has not started. Keep the original recovery copy, check the named paths and disk space, then inspect openclaw update status --json before retrying Doctor.`,
         { kind: "data-at-risk", reason: "unreadable-state" },

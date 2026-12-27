@@ -6,7 +6,6 @@ import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-wor
 export const POST_CORE_EXECUTOR_CAPABILITY = "stdin-pid-start-v1";
 export const POST_CORE_MUTATION_PROTOCOL = "original-cancellation-v1";
 
-/** Compatibility only: authority still comes from the original live executor. */
 export async function supportsPostCoreExecutor(root: string, nodeRunner: string): Promise<boolean> {
   const check = await runUtf8CommandWithTimeout(
     [
@@ -35,9 +34,6 @@ export async function supportsPostCoreExecutor(root: string, nodeRunner: string)
     return false;
   }
   if (contract.mutationProtocol !== POST_CORE_MUTATION_PROTOCOL) {
-    // Returning false permits the optional journal's legacy publication fallback.
-    // A target claiming delegated execution must decode the original owner's
-    // cancellation-aware leases before any package publication, not just at entry.
     throw new Error("Target update worker does not support original cancellation.");
   }
   return true;

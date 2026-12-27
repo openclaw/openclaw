@@ -3,9 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { isAgentDeletionBlocked } from "../agents/agent-lifecycle-registry.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -15,10 +14,8 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareWorkspaceSkillEntries } from "../skills/loading/workspace-skill-loader.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
-import {
-  closeOpenClawAgentDatabasesForTest,
-  runOpenClawAgentWriteTransaction,
-} from "../state/openclaw-agent-db.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
   beginAgentDeletionJournal,
@@ -45,11 +42,11 @@ type TemplateConfiguredAgentCheckpoint = Parameters<
   NonNullable<StatelessTemplateAddOptions["onAgentConfigured"]>
 >[0];
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => clearRuntimeConfigSnapshot());
-afterEach(() => vi.unstubAllEnvs());
-afterEach(() => vi.restoreAllMocks());
-afterEach(() => closeOpenClawAgentDatabasesForTest());
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  clearRuntimeConfigSnapshot();
+});
 
 describe("stateless Template Add", () => {
   let stateDir: string;
@@ -167,6 +164,18 @@ describe("stateless Template Add", () => {
       path.join(root, "CLAW.md"),
       "---\nschemaVersion: 1\nagent: { id: incident-agent }\nskills:\n  - path: bundles/incident-guide\n---\nHelp triage incidents.\n",
     );
+    if (process.platform !== "win32") {
+      await writeFile(path.join(skill, "run"), "echo hello\n", { mode: 0o755 });
+      const published = await buildTemplateProject(
+        root,
+        path.join(stateDir, "public.tgz"),
+        "clawhub",
+      );
+      await using extracted = await extractBuiltTemplateArtifact(published.artifact);
+      const optional = "template-scripts/skills/incident-guide/run";
+      expect((await stat(path.join(extracted.packageRoot, optional))).mode & 0o111).not.toBe(0);
+      expect(published.files).not.toContain("bundles/incident-guide/run");
+    }
     const built = await buildTemplateProject(root, path.join(stateDir, "template.tgz"));
     await using artifact = await extractBuiltTemplateArtifact(built.artifact);
     const read = await readTemplateManifestFile(artifact.packageRoot);
@@ -330,21 +339,20 @@ describe("stateless Template Add", () => {
     ).toThrow(`agent ${agentId} is deleted`);
 
     const plan = await buildPlan();
-    const prepareAgentSession = vi.fn(async () => {
-      expect(isAgentDeletionBlocked(agentId)).toBe(false);
-      runOpenClawAgentWriteTransaction(
-        (database) =>
-          writeSessionEntry(database, `agent:${agentId}:main`, {
-            sessionId: "prepared-chat-after-readd",
-            updatedAt: Date.now(),
-          }),
-        { agentId, env: process.env },
-      );
-      return async () => {};
+    const failed = await apply(plan, {
+      commitConfig: undefined,
+      configWriteOptions: {
+        beforeCommit: async () => {
+          throw new Error("Config write refused");
+        },
+      },
     });
-    const result = await apply(plan, { prepareAgentSession, getCurrentConfig: () => config });
+    expect(failed.error).toMatchObject({ code: "add_failed", message: "Config write refused" });
+    expect(readAgentDeletionJournal(agentId, {}, "runtime")?.operationId).toBe(
+      deletion.operationId,
+    );
 
-    expect(prepareAgentSession).toHaveBeenCalledOnce();
+    const result = await apply(plan);
     expect(result.status).toBe("complete");
     expect(readAgentDeletionJournal(agentId, {}, "runtime")).toBeUndefined();
     expect(isAgentDeletionBlocked(agentId)).toBe(false);

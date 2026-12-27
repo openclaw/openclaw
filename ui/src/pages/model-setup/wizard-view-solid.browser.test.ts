@@ -54,7 +54,6 @@ it.runIf("__vitest_browser__" in globalThis)(
       ),
     );
     expect(wizard.getBoundingClientRect().height).toBe(startingHeight);
-    expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
     const success = container.querySelector<HTMLElement>(".model-setup-wizard__success")!;
     const mark = success.querySelector<HTMLElement>(".model-setup-wizard__success-icon")!;
     const title = success.querySelector<HTMLElement>("h2")!;

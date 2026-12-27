@@ -1114,7 +1114,13 @@ class ChatReaderScrollOwnershipLayoutTest {
 
                     is ChatTimelineItem.ToolActivity -> {
                       // Controlled sibling geometry; this test exercises timeline insertion, not tool UI.
-                      Box(Modifier.fillMaxWidth().height(120.dp)) { Text(item.tools.single().name) }
+                      Box(Modifier.fillMaxWidth().height(120.dp)) {
+                        Text(
+                          item.tools
+                            .single()
+                            .activity.name,
+                        )
+                      }
                     }
 
                     is ChatTimelineItem.Message -> {

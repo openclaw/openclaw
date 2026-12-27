@@ -143,7 +143,6 @@ describe("createCopilotByokProxy", () => {
         : new Response("ok");
     });
     const proxy = await startProxy();
-    // Keep invalid UTF-8 and a nonzero offset: forwarding the backing pool would leak other bytes.
     const body = Buffer.from([42, 0, 255, 128, 192, 10, 42]).subarray(1, -1);
     const response = await clientFetch(`${proxy.baseUrl}/responses`, { method: "POST", body });
     await expectResponse(response, 200, "ok");

@@ -1,4 +1,3 @@
-/** Tests warning suppression when provider failures have aggregate Gateway diagnostics. */
 import { describe, expect, it, vi } from "vitest";
 import { logRuntimeSecretWarnings } from "./runtime-warning-log.js";
 
