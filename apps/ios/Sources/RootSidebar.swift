@@ -417,11 +417,17 @@ struct RootSidebar: View {
     }
 
     private var resolvedMainSessionKey: String {
-        self.model.resolvedSessionKey(
+        Self.mainChatKey(appModel: self.appModel, sidebar: self.model)
+    }
+
+    static func mainChatKey(appModel: NodeAppModel, sidebar: RootSidebarModel) -> String {
+        let home = appModel.mainSessionKey
+        if OpenClawChatSessionKey.agentID(from: home) != nil { return home }
+        return sidebar.resolvedSessionKey(
             current: "main",
-            mainSessionKey: self.appModel.mainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
-            sessionRoutingContract: self.appModel.chatSessionRoutingContract)
+            mainSessionKey: home,
+            activeAgentID: appModel.activeAgentID,
+            sessionRoutingContract: appModel.chatSessionRoutingContract)
     }
 
     private var resolvedSelectedSessionKey: String {

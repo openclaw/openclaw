@@ -227,6 +227,20 @@ struct ChatSessionRoutingRestoreTests {
     }
 
     @Test
+    @MainActor func `sidebar Home keeps the allowed agent without a saved main row`() {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        app.gatewayDefaultAgentId = "agent-a"
+        app.applyGatewayAgentRoster([AgentSummary(id: "agent-b", name: "Bravo")])
+        let sidebar = RootSidebarModel()
+        app.openChat(sessionKey: "main")
+        #expect(app.chatDeliveryAgentId == "agent-a")
+        app.openChat(sessionKey: RootSidebar.mainChatKey(appModel: app, sidebar: sidebar))
+        #expect(app.chatSessionKey == "agent:agent-b:main")
+        #expect(app.chatDeliveryAgentId == "agent-b")
+    }
+
+    @Test
     @MainActor func `reconnect keeps bare focus separate from Home until a new sidebar choice`() {
         let app = NodeAppModel()
         defer { app.voiceWake.stop() }
