@@ -213,6 +213,7 @@ export function createTuiCommandHandlersHarness(params?: {
     reportBlockedMessageSubmit,
     openSessionSelector,
   } = createCommandHandlers({
+    returnTextToEditor: vi.fn(),
     client: client as never,
     chatLog: {
       addUser,
