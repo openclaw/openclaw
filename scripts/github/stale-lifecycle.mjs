@@ -327,6 +327,7 @@ function previousReviews(marker) {
     reviews.push({
       at,
       ready: entry[3] === "passed.",
+      blocked: entry[3] === "blocked before merge.",
       returned: entry[3].startsWith("needs changes"),
     });
     before = at;
@@ -394,17 +395,26 @@ function clearedPrHandoff(snapshot, removed) {
     return {};
   }
   const verified = matchesHandoff(marker, status) && marker.at <= removed;
+  const history = previousReviews(marker);
+  const published = history.find((review) => review.at <= applied);
+  const assigned = snapshot.timeline.some(
+    (entry) =>
+      entry.event === "labeled" &&
+      entry.actor?.id === CLAWSWEEPER &&
+      entry.label?.name?.toLowerCase() === status &&
+      time(entry.created_at) === applied,
+  );
+  const writerReturned =
+    snapshot.changeRequestedAt > applied && snapshot.changeRequestedAt <= removed;
   const confirmedReturn =
     marker.state === "needs-changes" &&
     marker.at >= applied &&
     marker.at <= removed &&
-    snapshot.changeRequestedAt > applied &&
-    snapshot.changeRequestedAt <= removed;
+    (writerReturned ||
+      (assigned && (status === READY_FOR_MAINTAINER ? published?.ready : published?.blocked)));
   const previouslyReady =
     status === READY_FOR_MAINTAINER &&
-    previousReviews(marker).some(
-      (review) => review.ready && review.at >= applied && review.at <= removed,
-    );
+    history.some((review) => review.ready && review.at >= applied && review.at <= removed);
   if (verified || confirmedReturn || previouslyReady) {
     return { released: contributorReturn(snapshot, marker, applied, removed) };
   }

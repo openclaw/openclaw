@@ -635,6 +635,37 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  for (const status of [READY, DECISION, WAITING]) {
+    it(`recognizes a published review before its label and an explicit author return: ${status}`, async () => {
+      const seed = handOff(snapshot(), status);
+      const review = seed.comments.at(-1);
+      seed.timeline[0].created_at = "2026-09-01T00:01:00Z";
+      const returned = "2026-10-12T00:00:00Z";
+      review.updated_at = returned;
+      review.body = [
+        "<details>",
+        "<!-- clawsweeper-review-history v=1 total=1 -->",
+        `- reviewed 2026-09-01T00:00:00Z sha ${HEAD} :: ${status === READY ? "passed." : "blocked before merge."} :: none`,
+        "</details>",
+        `<!-- clawsweeper-review-state:needs-changes item=10 sha=${HEAD} v=1 -->`,
+        `<!-- clawsweeper-review-version item=10 reviewed_at=${returned} sha=${HEAD} source_revision=${"d".repeat(64)} lease_owner=fixture lease_comment_id=88 v=1 -->`,
+        "<!-- clawsweeper-review item=10 -->",
+      ].join("\n");
+      seed.pr.labels = ["stale"];
+      seed.timeline.push(statusEvent(status, RECENT, "unlabeled"));
+      const h = harness(seed);
+      const scan = async (at) =>
+        (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+      assert.equal((await scan(NOW)).eligibleAt, "2026-10-19T00:00:00.000Z");
+      assert.equal((await scan(Date.parse(returned) + 7 * DAY)).action, "warn");
+      h.state.comments.at(-1).body = review.body.replace(
+        `sha ${HEAD} ::`,
+        `sha ${"b".repeat(40)} ::`,
+      );
+      assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
+    });
+  }
+
   function requestedChanges(at = RECENT) {
     const seed = handOff(snapshot(), DECISION);
     seed.reviews.push({
