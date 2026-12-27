@@ -2093,10 +2093,10 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
 
     await fixture.submit({ answer: "checked" });
-    expect(fixture.submitToolResult.mock.calls.map((call) => call[0])).toEqual([
-      "native-1",
-      "native-2",
-      "native-2",
+    expect(fixture.submitToolResult.mock.calls).toEqual([
+      ["native-1", { answer: "checked" }, undefined],
+      ["native-2", DELIVERED_RESULT, undefined],
+      ["native-2", DELIVERED_RESULT, undefined],
     ]);
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
   });
@@ -3699,6 +3699,17 @@ describe("talk realtime gateway relay", () => {
     );
     await submit({ result: "Here is the checked answer." });
     expect(sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("after Stop in its chat, cancels every native call of a forced lookup", async () => {
+    const { submit, submitToolResult } = await createForcedConsultFixture(["native-1", "native-2"]);
+    stopChat();
+    await submit({ result: "Here is the checked answer." });
+    const cancelled = expect.objectContaining({ status: "cancelled" });
+    expect(submitToolResult.mock.calls).toEqual([
+      ["native-1", cancelled, undefined],
+      ["native-2", cancelled, undefined],
+    ]);
   });
 
   it("speaks the next late result after sending the previous one failed", async () => {

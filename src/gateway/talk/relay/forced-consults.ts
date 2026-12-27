@@ -53,6 +53,8 @@ export function speakConsultReply(
   );
 }
 
+const forcedAnswerCallIds = new WeakMap<RealtimeVoiceForcedConsultHandle, string>();
+
 export function buildAlreadyDeliveredToolResult(): Record<string, string> {
   return {
     status: "already_delivered",
@@ -400,15 +402,17 @@ export function submitForcedTalkRealtimeRelayToolResult(
       !final && asOptionalRecord(params.result)?.sentReply !== true,
     );
   const providerOptions = suppressedToolResultOptions(session);
-  const answerCallId = providerOptions
-    ? undefined
-    : session.harness.forcedConsults
-        .nativeCallIds(forcedConsult)
-        .find(
-          (id) =>
-            !session.toolCalls.isProviderCompleted(id) &&
-            !session.pendingProviderToolResults.has(id),
-        );
+  const answerCallId =
+    providerOptions || suppressResponse
+      ? undefined
+      : (forcedAnswerCallIds.get(forcedConsult) ??
+        session.harness.forcedConsults
+          .nativeCallIds(forcedConsult)
+          .find(
+            (id) =>
+              !session.toolCalls.isProviderCompleted(id) &&
+              !session.pendingProviderToolResults.has(id),
+          ));
   if (!final) {
     const working = asOptionalRecord(params.result)?.status === "working";
     const submissions: Array<void | Promise<void>> = [];
@@ -442,13 +446,15 @@ export function submitForcedTalkRealtimeRelayToolResult(
     });
   }
   const terminal: ForcedTerminalProviderResult = {
-    result: buildAlreadyDeliveredToolResult(),
+    result:
+      suppressResponse && !providerOptions ? params.result : buildAlreadyDeliveredToolResult(),
     options: providerOptions,
     turnId,
     epoch: session.toolResultEpoch,
   };
   session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
   if (answerCallId) {
+    forcedAnswerCallIds.set(forcedConsult, answerCallId);
     void submitFinalProviderToolResult({ session, callId: answerCallId, result: params.result });
   }
   const submission = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
