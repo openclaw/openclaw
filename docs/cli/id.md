@@ -94,6 +94,26 @@ switch, check `openclaw id status`. If the upgrade is offered again, start over.
 For a new claw, choose **Set up remote access** instead. If setup stops after you
 confirm, reopen the Control UI and sign in again. Keep the kit you saved.
 
+## Use a recovery kit
+
+On a v2 claw, a recovery kit sets up a browser without waiting for approval.
+
+If a browser loses its saved keys, open the claw's address in it, sign in, and choose
+**Use your recovery kit**:
+
+- The browser keeps its name and its place under **Your devices**.
+- Its old keys and any replies in progress stop. Its schedules and saved publishing
+  continue.
+- If you cleared its website data, it's added as a new device instead. Remove the old one.
+  At your device limit, remove it first.
+
+If someone else used your kit, removing the device isn't enough, because the kit still
+works:
+
+- **Members:** replace or clear the kit, then remove the device, or ask the owner to do
+  both.
+- **Owners:** [reset all remote access](#reset-all-remote-access).
+
 ## Reset all remote access
 
 On a v2 claw, use **Reset remote access** in the Control UI account menu, or run:
