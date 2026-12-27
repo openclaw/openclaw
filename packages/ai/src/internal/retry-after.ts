@@ -298,6 +298,13 @@ function diagnosticRetryDelaySeconds(value: unknown): number | undefined {
   visitRetryDetails(value, {
     maxRecords: MAX_GOOGLE_DIAGNOSTICS,
     maxItems: MAX_GOOGLE_ERROR_DETAILS,
+    envelope(status) {
+      floor = maxDefined(
+        floor,
+        googleStatusFloor(status),
+        googleStatusFloor(ownDataValue(status, "error")),
+      );
+    },
     record(detail, encoded) {
       floor = maxDefined(floor, googleDetailDelaySeconds(detail, encoded));
     },
@@ -309,14 +316,23 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   if (typeof status === "string") {
     return diagnosticRetryDelaySeconds(status);
   }
-  // An ordinary status carries typed details directly. Only an explicit
-  // attempt list permits descending into the selected diagnostic.
-  if (status && typeof status === "object" && "attempts" in status) {
-    const attempts = ownDataValue(status, "attempts");
-    if (Array.isArray(attempts)) {
-      return diagnosticRetryDelaySeconds(ownDataValue(attempts, String(attempts.length - 1)));
-    }
+  const floor = googleStatusFloor(status);
+  // Preserve the SDK projection's descriptor budget for ordinary errors.
+  if (!status || typeof status !== "object" || !("attempts" in status)) {
+    return floor;
   }
+  const attempts = ownDataValue(status, "attempts");
+  return Array.isArray(attempts)
+    ? maxDefined(
+        floor,
+        diagnosticRetryDelaySeconds(ownDataValue(attempts, String(attempts.length - 1))),
+      )
+    : floor;
+}
+
+// A typed RetryInfo belongs to the responding service. An untyped
+// duration on a proxy wrapper cannot override the selected attempt.
+function googleStatusFloor(status: unknown): number | undefined {
   const details = ownDataValue(status, "details");
   if (!Array.isArray(details)) {
     return undefined;

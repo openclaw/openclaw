@@ -149,14 +149,18 @@ export function retryDetailKeys(response: boolean) {
   return response ? RESPONSE_DETAIL_KEYS : ATTEMPT_DETAIL_KEYS;
 }
 
+// A provider can put a reason phrase or RPC status before its JSON.
+// Quota text and retry delays must agree about where that response begins.
+function diagnosticBody(text: string, hasHttpStatus: boolean) {
+  const message = hasHttpStatus ? text.replace(RETRY_REASON_PREFIX_RE, "") : text;
+  return message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
+}
+
 // SDKs can serialize an array of errors. Only retry diagnostics use the
 // entire list. Field selection still requires a single response object.
 function readRetryDiagnostic(text: string) {
   const status = extractErrorHttpStatus(text, "rejection");
-  const message = status ? status.rest.replace(RETRY_REASON_PREFIX_RE, "") : text;
-  // The Google Gen AI SDK prefixes an error chunk with its RPC status.
-  // Projection can add an HTTP status before the same SDK message.
-  const body = message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
+  const body = diagnosticBody(status?.rest ?? text, Boolean(status));
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;
@@ -166,7 +170,12 @@ function readRetryDiagnostic(text: string) {
 
 type RetryDetailReader =
   | { text(value: string): void }
-  | { record(value: object, encoded: boolean): void; maxRecords: number; maxItems: number };
+  | {
+      envelope(value: object): void;
+      record(value: object, encoded: boolean): void;
+      maxRecords: number;
+      maxItems: number;
+    };
 
 // Both retry prose and structured delays belong to the same selected
 // path. Field selection has a depth limit, but the retained JSON can
@@ -182,6 +191,11 @@ export function visitRetryDetails(root: unknown, reader: RetryDetailReader) {
       const body = stripRetryTiming(text);
       const nested = text.includes(marker) && readRetryDiagnostic(body);
       if (nested) {
+        // A transport can put a typed minimum wait beside its attempt list.
+        // Only the original response can supply this independent floor.
+        if ("record" in reader && value === root) {
+          reader.envelope(nested);
+        }
         pending.push({ value: nested, selected: false, encoded: true, response });
         if ("text" in reader && body !== text) {
           reader.text(text.slice(body.length));
@@ -273,7 +287,12 @@ export function parseApiErrorInfo(
   const body = stripRetryTiming(httpPrefix?.rest ?? trimmed);
   // An SDK can print the inner object without the usual error envelope.
   // Never interpret a trace or superseded attempt in JSON as plain prose.
-  const payload = purpose === "rejection" ? readDiagnostic(body) : parseApiErrorPayload(body);
+  const payload =
+    purpose === "rejection"
+      ? readDiagnostic(
+          body.includes('"attempts"') ? diagnosticBody(body, Boolean(httpPrefix)) : body,
+        )
+      : parseApiErrorPayload(body);
   return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose, rejectedAttempt) : null;
 }
 

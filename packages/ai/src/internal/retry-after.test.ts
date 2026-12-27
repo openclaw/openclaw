@@ -145,6 +145,22 @@ describe("provider error retry authority", () => {
     expect(googleDelay(JSON.stringify({ attempts: [discarded, null] }))).toBeUndefined();
   });
 
+  it("honors a typed response wait beside the selected attempt", () => {
+    const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" };
+    const earlier = { status: 503, details: { details: [{ ...info, retryDelay: "75s" }] } };
+    const selected = { status: 503, details: "Service unavailable." };
+    const attempts = [earlier, selected];
+    const body = { details: [info], attempts };
+    for (const value of [body, { error: body }]) {
+      expect(googleDelay(value)).toBe(12);
+      expect(googleDelay("503 " + JSON.stringify(value))).toBe(12);
+    }
+    expect(
+      googleDelay(JSON.stringify({ details: [{ retryDelay: "12s" }], attempts })),
+    ).toBeUndefined();
+    expect(googleDelay(JSON.stringify({ received: body, attempts }))).toBeUndefined();
+  });
+
   it("keeps delays on selected attempts but skips intervening proxy headlines", () => {
     const details = [{ retryDelay: "12s" }];
     const attempts = [

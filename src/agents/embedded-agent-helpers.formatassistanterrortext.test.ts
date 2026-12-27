@@ -570,7 +570,12 @@ describe("formatAssistantErrorText", () => {
       '400 Invalid value for "mode". Upstream returned too many concurrent requests for "chat".',
       "rate_limit",
     ],
-  ])("preserves a service error between quoted phrases in %s", (errorMessage, reason) => {
+    [
+      '400 Invalid value for mode. {"error":{"message":"Too many concurrent requests"}}',
+      "rate_limit",
+    ],
+    ['400 Invalid value for reasoning.effort. "Too many concurrent requests"', "rate_limit"],
+  ])("preserves an independent service error in %s", (errorMessage, reason) => {
     const signal = buildAssistantFailoverSignal(
       makeAssistantMessageFixture({ errorMessage, stopReason: "error" }),
     );

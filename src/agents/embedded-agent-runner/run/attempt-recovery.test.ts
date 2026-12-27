@@ -1187,6 +1187,45 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it.each(["status code (exceeded limit)", "Too Many Requests"])(
+    "keeps a wrapper quota out of the selected wait after %s",
+    async (label) => {
+      const body = {
+        message: daily,
+        attempts: [
+          { status: 429, details: { details: [{ retryDelay: "75s" }] } },
+          {
+            status: 429,
+            details: { message: "Too many requests.", details: [{ retryDelay: "2s" }] },
+          },
+        ],
+      };
+      const error = new APIError(
+        429,
+        { message: label + "\n" + JSON.stringify(body) },
+        undefined,
+        new Headers(),
+      );
+      for (const source of [promptError(error), projectProviderError(error)]) {
+        vi.mocked(sleepWithAbort).mockClear();
+        const fixture = await recoverAfterTransportDrop({
+          ...source,
+          noTools: true,
+          replaySafe: true,
+          providerRetryMaxDelayMs:
+            SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+          content: [],
+          diagnostics: [],
+        });
+        expect(fixture.recovery).toMatchObject({
+          action: "retry",
+          lastRetryFailoverReason: "rate_limit",
+        });
+        expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+      }
+    },
+  );
+
   it.each([undefined, "Busy"])(
     "scopes structured delays before and after SDK projection (%s)",
     async (message) => {
