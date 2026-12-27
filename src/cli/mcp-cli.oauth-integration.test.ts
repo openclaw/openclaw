@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
+import { dirname, join } from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +33,7 @@ import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import { createOpenClawDelegateToolsForRun } from "../agents/tools/openclaw-delegate-tool.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { withTempHome } from "../config/home-env.test-harness.js";
+import { resolveConfigPath } from "../config/paths.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -40,6 +42,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as gatewayCall from "../gateway/call.js";
 import { withLocalGatewayRequestScope } from "../gateway/local-request-context.js";
@@ -1270,6 +1273,202 @@ it.each(["--code", "local callback"] as const)(
 );
 
 const missingSecret = `Set the missing environment variable ${secretRef.id}`;
+
+type SecretSource = "env" | "exec";
+
+async function withRegisteredOfflineSignIn(
+  source: SecretSource,
+  run: (offline: {
+    fixture: Awaited<ReturnType<typeof startOAuthFixture>>;
+    cfg: OpenClawConfig;
+    server: McpServerConfig;
+    storeKey: string;
+    cli: ReturnType<typeof createCli>;
+    setSecret: (available: boolean) => Promise<void>;
+    secretReads: () => Promise<number>;
+    refusal: (...args: string[]) => Promise<string>;
+    signInUrl: () => Promise<string>;
+  }) => Promise<void>,
+) {
+  await withTempHome("openclaw-mcp-offline-secret-", async (home) => {
+    const fixture = await startOAuthFixture({ registered: true });
+    const { issuer } = fixture;
+    const port = await getFreePort();
+    const reads = join(home, "secret-reads.log");
+    const answer = join(home, "secret-answer.json");
+    const command = join(home, "secret-provider.sh");
+    const execRef = { source: "exec", provider: "fixture", id: "mcp/fixture" } as const;
+    const server = {
+      enabled: false,
+      url: `${issuer}/mcp`,
+      transport: "streamable-http",
+      auth: "oauth",
+      oauth: {
+        clientId,
+        issuer,
+        clientSecret: source === "env" ? secretRef : execRef,
+        redirectUrl: `http://127.0.0.1:${port}/oauth/mcp/callback`,
+      },
+    } as const;
+    const cfg: OpenClawConfig = {
+      gateway: { port },
+      mcp: { servers: { fixture: server } },
+      ...(source === "exec"
+        ? { secrets: { providers: { fixture: { source, command, jsonOnly: true } } } }
+        : {}),
+    };
+    const setSecret = async (available: boolean) => {
+      vi.stubEnv(secretRef.id, available ? clientSecret : undefined);
+      const values = available ? { [execRef.id]: clientSecret } : {};
+      await fs.writeFile(answer, JSON.stringify({ protocolVersion: 1, values }));
+    };
+    const configPath = resolveConfigPath();
+    await fs.mkdir(dirname(configPath), { recursive: true });
+    await fs.writeFile(configPath, JSON.stringify(cfg));
+    await fs.writeFile(
+      command,
+      `#!/bin/sh\nprintf 'x\\n' >> '${reads}'\ncat > /dev/null\ncat '${answer}'\n`,
+      { mode: 0o700 },
+    );
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const cli = createCli();
+    try {
+      await setSecret(true);
+      await run({
+        fixture,
+        cfg,
+        server,
+        storeKey: operatorMcpOAuthIdentity("fixture", server.url).storeKey,
+        cli,
+        setSecret,
+        secretReads: async () =>
+          (await fs.readFile(reads, "utf8").catch(() => "")).split("\n").length - 1,
+        refusal: async (...args) => {
+          error.mockClear();
+          const thrown = await cli.run(...args).then(
+            () => expect.fail("Expected a refusal"),
+            (reason: unknown) => reason,
+          );
+          return [formatErrorMessage(thrown), ...error.mock.calls.map(([line]) => line)].join("\n");
+        },
+        signInUrl: () =>
+          vi.waitFor(() => {
+            const lines = log.mock.calls.map(([line]) => String(line));
+            return (
+              lines.findLast((line) => line.startsWith(`${issuer}/authorize`)) ??
+              expect.fail("Missing sign-in URL")
+            );
+          }),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await fixture.close();
+    }
+  });
+}
+
+const offlineCode = ["login", "fixture", "--code", "fixture-code"];
+
+it.each(["env", "exec"] as const)(
+  "refuses a chat's sign-in offline before reading a missing %s app secret",
+  async (source) => {
+    await withRegisteredOfflineSignIn(source, async (offline) => {
+      const { fixture, cfg, storeKey, cli, setSecret, secretReads, refusal, signInUrl } = offline;
+      const { issuer, tokenRequests } = fixture;
+      selectInSession(true);
+      await approve({ cfg, serverName: "fixture", serverEnabled: true, session: chatSession });
+      const pending = await readMcpOAuthStore(storeKey);
+      const readsToStart = await secretReads();
+
+      await setSecret(false);
+      const refused = await refusal(...offlineCode, "--issuer", issuer);
+      expect(refused).toContain("was started in a chat");
+      expect(refused).toContain("leave the Gateway stopped and run openclaw mcp login fixture");
+      expect(refused).not.toMatch(/secret|environment variable/i);
+      expect(await secretReads()).toBe(readsToStart);
+      expect(tokenRequests).toEqual([]);
+      expect(await readMcpOAuthStore(storeKey)).toEqual(pending);
+
+      await setSecret(true);
+      const next = cli.run("login", "fixture");
+      await fetch(await signInUrl());
+      await next;
+      expect(tokenRequests).toHaveLength(1);
+      expect((await readMcpOAuthStore(storeKey)).tokens).toBeDefined();
+    });
+  },
+);
+
+it.each(["env", "exec"] as const)(
+  "keeps this terminal's sign-in usable while its %s app secret is missing",
+  async (source) => {
+    await withRegisteredOfflineSignIn(source, async (offline) => {
+      const { fixture, server, storeKey, cli, setSecret, refusal, signInUrl } = offline;
+      const { issuer, tokenRequests } = fixture;
+      const redirectUrl = `${issuer}/occupied`;
+      await cli.set({ ...server, oauth: { ...server.oauth, redirectUrl } });
+      await cli.run("login", "fixture");
+      await fetch(await signInUrl(), { redirect: "manual" });
+      const pending = await readMcpOAuthStore(storeKey);
+      const command = [...offlineCode, "--issuer", issuer];
+
+      await setSecret(false);
+      expect(await refusal(...command)).toContain(
+        source === "env" ? missingSecret : "Check the saved app secret, then try again.",
+      );
+      expect(tokenRequests).toEqual([]);
+      expect(await readMcpOAuthStore(storeKey)).toEqual(pending);
+
+      await setSecret(true);
+      await cli.run(...command);
+      expect(tokenRequests).toHaveLength(1);
+      expect((await readMcpOAuthStore(storeKey)).tokens).toBeDefined();
+    });
+  },
+);
+
+it.each([
+  { state: "no pending sign-in", message: "Missing MCP OAuth authorization session" },
+  { state: "another client ID", message: "Missing MCP OAuth authorization session" },
+  { state: "another issuer", message: "Missing MCP OAuth authorization session" },
+  { state: "another redirect address", message: "but this sign-in returns to" },
+  { state: "an Incognito chat from an earlier build", message: "was started in a chat" },
+  { state: "a blank code", code: " ", message: "Missing MCP OAuth authorization code" },
+  { state: "no code", code: "", message: "--issuer requires --code" },
+])("does not read the app secret for a refused completion: $state", async (row) => {
+  await withRegisteredOfflineSignIn("exec", async (offline) => {
+    const { fixture, server, storeKey, setSecret, secretReads, refusal } = offline;
+    const { issuer, tokenRequests } = fixture;
+    const { state, code = "fixture-code", message } = row;
+    if (state !== "no pending sign-in") {
+      seedMcpOAuthStoreForTest(storeKey, {
+        preRegisteredClient: true,
+        clientInformation: {
+          client_id: state === "another client ID" ? "previous-app" : clientId,
+          issuer: state === "another issuer" ? "https://previous.example.test" : issuer,
+        },
+        codeVerifier: "fixture-verifier",
+        lastAuthorizationUrl: `${issuer}/authorize?state=fixture-state`,
+        redirectUrl:
+          state === "another redirect address"
+            ? "http://127.0.0.1:8989/oauth/callback"
+            : server.oauth?.redirectUrl,
+        ...(state === "an Incognito chat from an earlier build"
+          ? { authorizationSession: { ...incognitoSession, state: "fixture-state" } }
+          : {}),
+      });
+    }
+    const pending = await readMcpOAuthStore(storeKey);
+    await setSecret(false);
+    const refused = await refusal("login", "fixture", "--code", code, "--issuer", issuer);
+    expect(refused).toContain(message);
+    expect(refused).not.toContain("Check the saved app secret");
+    expect(await secretReads()).toBe(0);
+    expect(tokenRequests).toEqual([]);
+    expect(await readMcpOAuthStore(storeKey)).toEqual(pending);
+  });
+});
 
 async function withSavedRegisteredSignIn(
   run: (saved: {

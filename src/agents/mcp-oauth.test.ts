@@ -976,6 +976,37 @@ describe("MCP OAuth provider", () => {
     expect(authMock).not.toHaveBeenCalled();
   });
 
+  itWithHome(
+    "keeps an offline attempt when its lease is lost during the secret lookup",
+    async () => {
+      const attempt = {
+        codeVerifier: "fixture-verifier",
+        lastAuthorizationUrl: "https://auth.example.com/authorize?state=offline-state",
+        redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+      };
+      seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, attempt, "offline-state");
+      const config = resolvedOAuthConfig(REMOTE_IDENTITY);
+
+      await expect(
+        completeMcpOAuthAuthorization(
+          REMOTE_IDENTITY,
+          config,
+          { code: "fixture-code" },
+          async () => {
+            openOpenClawStateDatabase()
+              .db.prepare("DELETE FROM state_leases WHERE lease_key = ?")
+              .run(REMOTE_IDENTITY.storeKey);
+            return config;
+          },
+        ),
+      ).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_LOST" });
+
+      expect(authMock).not.toHaveBeenCalled();
+      expect(await readStore()).toEqual(attempt);
+      expect(await readPending("offline-state")).toBe(REMOTE_IDENTITY.storeKey);
+    },
+  );
+
   it.each([
     { caller: "a server without a session check", refused: false },
     { caller: "a refused shared sign-in", refused: true },

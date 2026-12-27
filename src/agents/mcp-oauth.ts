@@ -582,12 +582,14 @@ export async function completeMcpOAuthAuthorization(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
   input: { code: string; iss?: string },
+  resolveConfig?: () => Promise<ResolvedHttpMcpTransportConfig>,
 ): Promise<"authorized"> {
   const storeKey = identity.storeKey;
   return await withMcpOAuthLease<"authorized">(storeKey, async (lease, context) => {
     return await completeMcpOAuthAuthorizationUnderLease(identity, config, input, lease, context, {
       login: undefined,
       assertAdmitted: undefined,
+      resolveConfig,
     });
   });
 }
@@ -595,6 +597,7 @@ export async function completeMcpOAuthAuthorization(
 type McpOAuthCompletionAuthority = {
   login: McpOAuthLoginLifecycle | undefined;
   assertAdmitted: (() => void) | undefined;
+  resolveConfig?: () => Promise<ResolvedHttpMcpTransportConfig>;
 };
 
 async function completeMcpOAuthAuthorizationUnderLease(
@@ -603,7 +606,7 @@ async function completeMcpOAuthAuthorizationUnderLease(
   input: { code: string; iss?: string },
   lease: OpenClawStateAsyncLeaseContext,
   context: OpenClawStateWorkerContext,
-  { login, assertAdmitted }: McpOAuthCompletionAuthority,
+  { login, assertAdmitted, resolveConfig }: McpOAuthCompletionAuthority,
 ): Promise<"authorized"> {
   const authorizationCode = normalizeOptionalString(input.code);
   if (!authorizationCode) {
@@ -630,12 +633,17 @@ async function completeMcpOAuthAuthorizationUnderLease(
     );
   }
   assertMcpOAuthClientRedirect(identity.serverName, config.oauth, store.redirectUrl);
+  let resolved = config;
+  if (resolveConfig) {
+    resolved = await racePromiseWithAbortSignal(resolveConfig, lease.signal);
+    await lease.assertOwned();
+  }
   const pendingChallenge = store.pendingAuthorizationChallenge;
   const result = await runMcpOAuthAuthorizationAttempt(
     {
       identity,
-      config: { ...config.oauth, redirectUrl: store.redirectUrl },
-      fetchFn: buildMcpOAuthAuthorizationFetch(config, login?.assertCurrent),
+      config: { ...resolved.oauth, redirectUrl: store.redirectUrl },
+      fetchFn: buildMcpOAuthAuthorizationFetch(resolved, login?.assertCurrent),
       authorizationCode,
       iss: input.iss,
       resourceMetadataUrl: pendingChallenge?.resourceMetadataUrl

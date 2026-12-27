@@ -94,8 +94,7 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           }
           const { config, server } = await loadServer(name);
           try {
-            const resolved = await resolveMcpOAuthClientSecret(config, name, server);
-            await loginMcpServer({ ...opts, name, server: resolved, owner, fail });
+            await loginMcpServer({ ...opts, name, config, server, owner, fail });
           } catch (error) {
             const refusal =
               error instanceof McpOAuthClientConfigError
@@ -145,12 +144,13 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
 async function loginMcpServer(
   params: McpLoginOptions & {
     name: string;
+    config: OpenClawConfig;
     server: Record<string, unknown>;
     owner: Pick<McpOAuthLoginLifecycle, "signal" | "assertCurrent">;
     fail: (message: string) => never;
   },
 ): Promise<void> {
-  const { name, server, code, issuer, owner, fail } = params;
+  const { name, config, server, code, issuer, owner, fail } = params;
   if (issuer !== undefined && !code) {
     return fail("--issuer requires --code from the same OAuth callback.");
   }
@@ -165,17 +165,24 @@ async function loginMcpServer(
   if (typeof server.url !== "string" || server.url.trim().length === 0) {
     return fail(`MCP server "${name}" needs a URL for OAuth login.`);
   }
-  const resolved = resolveMcpTransportConfig(name, server);
-  if (!resolved || resolved.kind !== "http") {
+  const configured = resolveMcpTransportConfig(name, server);
+  if (!configured || configured.kind !== "http") {
     return fail(`MCP server "${name}" needs a valid HTTP transport for OAuth login.`);
   }
-  const identity = operatorMcpOAuthIdentity(name, resolved.url);
+  const identity = operatorMcpOAuthIdentity(name, configured.url);
+  const resolveConfig = async () => {
+    const resolved = await resolveMcpOAuthClientSecret(config, name, configured);
+    owner.assertCurrent();
+    return resolved;
+  };
   if (code) {
     owner.assertCurrent();
-    await completeMcpOAuthAuthorization(identity, resolved, {
-      code,
-      ...(issuer === undefined ? {} : { iss: issuer }),
-    });
+    await completeMcpOAuthAuthorization(
+      identity,
+      configured,
+      { code, ...(issuer === undefined ? {} : { iss: issuer }) },
+      resolveConfig,
+    );
     defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);
     return;
   }
@@ -183,7 +190,7 @@ async function loginMcpServer(
   let callbackServer: OAuthLoopbackCallbackServer | undefined;
   const manualCommand = formatCliCommand(`openclaw mcp login ${name} --code <code>`);
   try {
-    owner.assertCurrent();
+    const resolved = await resolveConfig();
     const session = await startMcpOAuthAuthorization(identity, resolved, {}).catch(
       async (error: unknown) => {
         const diagnosis = await describeMcpOAuthSignInFailure(error);
