@@ -773,6 +773,43 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it("keeps validation evidence when only a long body describes the rejected value", () => {
+    const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(1_200)}"`;
+    for (const errorBody of [message, JSON.stringify({ detail: message })]) {
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture({
+          errorMessage: "Request rejected",
+          errorBody,
+          stopReason: "error",
+        }),
+      );
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      expect(signal.details?.every((detail) => detail.length <= 1_000)).toBe(true);
+    }
+  });
+
+  it("retains fields preceding a clipped SDK message without retrying its rejected input", () => {
+    const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
+    for (const hint of ["invalid value", "too many concurrent requests"]) {
+      const error = new APIError(
+        400,
+        { code: "invalid_value", hint, message },
+        undefined,
+        new Headers(),
+      );
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(error)),
+      );
+      expect(signal.details?.[0]).toContain("... [truncated]");
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      const retry = hint === "too many concurrent requests";
+      expect(classification).toMatchObject({ reason: retry ? "rate_limit" : "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+    }
+  });
+
   it("ignores only a matching clipped SDK copy of a confirmed rejected value", () => {
     const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
     for (const body of [{ message }, { detail: message }]) {

@@ -19,7 +19,9 @@ function collectFailoverDetailCandidates(
     // Clipping can remove the closing quote and make a confirmed rejected
     // value look like a separate service failure in the detail copy.
     const normalized = truncateUtf16Safe(
-      trimmed.length > MAX_FAILOVER_DETAIL_CHARS ? withoutRejectedInput(trimmed) : trimmed,
+      trimmed.length > MAX_FAILOVER_DETAIL_CHARS
+        ? withoutRejectedInput(trimmed, "detail")
+        : trimmed,
       MAX_FAILOVER_DETAIL_CHARS,
     );
     if (normalized && !candidates.includes(normalized)) {

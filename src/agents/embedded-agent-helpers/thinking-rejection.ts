@@ -222,18 +222,22 @@ function isRejectedValue(prefix: string, suffix: string): boolean {
   );
 }
 
-function omitRejectedValue(source: string, asJson = false) {
-  const marker = asJson ? '"(omitted)"' : "(omitted)";
+type RejectionPurpose = "classification" | "detail";
+
+function omitRejectedValue(source: string, purpose: RejectionPurpose, asJson = false) {
+  // The bounded detail still has to pass through the classifier. An empty
+  // JSON string keeps the validation syntax without retaining the rejected data.
+  const marker = purpose === "detail" ? '""' : asJson ? '"(omitted)"' : "(omitted)";
   return /[\r\n\u2028\u2029]/u.test(source) ? marker + "\n" : marker;
 }
 
-function cleanProse(prose: string): string {
+function cleanProse(prose: string, purpose: RejectionPurpose): string {
   return prose.replace(
     REJECTED_STRING,
     (match: string, prefix: string, quoted: string, start: number) =>
       isRejectedValue(prefix, prose.slice(start + match.length)) &&
       typeof safeParseJson(quoted) === "string"
-        ? prefix + omitRejectedValue(quoted)
+        ? prefix + omitRejectedValue(quoted, purpose)
         : match,
   );
 }
@@ -247,7 +251,12 @@ function isValidationRecord(parent: Record<string, unknown> | undefined) {
   );
 }
 
-function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
+function cleanDiagnostic(
+  json: string,
+  echoed: boolean,
+  purpose: RejectionPurpose,
+  depth: number,
+): string {
   const envelope = safeParseJson(json);
   if (envelope === undefined) {
     return json;
@@ -258,7 +267,7 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
       (item) => isRecord(item) && isFailureFragment(item, "retry"),
     )
   ) {
-    return omitRejectedValue(json);
+    return omitRejectedValue(json, purpose);
   }
   const fields = /(?:("(?:[^"\\]|\\.)*")\s*:\s*)?("(?:[^"\\]|\\.)*"|[{}[\]]|[^\s{}[\]",:]+)/gu;
   const stack: { value: unknown; next: number }[] = [];
@@ -290,7 +299,7 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
       if (!span) {
         return json;
       }
-      kept += json.slice(offset, start) + omitRejectedValue(span, true);
+      kept += json.slice(offset, start) + omitRejectedValue(span, purpose, true);
       offset = start + span.length;
     } else if (nested) {
       stack.push({ value, next: 0 });
@@ -298,7 +307,7 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
       typeof value === "string" &&
       (key === "details" || (typeof key === "string" && FAILOVER_DETAIL_KEYS.includes(key)))
     ) {
-      const cleaned = withoutRejectedInput(value, depth + 1);
+      const cleaned = withoutRejectedInput(value, purpose, depth + 1);
       if (cleaned !== value) {
         kept += json.slice(offset, start) + JSON.stringify(cleaned);
         offset = start + raw.length;
@@ -308,7 +317,11 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
   return kept + json.slice(offset);
 }
 
-export function withoutRejectedInput(raw: string, depth = 0): string {
+export function withoutRejectedInput(
+  raw: string,
+  purpose: RejectionPurpose = "classification",
+  depth = 0,
+): string {
   if (
     depth > MAX_PROVIDER_ERROR_DEPTH ||
     !raw.includes('"') ||
@@ -326,10 +339,10 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
     }
     const prefix = raw.slice(offset, startIndex);
     const echoed = isRejectedValue(prefix, raw.slice(endIndex + 1));
-    text += cleanProse(prefix) + cleanDiagnostic(json, echoed, depth);
+    text += cleanProse(prefix, purpose) + cleanDiagnostic(json, echoed, purpose, depth);
     offset = endIndex + 1;
   }
-  return text + cleanProse(raw.slice(offset));
+  return text + cleanProse(raw.slice(offset), purpose);
 }
 
 function rejectedInputKind(text: string) {
@@ -350,18 +363,28 @@ function rejectedInputKind(text: string) {
 }
 
 // The SDK stores a shorter body preview beside the full diagnostic. A
-// matching prefix can end inside the rejected value. Keep unrelated clips.
-function repeatsClippedMessage(detail: string, raw: string) {
+// matching preview can end inside the rejected value, hiding the closing quote.
+function withoutRepeatedPreview(detail: string, raw: string) {
   const marker = "... [truncated]";
-  if (!detail.endsWith(marker)) {
-    return false;
+  if (detail.length <= marker.length || !detail.endsWith(marker)) {
+    return detail;
   }
   const prefix = detail.slice(0, -marker.length);
   const message = stripRetryTiming(extractErrorHttpStatus(raw)?.rest ?? raw);
-  return (
-    prefix.length > 0 &&
-    (message.startsWith(prefix) || JSON.stringify({ message }).startsWith(prefix))
-  );
+  const body = JSON.stringify({ message });
+  if (message.startsWith(prefix) || body.startsWith(prefix)) {
+    return "";
+  }
+  // SDK serialization sorts keys. Keep earlier fields, which may carry
+  // independent service evidence, only removing the matching message suffix.
+  const field = prefix.indexOf(',"message":"');
+  if (field > 0 && prefix.startsWith("{") && body.startsWith(`{${prefix.slice(field + 1)}`)) {
+    const preceding = prefix.slice(0, field) + "}";
+    if (isRecord(safeParseJson(preceding))) {
+      return preceding;
+    }
+  }
+  return detail;
 }
 
 export function resolveFailoverEvidence(input: FailoverSignal) {
@@ -380,7 +403,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   const message = raw && clean(raw);
   const candidates =
     raw && message !== raw
-      ? input.details?.filter((detail) => !repeatsClippedMessage(detail, raw))
+      ? input.details?.map((detail) => withoutRepeatedPreview(detail, raw)).filter(Boolean)
       : input.details;
   const details = candidates?.map(clean);
   if (!rejection) {
