@@ -47,9 +47,12 @@ import {
   inspectFixtureCaptureRoots,
   inspectWindowsCaptureHolder,
   matchesFixtureRemovalFailure,
+  observeFixtureClaimOwnership,
 } from "./mxc-capture-owner.test-support.js";
 
 let stateRemovalRefused = false;
+let claimObserver: ReturnType<typeof observeFixtureClaimOwnership> | undefined;
+let caseCache: ReturnType<typeof createPluginCache> | undefined;
 const witnessedJournals = new Set<string>();
 const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, {
   observeError(error) {
@@ -66,13 +69,16 @@ const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, {
         ),
       ),
     );
-    const { counts } = await inspectFixtureCaptureRoots(state.root);
+    const { counts, pairs } = await inspectFixtureCaptureRoots(state.root);
     console.info(
       "[mxc-autoreview] capture ownership after runtime teardown",
       JSON.stringify({
         witnessedJournals: states.length,
         absentJournals: states.filter((status) => status === "absent").length,
         unreadableJournals: states.filter((status) => status === "unreadable").length,
+        survivingClaims: pairs
+          .slice(0, 8)
+          .map(([database]) => claimObserver?.counts(path.dirname(database), caseCache)),
         ...counts,
       }),
     );
@@ -92,6 +98,7 @@ let observedBrokers: () => ReturnType<typeof brokerHost.createAttachmentBrokerHo
 // The registry fixture owns removal after the runtime retires. A Windows recursive rm error reports
 // only its top directory, so classify survivors after that failure and keep the original error.
 afterAll(async () => {
+  claimObserver?.[Symbol.dispose]();
   if (!enabled || !state.root) {
     return;
   }
@@ -204,6 +211,7 @@ beforeEach(async () => {
     return undefined;
   }
   expect(process.platform).toBe("win32");
+  claimObserver = observeFixtureClaimOwnership(state.root);
   const brokers = vi.spyOn(brokerHost, "createAttachmentBrokerHost");
   observedBrokers = () =>
     brokers.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : []));
@@ -267,7 +275,12 @@ async function logCaptureRoots(stage: string) {
       for (const [, journal] of observation.pairs) {
         witnessedJournals.add(journal);
       }
-      return observation.counts;
+      return {
+        ...observation.counts,
+        claims: observation.pairs
+          .slice(0, 8)
+          .map(([database]) => claimObserver?.counts(path.dirname(database), caseCache)),
+      };
     },
     () => ({ status: "unavailable" }),
   );
@@ -287,6 +300,7 @@ function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<vo
     });
     resources.defer(() => closeOpenClawAgentDatabasesAsync(state.root));
     const cache = createPluginCache();
+    caseCache = cache;
     resources.defer(async () => {
       const before = cache.instances.size;
       await logCaptureRoots("before cache retirement");

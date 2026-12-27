@@ -69,6 +69,7 @@ const {
   reclaimInstance,
   reclaimPluginCaptureSweep,
   isPluginSourceCaptureRetained,
+  inspectRetentionForTest,
   retainLoadedPluginSourceCapture,
   retainPluginNativeCapturePath,
   sweeps,
@@ -103,6 +104,7 @@ export function inspectLocalPluginCaptureForTest(root: string) {
     retained: isPluginSourceCaptureRetained(root),
     references: instance?.references.size ?? 0,
     pendingNative: instance?.pendingNative.size ?? 0,
+    ...inspectRetentionForTest(root),
   };
 }
 

@@ -313,6 +313,20 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
   return {
     reclaimInstance,
     reclaimPluginCaptureSweep,
+    inspectRetentionForTest(directory: string) {
+      let pinnedReferences = 0;
+      for (const [filename, count] of nativeReferences) {
+        if (isPathInside(directory, filename)) {
+          pinnedReferences += count;
+        }
+      }
+      return {
+        pinnedReferences,
+        attemptedNativeLoads: [...nativeLoadPaths].filter((filename) =>
+          isPathInside(directory, filename),
+        ).length,
+      };
+    },
     isPluginSourceCaptureRetained(this: void, directory: string): boolean {
       return (
         [...ownedRoots, ...retainedRoots].some(

@@ -5,7 +5,15 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isMissingPathError } from "../../src/infra/errno.js";
+import { isPathInside } from "../../src/infra/path-guards.js";
+import type { PluginCache } from "../../src/plugins/plugin-cache.types.js";
+import { observeNativeCaptureOwnerForTest } from "../../src/plugins/plugin-capture-native-resource.client.js";
+import {
+  observeAdmissionBindingsForTest,
+  type AdmissionState,
+} from "../../src/plugins/plugin-native-admission-state.js";
 import { inspectLocalPluginCaptureForTest } from "../../src/plugins/plugin-source-capture-directory.js";
+import { subscribePluginNativeLoads } from "../../src/plugins/plugin-source-capture-native-loads.js";
 import type { AttachmentBrokerHost } from "../../src/process/spawn-broker/host-contract.js";
 
 const script = fileURLToPath(new URL("../fixtures/mxc-capture-owner.ps1", import.meta.url));
@@ -17,6 +25,80 @@ const rules = [
   },
   { layout: "compact", dir: "pg", name: /^[a-z0-9]{25}$/u },
 ] as const;
+
+/** Track only lease facts originating in this test's state. No observer retires a resource. */
+export function observeFixtureClaimOwnership(stateRoot: string) {
+  const bindings = new Map<AdmissionState, Map<object, PluginCache>>();
+  const probes = new Map<"allocated" | "released" | "retained-until-exit" | "load", Set<string>>();
+  const resources = new DisposableStack();
+  function record(
+    kind: "allocated" | "released" | "retained-until-exit" | "load",
+    filename: string,
+  ) {
+    if (isPathInside(stateRoot, filename)) {
+      const files = probes.get(kind) ?? new Set<string>();
+      files.add(filename);
+      probes.set(kind, files);
+    }
+  }
+  resources.defer(subscribePluginNativeLoads((file) => record("load", file)));
+  resources.defer(observeNativeCaptureOwnerForTest(record));
+  resources.defer(
+    observeAdmissionBindingsForTest((cache, state, scope) => {
+      if (path.relative(stateRoot, state.captureStorage.stateDir) === "") {
+        const scopes = bindings.get(state) ?? new Map<object, PluginCache>();
+        scopes.set(scope, cache);
+        bindings.set(state, scopes);
+      }
+    }),
+  );
+  return {
+    [Symbol.dispose]() {
+      resources.dispose();
+    },
+    counts(generation: string, caseCache?: PluginCache) {
+      const count = (kind: Parameters<typeof record>[0]) =>
+        [...(probes.get(kind) ?? [])].filter((file) => isPathInside(generation, file)).length;
+      const owners = {
+        caseCache: 0,
+        processCache: 0,
+        operationCache: 0,
+        otherBorrowers: 0,
+        boundPins: 0,
+        boundRoots: 0,
+      };
+      for (const [state, bindingsForState] of bindings) {
+        const pins = [...state.pins.keys()].filter((file) => isPathInside(generation, file));
+        const roots = [...state.roots].filter((root) => isPathInside(generation, root.directory));
+        if (pins.length + roots.length === 0) {
+          continue;
+        }
+        owners.boundPins += pins.length;
+        owners.boundRoots += roots.length;
+        for (const scope of state.borrowers) {
+          const cache = bindingsForState.get(scope);
+          if (!cache) {
+            owners.otherBorrowers++;
+          } else if (cache === caseCache) {
+            owners.caseCache++;
+          } else if (cache.kind === "process") {
+            owners.processCache++;
+          } else {
+            owners.operationCache++;
+          }
+        }
+      }
+      return {
+        ...owners,
+        ...inspectLocalPluginCaptureForTest(generation),
+        loadEvents: count("load"),
+        brokerRetentionAcknowledgements: count("retained-until-exit"),
+        allocatedRoots: count("allocated"),
+        releasedRoots: count("released"),
+      };
+    },
+  };
+}
 
 export function matchesFixtureRemovalFailure(failure: unknown, root: string) {
   const errors: unknown[] = failure instanceof AggregateError ? failure.errors : [failure];

@@ -61,6 +61,18 @@ export type AdmissionState = {
 };
 const admissions = new WeakMap<PluginCache, Map<string, AdmissionState>>();
 const admissionScopes = new WeakMap<PluginCache, Set<AdmissionState>>();
+type AdmissionBinding = (
+  cache: PluginCache,
+  state: AdmissionState,
+  scope: Set<AdmissionState>,
+) => void;
+const admissionObservers = new Set<AdmissionBinding>();
+export function observeAdmissionBindingsForTest(observe: AdmissionBinding): () => void {
+  admissionObservers.add(observe);
+  return () => {
+    admissionObservers.delete(observe);
+  };
+}
 export const snapshotOwners = new WeakMap<NativeSnapshot, Set<object>>();
 
 export function publishInspectionNativeEsmPolicy(
@@ -273,6 +285,9 @@ function bindAdmissionState(cache: PluginCache, state: AdmissionState): Admissio
   }
   scope.add(state);
   state.borrowers.add(scope);
+  for (const observe of admissionObservers) {
+    observe(cache, state, scope);
+  }
   let views = admissions.get(cache);
   if (!views) {
     views = new Map();

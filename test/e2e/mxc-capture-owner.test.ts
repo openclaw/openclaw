@@ -2,11 +2,19 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
+import { createPluginCache, retirePluginCache } from "../../src/plugins/plugin-cache.js";
+import {
+  inheritPluginNativeAdmissions,
+  nativeAdmissionStateFor,
+  retainNativePath,
+} from "../../src/plugins/plugin-native-admission-state.js";
+import { withPluginSourceCaptureStorage } from "../../src/plugins/plugin-source-capture-context.js";
 import { createPluginSourceCaptureRoot } from "../../src/plugins/plugin-source-capture-directory.js";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import {
   inspectFixtureCaptureRoots,
   matchesFixtureRemovalFailure,
+  observeFixtureClaimOwnership,
 } from "./mxc-capture-owner.test-support.js";
 
 describe("sandbox state removal after runtime owner retirement", () => {
@@ -74,6 +82,50 @@ it("requires the original rm EPERM from the exact case root", () => {
   expect(matchesFixtureRemovalFailure(error, "other-root")).toBe(false);
   expect(matchesFixtureRemovalFailure({ ...error, syscall: "open" }, "case-root")).toBe(false);
   expect(matchesFixtureRemovalFailure({ ...error, code: "EBUSY" }, "case-root")).toBe(false);
+});
+
+it("reports the two actual admission borrowers until their last pin releases", async () => {
+  const temp = createTempDirTracker();
+  try {
+    const stateDir = temp.make("capture-admission-owners-");
+    using observer = observeFixtureClaimOwnership(stateDir);
+    const capture = createPluginSourceCaptureRoot(stateDir, "fixture-", "state");
+    const generation = path.dirname(path.dirname(capture.directory));
+    try {
+      await using first = createPluginCache();
+      await using second = createPluginCache();
+      withPluginSourceCaptureStorage({ stateDir, placement: "state" }, () => {
+        const state = nativeAdmissionStateFor(first);
+        retainNativePath(state, path.join(capture.directory, "fixture"));
+        inheritPluginNativeAdmissions(first, second);
+      });
+      expect(observer.counts(generation, first)).toMatchObject({
+        caseCache: 1,
+        operationCache: 1,
+        boundPins: 1,
+        pinnedReferences: 1,
+        attemptedNativeLoads: 0,
+      });
+      await retirePluginCache(first, undefined, { waitForSettlement: true });
+      expect(observer.counts(generation, first)).toMatchObject({
+        caseCache: 0,
+        operationCache: 1,
+        boundPins: 1,
+        pinnedReferences: 1,
+      });
+      await retirePluginCache(second, undefined, { waitForSettlement: true });
+      expect(observer.counts(generation, first)).toMatchObject({
+        caseCache: 0,
+        operationCache: 0,
+        boundPins: 0,
+        pinnedReferences: 0,
+      });
+    } finally {
+      await capture.release();
+    }
+  } finally {
+    temp.cleanup();
+  }
 });
 
 it("observes the case's real capture token until its last local borrower releases it", async () => {
