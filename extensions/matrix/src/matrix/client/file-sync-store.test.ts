@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
-import { ClientEvent, createClient, type ISyncResponse } from "matrix-js-sdk/lib/matrix.js";
+import {
+  ClientEvent,
+  SyncAccumulator,
+  createClient,
+  type ISyncResponse,
+} from "matrix-js-sdk/lib/matrix.js";
 import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
 import { SyncState } from "matrix-js-sdk/lib/sync.js";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -226,6 +231,91 @@ describe("SqliteBackedMatrixSyncStore", () => {
     const syncStore = await openStore();
     await syncStore.setSyncData(createSyncResponse("unavailable-token"));
     await expect(syncStore.flush()).rejects.toThrow(/sqlite store is unavailable/i);
+  });
+  it("defers SyncAccumulator.getJSON across sync bursts until flush and preserves token and reload parity", async () => {
+    const getJsonSpy = vi.spyOn(SyncAccumulator.prototype, "getJSON");
+    const getNextBatchTokenSpy = vi.spyOn(SyncAccumulator.prototype, "getNextBatchToken");
+    const store = await openStore();
+    for (let i = 1; i <= 5; i += 1) {
+      const response = createSyncResponse(`batch-${i}`);
+      const room = response.rooms.join?.["!room:example.org"];
+      assert(room);
+      room.timeline.events[0] = {
+        content: { body: `hello-${i}`, msgtype: "m.text" },
+        event_id: `$message-${i}`,
+        origin_server_ts: i,
+        sender: "@user:example.org",
+        type: "m.room.message",
+      };
+      await store.setSyncData(response);
+    }
+
+    expect(getJsonSpy).not.toHaveBeenCalled();
+    await expect(store.getSavedSyncToken()).resolves.toBe("batch-5");
+    expect(getNextBatchTokenSpy).toHaveBeenCalledTimes(1);
+    expect(getJsonSpy).not.toHaveBeenCalled();
+
+    await store.flush();
+    expect(getJsonSpy).toHaveBeenCalledTimes(1);
+
+    const snapshot = await store.getSavedSync();
+    expect(getJsonSpy).toHaveBeenCalledTimes(1);
+    assert(snapshot);
+    snapshot.nextBatch = "mutated-by-caller";
+    await expect(store.getSavedSync()).resolves.toMatchObject({ nextBatch: "batch-5" });
+
+    const reloaded = await openStore();
+    await expect(reloaded.getSavedSyncToken()).resolves.toBe("batch-5");
+    const reloadedSync = await reloaded.getSavedSync();
+    const eventIds = reloadedSync?.roomsData.join?.["!room:example.org"]?.timeline.events.map(
+      (event) => event.event_id,
+    );
+    expect(eventIds).toEqual([
+      "$message-1",
+      "$message-2",
+      "$message-3",
+      "$message-4",
+      "$message-5",
+    ]);
+  });
+  it("materializes dirty accumulated sync on getSavedSync and bindSyncIngress before flush", async () => {
+    const getJsonSpy = vi.spyOn(SyncAccumulator.prototype, "getJSON");
+    const store = await openStore();
+    await store.setSyncData(createSyncResponse("before-flush-1"));
+    expect(getJsonSpy).not.toHaveBeenCalled();
+
+    const readBeforeFlush = await store.getSavedSync();
+    expect(readBeforeFlush?.nextBatch).toBe("before-flush-1");
+    expect(getJsonSpy).toHaveBeenCalledTimes(1);
+
+    await store.flush();
+    expect(getJsonSpy).toHaveBeenCalledTimes(1);
+
+    await store.setSyncData(createSyncResponse("pre-bind-batch"));
+    expect(getJsonSpy).toHaveBeenCalledTimes(1);
+
+    const replayed: string[] = [];
+    const dispose = await store.bindSyncIngress(async (sync) => {
+      replayed.push(sync.next_batch);
+    });
+    try {
+      expect(replayed).toEqual(["pre-bind-batch"]);
+      expect(getJsonSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      dispose();
+      await store.flush();
+    }
+  });
+  it("clears pending dirty sync state on deleteAllData without materializing", async () => {
+    const getJsonSpy = vi.spyOn(SyncAccumulator.prototype, "getJSON");
+    const store = await openStore();
+    await store.setSyncData(createSyncResponse("unflushed-before-delete"));
+    expect(getJsonSpy).not.toHaveBeenCalled();
+
+    await store.deleteAllData();
+    expect(getJsonSpy).not.toHaveBeenCalled();
+    await expect(store.getSavedSyncToken()).resolves.toBeNull();
+    await expect(store.getSavedSync()).resolves.toBeNull();
   });
   it.each([false, true])("freezes the admitted cursor with discard=%s", async (discard) => {
     const store = await openStore();
