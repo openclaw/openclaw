@@ -301,9 +301,11 @@ function reviewMarker(snapshot) {
 const ISSUE_ROUTING = new Set([WAITING, ...ISSUE_HANDOFFS, ...REPORTER_STATUSES]);
 const UNKNOWN_HANDOFF = { protection: "unknown-maintainer-handoff" };
 
-function issueOwner(labels) {
+function issueOwner(labels, released = 0) {
   const waiting = labels.get(WAITING);
-  const routes = ISSUE_HANDOFFS.filter((name) => labels.has(name));
+  const routes = ISSUE_HANDOFFS.filter(
+    (name) => labels.has(name) && (!released || waiting > released || labels.get(name) > released),
+  );
   if (waiting === undefined || !routes.length) {
     return {};
   }
@@ -318,7 +320,7 @@ function issueOwner(labels) {
   }
   return {
     since,
-    task: labels.has("clawsweeper:needs-product-decision") ? "product decision" : "review",
+    task: routes.includes("clawsweeper:needs-product-decision") ? "product decision" : "review",
   };
 }
 
@@ -365,10 +367,7 @@ function issueHandoff(snapshot) {
         labels.delete(name);
       }
     }
-    const next = issueOwner(labels);
-    if (next.task && next.since <= released) {
-      continue;
-    }
+    const next = issueOwner(labels, released);
     if ((owner.task || owner.protection) && !next.task && !next.protection) {
       released = at;
     }

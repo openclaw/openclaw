@@ -476,6 +476,10 @@ export function sourceMatches(pr, run) {
   );
 }
 
+function singleSkip(run) {
+  return run.status === "completed" && run.conclusion === "skipped" && (run.run_attempt ?? 1) === 1;
+}
+
 export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }) {
   if (!pr.head) {
     return {};
@@ -503,9 +507,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
   const matching = candidates
     .filter((run) => sourceMatches(pr, run))
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
-  const index = matching.findIndex(
-    (run) => !unexecuted?.has(run) && (run.status !== "completed" || run.conclusion !== "skipped"),
-  );
+  const index = matching.findIndex((run) => !unexecuted?.has(run) && !singleSkip(run));
   if (index < 0) {
     return {};
   }
@@ -543,7 +545,11 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
       continue;
     }
     if (approvalSince && time(earlier.created_at) > approvalSince) {
-      approvalIntervals.push({ since: approvalSince, through: time(earlier.created_at) });
+      approvalIntervals.push({
+        since: approvalSince,
+        through: time(earlier.created_at),
+        replacement: earlier,
+      });
     }
     approvalSince = 0;
   }
@@ -593,23 +599,29 @@ async function observedCiHandoff(io, pr, workflowRuns) {
       uniqueSource = await uniqueCiSource(io, pr);
       continue;
     }
-    if (!ci.forkRun) {
-      return ci;
+    const execution =
+      ci.forkRun && (await forkRunOutcome(io, ci.forkRun, checkApproval, ci.approvalSince ?? 0));
+    if (execution?.unexecuted) {
+      unexecuted.add(ci.forkRun);
+      continue;
     }
-    const execution = await forkRunOutcome(io, ci.forkRun, checkApproval, ci.approvalSince ?? 0);
-    if (!execution.unexecuted) {
-      if (!execution.released) {
-        return ci;
+    const result = execution?.released ? execution : ci;
+    if (!checkApproval || !ci.approvalIntervals?.length) {
+      return result;
+    }
+    const approvalIntervals = [...(execution?.approvalIntervals ?? [])];
+    for (const { since, through, replacement } of ci.approvalIntervals) {
+      if (!singleSkip(replacement) && !unexecuted.has(replacement)) {
+        const outcome = await forkRunOutcome(io, replacement, true, since);
+        approvalIntervals.push(...(outcome.approvalIntervals ?? []));
+        if (outcome.approvalSince === since && outcome.released) {
+          approvalIntervals.push({ since, through: outcome.released });
+          continue;
+        }
       }
-      return {
-        ...execution,
-        approvalIntervals: [
-          ...(ci.approvalIntervals ?? []),
-          ...(execution.approvalIntervals ?? []),
-        ],
-      };
+      approvalIntervals.push({ since, through });
     }
-    unexecuted.add(ci.forkRun);
+    return { ...result, approvalIntervals };
   }
 }
 
@@ -641,9 +653,10 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
   ) {
     return {};
   }
-  const cancelled = run.status === "completed" && run.conclusion === "cancelled";
+  const terminalRun =
+    run.status === "completed" && ["cancelled", "skipped"].includes(run.conclusion);
   const approvalIntervals = [];
-  let cancelledAt = 0;
+  let releasedAt = 0;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let jobs;
     try {
@@ -680,27 +693,27 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
           ),
       )
       .map((job) => time(job.started_at));
-    const inspectCancellation = cancelled && !starts.length;
+    const inspectTerminal = terminalRun && !starts.length;
     const unexecuted = jobs.every(
       (job) =>
         job.status === "completed" &&
         ["cancelled", "skipped"].includes(job.conclusion) &&
         !job.steps?.some((step) => time(step.started_at)),
     );
-    if (inspectCancellation && !unexecuted) {
+    if (inspectTerminal && !unexecuted) {
       return {};
     }
-    if (inspectCancellation || (checkApproval && (!starts.length || !approvalSince))) {
+    if (inspectTerminal || (checkApproval && (!starts.length || !approvalSince))) {
       const data =
-        inspectCancellation && attempt === attempts ? run : await workflowAttempt(io, run, attempt);
+        inspectTerminal && attempt === attempts ? run : await workflowAttempt(io, run, attempt);
       const terminal =
         data?.status === "completed" && ["cancelled", "skipped"].includes(data.conclusion);
       if (data?.status === "action_required" || data?.conclusion === "action_required") {
         approvalSince ||= time(data.created_at);
-        if (inspectCancellation && !approvalSince) {
+        if (inspectTerminal && !approvalSince) {
           return {};
         }
-      } else if (inspectCancellation && !terminal) {
+      } else if (inspectTerminal && !terminal) {
         return {};
       } else if (!starts.length && terminal) {
         if (!unexecuted) {
@@ -713,8 +726,8 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
               : time(data.run_started_at);
           if (through > approvalSince) {
             approvalIntervals.push({ since: approvalSince, through });
-            cancelledAt ||= through;
-          } else if (inspectCancellation) {
+            releasedAt ||= through;
+          } else if (inspectTerminal) {
             return {};
           }
           approvalSince = 0;
@@ -727,10 +740,10 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
       return { released: Math.min(...starts), approvalSince, approvalIntervals };
     }
   }
-  if (cancelledAt) {
-    return { released: cancelledAt, approvalIntervals };
+  if (releasedAt) {
+    return { released: releasedAt, approvalIntervals };
   }
-  return cancelled ? { unexecuted: true } : {};
+  return terminalRun ? { unexecuted: true } : {};
 }
 
 export async function snapshotOf(

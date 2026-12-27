@@ -1570,6 +1570,26 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(seed, NOW).since, Date.parse(RECENT));
   });
 
+  it("releases a renewed issue route without reviving the one returned to the reporter", () => {
+    const seed = issueSnapshot();
+    const old = "clawsweeper:needs-maintainer-review";
+    const renewed = "clawsweeper:needs-product-decision";
+    const ask = "clawsweeper:needs-info";
+    seed.pr.labels = [WAITING, old, renewed];
+    seed.timeline = [
+      statusEvent(WAITING, OLD),
+      statusEvent(old, OLD),
+      statusEvent(ask, WARNING),
+      statusEvent(ask, "2026-09-01T00:00:00Z", "unlabeled"),
+      statusEvent(renewed, firstProof),
+    ];
+    assert.equal(evaluateItem(seed, NOW).task, "product decision");
+    seed.pr.labels.pop();
+    seed.timeline.push(statusEvent(renewed, RECENT, "unlabeled"));
+    assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.equal(evaluateItem(seed, Date.parse(RECENT) + 7 * DAY).action, "warn");
+  });
+
   it("orders maintainer routing against reporter requests without guessing ties", () => {
     const issue = handOff(issueSnapshot(), WAITING);
     issue.pr.labels.push("clawsweeper:needs-info");
@@ -1715,6 +1735,8 @@ describe("Barnacle maintainer handoffs", () => {
     h.run.conclusion = "skipped";
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     h.state.workflowRuns.pop();
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.run.run_attempt = 1;
     assert.equal((await scan()).action, "close");
     h.state.workflowRuns.push(pending);
     h.run.pull_requests = [{ number: 12 }];
@@ -1901,6 +1923,20 @@ describe("Barnacle maintainer handoffs", () => {
       replacement.created_at = new Date(NOW - DAY / 2).toISOString();
       assert.equal((await scan())[0]?.since, start);
     }
+    replacement.created_at = new Date(NOW - 2 * DAY).toISOString();
+    const historicalJob = {
+      ...h.job,
+      run_id: replacement.id,
+      started_at: new Date(NOW - DAY / 2).toISOString(),
+    };
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.run_id === replacement.id
+        ? { data: { jobs: [historicalJob], total_count: 1 } }
+        : list(params);
+    assert.equal((await scan())[0]?.since, start);
+    historicalJob.started_at = replacement.created_at;
+    assert.deepEqual(await scan(), []);
+    replacement.created_at = new Date(NOW - DAY / 2).toISOString();
     replacement.conclusion = "skipped";
     h.run.conclusion = "action_required";
     assert.partialDeepStrictEqual((await scan())[0], { since: start, task: "authorize CI" });
@@ -1982,7 +2018,7 @@ describe("Barnacle maintainer handoffs", () => {
       assert.deepEqual(scheduled.maintainerQueue, (await scan(at, [10])).maintainerQueue);
       assert.equal(scheduled.maintainerQueue[0]?.priority, priority);
     }
-    h.run.conclusion = "skipped";
+    Object.assign(h.run, { conclusion: "skipped", run_attempt: 1 });
     assert.equal(
       (await scan(NOW, [])).decisions[0].eligibleAt,
       new Date(start + 30 * DAY).toISOString(),
@@ -2025,7 +2061,7 @@ describe("Barnacle maintainer handoffs", () => {
     const scan = async (at) =>
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
     assert.equal((await scan(NOW)).task, "authorize CI");
-    const skip = { ...h.run, id: 901, created_at: RECENT, conclusion: "skipped" };
+    const skip = { ...h.run, id: 901, run_attempt: 1, created_at: RECENT, conclusion: "skipped" };
     h.state.workflowRuns.unshift(skip);
     const deadline = Date.parse(RECENT) + 7 * DAY;
     assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
@@ -2092,6 +2128,15 @@ describe("Barnacle maintainer handoffs", () => {
       return { data: attempt_number === 1 ? first : second };
     };
     assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    h.run.conclusion = "skipped";
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    assert.equal((await scan(due)).action, "warn");
+    first.conclusion = "skipped";
+    assert.equal((await scan(NOW)).action, "close");
+    first.conclusion = null;
+    assert.equal((await scan(NOW)).reason, "unknown-ci-authorization");
+    first.conclusion = "action_required";
+    h.run.conclusion = "cancelled";
     Object.assign(h.run, { run_attempt: 3, run_started_at: "2026-10-15T00:00:00Z" });
     assert.equal((await scan(due)).action, "warn");
     h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
