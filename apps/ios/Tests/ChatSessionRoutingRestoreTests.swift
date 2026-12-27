@@ -292,6 +292,13 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.requestNewChat())
         #expect(app.toasts.current?.toast.text == "Gateway disconnected. Reconnect and try again.")
 
+        if !recoversWithEmptyRoster {
+            app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+            app.applyGatewayAgentRoster([AgentSummary(id: "agent-b", name: "Bravo")])
+            #expect(app.canStartNewChat)
+            app.apply(.dropped, to: .operator, route: nil)
+            #expect(app.gatewayDefaultAgentId == "agent-a")
+        }
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         #expect(app.selectableGatewayAgents == nil)
         #expect(!app.showsGatewayAgentRosterRetry)
@@ -414,6 +421,41 @@ struct ChatSessionRoutingRestoreTests {
         #expect(owner.viewModel === source)
         #expect(source.replyTarget == excerpt)
         #expect(source.newChatDraft?.requestsComposerFocus == false)
+    }
+
+    @Test @MainActor func `ordinary new chat leaves the saved composer under its original agent`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        let agents = [AgentSummary(id: "main", name: "Alpha"), AgentSummary(id: "reviewer", name: "Bravo")]
+        app.applyGatewayAgentRoster(agents)
+        app.chatPresentation.sync(appModel: app)
+        let draft = try #require(app.chatPresentation.viewModel)
+        try #require(app.startNewChatDraft(in: draft))
+        await draft.composerDraftSync.load?.value
+        let originalKey = draft.sessionKey
+        draft.input = "Alpha caption"
+        draft.attachments.append(.init(
+            url: nil, data: Data("Alpha".utf8), fileName: "Alpha.txt", mimeType: "text/plain", preview: nil))
+        await draft.persistComposerDraft()
+
+        app.gatewayDefaultAgentId = "reviewer"
+        app.applyGatewayAgentRoster(agents)
+        try #require(app.startNewChatDraft(in: draft))
+        await draft.composerDraftSync.load?.value
+        #expect(OpenClawChatSessionKey.agentID(from: draft.sessionKey) == "reviewer")
+        #expect(draft.input.isEmpty)
+        #expect(draft.attachments.isEmpty)
+        let store = try #require(app.makeChatOfflineStore())
+        let saved = try #require(await store.loadComposerDraft(key: originalKey))
+        #expect(saved.text == "Alpha caption")
+        #expect(saved.attachments.map(\.attachment.fileName) == ["Alpha.txt"])
     }
 
     @Test(arguments: [(true, true), (false, true), (false, false)])

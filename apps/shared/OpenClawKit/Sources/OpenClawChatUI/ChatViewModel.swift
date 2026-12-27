@@ -906,6 +906,7 @@ public final class OpenClawChatViewModel {
     @discardableResult
     public func startNewChatDraft(
         agentID: String? = nil,
+        fallbackAgentID: String? = nil,
         focusComposer: Bool = false,
         quoting excerpt: OpenClawChatReplyTarget? = nil,
         onRefused: (String) -> Void = { _ in },
@@ -923,7 +924,7 @@ public final class OpenClawChatViewModel {
             return false
         }
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
-            ?? self.selectedAgentID
+            ?? fallbackAgentID ?? self.selectedAgentID
         let key = self.generatedNewSessionKey(agentID: agentID)
         let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
         self.applySessionSwitch(

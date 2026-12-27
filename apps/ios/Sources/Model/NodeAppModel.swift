@@ -4008,10 +4008,9 @@ extension NodeAppModel {
         guard let target = agentID ?? self.activeAgentID,
               self.selectableGatewayAgents?.contains(where: { $0.id == target }) == true
         else { return false }
-        let isRestartingSameDraft = agentID == nil && viewModel.isNewChatDraft &&
-            OpenClawChatSessionKey.agentID(from: viewModel.sessionKey) == target
         guard viewModel.startNewChatDraft(
-            agentID: isRestartingSameDraft ? nil : target,
+            agentID: agentID,
+            fallbackAgentID: target,
             focusComposer: focusComposer,
             quoting: excerpt,
             onRefused: onRefused,
@@ -5917,6 +5916,8 @@ extension NodeAppModel {
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         self.pendingDesktopCommand = nil
+        // Keep cached routing for existing chats, but require this socket's selectable roster.
+        self.gatewayAgentRoster = nil
         self.gatewayAgentRosterLoadFailed = false
         self.isRetryingGatewayAgentRoster = false
         if let current {
