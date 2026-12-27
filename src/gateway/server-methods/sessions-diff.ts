@@ -133,6 +133,7 @@ export async function loadSessionDiff(
   diffTiming?: DiffReadTiming,
   assertWorkspaceRead: (target: SessionFileReadPolicyTarget) => void = () => {},
   retained?: Awaited<ReturnType<typeof retainGatewaySessionEntryReadOnly>>,
+  administrator = false,
 ): Promise<SessionsDiffResult> {
   const resolveStarted = diffTiming ? performance.now() : 0;
   let worktreeCount = 0;
@@ -218,7 +219,7 @@ export async function loadSessionDiff(
       if (!cwd) {
         return empty(checkoutPending ? undefined : loaded.root ? "not_git" : "unknown_session");
       }
-      await loaded.fileWorkspace?.prepareFiles?.(assertCurrent);
+      await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, administrator);
       timing?.mark("managedBase");
       const managedBase = hasLocalWorktreeBinding
         ? await (
@@ -370,6 +371,7 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
             invitedSession: read?.isInvitedWorkspaceTarget(target),
           }),
         retained,
+        authority.administrator,
       );
       read?.assertCurrent();
       timing?.mark("send");

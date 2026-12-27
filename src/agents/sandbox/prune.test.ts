@@ -167,6 +167,54 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
+  it("prunes unrelated containers and browsers while shared recovery is pending", async () => {
+    const engineModule = await import("./container-engine.js");
+    using inventory = vi.spyOn(engineModule, "execContainer");
+    inventory.mockImplementation(async (engine, args) => {
+      if (engine.id === "podman") {
+        throw new Error("original Podman socket unavailable");
+      }
+      return execEmptySandboxContainerInventory(engine, args);
+    });
+    configMocks.getRuntimeConfig.mockReturnValue({
+      agents: { defaults: { sandbox: { mode: "all", backend: "podman", prune: prunePolicy } } },
+    });
+    registryMocks.readRegistry.mockResolvedValue({
+      entries: [
+        entry("private-runtime"),
+        entry("previous-shared", "main", {
+          backendId: "podman",
+          backendTarget: {
+            key: "socket:previous",
+            globalArgs: ["--url", "unix:///tmp/previous.sock"],
+          },
+          sessionKey: "shared",
+          configHash: "legacy-config",
+        }),
+      ],
+    });
+    registryMocks.readBrowserRegistry.mockResolvedValue({
+      entries: [
+        browserEntry(),
+        { ...browserEntry(), containerName: "previous-browser", sessionKey: "shared" },
+      ],
+    });
+    const { runSandboxPrune } = await import("./prune.js");
+    const releaseTrial = await import("../../infra/update-release-trial-migration.js");
+    using trial = vi.spyOn(releaseTrial, "pendingReleaseTrial");
+    trial.mockImplementationOnce(() => {
+      throw new Error("Release trial is unsettled");
+    });
+    await expect(runSandboxPrune(() => {}, {})).rejects.toThrow("Release trial is unsettled");
+    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+    await runSandboxPrune(() => {}, {});
+    expect(
+      backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+    ).toEqual(["private-runtime", "browser-1"]);
+    expect(registryMocks.removeRegistryEntry).toHaveBeenCalledExactlyOnceWith("private-runtime");
+    expect(registryMocks.removeBrowserRegistryEntry).toHaveBeenCalledExactlyOnceWith("browser-1");
+  });
+
   it.skipIf(process.platform === "win32")(
     "keeps scheduled pruning bound to its captured state alias",
     async () => {

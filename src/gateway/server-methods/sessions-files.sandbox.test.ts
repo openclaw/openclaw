@@ -24,6 +24,7 @@ import {
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
@@ -496,6 +497,21 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           createdActor: entry.createdActor,
           spawnedCwd: guestManaged.path,
           worktree: { id: guestManaged.id, branch: guestManaged.branch, repoRoot: repo },
+        });
+        using diffInventory = vi.spyOn(engine, "execContainer");
+        diffInventory.mockImplementation(execEmptySandboxContainerInventory);
+        await withEnvAsync({ DOCKER_HOST: "unix:///tmp/sandbox-diff-recovery.sock" }, async () => {
+          diffInventory.mockRejectedValueOnce(new Error(recovery));
+          await expect(
+            request("diff", { sessionKey: guestManagedKey }, admin),
+          ).rejects.toMatchObject({
+            code: "sandbox_provisioning",
+            message: expect.stringContaining(recovery),
+          });
+          diffInventory.mockRejectedValueOnce(new Error(recovery));
+          await expect(request("diff", { sessionKey: guestManagedKey }, viewer)).rejects.toThrow(
+            "Ask a Gateway administrator to open Files for recovery details.",
+          );
         });
         await expectContent("README.md", "base\n", viewer, guestManagedKey);
         await error("get", { sessionKey: guestManagedKey, path: ".env.local" }, viewer);

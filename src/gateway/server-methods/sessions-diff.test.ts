@@ -5,6 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
+import * as engine from "../../agents/sandbox/container-engine.js";
 import { WorktreeRemovalContentionError } from "../../agents/worktrees/errors.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import * as worktreeRegistryRead from "../../agents/worktrees/registry-read.js";
@@ -1779,6 +1781,7 @@ describe("loadSessionDiff", () => {
   });
 
   it("uses the accepted managed base for working, committed, and archived reads", async () => {
+    vi.spyOn(engine, "execContainer").mockImplementation(execEmptySandboxContainerInventory);
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
     await drainGlobalSingletonLifecycleState("restart");
@@ -2246,6 +2249,7 @@ describe("loadSessionDiff", () => {
   });
 
   it("selects the checkout for the current session workspace on every diff view", async () => {
+    vi.spyOn(engine, "execContainer").mockImplementation(execEmptySandboxContainerInventory);
     seedRepo({ "note.txt": "base\n" });
     repoGit("update-ref", "refs/remotes/origin/main", "HEAD");
     repoGit("checkout", "-qb", "topic");

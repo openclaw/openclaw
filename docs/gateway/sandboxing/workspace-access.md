@@ -47,9 +47,10 @@ you need from their writable layers before pruning. If they already qualify, sav
 upgrading.
 
 If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
-wait for recovery. An administrator can open **Files** to see the runtime name and recovery
-instructions. If you switch engines, retire any unregistered shared sandboxes on the old
-engine first. Stop the Gateway before restoring old containers or changing the selected
+wait for recovery. An administrator can open **Files** or **Changes** to see the runtime name
+and recovery instructions. Other sandboxes remain eligible for ordinary pruning. If you switch
+engines, retire any unregistered shared sandboxes on the old engine first. Stop the Gateway
+before restoring old containers or changing the selected
 engine connection. If a registered Podman sandbox is missing, restore the original Podman
 account and storage configuration before running the recovery command. Use separate,
 nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an

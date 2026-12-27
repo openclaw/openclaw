@@ -45,7 +45,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   let workspaceChecks = new Set<EngineId>();
   let workspaceInventoryComplete = false;
   let workspaceSelection = "";
-  let workspaceCheck: Promise<void> | undefined;
+  let workspaceCheck: Promise<{ error: unknown } | undefined> | undefined;
   let workspaceController = new AbortController();
   let updateCanary = false;
   const resetWorkspaceChecks = () => {
@@ -135,7 +135,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       assertCurrent: () => void,
       signal?: AbortSignal,
       maintenance = false,
-    ): Promise<boolean> {
+    ): Promise<boolean | "recovery"> {
       assertCurrent();
       if (updateCanary) {
         if (maintenance) {
@@ -188,12 +188,18 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             assertCheckCurrent();
             const { retireLegacySharedSandboxes } =
               await import("./shared-workspace-retirement.js");
-            await retireLegacySharedSandboxes(engines, assertCheckCurrent, checkSignal);
+            try {
+              await retireLegacySharedSandboxes(engines, assertCheckCurrent, checkSignal);
+            } catch (error) {
+              assertCheckCurrent();
+              return { error };
+            }
             assertCheckCurrent();
             for (const engine of engines) {
               workspaceChecks.add(engine);
             }
             workspaceInventoryComplete = true;
+            return undefined;
           };
           const broker = getSpawnBroker();
           workspaceCheck = (
@@ -204,8 +210,15 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             workspaceCheck = undefined;
           });
         }
-        await racePromiseWithAbortSignal(workspaceCheck, signal);
+        const failure = await racePromiseWithAbortSignal(workspaceCheck, signal);
         assertCurrent();
+        if (failure) {
+          if (maintenance) {
+            log.error(`Sandbox recovery failed: ${String(failure.error)}`);
+            return "recovery";
+          }
+          throw failure.error;
+        }
       }
     },
     async acquire(target: RuntimeUseTarget): Promise<Disposable> {
@@ -388,7 +401,7 @@ export function prepareSandboxWorkspaceAdmission(
   assertCurrent: () => void,
   signal?: AbortSignal,
   maintenance = false,
-): Promise<boolean> {
+): Promise<boolean | "recovery"> {
   const context = captureOpenClawStateWorkerContext();
   context.admission.assertCurrent();
   return lifetime(context).prepareWorkspaces(engines, assertCurrent, signal, maintenance);
