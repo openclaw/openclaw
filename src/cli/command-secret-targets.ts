@@ -198,19 +198,23 @@ function getCapabilityWebAutoDetectTargets(
   const fallbackTargetIds = new Set<string>();
   const fallbackPaths = new Set<string>();
   for (const provider of sortPluginEntriesForAutoDetect(resolveWebProviders(config, kind))) {
-    if (isConfiguredSecretCandidate(provider.getConfiguredCredentialValue?.(config))) {
+    const primary = isConfiguredSecretCandidate(provider.getConfiguredCredentialValue?.(config));
+    const fallback = primary ? undefined : provider.getConfiguredCredentialFallback?.(config);
+    const path = primary ? provider.credentialPath.trim() : fallback?.path?.trim();
+    if (
+      primary &&
+      (kind !== "fetch" || path !== `plugins.entries.${provider.pluginId}.config.webSearch.apiKey`)
+    ) {
       break;
     }
-    const fallback = provider.getConfiguredCredentialFallback?.(config);
-    const fallbackPath = fallback?.path?.trim();
-    if (!fallbackPath || !isConfiguredSecretCandidate(fallback?.value)) {
+    if (!path || (!primary && !isConfiguredSecretCandidate(fallback?.value))) {
       continue;
     }
-    for (const targetId of targetIdsForConfigPath(fallbackPath)) {
+    for (const targetId of targetIdsForConfigPath(path)) {
       targetIds.add(targetId);
       fallbackTargetIds.add(targetId);
     }
-    fallbackPaths.add(fallbackPath);
+    fallbackPaths.add(path);
     break;
   }
   if (fallbackTargetIds.size === 0) {

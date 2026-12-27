@@ -340,6 +340,34 @@ describe("command secret target ids", () => {
     },
   );
 
+  it("scopes automatic fetch to the selected plugin's shared primary search key", async () => {
+    const { resolvePluginWebFetchProviders } =
+      await import("../plugins/web-fetch-providers.runtime.js");
+    vi.mocked(resolvePluginWebFetchProviders).mockReturnValueOnce([
+      {
+        ...webProvider("firecrawl", "webSearch", 50),
+        label: "Shared",
+        hint: "",
+        envVars: [],
+        placeholder: "",
+        signupUrl: "",
+        getCredentialValue: () => undefined,
+        setCredentialValue: () => {},
+        createTool: () => null,
+      },
+    ]);
+    const scoped = getCapabilityWebFetchCommandSecretTargets({
+      plugins: {
+        entries: {
+          ...firecrawlWebKey("webSearch", secretRef("TEAM_SEARCH_KEY")).plugins.entries,
+          ...pluginWebKeys("exa", { webSearch: secretRef("OTHER_SEARCH_KEY") }).plugins.entries,
+        },
+      },
+    });
+    expect(scoped.targetIds.has(SEARCH_KEY)).toBe(true);
+    expectScope(scoped, { allowedPaths: [SEARCH_KEY], optionalActivePaths: [SEARCH_KEY] });
+  });
+
   it("uses an explicit fetch provider override when scoping fallback credential paths", () => {
     const scoped = getCapabilityWebFetchCommandSecretTargets(
       {

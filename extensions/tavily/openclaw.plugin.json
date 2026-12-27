@@ -41,6 +41,7 @@
   },
   "contracts": {
     "webSearchProviders": ["tavily"],
+    "webFetchProviders": ["tavily"],
     "tools": ["tavily_search", "tavily_extract"]
   },
   "configGroups": [
