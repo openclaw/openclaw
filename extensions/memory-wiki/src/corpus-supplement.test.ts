@@ -39,6 +39,16 @@ describe("memory-wiki corpus supplement", () => {
     return { config: scopedConfig, appConfig, searchBackend: "local", searchCorpus: "wiki" };
   }
 
+  it("keeps approximate Wiki hits out of the shared corpus", async () => {
+    const exact = { corpus: "wiki", path: "exact.md" };
+    searchMemoryWiki.mockResolvedValue([
+      exact,
+      { corpus: "wiki", path: "spaced.md", wikiFallback: "split" },
+      { corpus: "wiki", path: "partial.md", wikiFallback: "partial" },
+    ]);
+    expect(await supplement.search({ query: "项目进度2026", agentId: "support" })).toEqual([exact]);
+  });
+
   it("resolves search and get from each invocation's agent context", async () => {
     const search = {
       query: "support handbook",

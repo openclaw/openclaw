@@ -309,6 +309,99 @@ describe("searchMemoryWiki", () => {
     }
   });
 
+  it("recovers unspaced CJK queries only when no page matches all terms", async () => {
+    const { searchPaths, writeNote } = await createQueryVault();
+    await writeNote("entities/jobs.md", "Cron", "定时任务没有发出消息，任务本身仍然显示成功。");
+    await writeNote("entities/jobs-ja.md", "Jobs", "ジョブが失敗した場合は管理者に通知します。");
+    await writeNote("entities/other.md", "Other", "任务消息");
+
+    expect(await searchPaths("定时任务没发消息为什么")).toEqual(["entities/jobs.md"]);
+    expect(await searchPaths("ジョブが失敗したら管理者へ通知")).toEqual(["entities/jobs-ja.md"]);
+    expect(await searchPaths("cron 定时任务没发消息")).toEqual(["entities/jobs.md"]);
+    expect(await searchPaths("cron定时任务没发消息")).toEqual(["entities/jobs.md"]);
+    expect(await searchPaths("backup定时任务没发消息")).toEqual([]);
+    expect(await searchPaths("backup 定时任务没发消息")).toEqual([]);
+    await writeNote("entities/exact.md", "Exact", "定时任务没发消息为什么");
+    expect(await searchPaths("定时任务没发消息为什么")).toEqual(["entities/exact.md"]);
+  });
+
+  it("prefers complete terms across title and body for an adjacent Latin and CJK query", async () => {
+    const { searchPaths, writeNote } = await createQueryVault();
+    await writeNote("entities/partial.md", "Cron", "定时任务没有发出消息");
+    await writeNote("entities/exact.md", "Cron", "定时任务没发消息");
+    expect(await searchPaths("cron定时任务没发消息")).toEqual(["entities/exact.md"]);
+  });
+
+  it("keeps an intact alias ahead of a spaced title before and after compilation", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "cron定时任务没发消息";
+    await writeNote("entities/alias.md", "Schedule", "Notes", { aliases: [query] });
+    await writeNote("entities/jobs.md", "Cron 定时任务没发消息", "Notes");
+    const top = () => searchPaths(query, { maxResults: 1 });
+    expect(await top()).toEqual(["entities/alias.md"]);
+    await compileMemoryWikiVault(config);
+    expect(await top()).toEqual(["entities/alias.md"]);
+  });
+
+  it("keeps an intact body match ahead of split terms and stale aliases", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "项目进度2026";
+    const top = () => searchPaths(query, { maxResults: 1 });
+    await writeNote("entities/exact.md", "记录", query);
+    await writeNote("entities/archive.md", "项目进度", "2026");
+    expect(await top()).toEqual(["entities/exact.md"]);
+    await writeNote("entities/archive.md", "项目进度", "2026", { aliases: [query] });
+    await compileMemoryWikiVault(config);
+    await writeNote("entities/archive.md", "项目进度", "2026", { aliases: ["项目进度 2026"] });
+    expect(await top()).toEqual(["entities/exact.md"]);
+  });
+
+  it("does not stop at a spaced alias when the body contains the literal mixed query", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "cron定时任务没发消息";
+    await writeNote("entities/alias.md", "Schedule", "Notes", {
+      aliases: ["cron 定时任务没发消息"],
+    });
+    await writeNote("entities/jobs.md", "Cron", query);
+    await compileMemoryWikiVault(config);
+    expect(await searchPaths(query, { maxResults: 1 })).toEqual(["entities/jobs.md"]);
+  });
+
+  it("keeps a chapter number together instead of matching a date in another chapter", async () => {
+    const { writeNote, searchPaths } = await createQueryVault();
+    await writeNote("entities/other.md", "第21章", "2025-12-01");
+    await writeNote("entities/chapter.md", "目录", "第12章");
+    expect(await searchPaths("第12章")).toEqual(["entities/chapter.md"]);
+  });
+
+  it("backfills a stale compiled alias before accepting a partial match", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "定时任务没发消息为什么";
+    await writeNote("entities/alias.md", "Cron", "Schedule", { aliases: [query] });
+    await writeNote("entities/exact.md", "Exact", query);
+    await compileMemoryWikiVault(config);
+    await writeNote("entities/alias.md", "Cron", "Schedule", { aliases: ["定时任务没有发出消息"] });
+    expect(await searchPaths(query, { maxResults: 1 })).toEqual(["entities/exact.md"]);
+  });
+
+  it("uses partial wiki matches only for spare slots in a shared search", async () => {
+    const { config, writeNote } = await createSharedVault("all");
+    await writeNote("entities/jobs.md", "Cron", "定时任务没有发出消息。");
+    useMemoryManager({
+      searchResults: [
+        memoryHit("MEMORY.md", 0.9, "memory"),
+        memoryHit("memory/jobs.md", 0.8, "memory"),
+      ],
+    });
+    const search = (maxResults: number) =>
+      searchWiki(config, "定时任务没发消息为什么", { appConfig: createAppConfig(), maxResults });
+    expect((await search(2)).map((hit) => hit.path)).toEqual(["MEMORY.md", "memory/jobs.md"]);
+    expect((await search(3)).at(-1)).toMatchObject({
+      path: "entities/jobs.md",
+      snippet: "定时任务没有发出消息。",
+    });
+  });
+
   it("routes people through cards and compiled relationships and exposes claim evidence", async () => {
     const { config, search, writeNote } = await createQueryVault();
     await writeNote("entities/brad.md", "Brad Groux", "Agent card summary.", {
