@@ -416,6 +416,29 @@ describe("resolveMcpTransportConfig", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "withholds old Unix grants for executable text without a shebang",
+    () => {
+      const cwd = dirs.make("mcp-plain-script-");
+      const file = path.join(cwd, "probe");
+      fs.writeFileSync(file, "exit 0\n", { mode: 0o755 });
+      const probe = { command: file, cwd, args: [], env: {} };
+      const mcp = {
+        servers: { probe },
+        traceContextTargets: { probe: previousStdioGrant(probe, file) },
+      };
+      withMockedPlatform("openbsd", () => {
+        expect
+          .soft(resolveMcpTraceTarget(mcp, "probe", probe, {}, { pid: process.pid }))
+          .toBeUndefined();
+        expect.soft(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", { command: "/bin/sh", args: [file], cwd })).toMatch(
+          /^stdio:/,
+        );
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "does not transfer stdio consent after a PATH or cwd symlink change",
     () => {
       const dir = dirs.make("mcp-recipient-");

@@ -1088,14 +1088,15 @@ it("does not call an unclassified shell launch a Docker container", async () => 
   expect(JSON.stringify(failure)).not.toMatch(/docker|doctor/i);
 });
 
-it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)(
+it.skipIf(process.platform === "win32").each(["linux", "darwin", "openbsd"] as const)(
   "directs %s script launches to an explicit interpreter without running them",
   async (platform) =>
     withMockedPlatform(platform, async () => {
       const cwd = path.dirname(configPath);
       const name = "trace-script";
       const script = path.join(cwd, name);
-      await fs.writeFile(script, '#!/bin/sh\n: > "$0.started"\n', { mode: 0o755 });
+      const header = platform === "openbsd" ? "" : "#!/bin/sh\n";
+      await fs.writeFile(script, header + ': > "$0.started"\n', { mode: 0o755 });
       await writeMcpServers({
         absolute: { command: script, cwd },
         relative: { command: "./" + name, cwd },

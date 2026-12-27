@@ -61,8 +61,8 @@ const disposeAllSessionMcpRuntimes = createLazyRuntimeMethod(
 );
 
 const traceTargetHints = {
-  script:
-    "This script runs through an interpreter. Set the interpreter's absolute path as command and pass the script in args, then run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+  "non-native":
+    "OpenClaw cannot verify this command as a native executable. For scripts, set the interpreter's absolute path as command and pass the script in args, then run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
   unreadable:
     "Cannot inspect the executable for trace sharing. Check its file permissions. Local MCP spans are still available.",
   "empty-path":

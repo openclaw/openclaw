@@ -11,6 +11,7 @@ import {
   resolveExecutableFromPathEnv,
 } from "../infra/executable-path.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
+import { hasUnixExecutableHeader } from "../infra/unix-executable-header.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { isWindowsBatchCommand, resolveWindowsChildCommand } from "../process/windows-command.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
@@ -58,16 +59,14 @@ function resolveWindowsTraceExecutable(
   return native;
 }
 
-function inspectStdioExecutable(file: string): "script" | "unreadable" | undefined {
+function inspectStdioExecutable(file: string): "non-native" | "unreadable" | undefined {
   const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
   try {
     const fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
     try {
-      const prefix = Buffer.alloc(2);
-      if (readFileWindowFullySync(fd, prefix, 0) !== prefix.length) {
-        return "unreadable";
-      }
-      return prefix.toString() === "#!" ? "script" : undefined;
+      const prefix = Buffer.alloc(4);
+      const size = readFileWindowFullySync(fd, prefix, 0);
+      return hasUnixExecutableHeader(prefix.subarray(0, size)) ? undefined : "non-native";
     } finally {
       fs.closeSync(fd);
     }
@@ -88,7 +87,7 @@ export function resolveStdioTraceTarget(
         | "ambiguous"
         | "empty-path"
         | "docker"
-        | "script"
+        | "non-native"
         | "unreadable"
         | "shell"
         | "windows-cwd"
