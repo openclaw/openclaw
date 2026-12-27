@@ -1,6 +1,5 @@
 import { fetchControlUiResource } from "../../../app/browser-http.ts";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
-import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
 import { resolveSafeExternalUrl } from "../../../lib/open-external-url.ts";
 import { imageTitle, openResolvedImage } from "./chat-image-presentation.ts";
 import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
@@ -53,9 +52,9 @@ async function loadGalleryImage(
     }
     release = retainManagedImageBlobUrl(resource.cacheKey);
   } else {
-    // Legacy files and third-party URLs have no bounded rendition contract.
-    // Keep their original bytes on the explicit selection/download path.
-    if (thumbnail && !isCanonicalInboundMediaSource(image.url) && !isInlineImageSource(image.url)) {
+    // Only inbound media gets a bounded rendition here. Even an inline URL
+    // would decode the original image for an unselected thumbnail.
+    if (thumbnail && !isCanonicalInboundMediaSource(image.url)) {
       return null;
     }
     const availability = await loadAssistantAttachmentAvailability(image.url, opts, retryFailed);

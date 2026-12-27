@@ -293,6 +293,42 @@ it.each([false, true])(
   },
 );
 
+it("keeps the thumbnail number until its own image loads, even for a reused URL", async () => {
+  const load = vi.fn(async () => ({ src: "blob:preview", title: "Preview" }));
+  const gallery = () => ({
+    index: 0,
+    items: [async () => null, async () => null],
+    thumbnails: [
+      { title: "Current", load: async () => null },
+      { title: "Preview", load },
+    ],
+  });
+  const { modal } = await renderLightbox({ gallery: gallery() });
+  const preview = () => button(modal, '[aria-label="Show image 2: Preview"]');
+  const image = () => preview().querySelector("img")!;
+  await waitForSolid(() => expect(image()?.src).toBe("blob:preview"));
+  const first = image();
+  expect(preview().textContent).toBe("2");
+  expect(first.hidden).toBe(true);
+  first.dispatchEvent(new Event("load"));
+  flush();
+  expect(first.hidden).toBe(false);
+  expect(preview().textContent).toBe("");
+
+  modal.gallery = gallery();
+  await waitForSolid(() => {
+    expect(image()).not.toBe(first);
+    expect(image()?.src).toBe("blob:preview");
+  });
+  expect(preview().textContent).toBe("2");
+  image().dispatchEvent(new Event("error"));
+  first.dispatchEvent(new Event("load"));
+  flush();
+  expect(image().hidden).toBe(true);
+  expect(preview().textContent).toBe("2");
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
 it("rejects opposing navigation while a move is pending", async () => {
   mockDecoder();
   const next = createDeferred<ImageLightboxItem | null>();

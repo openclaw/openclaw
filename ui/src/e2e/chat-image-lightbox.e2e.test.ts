@@ -30,6 +30,16 @@ const expectLoadedImage = (image: Locator) =>
       ),
     )
     .toBeGreaterThan(0);
+const loadedMedia = (image: Locator) =>
+  expect.poll(() =>
+    image.evaluate((element) => {
+      if (!(element instanceof HTMLImageElement && element.complete && element.naturalWidth > 0)) {
+        return null;
+      }
+      const params = new URL(element.currentSrc).searchParams;
+      return { source: params.get("source"), width: params.get("width") };
+    }),
+  );
 const expectFocused = (element: Locator) =>
   expect.poll(() => element.evaluate((node) => node.matches(":focus"))).toBe(true);
 const newPage = (options: BrowserContextOptions = {}) =>
@@ -396,7 +406,8 @@ suite.define(() => {
   });
 
   it("navigates inbound MEDIA renditions in their message after history reload", async () => {
-    const page = await newPage();
+    // Don't let the outgoing crossfade keep the neighboring image alive during GC.
+    const page = await newPage({ reducedMotion: "reduce" });
     const names = ["before", "after", "hover"];
     const images = (
       await imageDataUrls(
@@ -453,18 +464,26 @@ suite.define(() => {
       }
       await trigger.click();
       await lightbox.getByRole("dialog").waitFor({ state: "visible" });
-      await expectLoadedImage(image);
-      await polledAttribute(image, "src").toContain("width=1920");
+      await loadedMedia(image).toEqual({ source: sources[0], width: "1920" });
       expect(renditionSources()).toEqual([sources[0]]);
       expect(mediaRequests.every((request) => request.variant === "thumbnail")).toBe(true);
-      await lightbox.getByRole("button", { name: "Show image 3: hover.png" }).click();
+      const third = exactButton(lightbox, "Show image 3: hover.png");
+      await loadedMedia(third.locator("img")).toEqual({ source: sources[2], width: "480" });
+      await third.click();
       await polledAttribute(image, "alt").toBe("hover.png");
       await polledText(lightbox.locator(".gallery-counter")).toContain("3 / 3");
+      await loadedMedia(image).toEqual({ source: sources[2], width: "1920" });
       expect(renditionSources()).toEqual([sources[0], sources[2]]);
-      // Routing disables HTTP caching: an unretained neighbor would be fetched again.
-      await protocol.send("HeapProfiler.collectGarbage");
       await page.keyboard.press("ArrowLeft");
       await polledAttribute(image, "alt").toBe("after.png");
+      await loadedMedia(image).toEqual({ source: sources[1], width: "1920" });
+      expect(renditionSources()).toEqual([sources[0], sources[2], sources[1]]);
+      // Routing disables HTTP caching: an unretained neighbor would be fetched again.
+      await protocol.send("HeapProfiler.collectGarbage");
+      await page.keyboard.press("ArrowRight");
+      await loadedMedia(image).toEqual({ source: sources[2], width: "1920" });
+      await page.keyboard.press("ArrowLeft");
+      await loadedMedia(image).toEqual({ source: sources[1], width: "1920" });
       expect(renditionSources()).toEqual([sources[0], sources[2], sources[1]]);
       expect(metadataSources.toSorted()).toEqual(sources.toSorted());
       expect(mediaRequests.every((request) => request.variant === "thumbnail")).toBe(true);
@@ -488,11 +507,13 @@ suite.define(() => {
       const page = await newPage({ viewport: { width, height: 844 }, reducedMotion: "reduce" });
       const data = await reviewImageDataUrl(page);
       const sources = ["media://inbound/retained.png", "media://inbound/unavailable.png"];
+      let unavailable = true;
       await page.route("**/__openclaw__/assistant-media?**", async (route) => {
         const url = new URL(route.request().url());
         if (url.searchParams.get("meta") === "1") {
           await route.fulfill({ json: mediaTicketPayload("failed-selection-proof", 300_000) });
         } else if (
+          unavailable &&
           url.searchParams.get("source") === sources[1] &&
           url.searchParams.get("width") !== "480"
         ) {
@@ -520,11 +541,6 @@ suite.define(() => {
       await polledText(error).toContain("Couldn’t load this image");
       await polledAttribute(image, "alt").toBe("retained.png");
       await counterValue(lightbox.locator(".gallery-counter")).toBe("1 / 2");
-      // Stress wrapping after reaching the real failure state, as with a longer translation.
-      await error.evaluate((element) => {
-        element.textContent =
-          "Couldn’t load this image. Your current image is still available. Try choosing the unavailable image again when its connection recovers.";
-      });
       const frame = await takeControlUiScreenshotFrame(
         page,
         lightbox.locator(".lightbox"),
@@ -532,6 +548,15 @@ suite.define(() => {
         { animations: "disabled" },
       );
       await writeFile(path.join(suite.artifactDir, "selection-error-" + width + ".png"), frame.png);
+      if (width === 390) {
+        await page.setViewportSize({ width: 568, height: 250 });
+        expect((await image.boundingBox())!.height).toBeGreaterThan(32);
+        await page.setViewportSize({ width, height: 844 });
+      }
+      await error.evaluate((element) => {
+        element.textContent =
+          "Couldn’t load this image. Your current image is still available. Try choosing the unavailable image again when its connection recovers.";
+      });
       const errorBox = (await error.boundingBox())!;
       const stripBox = (await lightbox.locator(".gallery-thumbnails").boundingBox())!;
       expect(errorBox.y + errorBox.height).toBeLessThanOrEqual(stripBox.y);
@@ -540,6 +565,12 @@ suite.define(() => {
       await expect
         .poll(() => exactButton(lightbox, "Reset zoom").textContent())
         .not.toContain("100%");
+      unavailable = false;
+      await exactButton(lightbox, "Show image 2: unavailable.png").click();
+      await polledAttribute(image, "alt").toBe("unavailable.png");
+      await loadedMedia(image).toMatchObject({ source: sources[1] });
+      await counterValue(lightbox.locator(".gallery-counter")).toBe("2 / 2");
+      await expect.poll(() => error.count()).toBe(0);
       await page.keyboard.press("Escape");
       await expect.poll(() => lightbox.count()).toBe(0);
     },
@@ -890,6 +921,11 @@ suite.define(() => {
     await page.keyboard.press("ArrowRight");
     await counterValue(counter).toBe("7 / 8");
     await swipe(-130);
+    await counterValue(counter).toBe("6 / 8");
+    await page.setViewportSize({ width: 568, height: 250 });
+    await exactButton(lightbox, "Next image").tap();
+    await counterValue(counter).toBe("7 / 8");
+    await exactButton(lightbox, "Previous image").tap();
     await counterValue(counter).toBe("6 / 8");
     await exactButton(lightbox, "Close image preview").click();
     await expect.poll(() => lightbox.count()).toBe(0);
