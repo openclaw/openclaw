@@ -21,6 +21,7 @@ import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
+import { suspendSession } from "../../agents/session-suspension.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -422,6 +423,7 @@ async function executeAgentTurnInternalLoop(
 
   let subagentContinuationPrepared = false;
   while (true) {
+    fallbackCycleState.cliSlotSuspension = undefined;
     try {
       await prepareChildSessionPublication(params.followupRun.run);
       if (!subagentContinuationPrepared) {
@@ -489,6 +491,9 @@ async function executeAgentTurnInternalLoop(
       });
       if (action.kind !== "retry") {
         cycle = action;
+        if (action.kind === "final" && fallbackCycleState.cliSlotSuspension) {
+          void suspendSession(fallbackCycleState.cliSlotSuspension);
+        }
       } else {
         if (action.liveModelSwitchError) {
           for (const run of new Set([params.followupRun.run, runnableRun, effectiveRun])) {
@@ -584,17 +589,23 @@ async function executeAgentTurnInternalLoop(
     showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
   if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
-      const failure = getReplyPayloadMetadata(payload)?.providerFailure;
+      const metadata = getReplyPayloadMetadata(payload);
+      if (metadata?.providerNoticeSentence) {
+        continue;
+      }
+      const failure = metadata?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
       if (payload.isError && copy && (failure || copy !== payload.text)) {
         payload.text = withDetail(copy, failure?.rawError, failure?.reason);
       }
     }
   }
-  const hasNonErrorContent = runResult.payloads?.some(
-    (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
+  const hasPreservedContent = runResult.payloads?.some((payload) =>
+    payload.isError
+      ? getReplyPayloadMetadata(payload)?.providerNoticeSentence
+      : !payload.isReasoning && hasOutboundReplyContent(payload, { trimText: true }),
   );
-  if (!sharedFailureRendered && !hasNonErrorContent) {
+  if (!sharedFailureRendered && !hasPreservedContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)

@@ -9,6 +9,9 @@ type PositionedMarkdownNode = {
 };
 
 export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
+  if (!markdown.includes("[") && !markdown.includes("<")) {
+    return [];
+  }
   const spans: Array<[number, number]> = [];
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
   const pending = [tree];

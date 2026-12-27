@@ -3,13 +3,17 @@ import type {
   AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import type {
+  MessagingToolSend,
+  MessagingToolSourceReplyPayload,
+} from "../../agents/embedded-agent-messaging.types.js";
 import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -107,6 +111,7 @@ export type SessionEventTarget = {
   generation: string;
   deliveryContext?: DeliveryContext;
   chatType?: SessionEntry["chatType"];
+  groupChannel?: string;
   settings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">> | undefined;
   toolsAllow?: ToolGrant;
   agentId?: string;
@@ -171,7 +176,7 @@ export type SessionEventOptions = {
       params: RestartProgressTarget & {
         replyToId?: string;
         text: string;
-        idempotencyKey: string;
+        idempotencyKey: `main-session-restart-recovery:${string}`;
       },
     ) => Promise<unknown>;
   };
@@ -249,6 +254,7 @@ export type ScheduledSessionAutomation = {
 
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
+  execCompletion?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
@@ -279,6 +285,10 @@ export type SessionEventExecution = {
     runId: string,
     outcome: "completed" | "failed" | "aborted",
     deliveryEvidence?: {
+      didDeliverSourceReplyViaMessageTool?: boolean;
+      messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
+      sourceReplyDelivered?: true;
+      sourceReplyDeliveryState?: ReplyDeliveryState;
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;

@@ -134,6 +134,17 @@ export function markSessionControllerInputQueuedBehindStuckRun(
   });
 }
 
+export function resolveSessionControllerInjectionSignal(
+  input: SessionControllerInput,
+  signal?: AbortSignal,
+): AbortSignal {
+  return AbortSignal.any(
+    [input.abortSignal, input.injection?.withdrawal.signal, signal].filter(
+      (candidate) => candidate !== undefined,
+    ),
+  );
+}
+
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
   options: {
@@ -176,6 +187,7 @@ export function beginSessionControllerSourceInjection(
     predecessor,
     settled: predecessor.then(() => outcome.promise),
     settle: outcome.resolve,
+    withdrawal: new AbortController(),
   };
   input.injectionAttempted = true;
   input.injection = pending;
@@ -217,6 +229,11 @@ export function beginSessionControllerSourceInjection(
     });
     input.injection = undefined;
     input.phase = phase;
+    if (!consumed && pending.withdrawal.signal.aborted) {
+      input.injectionWithdrawn = true;
+      input.steer = undefined;
+      input.steerNow = undefined;
+    }
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
@@ -256,6 +273,7 @@ export function beginSessionControllerSourceInjection(
           started ||
           finished ||
           input.injection !== pending ||
+          pending.withdrawal.signal.aborted ||
           input.phase !== "injecting" ||
           input.withdrawalHolds ||
           input.claim ||

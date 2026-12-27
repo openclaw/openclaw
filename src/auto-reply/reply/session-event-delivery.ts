@@ -82,11 +82,11 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
-  let sourceAnswered = false;
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
+    answerConfirmed?: boolean;
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
@@ -116,12 +116,14 @@ export function createSessionEventReplyDelivery(params: {
         replies.filter((reply) => reply.finals.length).map((reply) => reply.send()),
       );
       const failed = results.find((result) => result.status === "rejected");
-      state.delivered ||= results.some((result) => result.status === "fulfilled" && result.value);
+      const taken = results.some((result) => result.status === "fulfilled" && result.value);
+      state.delivered ||= taken;
       // One task's refused write is its own failure; another task may hold the answer.
       if (failed) {
         state.deliveryError = formatErrorMessage(failed.reason);
       }
-      if (state.delivered) {
+      // A wake with no waiting request keeps what its own route reported.
+      if (taken) {
         for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
           try {
             await settleReplyPendingFinalDelivery(payload, "delivered", ["unknown"]);
@@ -130,7 +132,8 @@ export function createSessionEventReplyDelivery(params: {
             state.deliveryError = formatErrorMessage(error);
           }
         }
-        if (sourceAnswered) {
+        if (state.answerConfirmed === false) {
+          state.answerConfirmed = true;
           params.onDelivered?.();
         }
       }
@@ -148,12 +151,16 @@ export function createSessionEventReplyDelivery(params: {
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
-        !metadata?.terminalProviderError;
+        !metadata?.terminalProviderError &&
+        !metadata?.continuationStatus;
       const sourceReplies = params.options.readYieldedSourceReplies?.();
       if (sourceReplies?.size) {
-        if (kind === "final") {
+        // The "still running" status is not the answer that the request waits for.
+        if (kind === "final" && !metadata?.continuationStatus) {
           sourceReplies.forEach((reply) => reply.finals.push(payload));
-          sourceAnswered ||= terminalAnswer;
+          if (terminalAnswer) {
+            state.answerConfirmed = false;
+          }
           // confirmSources records the delivery once the waiting task has stored the answer.
           return UNCONFIRMED_ANSWER;
         }
@@ -230,8 +237,12 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
-      if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
-        params.onDelivered?.();
+      if (terminalAnswer) {
+        const confirmed = result.ok && result.delivered && !result.ambiguous;
+        state.answerConfirmed = state.answerConfirmed !== false && confirmed;
+        if (confirmed) {
+          params.onDelivered?.();
+        }
       }
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {

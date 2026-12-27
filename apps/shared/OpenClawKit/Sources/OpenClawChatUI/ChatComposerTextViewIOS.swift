@@ -420,7 +420,7 @@ enum ChatComposerPasteSupport {
     typealias ImageAttachment = (data: Data, fileName: String, mimeType: String)
 
     /// Upload transcoding decodes with ImageIO, so skip image types it cannot read, such as SVG.
-    private static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
+    static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
 
     /// Keeps each item's first decodable image representation, in the order the source app offered them.
     static func imageAttachments(from pasteboard: UIPasteboard) -> [ImageAttachment] {

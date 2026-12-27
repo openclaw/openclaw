@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -47,7 +48,7 @@ import {
   searchSessionTranscriptsFiltered,
   searchSessionTranscriptsReadOnlySync,
 } from "./session-transcript-search.worker.js";
-import { messageEvent } from "./transcript-message.test-support.js";
+import { messageEvent, timedMessageEvent } from "./transcript-message.test-support.js";
 
 vi.mock("../config.js", async () => ({
   ...(await vi.importActual<typeof import("../config.js")>("../config.js")),
@@ -516,6 +517,7 @@ describe("searchSessionTranscripts", () => {
     try {
       for (const options of [
         { limit: 3 },
+        { limit: 3, recentWindow: true },
         { limit: 25 },
         { limit: 25, order: "recent" },
         { limit: 3, sessionId: "permitted", role: "assistant" },
@@ -785,17 +787,17 @@ describe("searchSessionTranscripts", () => {
   it("ranks and scans only the newest window of visible transcript rows", async () => {
     const filler = "routine status update ".repeat(40);
     await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
-      messageEvent("best", null, {
+      timedMessageEvent("best", null, 1720000000000, {
         role: "user",
-        content: [{ type: "text", text: "needle needle 明天开会" }],
+        content: [{ type: "text", text: "needle needle 明天开会 京都駅 事前予約" }],
       }),
     ] as unknown as TranscriptEvent[]);
     await replaceTranscriptEvents(
       transcriptScope("recent", "agent:main:recent"),
       Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
-        messageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, {
+        timedMessageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, 1720000000000, {
           role: "user",
-          content: [{ type: "text", text: `${filler} needle ${index}` }],
+          content: [{ type: "text", text: `${filler} needle 京都駅で 予約 ${index}` }],
         }),
       ) as unknown as TranscriptEvent[],
     );
@@ -827,18 +829,62 @@ describe("searchSessionTranscripts", () => {
     expect(search("needle 开会", { sessionKeys, recentWindow })).toEqual(
       expect.objectContaining({ hits: [], truncated: true }),
     );
+    const refined = search("京都駅 予約", { match: "prefix", limit: 1, sessionKeys, recentWindow });
+    expect(refined.hits[0]?.sessionKey).toBe("agent:main:recent");
+  });
+
+  it("keeps other matching chats visible when one chat repeats the term", async () => {
+    await replaceTranscriptEvents(transcriptScope("quiet", "agent:main:quiet"), [
+      messageEvent("quiet-hit", null, {
+        role: "user",
+        content: [
+          { type: "text", text: "please review ticket 741826 before the 明天开会 sync later" },
+        ],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("busy", "agent:main:busy"),
+      Array.from({ length: 30 }, (_, index) =>
+        messageEvent(`busy-${index}`, index === 0 ? null : `busy-${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `741826 明天开会 ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("741826");
+    const sessionKeys = ["agent:main:quiet", "agent:main:busy"];
+
+    for (const query of ["741826", "开会"]) {
+      const result = search(query, { match: "prefix", limit: 25, sessionKeys, recentWindow: true });
+      expect(result.hits).toHaveLength(25);
+      expect(result.truncated).toBe(true);
+      expect(result.hits.filter((hit) => hit.sessionKey === "agent:main:quiet")).toHaveLength(1);
+      expect(result.hits.map((hit) => hit.score)).toEqual(
+        result.hits.map((hit) => hit.score).toSorted((a, b) => b - a),
+      );
+    }
   });
 
   it("reaches an older substring match through an indexed word in the same conversation", async () => {
     await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
       messageEvent("best", null, {
         role: "user",
-        content: [{ type: "text", text: "projectalpha 明天开会" }],
+        content: [{ type: "text", text: "projectalpha 明天开会 京都駅 明日の切符を予約しました" }],
       }),
-      ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+      ...Array.from({ length: 2 * SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
         messageEvent(`m${index}`, index === 0 ? "best" : `m${index - 1}`, {
           role: "user",
-          content: [{ type: "text", text: `routine status update ${index}` }],
+          content: [
+            {
+              type: "text",
+              text:
+                index === 0
+                  ? "京都駅で切符を予約しました"
+                  : index === SESSION_SEARCH_SCAN_WINDOW
+                    ? "京都駅で切符を 予約"
+                    : `予約 ${index}`,
+            },
+          ],
         }),
       ),
     ] as unknown as TranscriptEvent[]);
@@ -855,6 +901,26 @@ describe("searchSessionTranscripts", () => {
     expect(search("projectalpha 开会", { recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);
+    const refined = search("京都駅 予約", { match: "prefix", sessionKeys, recentWindow });
+    expect(refined.hits.map((hit) => hit.messageId).toSorted()).toEqual([
+      "best",
+      "m0",
+      `m${SESSION_SEARCH_SCAN_WINDOW}`,
+    ]);
+    for (const [query, maxLookups] of [
+      ["予約 予約 予約 京都駅 予約", 3],
+      ["予約 京都駅 明日 切符 駅 しました", 5],
+    ] as const) {
+      const reads = observeSqliteReadSql(StatementSync.prototype);
+      try {
+        const result = search(query, { match: "prefix", sessionKeys, recentWindow });
+        expect(result.hits.map((hit) => hit.messageId)).toContain("best");
+        const lookups = reads.queries.filter((sql) => /\bmatch\b/i.test(sql));
+        expect(lookups.length).toBeLessThanOrEqual(maxLookups);
+      } finally {
+        reads.restore();
+      }
+    }
   });
 
   it("rejects empty and oversized queries", () => {
