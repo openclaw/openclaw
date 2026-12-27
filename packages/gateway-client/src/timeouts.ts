@@ -42,12 +42,9 @@ export const MAX_CONNECT_CHALLENGE_TIMEOUT_MS = DEFAULT_PREAUTH_HANDSHAKE_TIMEOU
 
 export function resolveSafeTimeoutDelayMs(delayMs: number, opts?: { minMs?: number }): number {
   const rawMinMs = opts?.minMs ?? 1;
-  const minMs = Math.min(
-    MAX_SAFE_TIMEOUT_DELAY_MS,
-    Math.max(0, Number.isFinite(rawMinMs) ? Math.floor(rawMinMs) : 1),
-  );
-  const candidateMs = Number.isFinite(delayMs) ? Math.floor(delayMs) : minMs;
-  return Math.min(MAX_SAFE_TIMEOUT_DELAY_MS, Math.max(minMs, candidateMs));
+  const minMs = Number.isFinite(rawMinMs) ? Math.max(0, Math.floor(rawMinMs)) : 1;
+  const delay = Number.isFinite(delayMs) ? Math.max(minMs, Math.floor(delayMs)) : minMs;
+  return Math.min(MAX_SAFE_TIMEOUT_DELAY_MS, delay);
 }
 
 export function addSafeTimeoutDelayGraceMs(
@@ -55,9 +52,6 @@ export function addSafeTimeoutDelayGraceMs(
   graceMs: number,
   opts?: { minMs?: number },
 ): number {
-  if (!Number.isFinite(delayMs) || !Number.isFinite(graceMs)) {
-    return resolveSafeTimeoutDelayMs(MAX_SAFE_TIMEOUT_DELAY_MS, opts);
-  }
   const withGrace = delayMs + graceMs;
   return resolveSafeTimeoutDelayMs(
     Number.isFinite(withGrace) ? withGrace : MAX_SAFE_TIMEOUT_DELAY_MS,

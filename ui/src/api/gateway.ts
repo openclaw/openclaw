@@ -186,7 +186,7 @@ export class GatewayBrowserClient {
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
   #lastInboundActivityAt = watchTime();
-  #silenceCheckedAt = watchTime();
+  #silenceCheckedAt = this.#lastInboundActivityAt;
   #silentSendAt: WatchTime | null = null;
   readonly #unrepeatable = new Set<Promise<unknown>>();
   readonly #awaitingReply = new Map<string, WatchTime & { timeoutMs: number }>();
@@ -387,7 +387,7 @@ export class GatewayBrowserClient {
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
           if (this.#awaitingReply.delete(responseId) && responseId === this.#nextFirstReply) {
-            this.#armFirstReplyTimer();
+            this.#armFirstReplyTimer(this.#lastInboundActivityAt);
           }
         }
       },
@@ -661,7 +661,7 @@ export class GatewayBrowserClient {
   #initializeInboundActivity(tickIntervalMs: number | undefined): void {
     this.#maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
     this.#lastInboundActivityAt = watchTime();
-    this.#silenceCheckedAt = watchTime();
+    this.#silenceCheckedAt = this.#lastInboundActivityAt;
     this.#inboundSilenceTimer = setInterval(() => {
       this.checkInboundSilence(
         elapsedMs(this.#silenceCheckedAt) > 3 * INBOUND_SILENCE_CHECK_INTERVAL_MS,
@@ -670,11 +670,10 @@ export class GatewayBrowserClient {
     }, INBOUND_SILENCE_CHECK_INTERVAL_MS);
   }
 
-  #armFirstReplyTimer(): void {
+  #armFirstReplyTimer(now: WatchTime): void {
     clearTimeout(this.#firstReplyTimer);
     this.#nextFirstReply = undefined;
     let remaining = Infinity;
-    const now = watchTime();
     for (const [id, sent] of this.#awaitingReply) {
       const wait = sent.timeoutMs - elapsedMs(sent, now);
       if (wait < remaining) {
@@ -1001,6 +1000,7 @@ export class GatewayBrowserClient {
       method === "presence.activity" ||
       method === "sessions.observer.visibility" ||
       method === "sessions.viewers.set";
+    const talkCatalog = method === "talk.catalog";
     const firstReplyMs = resolveUiTimeoutMs("ui.gateway.first-reply", FIRST_REPLY_TIMEOUT_MS);
     const discussionTitleMs =
       method === "session.discussion.open" ? configuredUiTimeoutMs("session-title") : undefined;
@@ -1008,7 +1008,7 @@ export class GatewayBrowserClient {
     if (watchBudgetMs === undefined) {
       if (presenceReport || (options?.detachedCommand && this.#supportsReceipts)) {
         watchBudgetMs = firstReplyMs;
-      } else if (method === "talk.catalog") {
+      } else if (talkCatalog) {
         watchBudgetMs = configuredUiTimeoutMs("ui.talk.catalog");
       } else if (discussionTitleMs !== undefined) {
         watchBudgetMs = resolveSafeTimeoutDelayMs(discussionTitleMs + 10_000);
@@ -1019,27 +1019,22 @@ export class GatewayBrowserClient {
     const timeoutMs =
       watchBudgetMs !== undefined
         ? watchBudgetMs
-        : (options?.timeoutMs ?? (method === "talk.catalog" ? 10_000 : undefined));
-    const watchMs =
-      typeof watchBudgetMs === "number" && Number.isFinite(watchBudgetMs)
-        ? Math.max(firstReplyMs, resolveSafeTimeoutDelayMs(watchBudgetMs, { minMs: 0 }))
-        : firstReplyMs;
+        : (options?.timeoutMs ?? (talkCatalog ? 10_000 : undefined));
+    const watchMs = resolveSafeTimeoutDelayMs(watchBudgetMs ?? firstReplyMs, {
+      minMs: firstReplyMs,
+    });
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
       timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
       onSent: (requestId) => {
-        if (presenceReport) {
-          this.#silentSendAt ??= watchTime();
-          options?.onSent?.(requestId);
-          return;
-        }
-        const now = watchTime();
-        this.#silentSendAt ??= now;
         if (
+          !presenceReport &&
           !options?.background &&
           ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
         ) {
+          const now = watchTime();
+          this.#silentSendAt ??= now;
           const next = this.#nextFirstReply && this.#awaitingReply.get(this.#nextFirstReply);
           this.#awaitingReply.set(requestId, { ...now, timeoutMs: watchMs });
           if (
@@ -1047,21 +1042,23 @@ export class GatewayBrowserClient {
             watchMs < next.timeoutMs - elapsedMs(next, now) ||
             requestId === this.#nextFirstReply
           ) {
-            this.#armFirstReplyTimer();
+            this.#armFirstReplyTimer(now);
           }
+        } else {
+          this.#silentSendAt ??= watchTime();
         }
         options?.onSent?.(requestId);
       },
     };
-    const request =
-      method === "talk.catalog"
-        ? requestTalkCatalog<T>(
-            (retryOptions) =>
-              this.#chatEvents.request<T>(this.#client, method, params, retryOptions),
-            (this.#catalogRetryAbort ??= new AbortController()).signal,
-            { ...requestOptions, timeoutMs: timeoutMs ?? null },
-          )
-        : this.#chatEvents.request<T>(this.#client, method, params, requestOptions);
+    const send = (budget: GatewayProtocolRequestOptions) =>
+      this.#chatEvents.request<T>(this.#client, method, params, budget);
+    const request = talkCatalog
+      ? requestTalkCatalog(
+          send,
+          (this.#catalogRetryAbort ??= new AbortController()).signal,
+          requestOptions,
+        )
+      : send(requestOptions);
     if (
       options?.detachedCommand ||
       !(options?.resentOnReconnect || REPEATABLE_REQUESTS.has(method))
