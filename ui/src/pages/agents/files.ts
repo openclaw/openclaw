@@ -1,6 +1,5 @@
 import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { detectLineEnding, normalizeToLF } from "../../../../src/agents/line-endings.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
@@ -11,6 +10,7 @@ import type {
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { showToast } from "../../lib/toast.ts";
+import { detectLineSeparator } from "../chat/components/file-line-separator.ts";
 
 type AgentFileVersion = { hash: string } | { missing: true };
 type SaveObserver = { onSaving?: (saving: boolean) => void };
@@ -63,13 +63,29 @@ export function hasAgentFileContent(
   return Boolean(file && (Object.hasOwn(file, "content") || Object.hasOwn(file, "draft")));
 }
 
+function matchesTextareaInput(baseline: string, input: string): boolean {
+  let offset = 0;
+  for (let i = 0; i < input.length; i++) {
+    const char = baseline[offset++];
+    if (char === "\r" && baseline[offset] === "\n") {
+      offset++;
+    }
+    if (input[i] !== (char === "\r" ? "\n" : char)) {
+      return false;
+    }
+  }
+  return offset === baseline.length;
+}
+
 function agentFileDraftFromInput(input: string, baseline: string | undefined): string {
   if (!baseline?.includes("\r")) {
     return input;
   }
-  return input === normalizeToLF(baseline)
-    ? baseline
-    : input.replaceAll("\n", detectLineEnding(baseline));
+  if (input.length <= baseline.length && matchesTextareaInput(baseline, input)) {
+    return baseline;
+  }
+  const separator = detectLineSeparator(baseline);
+  return separator ? input.replaceAll("\n", separator) : input;
 }
 
 export function isAgentFileDirty(file: AgentFileEditor | undefined): boolean {

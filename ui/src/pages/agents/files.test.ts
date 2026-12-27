@@ -106,6 +106,8 @@ describe("agent file requests", () => {
   it.each([
     ["CRLF", "alpha\r\nbeta\r\ngamma", "xalpha\r\nbeta\r\ngamma"],
     ["LF", "alpha\nbeta\ngamma", "xalpha\nbeta\ngamma"],
+    ["CR", "alpha\rbeta\rgamma", "xalpha\rbeta\rgamma"],
+    ["CR then CRLF", "alpha\rbeta\r\ngamma", "xalpha\rbeta\rgamma"],
     ["CRLF then LF", "alpha\r\nbeta\ngamma", "xalpha\r\nbeta\r\ngamma"],
     ["LF then CRLF", "alpha\nbeta\r\ngamma", "xalpha\nbeta\ngamma"],
   ])("preserves textarea line endings for %s", async (_style, raw, expected) => {
