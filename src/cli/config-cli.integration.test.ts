@@ -104,6 +104,37 @@ describe("config cli integration", () => {
     },
   );
 
+  it("keeps a profile selected by an earlier valid config read", async () => {
+    await withConfig(
+      JSON.stringify({ env: { vars: { OPENCLAW_PROFILE: "work" } } }),
+      async ({ tempDir, configPath }) => {
+        const named = path.join(tempDir, ".openclaw-work");
+        fs.mkdirSync(named);
+        fs.mkdirSync(path.join(tempDir, ".openclaw"));
+        fs.copyFileSync(configPath, path.join(tempDir, ".openclaw", "openclaw.json"));
+        const target = path.join(named, "openclaw.json");
+        fs.writeFileSync(
+          target,
+          JSON.stringify({ mcp: { servers: { docs: { command: "echo", disabled: true } } } }),
+        );
+        vi.stubEnv("OPENCLAW_HOME", tempDir);
+        vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+        vi.stubEnv("OPENCLAW_PROFILE", undefined);
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+        try {
+          await reject(run("validate", "--json"));
+          const failure = JSON.parse(logs[0] ?? "");
+          expect(failure.path).toBe(target);
+          expect(failure.issues[0].message).toContain("openclaw --profile work doctor --fix");
+          expect(failure.repairHint).toContain("openclaw --profile work doctor --fix");
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+  });
+
   it.each(["restore", "empty external replacement"])(
     "openclaw config set reports owned root removal with %s",
     async (recovery) => {

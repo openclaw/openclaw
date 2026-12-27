@@ -39,15 +39,19 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(process.env.OPENCLAW_GATEWAY_PASSWORD).toBe("from-fallback");
   });
 
-  it.each(["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR"])(
+  it.each(["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_HOME"])(
     "keeps the inherited profile's dotenv %s when formatting a repair",
     (key) => {
       vi.stubEnv("OPENCLAW_PROFILE", "work");
       vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-      const custom = path.join(root, "custom");
+      vi.stubEnv(key, undefined);
+      const custom = key === "OPENCLAW_STATE_DIR" ? "~/custom" : path.join(root, "custom");
       writeHomeFile(".openclaw-work/.env", `${key}=${custom}\n`);
       loadCliDotEnv();
       expect(process.env[key]).toBe(custom);
+      if (key === "OPENCLAW_STATE_DIR") {
+        vi.stubEnv(key, path.join(root, "home", "custom"));
+      }
       expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
       vi.stubEnv(key, undefined);
       expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe(
