@@ -472,7 +472,10 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     };
   };
 
-  const isStreamingEligible = (payload: ReplyPayload, options?: { maxTextBytes?: number }) => {
+  const isStreamingEligible = (
+    payload: ReplyPayload,
+    options: { kind: ReplyDispatchKind; maxTextBytes?: number },
+  ) => {
     const reply = resolveSendableOutboundReplyParts(payload);
     const renderPlan = resolveSlackReplyRenderPlan(payload, payload.text, markdownOptions);
     const plannedBlocks =
@@ -496,10 +499,11 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       !plannedBlocks?.length &&
       !resolveSlackReplyBlocks(payload)?.length &&
       reply.hasText &&
-      (!options?.maxTextBytes ||
+      (!options.maxTextBytes ||
         countSlackTextUtf8Bytes(reply.trimmedText) <= options.maxTextBytes) &&
-      !markdownToSlackMessages(reply.trimmedText, Number.POSITIVE_INFINITY, markdownOptions)[0]
-        ?.blocks
+      (options.kind !== "final" ||
+        !markdownToSlackMessages(reply.trimmedText, Number.POSITIVE_INFINITY, markdownOptions)[0]
+          ?.blocks)
     );
   };
 
@@ -514,7 +518,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     if (state.streamSession?.stoppedBySlack) {
       return { visibleReplySent: false };
     }
-    if (!isStreamingEligible(params.payload)) {
+    if (!isStreamingEligible(params.payload, { kind: params.kind })) {
       return await deliverNormally({
         payload: params.payload,
         kind: params.kind,
@@ -644,7 +648,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     payload.isError !== true &&
     streamReady &&
     Boolean(state.streamSession || state.interruptedThreadTs) &&
-    isStreamingEligible(payload, { maxTextBytes: SLACK_EDIT_TEXT_MAX_BYTES });
+    isStreamingEligible(payload, { kind: "final", maxTextBytes: SLACK_EDIT_TEXT_MAX_BYTES });
 
   return Object.assign(state, {
     canFinishNativeFinal,

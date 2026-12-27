@@ -51,6 +51,22 @@ it("sends a final list through the block-capable sender in native progress mode"
   expect(collectNativeStreamTimeline().some(({ params }) => params.text === text)).toBe(false);
 });
 
+it("keeps an intermediate list in the native stream ahead of the final answer", async () => {
+  const text = "- Check staging";
+  await dispatchCardsScenario({
+    events: toolStarts(1),
+    replies: [{ kind: "block", payload: { text } }],
+  });
+
+  expect(deliverRepliesMock).not.toHaveBeenCalled();
+  const streamed = collectNativeStreamTimeline().map(({ params }) => String(params.text ?? ""));
+  const listIndex = streamed.findIndex((value) => value.includes(text));
+  expect(listIndex).toBeGreaterThanOrEqual(0);
+  expect(streamed.findIndex((value) => value.includes(FINAL_REPLY_TEXT))).toBeGreaterThan(
+    listIndex,
+  );
+});
+
 it("drains tool rows the compositor admitted past the budget before an error closeout", async () => {
   await dispatchCardsScenario({
     finalPayload: { text: "it broke", isError: true },

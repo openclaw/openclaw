@@ -425,6 +425,16 @@ describe("Slack Markdown message lists", () => {
     ]);
   });
 
+  it("splits newline mode at paragraphs before splitting a long paragraph around a list", () => {
+    const first = "a".repeat(15);
+    const second = "b".repeat(40);
+    expect(
+      markdownToSlackMessages(`Intro\n\n${first}\n${second}\n\n> - Item`, 40, {
+        chunkMode: "newline",
+      }).map(({ text }) => text.trim()),
+    ).toEqual(["Intro", first, second, "> • Item"]);
+  });
+
   it.each([
     ["**user**[Thu 2026-07-02] authorize", "• `user[Thu 2026-07-02]` authorize"],
     [
@@ -563,6 +573,12 @@ describe("Slack Markdown message lists", () => {
     ["a quoted list", "> - Quoted item", "> • Quoted item"],
     ["a quote inside an item", "- a\n\n  > nested quote", "• a\n\n> nested quote"],
     ["a heading inside an item", "- # Heading item", "• *Heading item*"],
+    ["an empty ordered item", "1. First\n2.\n3. Third", "1. First\n2. \n3. Third"],
+    [
+      "a bare URL that crosses inline styles",
+      "- Read https://docs.example.org/_static_/manual.html",
+      "• Read https://docs.example.org/_static_/manual.html",
+    ],
     [
       "a Slack date token",
       "- Due <!date^1700000000^{date_short}|Nov 14, 2023>",

@@ -106,6 +106,21 @@ function pushInlineText(
   return true;
 }
 
+function bareLinkCrossesBoundary(
+  text: string,
+  offset: number,
+  boundaries: ReadonlySet<number>,
+): boolean {
+  return [...text.matchAll(SLACK_INLINE_TOKEN)].some((match) => {
+    if (!match[2]) {
+      return false;
+    }
+    const start = offset + match.index;
+    const end = start + trimBareLink(match[2]).length;
+    return [...boundaries].some((boundary) => boundary > start && boundary < end);
+  });
+}
+
 function renderListItem(
   ir: MarkdownIR,
   itemStart: number,
@@ -117,6 +132,9 @@ function renderListItem(
   for (const { start, end } of [...styles, ...links]) {
     boundaries.add(Math.max(start, itemStart));
     boundaries.add(Math.min(end, itemEnd));
+  }
+  if (bareLinkCrossesBoundary(ir.text.slice(itemStart, itemEnd), itemStart, boundaries)) {
+    return undefined;
   }
   const elements: RichTextElement[] = [];
   let start = itemStart;
@@ -263,7 +281,7 @@ export function renderSlackMarkdownLists(
     const markerEnd = item.listMarker?.end ?? start;
     const end = Math.min(item.end ?? start, items[index + 1]?.start ?? ir.text.length);
     if (markerEnd >= end) {
-      continue;
+      return undefined;
     }
     const contentEnd = resolveItemContentEnd(ir, markerEnd, end);
     if (

@@ -2,7 +2,11 @@ import type { KnownBlock } from "@slack/types";
 import { eastAsianWidthType } from "get-east-asian-width";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
-import { chunkMarkdownTextWithMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
+import {
+  chunkByParagraph,
+  chunkMarkdownTextWithMode,
+  type ChunkMode,
+} from "openclaw/plugin-sdk/reply-chunking";
 import { resolveTextChunksWithFallback } from "openclaw/plugin-sdk/reply-payload";
 import {
   chunkTextForOutbound,
@@ -502,16 +506,16 @@ export function markdownToSlackMessages(
   limit: number,
   options: SlackMarkdownOptions & { chunkMode?: ChunkMode } = {},
 ): SlackMarkdownMessage[] {
-  const ir = prepareSlackMarkdownIR(markdown, options);
-  if (options.chunkMode === "newline" && !ir.listItems?.length) {
-    const chunks = chunkMarkdownTextWithMode(markdown, limit, "newline");
-    if (chunks.length !== 1 || chunks[0] !== markdown) {
-      return chunks.flatMap((chunk) =>
-        renderSlackMarkdownChunks(prepareSlackMarkdownIR(chunk, options), limit, false),
-      );
-    }
+  const renderSource = (source: string) =>
+    renderSlackMarkdownChunks(prepareSlackMarkdownIR(source, options), limit, true);
+  if (options.chunkMode !== "newline") {
+    return renderSource(markdown);
   }
-  return renderSlackMarkdownChunks(ir, limit, true);
+  return chunkByParagraph(markdown, limit, { splitLongParagraphs: false }).flatMap((paragraph) =>
+    paragraph.length <= limit || prepareSlackMarkdownIR(paragraph, options).listItems?.length
+      ? renderSource(paragraph)
+      : chunkMarkdownTextWithMode(paragraph, limit, "newline").flatMap(renderSource),
+  );
 }
 
 export function prepareSlackSendTextChunks(
