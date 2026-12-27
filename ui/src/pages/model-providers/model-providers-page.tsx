@@ -135,17 +135,14 @@ export function ModelProvidersContent(props: {
               providers.has(card.id) || card.credentialProviderIds.some((id) => providers.has(id))
             );
           }}
-          onCatalogConnect={(providerId) => {
+          onCatalogConnect={(providerId, trigger) => {
             const { login } = props.controller;
             const group = catalogProviders().find((entry) => entry.id === providerId);
-            if (
-              group &&
-              current().props.canMutate &&
-              !login.busy &&
-              !firstRunState().unresolved &&
-              !login.enter(group)
-            ) {
-              void login.open(group.authProviders, { select: group.id });
+            if (group && current().props.canMutate && !login.busy && !firstRunState().unresolved) {
+              login.setReturnFocusTarget(trigger);
+              if (!login.enter(group)) {
+                void login.open(group.authProviders, { select: group.id, returnTarget: trigger });
+              }
             }
           }}
           onDiscover={() =>

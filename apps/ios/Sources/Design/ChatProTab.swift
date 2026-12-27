@@ -29,6 +29,7 @@ struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -91,7 +92,7 @@ struct ChatProTab: View {
             self.sideChatRequest = id
             let request = ChatSideChat.request(
                 target: target,
-                running: row.hasActiveRun == true || model.isSending,
+                running: row.hasActiveRun == true || model.isSending || model.pendingRunCount > 0,
                 incognito: row.isIncognitoSession)
             Task { @MainActor in
                 defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
@@ -119,6 +120,7 @@ struct ChatProTab: View {
     @State private var unavailableSessionLinks: Set<OpenClawChatSessionLink> = []
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
+    var onDesktopVisibilityChange: ((Bool) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
     @State private var changesAvailable: ChatChangesAvailability?
 
@@ -229,6 +231,9 @@ struct ChatProTab: View {
         .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
             // Sidebar navigation keeps this Chat and its editor, but its desktop belongs to the old session.
             self.retireQuestionDesktop()
+        }
+        .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
+            self.onDesktopVisibilityChange?(isVisible)
         }
         .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
             if canPresent { self.presentPendingDesktopIfNeeded() }
@@ -584,6 +589,7 @@ struct ChatProTab: View {
                 if let visit = self.infoVisit, target != visit.target { self.infoVisit = nil }
             }
             .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
+                self.artifactStage?.close()
                 self.unavailableSessionLinks.removeAll()
                 if let visit = self.infoVisit, self.viewModel !== visit.model { self.infoVisit = nil }
             }
@@ -735,23 +741,28 @@ struct ChatProTab: View {
             OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
         ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
-            self.headerAgentIdentity
+            self.headerAgentIdentity.modifier(self.coveredBarItem)
         }
         .axisBehavior(.horizontalOnly)
         .sharedBackgroundVisibility(.hidden)
         if self.viewModel?.sessionViewers.isEmpty == false {
             ToolbarItem(placement: .topBarTrailing) {
-                self.peoplePill
+                self.peoplePill.modifier(self.coveredBarItem)
             }
             .sharedBackgroundVisibility(.hidden)
         }
         if self.offersChatActions {
             ToolbarItem(placement: .topBarTrailing) {
-                self.chatActionsMenu
+                self.chatActionsMenu.modifier(self.coveredBarItem)
             }
             .axisBehavior(.verticalPreferred)
             .sharedBackgroundVisibility(.hidden)
         }
+    }
+
+    private var coveredBarItem: RootSidebarCoveredBarItem {
+        RootSidebarCoveredBarItem(
+            presentation: self.usesVerticalToolbar ? self.headerSidebarAction?.drawerPresentation : nil)
     }
 
     private var chatTalkControl: OpenClawChatTalkControl {

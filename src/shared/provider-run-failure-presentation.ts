@@ -250,6 +250,7 @@ export const API_KEY_EXPIRED_USER_TEXT = formatLegacyRequestFailureText(
   REQUEST_FAILURE_COPY[API_KEY_EXPIRED_ERROR_CODE],
 );
 export const ITEM_CONFLICT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.item_conflict)}`;
+export const REQUEST_TIMEOUT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.timeout)}`;
 export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
   formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]),
 );
