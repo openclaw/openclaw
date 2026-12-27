@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
+import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -24,6 +25,10 @@ import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-run
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveIndependentFallbackRoutes } from "./model-fallback-routes.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import {
+  normalizeConfiguredProviderCatalogModelId,
+  normalizeModelRef,
+} from "./model-selection-normalize.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import type {
@@ -347,9 +352,13 @@ async function acquireDefaultReviewer(
     assertSelectionAllowed: ({ provider, modelId }) =>
       assertOperatorModelAllowed(authority, { provider, model: modelId }),
   };
+  const profileBoundModels = new Set<string>();
   for (const route of resolveIndependentFallbackRoutes({ cfg, agentId })) {
     request.signal?.throwIfAborted();
     const profile = route.configuredFallbackProfileId;
+    if (profile) {
+      profileBoundModels.add(buildModelCatalogMergeKey(route.provider, route.model));
+    }
     const selection = { provider: route.provider, modelId: route.model, profileId: profile };
     const fallback = await runtime
       .acquireSimpleCompletionModelWithSelection(
@@ -369,6 +378,22 @@ async function acquireDefaultReviewer(
     return primary;
   }
   const last = resolveDefaultModelForAgent({ cfg, agentId });
+  if (last) {
+    const normalizedLast = normalizeModelRef(last.provider, last.model, {
+      cfg,
+      allowPluginNormalization: cfg.plugins?.enabled !== false,
+    });
+    const catalogLastModel = normalizeConfiguredProviderCatalogModelId(last.provider, last.model);
+    if (
+      profileBoundModels.has(buildModelCatalogMergeKey(last.provider, last.model)) ||
+      profileBoundModels.has(
+        buildModelCatalogMergeKey(normalizedLast.provider, normalizedLast.model),
+      ) ||
+      profileBoundModels.has(buildModelCatalogMergeKey(last.provider, catalogLastModel))
+    ) {
+      return { error: "Cannot review with the configured fallback account." };
+    }
+  }
   return last
     ? runtime.acquireSimpleCompletionModelWithSelection(guarded, () => ({
         selection: { provider: last.provider, modelId: last.model },

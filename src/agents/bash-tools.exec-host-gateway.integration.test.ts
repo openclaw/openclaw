@@ -141,12 +141,25 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { name: "restricted alias", fallbacks: ["start", "fixture/fixture-model"], alias: true },
     { name: "refused catalog model", fallbacks: ["fixture/other"], ask: true },
     {
+      name: "missing account on the catalog model",
+      fallbacks: ["fixture/other@fixture:review"],
+      allowOther: true,
+      ask: true,
+    },
+    {
+      name: "missing account on a normalized catalog model",
+      catalogModelId: "google/gemini-3.1-pro",
+      fallbacks: ["fixture/google/gemini-3.1-pro@fixture:review"],
+      ask: true,
+    },
+    {
       name: "exhausted fallbacks",
       primary: "acp-worker/chat",
       fallbacks: ["missing/chat"],
       ask: true,
     },
-  ])("reviews a command with $name", async ({ primary, fallbacks, alias, ask }) => {
+  ])("reviews a command with $name", async (scenario) => {
+    const { primary, fallbacks, alias, ask, allowOther } = scenario;
     const requests: unknown[] = [];
     await using server = await startCompletionServer((request, response) => {
       void json(request)
@@ -166,7 +179,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       api: "openai-completions",
       apiKey: "fixture-only",
       baseUrl: server.baseUrl,
-      models: [completionModelDefinition({ id: "other" }), completionModelDefinition()],
+      models: [
+        completionModelDefinition({ id: scenario.catalogModelId ?? "other" }),
+        completionModelDefinition(),
+      ],
     });
     config.agents = { defaults: { workspace: root, model: { primary, fallbacks }, models } };
     const tool = createExecTool({ config, host: "gateway", mode: "auto", safeBins: [], cwd: root });
@@ -174,7 +190,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "fixture-operator",
       scopes: ["operator.write"],
-      modelPolicy: { models: [], allows: (ref) => ref.model !== "other" },
+      modelPolicy: { models: [], allows: (ref) => allowOther || ref.model !== "other" },
     });
     const result = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: "agent:main:fixture", operatorAuthority },
