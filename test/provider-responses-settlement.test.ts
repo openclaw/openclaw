@@ -42,6 +42,47 @@ const shared = [
 const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
+  ...[
+    { outcome: "whole match suffix", from: /answer/, to: "$&!", visible: "draftdraftanswer!" },
+    { outcome: "captured suffix", from: /(answer)/, to: "[$1]", visible: "draftdraft[answer]" },
+    {
+      outcome: "named suffix",
+      from: /(?<word>answer)/,
+      to: "$<word>.",
+      visible: "draftdraftanswer.",
+    },
+    { outcome: "escaped dollar", from: /answer/, to: "$$", visible: "draftdraft$" },
+  ].map(({ outcome, from, to, visible }) => ({
+    outcome: "substitution before live reasoning: " + outcome,
+    raw: "draftdraftanswer",
+    id: "m",
+    bound: 20,
+    visible,
+    live: true,
+    transforms: [{ from, to }],
+    measure: true,
+  })),
+  {
+    outcome: "reordered captures spanning seed and suffix bound live reasoning",
+    raw: "draftdraftanswer",
+    id: "m",
+    bound: 60,
+    live: true,
+    visible: "answerdraft",
+    transforms: [{ from: /(draft)draft(answer)/, to: "$2$1" }],
+    measure: true,
+  },
+  {
+    outcome: "captured suffix after hidden copies leaves live reasoning first",
+    raw: "draftdraftanswer",
+    id: "m",
+    live: true,
+    visible: "answer!",
+    transforms: [
+      { from: /draft/g, to: "" },
+      { from: /answer/, to: "$&!" },
+    ],
+  },
   ...[16, 2048].map((copies) => ({
     outcome: `removed repeated seed (${copies} copies)`,
     raw: "x".repeat(copies) + "answer",
@@ -176,6 +217,25 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           ...shared,
           ...(kind === "text" && seed === "output_item.added"
             ? [
+                ...[16, 256].flatMap((count) =>
+                  ["hidden", "retained", "live"].map((mode) => {
+                    const initialParts = Array.from({ length: count }, (_, index) =>
+                      mode === "retained" && index === count - 1 ? "y" : "x",
+                    );
+                    return {
+                      outcome: "multipart projection: " + mode + " / " + count,
+                      raw: initialParts.join("") + "answer",
+                      initialParts,
+                      parts: [...initialParts, "answer"],
+                      id: "m",
+                      bound: mode === "live" ? undefined : mode === "retained" ? 20 : 100,
+                      visible: mode === "retained" ? "yanswer" : "answer",
+                      live: mode === "live",
+                      transforms: [{ from: /x/g, to: "" }],
+                      measure: true,
+                    };
+                  }),
+                ),
                 {
                   outcome: "missing content part",
                   raw: "answer",
@@ -349,6 +409,7 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           outcome: row.outcome,
           raw: row.raw,
           initial: "initial" in row ? (row.initial ?? "draft") : "draft",
+          initialParts: "initialParts" in row ? row.initialParts : undefined,
           frame: "frame" in row ? row.frame : undefined,
           terminal: "terminal" in row ? row.terminal : undefined,
           prior: "prior" in row ? row.prior : undefined,
@@ -361,7 +422,7 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           parts: "parts" in row ? row.parts : undefined,
           refusal: "refusal" in row,
           later: "later" in row,
-          live: "live" in row,
+          live: "live" in row && row.live,
           transforms: "transforms" in row ? [...(row.transforms ?? [])] : [],
           delivered: signatureOnly ? "" : "visible" in row ? (row.visible ?? row.raw) : row.raw,
           bound: !signatureOnly && "bound" in row ? row.bound : undefined,
@@ -378,6 +439,7 @@ it.each(matrix)(
     boundary,
     raw,
     initial,
+    initialParts,
     frame,
     terminal,
     prior,
@@ -443,7 +505,16 @@ it.each(matrix)(
       yield {
         type: "response.output_item.added",
         output_index: 0,
-        item: item("m", partDone ? "" : initial),
+        item: initialParts
+          ? {
+              ...item("m", ""),
+              content: initialParts.map((value) => ({
+                type: "output_text",
+                text: value,
+                annotations: [],
+              })),
+            }
+          : item("m", partDone ? "" : initial),
       };
       if (frame) {
         yield { ...frame, item_id: "m", output_index: 0, content_index: 0 };
@@ -577,19 +648,20 @@ it.each(matrix)(
       generation: attrs?.["openclaw.model_call.generation_duration_ms"],
     }).toEqual({
       bound,
-      first: prior === "shown" ? 20 : live ? 60 : undefined,
-      generation: interrupt
-        ? undefined
-        : prior === "shown"
-          ? 140
-          : live
-            ? terminal
-              ? 100
-              : 40
-            : undefined,
+      first: bound !== undefined ? undefined : prior === "shown" ? 20 : live ? 60 : undefined,
+      generation:
+        interrupt || bound !== undefined
+          ? undefined
+          : prior === "shown"
+            ? 140
+            : live
+              ? terminal
+                ? 100
+                : 40
+              : undefined,
     });
     if (measure) {
-      expect(settledProjections).toBeLessThanOrEqual(8);
+      expect(settledProjections).toBe(1);
     }
   },
 );

@@ -65,7 +65,8 @@ type Snapshot = {
   timestamp: number;
   kind: "initial" | "subsequent";
   confirmed: boolean;
-  survives?: () => boolean;
+  visible?: boolean;
+  ambiguous?: boolean;
   part?: SnapshotPart;
   compactable?: boolean;
   projected?: true;
@@ -83,42 +84,47 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
   return { index, refusal, text: typeof text === "string" ? text : "" };
 }
 
-function retainedSource(
-  seed: string,
-  part: string,
+type ProjectionGroup = {
+  raw: string;
+  ranges: { candidate: Snapshot; start: number; end: number }[];
+};
+
+function settleTextRanges(
   raw: string,
-  offset: number,
-  project: ResponsesStreamOptions["projectSnapshotText"],
-): boolean {
-  const start = seed ? part.indexOf(seed) : -1;
-  if (start < 0 || !project) {
-    return start >= 0;
+  ranges: ProjectionGroup["ranges"],
+  project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
+) {
+  const positions = new Set<number>();
+  for (const { start, end } of ranges) {
+    positions.add(start);
+    positions.add(end);
   }
-  const ends: number[] = [];
-  for (let at = start; at >= 0; at = part.indexOf(seed, at + seed.length)) {
-    ends.push(offset + at, offset + at + seed.length);
-  }
-  ends.push(raw.length);
+  const sorted = [...positions].toSorted((a, b) => a - b);
+  const ends = [...sorted, raw.length];
   const visible = project(raw, ends, "settled");
-  if (visible === undefined) {
-    return true;
+  if (visible === "") {
+    return;
   }
-  if (!visible) {
-    return false;
+  const mapped = new Map<number, number>();
+  if (visible !== undefined && ends.at(-1) === visible.length) {
+    sorted.forEach((position, i) => {
+      const end = ends[i];
+      if (end !== undefined && end >= 0 && end <= visible.length) {
+        mapped.set(position, end);
+      }
+    });
   }
-  if (ends.at(-1) !== visible.length) {
-    const from = offset + start;
-    return (
-      ends.length === 3 &&
-      project(raw.slice(0, from) + raw.slice(from + seed.length), undefined, "settled") !== visible
-    );
-  }
-  for (let i = 1; i < ends.length; i += 2) {
-    if (ends[i - 1] !== ends[i]) {
-      return true;
+  for (const { candidate, start, end } of ranges) {
+    const from = mapped.get(start);
+    const to = mapped.get(end);
+    if (!candidate.part && start === 0 && end === raw.length && visible) {
+      candidate.visible = true;
+    } else if (from === undefined || to === undefined || from > to) {
+      candidate.ambiguous = true;
+    } else if (from < to) {
+      candidate.visible = true;
     }
   }
-  return false;
 }
 
 export function createResponsesOutputTracker(
@@ -164,6 +170,24 @@ export function createResponsesOutputTracker(
       };
     }
   };
+  const groups = new Map<number | ResponsesOutputIdentityItem, ProjectionGroup>();
+  const includeText = (
+    key: number | ResponsesOutputIdentityItem,
+    candidate: Snapshot,
+    raw: string,
+    part = raw,
+    offset = 0,
+  ) => {
+    const group: ProjectionGroup = groups.get(key) ?? { raw, ranges: [] };
+    const seed = candidate.part?.text ?? part;
+    if (!seed) {
+      return;
+    }
+    for (let at = part.indexOf(seed); at >= 0; at = part.indexOf(seed, at + seed.length)) {
+      group.ranges.push({ candidate, start: offset + at, end: offset + at + seed.length });
+    }
+    groups.set(key, group);
+  };
   const observeProjectedEnd = (index: number, text: string) => {
     const project = options?.projectSnapshotText;
     if (!project || !options?.requestObservation || hasConfirmedSnapshot || !text.trim()) {
@@ -174,11 +198,8 @@ export function createResponsesOutputTracker(
       kind: observedLiveOutput ? "subsequent" : "initial",
       confirmed: false,
       projected: true,
-      survives: () => {
-        const block = message.content[index];
-        return block?.type === "text" && retainedSource(text, text, block.text, 0, project);
-      },
     };
+    includeText(index, candidate, text);
     (candidates ??= new Set()).add(candidate);
     if (!snapshot && !observedLiveOutput) {
       selectSnapshot(candidate);
@@ -378,30 +399,43 @@ export function createResponsesOutputTracker(
           candidates.delete(candidate);
           continue;
         }
-        if (project && contentIndex !== undefined) {
-          const partStart = offsets[part.index] ?? 0;
-          candidate.survives = () => {
-            const block = message.content[contentIndex];
-            const finalText = block?.type === "text" ? block.text : raw;
-            return retainedSource(seed.text, part.text, finalText, partStart, project);
-          };
-          continue;
-        }
-        if (retainedSource(seed.text, part.text, raw, offsets[part.index] ?? 0, project)) {
+        if (project) {
+          includeText(contentIndex ?? completed, candidate, raw, part.text, offsets[part.index]);
+        } else {
           candidate.confirmed = true;
           hasConfirmedSnapshot = true;
-        } else {
-          candidates.delete(candidate);
         }
       }
       selectSnapshot(candidates.values().next().value);
     },
     settleSnapshots() {
       if (candidates) {
-        const first = [...candidates].find(
-          (candidate) => candidate.confirmed || candidate.survives?.(),
-        );
-        if (
+        if (options?.projectSnapshotText) {
+          for (const [key, group] of groups) {
+            const block = typeof key === "number" ? message.content[key] : undefined;
+            const text = block?.type === "text" ? block.text : group.raw;
+            settleTextRanges(text, group.ranges, options.projectSnapshotText);
+          }
+        }
+        let first: Snapshot | undefined;
+        let uncertain: Snapshot | undefined;
+        for (const candidate of candidates) {
+          if (candidate.confirmed || candidate.visible) {
+            first = candidate;
+            break;
+          }
+          if (candidate.ambiguous) {
+            uncertain ??= candidate;
+          }
+        }
+        if (uncertain) {
+          selectSnapshot({
+            timestamp: first?.timestamp ?? Date.now(),
+            kind: uncertain.kind,
+            confirmed: false,
+            projected: true,
+          });
+        } else if (
           first &&
           !first.confirmed &&
           !first.part &&

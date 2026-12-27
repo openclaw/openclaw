@@ -50,6 +50,70 @@ function* replacementOffsets(text: string, from: string | RegExp): Generator<Reg
   }
 }
 
+function replacementWidth(
+  spans: RegExpIndicesArray,
+  prefixSpans: RegExpIndicesArray,
+  textLength: number,
+  length: number,
+  to: string,
+) {
+  const whole = spans[0]!;
+  const [start, end] = whole;
+  let retained = 0;
+  let offset = 0;
+  const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
+  for (const token of to.matchAll(substitutions)) {
+    retained += token.index - offset;
+    offset = token.index + token[0].length;
+    const key = token[0].slice(1);
+    let span: [number, number] | undefined;
+    let prefixSpan: [number, number] | undefined;
+    if (key === "&") {
+      span = whole;
+      prefixSpan = prefixSpans[0];
+    } else if (key === "`") {
+      span = [0, start];
+      prefixSpan = span;
+    } else if (key === "'") {
+      span = [end, textLength];
+      prefixSpan = [prefixSpans[0]?.[1] ?? end, length];
+    } else if (key.startsWith("<") && spans.groups) {
+      const name = key.slice(1, -1);
+      span = spans.groups[name];
+      prefixSpan = prefixSpans.groups?.[name];
+    } else {
+      let index = Number(key);
+      if (
+        key.length === 2 &&
+        index >= spans.length &&
+        Number(key[0]) > 0 &&
+        Number(key[0]) < spans.length
+      ) {
+        index = Number(key[0]);
+        offset--;
+      }
+      if (!(index > 0 && index < spans.length)) {
+        retained += key === "$" ? 1 : token[0].length;
+        continue;
+      }
+      span = spans[index];
+      prefixSpan = prefixSpans[index];
+    }
+    if (span || prefixSpan) {
+      if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
+        return { retained, partial: true };
+      }
+      retained += Math.max(0, Math.min(span[1], prefixSpan[1], length) - span[0]);
+      if (span[1] !== prefixSpan[1] || span[1] > length) {
+        return { retained, partial: true };
+      }
+    }
+  }
+  retained += to.length - offset;
+
+  return { retained, partial: false };
+}
+
 function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
   const initial =
     typeof from === "string" ? undefined : replacementOffsets(text.slice(0, length), from);
@@ -71,56 +135,11 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
     }
     const prefixSpans = standalone?.value ?? spans;
     cursor = end;
-    let offset = 0;
-    const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
-    for (const token of to.matchAll(substitutions)) {
-      retained += token.index - offset;
-      offset = token.index + token[0].length;
-      const key = token[0].slice(1);
-      let span: [number, number] | undefined;
-      let prefixSpan: [number, number] | undefined;
-      if (key === "&") {
-        span = whole;
-        prefixSpan = prefixSpans[0];
-      } else if (key === "`") {
-        span = [0, start];
-        prefixSpan = span;
-      } else if (key === "'") {
-        span = [end, text.length];
-        prefixSpan = [prefixSpans[0]?.[1] ?? end, length];
-      } else if (key.startsWith("<") && spans.groups) {
-        const name = key.slice(1, -1);
-        span = spans.groups[name];
-        prefixSpan = prefixSpans.groups?.[name];
-      } else {
-        let index = Number(key);
-        if (
-          key.length === 2 &&
-          index >= spans.length &&
-          Number(key[0]) > 0 &&
-          Number(key[0]) < spans.length
-        ) {
-          index = Number(key[0]);
-          offset--;
-        }
-        if (!(index > 0 && index < spans.length)) {
-          retained += key === "$" ? 1 : token[0].length;
-          continue;
-        }
-        span = spans[index];
-        prefixSpan = prefixSpans[index];
-      }
-      if (span || prefixSpan) {
-        if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
-          return retained;
-        }
-        retained += Math.max(0, Math.min(span[1], prefixSpan[1], length) - span[0]);
-        if (span[1] !== prefixSpan[1] || span[1] > length) {
-          return retained;
-        }
-      }
+    const width = replacementWidth(spans, prefixSpans, text.length, length, to);
+    retained += width.retained;
+    if (width.partial) {
+      return retained;
     }
-    retained += to.length - offset;
     if (end > length || prefixSpans[0]?.[1] !== end) {
       return retained;
     }
@@ -284,32 +303,38 @@ function wrapStreamTextTransforms(
 }
 
 function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, to: string) {
-  if (to === "$&") {
-    return;
-  }
   const lengthIndex = ends.length - 1;
   const substitution = to.includes("$");
   let index = 0;
   let shift = 0;
-  for (const [match] of replacementOffsets(text, from)) {
+  for (const spans of replacementOffsets(text, from)) {
+    const match = spans[0];
     if (!match) {
       continue;
     }
-    if (substitution) {
-      ends.length = 0;
-      return;
-    }
     const [start, end] = match;
+    const width = substitution
+      ? replacementWidth(spans, spans, text.length, text.length, to).retained
+      : to.length;
     while (index < lengthIndex && ends[index]! <= start) {
-      ends[index++]! += shift;
+      if (ends[index]! >= 0) {
+        ends[index]! += shift;
+      }
+      index++;
     }
     while (index < lengthIndex && ends[index]! < end) {
-      ends[index++] = start + shift;
+      if (ends[index]! >= 0) {
+        ends[index] = !width ? start + shift : to.startsWith("$&") ? ends[index]! + shift : -1;
+      }
+      index++;
     }
-    shift += to.length - (end - start);
+    shift += width - (end - start);
   }
   while (index < lengthIndex) {
-    ends[index++]! += shift;
+    if (ends[index]! >= 0) {
+      ends[index]! += shift;
+    }
+    index++;
   }
   ends[lengthIndex] = text.length + shift;
 }
@@ -328,7 +353,7 @@ function projectSnapshotText(
     ) {
       return undefined;
     }
-    if (partEnds && phase === "settled" && partEnds.length > 3) {
+    if (partEnds?.length && phase === "settled") {
       mapSnapshotRanges(prefix, partEnds, from, to);
     } else {
       partEnds?.forEach((end, index) => {
