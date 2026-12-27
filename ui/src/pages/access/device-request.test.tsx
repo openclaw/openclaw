@@ -345,3 +345,12 @@ it.each([true, false])(
     elsewhere.remove();
   },
 );
+
+it("keeps a keyboard user on the page when the connection is replaced", async () => {
+  const view = await setup("owner", waiting("owner"));
+  document.body.append(view.container);
+  button(view.container, "Review request")!.focus();
+  view.connect(false);
+  await view.settle();
+  expect(document.activeElement).toBe(view.container.querySelector(".ocid-access"));
+});

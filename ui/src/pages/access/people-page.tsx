@@ -110,6 +110,14 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
+  const showPendingDevice = (device: PendingDevice | null) => {
+    // The row goes with its button, so a keyboard user moves to the page first.
+    if (!device && pendingRow?.contains(document.activeElement)) {
+      page?.focus({ preventScroll: true });
+    }
+    setPendingDevice(device);
+  };
+
   // Separate from the inventory, so neither waits for the other. Later answers win.
   const checkPendingDevice = async () => {
     const lookup = ++pendingLookups;
@@ -117,11 +125,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       const device = await readPendingDevice(host().bindRequest());
       if (!disposed && lookup > pendingShown) {
         pendingShown = lookup;
-        // The row goes with its button, so a keyboard user moves to the page first.
-        if (!device && pendingRow?.contains(document.activeElement)) {
-          page?.focus({ preventScroll: true });
-        }
-        setPendingDevice(device);
+        showPendingDevice(device);
         if (lookup > pendingFailure) {
           setPendingFailed(false);
         }
@@ -220,7 +224,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   onSettled(() => {
     observer = observePeople(host(), read, () => {
       setState(null);
-      setPendingDevice(null);
+      showPendingDevice(null);
       // Answers from the old connection must not reach the new one.
       pendingShown = pendingLookups;
       setPendingFailed(false);
