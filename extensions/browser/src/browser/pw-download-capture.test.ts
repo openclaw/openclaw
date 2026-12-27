@@ -12,12 +12,14 @@ import {
   type BrowserDownloadCaptureOptions,
   saveBrowserDownload,
 } from "./pw-download-capture.js";
+import { isSandboxBrowser } from "./pw-session-cdp-transport.js";
 import { ensurePageState } from "./pw-session-state.js";
 import * as pwSession from "./pw-session.js";
 import { waitForDownloadViaPlaywright } from "./pw-tools-core.downloads.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
 
 vi.mock("./pw-session.js", { spy: true });
+vi.mock("./pw-session-cdp-transport.js", { spy: true });
 
 const pendingOr = <T>(outcome: Promise<T>) => Promise.race([outcome, Promise.resolve("pending")]);
 
@@ -217,6 +219,7 @@ describe("downloads that finish on the browser's own filesystem", () => {
   async function openRemotePage(
     beforeRead: () => Promise<void> = async () => {},
     beforeOpen: () => Promise<void> = async () => {},
+    { sandbox = true, beforeProbe = async () => {} } = {},
   ) {
     const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-remote-download-"));
     onTestFinished(async () => await fs.rm(rootDir, { recursive: true, force: true }));
@@ -234,6 +237,7 @@ describe("downloads that finish on the browser's own filesystem", () => {
           throw new Error(attached ? "Protocol error (IO.read): Read failed" : "Session closed");
         }
         if (method === "Runtime.callFunctionOn" && params && "returnByValue" in params) {
+          await beforeProbe();
           return { result: { value: !browser.files.includes(selected) } };
         }
         if (method === "Page.getFrameTree") {
@@ -256,6 +260,7 @@ describe("downloads that finish on the browser's own filesystem", () => {
     const page = newPage();
     browser.openPages = [page];
     vi.mocked(pwSession.getPageForTargetId).mockResolvedValue(page as never);
+    vi.mocked(isSandboxBrowser).mockReturnValue(sandbox);
     const emit = () =>
       page.emit("download", {
         url: () => "https://93.184.216.34/report.bin",
@@ -355,6 +360,55 @@ describe("downloads that finish on the browser's own filesystem", () => {
       setImmediate(resolve);
     });
     expect(beforeRead).not.toHaveBeenCalled();
+  });
+
+  it("reads the browser again for a default wait that lost its managed copy", async () => {
+    const { state, emit } = await openRemotePage();
+    emit();
+    const first = await state.unreportedDownloads![0]!.saved;
+    await fs.rm(first.path);
+    const result = await waitForDownloadViaPlaywright(target);
+    onTestFinished(async () => await fs.rm(result.path, { force: true }));
+    await expect(fs.readFile(result.path)).resolves.toEqual(contents);
+  });
+
+  it("leaves a browser that is not the sandbox to Playwright's own copy", async () => {
+    const newSession = vi.fn(async () => {});
+    const { page, state, emit, rootDir } = await openRemotePage(newSession, undefined, {
+      sandbox: false,
+    });
+    const capture = createDownloadCaptureForPage(page, state, 5_000, { outputRoot: rootDir });
+    const outcome = expect(capture.promise).rejects.toThrow("output directory changed");
+    emit();
+    await outcome;
+    expect(newSession).not.toHaveBeenCalled();
+  });
+
+  it("closes the stream at once when a cancel arrives during the missing-file check", async () => {
+    const probing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { page, state, browser, emit, rootDir } = await openRemotePage(
+      async () => {
+        throw new Error("Protocol error (IO.read): Read failed");
+      },
+      undefined,
+      {
+        beforeProbe: async () => {
+          probing.resolve();
+          await release.promise;
+        },
+      },
+    );
+    const controller = new AbortController();
+    const options = { outputRoot: rootDir, signal: controller.signal };
+    const saving = createDownloadCaptureForPage(page, state, 5_000, options).promise;
+    const outcome = expect(saving).rejects.toThrow("request cancelled");
+    emit();
+    await probing.promise;
+    controller.abort(new Error("request cancelled"));
+    await outcome;
+    await vi.waitFor(() => expect(browser.streamOpen).toBe(false));
+    release.resolve();
   });
 
   it("returns the same default copy to a claim that repeats after a retry", async () => {

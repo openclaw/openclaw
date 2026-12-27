@@ -9,17 +9,17 @@ import type { CDPSession, Download, Page } from "playwright-core";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import { writeExternalFileWithinOutputRoot } from "./output-files.js";
 import { DEFAULT_DOWNLOAD_DIR } from "./paths.js";
-import { browserSidePath } from "./pw-session-cdp-transport.js";
+import { browserSidePath, isSandboxBrowser } from "./pw-session-cdp-transport.js";
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 
 export class DownloadGoneError extends Error {}
 class DownloadOpenError extends Error {}
 const OPEN_FAILED = "Could not open the download. Close any dialog, then try again.";
 const SETUP_TIMEOUT_MS = 5_000;
-const unreadDownloads = new WeakSet<Download>();
+const browserDownloads = new WeakSet<Download>();
 
 export function canReadDownloadAgain(download: Download): boolean {
-  return unreadDownloads.has(download);
+  return browserDownloads.has(download);
 }
 
 type BrowserDownloadCaptureState = {
@@ -108,7 +108,8 @@ async function* readBrowserFile(send: CDPSession["send"], file: string, signal?:
       const read = withTimeout(send("IO.read", { handle, size: 1024 * 1024 }), 30_000);
       const chunk = await racePromiseWithAbortSignal(read, signal).catch(async (cause: unknown) => {
         const gone = () => withTimeout(isBrowserFileGone(send, objectId, file), 5_000);
-        if (!signal?.aborted && (await gone().catch(() => false))) {
+        const probe = async () => await racePromiseWithAbortSignal(gone(), signal);
+        if (!signal?.aborted && (await probe().catch(() => false))) {
           throw new DownloadGoneError("The browser lost the file. Download it again.", { cause });
         }
         throw cause;
@@ -204,7 +205,7 @@ export async function saveBrowserDownload(
       }
       return undefined;
     });
-    if (result) {
+    if (result && (!canReadDownloadAgain(download) || fileExists(result.path))) {
       opts.signal?.throwIfAborted();
       onReadyToPublish?.();
       return result;
@@ -226,14 +227,16 @@ export async function saveBrowserDownload(
           return await fs.copyFile(managed.path, tempPath);
         }
         const file = await readBrowserPath();
-        if (!file || fileExists(file)) {
+        const browser = download.page().context().browser();
+        if (!isSandboxBrowser(browser) || !file || fileExists(file)) {
           throw error;
         }
+        browserDownloads.add(download);
         const reading = copyFromBrowser(download.page(), file, tempPath, signal);
         await racePromiseWithAbortSignal(reading, signal, (aborted) => aborted.reason).catch(
           (cause: unknown) => {
-            if (!(cause instanceof DownloadGoneError)) {
-              unreadDownloads.add(download);
+            if (cause instanceof DownloadGoneError) {
+              browserDownloads.delete(download);
             }
             throw cause;
           },

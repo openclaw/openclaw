@@ -70,6 +70,10 @@ type CdpTransportOptions = {
 
 const remoteDownloadDirs = new WeakMap<Browser, string>();
 
+export function isSandboxBrowser(browser: Browser | null): boolean {
+  return browser ? remoteDownloadDirs.has(browser) : false;
+}
+
 export function browserSidePath(browser: Browser | null, file: string): string {
   const dir = browser ? remoteDownloadDirs.get(browser) : undefined;
   return dir ? path.posix.join(dir, path.basename(file)) : file;
