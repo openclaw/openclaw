@@ -2506,6 +2506,14 @@ describe("Barnacle maintainer handoffs", () => {
     for (const conclusion of ["skipped", "cancelled"]) {
       replacement.conclusion = conclusion;
       assert.equal((await scan()).reason, "unknown-ci-authorization");
+      h.state.workflowRuns.push({
+        ...wait,
+        id: 904,
+        created_at: "2026-10-10T00:00:00Z",
+        pull_requests: [{ number: 10 }],
+      });
+      assert.equal((await scan()).reason, "unknown-ci-authorization");
+      h.state.workflowRuns.pop();
     }
     jobs = [
       {
@@ -2517,6 +2525,19 @@ describe("Barnacle maintainer handoffs", () => {
     ];
     replacement.conclusion = "failure";
     assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    const next = {
+      ...wait,
+      id: 905,
+      created_at: "2026-10-14T11:00:00Z",
+      pull_requests: [{ number: 10 }],
+    };
+    h.state.workflowRuns.push(next, {
+      ...next,
+      id: 906,
+      created_at: "2026-10-14T11:30:00Z",
+      conclusion: "skipped",
+    });
+    assert.equal((await scan()).eligibleAt, "2026-10-21T11:30:00.000Z");
     assert.deepEqual(h.writes, []);
   });
 

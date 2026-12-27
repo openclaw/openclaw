@@ -522,7 +522,7 @@ function required(run) {
 
 export function ciHandoff(snapshot) {
   const ci = selectCiHandoff(snapshot);
-  return ci.unattributedRuns?.length
+  return ci.unattributedRuns?.length || ci.unattributedApproval
     ? { protection: "unknown-ci-authorization", needsSourceCheck: true }
     : ci;
 }
@@ -564,27 +564,21 @@ function selectCiHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false
   if (shared && (sameRepository ? !ordered.some(approvalCapable) : ordered.every(singleSkip))) {
     return {};
   }
-  let pendingApproval;
+  let pendingApproval = false;
+  let needsExecution = false;
   const matching = [];
   for (const run of ordered) {
     if (shared && !run.pull_requests?.length) {
-      if (required(run)) {
-        pendingApproval = run;
-      }
+      needsExecution ||= required(run);
       continue;
     }
-    if (
-      shared &&
-      pendingApproval &&
-      !pendingApproval.pull_requests?.length &&
-      (singleSkip(run) || unexecuted?.has(run))
-    ) {
-      continue;
-    }
-    if (!sameRepository || approvalCapable(run) || pendingApproval) {
+    if (!sameRepository || approvalCapable(run) || pendingApproval || needsExecution) {
       matching.push(run);
     }
-    pendingApproval = required(run) ? run : undefined;
+    pendingApproval = required(run);
+    if (!pendingApproval && !singleSkip(run) && !unexecuted?.has(run)) {
+      needsExecution = false;
+    }
   }
   const confirmed = matchingCiHandoff(pr, matching.toReversed(), unexecuted);
   if (!shared) {
@@ -593,6 +587,7 @@ function selectCiHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false
   const boundary = confirmed.forkRun
     ? time(confirmed.forkRun.created_at)
     : (confirmed.released ?? 0);
+  let unattributedApproval = 0;
   const unattributedRuns = [];
   if (!confirmed.task) {
     for (const run of unattributed) {
@@ -603,13 +598,17 @@ function selectCiHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false
       if (!boundary || !created || (required(run) && created >= boundary)) {
         return { ...unknown, needsSourceCheck: true };
       }
+      if (required(run)) {
+        unattributedApproval = Math.max(unattributedApproval, created);
+        continue;
+      }
       const queued = run.status === "queued" && !run.conclusion && (run.run_attempt ?? 1) === 1;
-      if (!required(run) && !queued) {
+      if (!queued) {
         unattributedRuns.push(run);
       }
     }
   }
-  return { ...confirmed, needsSourceCheck: true, unattributedRuns };
+  return { ...confirmed, needsSourceCheck: true, unattributedRuns, unattributedApproval };
 }
 
 function matchingCiHandoff(pr, matching, unexecuted) {
@@ -706,12 +705,13 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     const checkOverlap = checkApproval || Boolean(ci.task);
     const checkRelease = result.released && pr.base?.repo?.id;
     if (
-      (!ci.approvalIntervals?.length && !ci.unattributedRuns?.length) ||
+      (!ci.approvalIntervals?.length && !ci.unattributedRuns?.length && !ci.unattributedApproval) ||
       (!checkOverlap && !checkRelease)
     ) {
       return result;
     }
     let released = result.released;
+    let executedRunAt = execution?.executedRunAt ?? 0;
     let protection = result.protection;
     const approvalIntervals = [...(execution?.approvalIntervals ?? [])];
     if (result.approvalSince && result.released) {
@@ -723,6 +723,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
         if (outcome.jobless) {
           continue;
         }
+        executedRunAt = Math.max(executedRunAt, outcome.executedRunAt ?? 0);
         if (checkRelease && !outcome.released && !outcome.unexecuted) {
           protection = "unknown-ci-authorization";
         } else if (checkRelease && outcome.released > released) {
@@ -739,6 +740,9 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       }
     }
     if (checkRelease) {
+      if (ci.unattributedApproval && executedRunAt <= ci.unattributedApproval) {
+        return { protection: "unknown-ci-authorization" };
+      }
       for (const run of ci.unattributedRuns ?? []) {
         const outcome = await forkRunOutcome(io, run, false, 0);
         if (outcome.jobless && time(run.created_at) < released) {
@@ -890,6 +894,7 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
     }
     if (starts.length) {
       return {
+        executedRunAt: time(run.created_at),
         released: releasedAt && !approvalSince ? releasedAt : Math.min(...starts),
         approvalSince,
         approvalIntervals,
