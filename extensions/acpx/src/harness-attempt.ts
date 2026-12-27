@@ -32,6 +32,7 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
+  prepareAgentRunTerminalReply,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -65,6 +66,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -136,7 +138,135 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
-const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_TWO_LINE_NOTICE =
+  /(?:^|\n)⚠ ?(agent executor error: generating and executing: A response attempt was discarded due to a generation error\n([^\n]*\S))\s*$/;
+const AGY_CODED_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+// The executor prints a wrapped error's message twice, so the second copy shows where it ends.
+const AGY_WRAPPED_ERROR =
+  /^agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.*\S)\s*: ([A-Z][A-Z_]*) \(code \1\): \2(.*)$/;
+const AGY_GENERATION_EXHAUSTED =
+  /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
+const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
+const AGY_TRANSPORT_START = `${AGY_EXECUTOR_PREFIX}transport error (`;
+const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
+const AGY_EXHAUSTED_START = `${AGY_EXECUTOR_PREFIX}A response attempt was discarded due to a generation error\n${AGY_EXHAUSTED_LINE}`;
+const AGY_TAG_NAMES = [
+  "final",
+  ...["", "antml:", "mm:"].flatMap((prefix) =>
+    ["think", "thinking", "thought", "reasoning"].map((name) => `${prefix}${name}`),
+  ),
+  "internal",
+  "antthinking",
+];
+// Same grammar as core's reasoning tag scanner: a name still being typed, or a known name whose
+// attributes are, which can hold quoted angle brackets.
+const AGY_UNFINISHED_TAG = new RegExp(
+  `<\\s*/?\\s*(?:([a-z\\d:]*)|(?:${AGY_TAG_NAMES.join("|")})[\\s/](?:[^<>"']|"[^"]*"|'[^']*')*(?:"[^"]*|'[^']*)?)$`,
+  "i",
+);
+const dropUnfinishedTag = (text: string) =>
+  text.replace(AGY_UNFINISHED_TAG, (tag, name?: string) =>
+    name === undefined || AGY_TAG_NAMES.some((known) => known.startsWith(name.toLowerCase()))
+      ? ""
+      : tag,
+  );
+const untaggedAgyText = (text: string) =>
+  stripReasoningTagsFromText(text, { mode: "strict", trim: "start", recoverUnclosed: false });
+// The shared rule reads the token's place among the tags, so apply it to the text as sent.
+const isSilentAgyText = (text: string) =>
+  prepareAgentRunTerminalReply({
+    rawText: text.replace(/(^|>)(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|<|$))/iu, "$1$2"),
+  }).terminalReply.disposition === "silent";
+const mayBecomeSilentAgyText = (text: string) => {
+  const settled = dropUnfinishedTag(text);
+  return (
+    isSilentAgyText(settled) ||
+    // Reasoning after the token makes it ordinary text.
+    (!/NO_REPLY\s*<(?!\/)/iu.test(settled) && mayBecomeAcpSilentText(untaggedAgyText(settled)))
+  );
+};
+// The second line may still be streaming, so any prefix of it counts.
+const matchAgyNotice = (text: string) => {
+  const notice = AGY_TWO_LINE_NOTICE.exec(text);
+  const line = notice?.[2];
+  return line && (line.startsWith(AGY_EXHAUSTED_LINE) || AGY_EXHAUSTED_LINE.startsWith(line))
+    ? notice
+    : AGY_NOTICE.exec(text);
+};
+const matchAgyBackendError = (body: string) => {
+  const [, status, message = "", code, rest] = AGY_WRAPPED_ERROR.exec(body) ?? [];
+  if (rest === "") {
+    return { wrapped: true, code, status: Number(status), message };
+  }
+  const coded = AGY_CODED_ERROR.exec(body);
+  return coded
+    ? { wrapped: false, code: coded[1], status: Number(coded[2]), message: coded[3] ?? "" }
+    : undefined;
+};
+const isAgyError = (body: string) =>
+  Boolean(matchAgyBackendError(body)) || AGY_GENERATION_EXHAUSTED.test(body);
+const mayBecomeAgyError = (body: string) => {
+  if (AGY_EXHAUSTED_START.startsWith(body) || AGY_TRANSPORT_START.startsWith(body)) {
+    return true;
+  }
+  if (body.startsWith(AGY_EXHAUSTED_START)) {
+    return " attempts".startsWith(body.slice(AGY_EXHAUSTED_START.length).replace(/^\d+/, ""));
+  }
+  if (body.includes("\n")) {
+    return false;
+  }
+  const wrapped = body.startsWith(AGY_TRANSPORT_START);
+  const rest = wrapped
+    ? body.slice(AGY_TRANSPORT_START.length).replace(/^\w+/, "")
+    : body.replace(/^[A-Z][A-Z_]*/, "");
+  const shape = rest.replace(/\d/g, "0");
+  return wrapped
+    ? ", HTTP 000): ".startsWith(shape) || shape.startsWith(", HTTP 000): ")
+    : rest !== body && " (code 000): ".startsWith(shape);
+};
+// A line break ends an error, so whatever follows on later lines cannot undo it.
+const agyErrorProgress = (notice: string) => {
+  const body = notice.replace(/^⚠ ?/, "").trimEnd();
+  const lines = body.split("\n");
+  const errors = [lines[0] ?? "", lines.slice(0, 2).join("\n")].map((error) => error.trimEnd());
+  if (errors.some((error) => isAgyError(error) || AGY_WRAPPED_ERROR.test(error))) {
+    return "done";
+  }
+  return mayBecomeAgyError(body) ? "open" : "no";
+};
+// A silent wake-up can share the error's message, so drop it to leave the error last.
+const dropSilenceAfterAgyError = (text: string, streaming = false) => {
+  const isSilence = (suffix: string) => {
+    return (
+      isSilentAgyText(suffix) ||
+      (!untaggedAgyText(suffix).trim() && suffix.includes("</")) ||
+      (streaming && mayBecomeSilentAgyText(suffix))
+    );
+  };
+  // Reasoning in the wake-up can hold its own "⚠" line, so try every one.
+  for (const { index } of [...text.matchAll(/^⚠/gm)].toReversed()) {
+    for (const cut of text.slice(index).matchAll(/\s*[\n<]/g)) {
+      const settled = text.slice(0, index + cut.index);
+      // No error has a third line.
+      if (settled.slice(index).split("\n").length > 2) {
+        break;
+      }
+      const body = matchAgyNotice(settled)?.[1] ?? "";
+      // Only a line break ends a bare error's message, so a tag on its line belongs to it.
+      const ended = cut[0].includes("\n") || !AGY_CODED_ERROR.test(body);
+      if (ended && isAgyError(body) && isSilence(text.slice(settled.length))) {
+        return settled;
+      }
+    }
+  }
+  return text;
+};
+const dropAgyErrors = (text: string): string => {
+  const notice = matchAgyNotice(text);
+  return notice && isAgyError(notice[1] ?? "")
+    ? dropAgyErrors(text.slice(0, notice.index).trimEnd())
+    : text;
+};
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -586,6 +716,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
+  let unsharedInputs = 0;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -595,6 +726,7 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
+  let onlyUsageBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
   let pendingNewAssistantStream = false;
@@ -604,6 +736,8 @@ export async function runAcpHarnessAttempt(params: {
   let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
+  const isSilentSegment = (value: string) =>
+    antigravity ? isSilentAgyText(value) : isSilentReplyText(plainSilentLine(value));
   const joinedText = () => {
     if (!text) {
       return plainSilentLine(segmentText);
@@ -616,28 +750,70 @@ export async function runAcpHarnessAttempt(params: {
     if (!antigravity) {
       return joinedText();
     }
-    const joined = joinedText().trimEnd();
-    const notice = AGY_NOTICE.exec(joined);
+    const joined = dropSilenceAfterAgyError(joinedText(), true).trimEnd();
+    const notice = matchAgyNotice(joined);
     if (!notice) {
       return joined;
     }
-    const visible = joined.slice(0, notice.index).trimEnd();
-    return isSilentReplyText(visible) ? "" : visible;
+    const visible = dropAgyErrors(joined.slice(0, notice.index).trimEnd());
+    return isSilentSegment(visible) ? "" : visible;
   };
+  // A usage update can arrive inside an error or before a new reply. Text after it stays in the
+  // segment, with the place recorded here, until it completes the error or rules it out.
+  let openJoins: number[] = [];
+  let openErrorStart = 0;
+  // A thought or tool call inside a message ends an error, but not the message. If the text around
+  // it would still form an error, it becomes separate paragraphs at this place.
+  let openBreak: number | undefined;
+  const classifySegment = () => {
+    segmentMayBeSilent = antigravity
+      ? mayBecomeSilentAgyText(segmentText)
+      : mayBecomeAcpSilentText(segmentText);
+  };
+  const splitJoins = () => {
+    const source = segmentText;
+    const starts = [0, ...openJoins];
+    openJoins = [];
+    for (const [i, start] of starts.entries()) {
+      if (i) {
+        finishSegment();
+      }
+      segmentText = source.slice(start, starts[i + 1]);
+    }
+    classifySegment();
+  };
+  const settleJoins = () => {
+    if (openJoins.length) {
+      splitJoins();
+    }
+  };
+  const endsInOpenAgyError = () => {
+    const notice = matchAgyNotice(segmentText);
+    if (!notice) {
+      return false;
+    }
+    openErrorStart = segmentText.indexOf("⚠", notice.index);
+    return agyErrorProgress(segmentText.slice(openErrorStart)) === "open";
+  };
+  const joinsAgyError = (next: string) =>
+    endsInOpenAgyError() && agyErrorProgress(segmentText.slice(openErrorStart) + next) !== "no";
   const finishSegment = () => {
-    if (isSilentReplyText(plainSilentLine(segmentText))) {
+    settleJoins();
+    if (isSilentSegment(segmentText)) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
-      text = joinedText();
+      text = antigravity ? dropSilenceAfterAgyError(joinedText()) : joinedText();
     }
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
+    openBreak = undefined;
   };
   let assistantStarted = false;
   let reasoning = "";
   let started = false;
   let backendFailed = false;
+  let retriesExhausted = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -754,8 +930,16 @@ export async function runAcpHarnessAttempt(params: {
           if (!canSteer()) {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
+          unsharedInputs += submitting ? 0 : 1;
           submitting = true;
         },
+      });
+      submission.catch((error: unknown) => {
+        const code = (error as { code?: unknown } | undefined)?.code;
+        // acpx uses these codes only when the agent did not take the input.
+        if (submitting && (code === "ACP_TURN_NOT_ACTIVE" || code === "ACP_STEERING_UNSUPPORTED")) {
+          unsharedInputs -= 1;
+        }
       });
       if (deadline) {
         const submitted = await racePromiseWithAbortSignal(submission, deadline).then(
@@ -1644,7 +1828,9 @@ export async function runAcpHarnessAttempt(params: {
         assistantMessageIndex += 1;
         publishedLength = 0;
         replace = hasPublishedAssistantText;
-        const supersededText = preToolFallbackText.trimEnd();
+        const supersededText = (
+          antigravity ? dropAgyErrors(preToolFallbackText) : preToolFallbackText
+        ).trimEnd();
         const handoffItemId = lastCommentaryItemId;
         lastCommentaryItemId = undefined;
         if (replace && supersededText.trim()) {
@@ -1739,7 +1925,11 @@ export async function runAcpHarnessAttempt(params: {
       onPermissionRequest,
       onElicitation: (request, context) => {
         replaySafe = false;
-        return awaitUser(() => elicit(request, context));
+        return awaitUser(async () => {
+          const response = await elicit(request, context);
+          unsharedInputs += response.action === "accept" ? 1 : 0;
+          return response;
+        });
       },
       ...(images.length
         ? {
@@ -1768,6 +1958,7 @@ export async function runAcpHarnessAttempt(params: {
           contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
           contextUsed = asPositiveFiniteNumber(event.used) ?? contextUsed;
           if (event.tag === "usage_update" && params.agent === "antigravity") {
+            onlyUsageBoundary ||= !fallbackBoundary;
             fallbackBoundary = true;
           }
           const status = event.compaction?.status;
@@ -1820,6 +2011,7 @@ export async function runAcpHarnessAttempt(params: {
           }
           if (event.stream === "thought") {
             fallbackBoundary = true;
+            onlyUsageBoundary = false;
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
@@ -1828,19 +2020,42 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            const sameIdentifiedSegment = Boolean(
+            let sameIdentifiedSegment = Boolean(
               segmentText &&
               event.messageId &&
               segmentMessageId &&
               event.messageId === segmentMessageId,
             );
+            let carriedText = "";
+            if (antigravity && toolBoundaryPending && sameIdentifiedSegment) {
+              // A message can span a tool call, but an error in front of the call is over.
+              const settledText = dropSilenceAfterAgyError(segmentText, true);
+              if (dropAgyErrors(settledText) !== settledText) {
+                carriedText = segmentText.slice(settledText.length);
+                segmentText = settledText;
+                finishSegment();
+                sameIdentifiedSegment = false;
+              }
+            }
             if (
               segmentText &&
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : fallbackBoundary)
+                : fallbackBoundary &&
+                  !(antigravity && onlyUsageBoundary && joinsAgyError(event.text)))
             ) {
               finishSegment();
+            } else if (segmentText && fallbackBoundary && !sameIdentifiedSegment) {
+              openJoins.push(segmentText.length);
+            } else if (
+              antigravity &&
+              openBreak === undefined &&
+              sameIdentifiedSegment &&
+              fallbackBoundary &&
+              !onlyUsageBoundary &&
+              endsInOpenAgyError()
+            ) {
+              openBreak = segmentText.length;
             }
             if (toolBoundaryPending) {
               toolBoundaryPending = false;
@@ -1855,10 +2070,24 @@ export async function runAcpHarnessAttempt(params: {
               }
             }
             fallbackBoundary = false;
+            onlyUsageBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            segmentText += event.text;
+            segmentText += carriedText + event.text;
+            if (openJoins.length || openBreak !== undefined) {
+              const progress = agyErrorProgress(segmentText.slice(openErrorStart));
+              if (progress === "done") {
+                openJoins = openBreak === undefined ? [] : [openBreak];
+              }
+              if (progress !== "open") {
+                openBreak = undefined;
+                if (openJoins.length) {
+                  splitJoins();
+                  segmentMessageId = event.messageId;
+                }
+              }
+            }
             if (segmentMayBeSilent) {
-              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
+              classifySegment();
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
@@ -1866,10 +2095,15 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
+          onlyUsageBoundary = false;
+          settleJoins();
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
-          const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
+          const finishedText = antigravity ? dropAgyErrors(text) : text;
+          const commentary = (
+            !segmentText || !segmentMayBeSilent ? visibleText() : finishedText
+          ).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
             preToolEmitted = true;
             if (input.onCommentaryText) {
@@ -1911,22 +2145,37 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      // With no answer after the last tool call, the text before it becomes the reply.
+      const reply = text || preToolFallbackText;
+      const notice = antigravity ? matchAgyNotice(reply) : null;
       const body = notice?.[1] ?? "";
-      const backend = AGY_BACKEND_ERROR.exec(body);
+      const backend = matchAgyBackendError(body);
+      const exhausted = AGY_GENERATION_EXHAUSTED.exec(body);
       if (
         !notice ||
         (!backend &&
+          !exhausted &&
           (body !== AGY_VERIFICATION_REQUIRED ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
       ) {
         return undefined;
       }
-      text = text.slice(0, notice.index).trimEnd();
-      if (isSilentReplyText(plainSilentLine(text))) {
+      if (!text) {
+        preToolFallbackText = "";
+      }
+      text = dropAgyErrors(reply.slice(0, notice.index).trimEnd());
+      if (isSilentSegment(text)) {
         sawSilentSegment = true;
         text = "";
+      }
+      if (exhausted) {
+        // Antigravity has already retried, so another prompt would only repeat the failure.
+        return {
+          retry: false,
+          exhausted: true,
+          error: new Error(`${params.label} generation failed: ${exhausted[1]}. ${exhausted[2]}`),
+        };
       }
       if (!backend) {
         return {
@@ -1942,11 +2191,17 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      const [, code, httpStatus, message] = backend;
-      const status = Number(httpStatus);
+      const { wrapped, code, status, message } = backend;
+      const summary = `${params.label} backend error: ${code} (code ${status})`;
+      // Fallback reads the error text too, so another error quoted there must not set the reason.
+      const quoteStart = message.search(/\b[A-Z][A-Z_]* \(code \d{3}\)/);
+      const ownMessage =
+        quoteStart < 0 ? message : message.slice(0, quoteStart).replace(/[\s:]+$/, "");
       return {
+        // The executor has given up on a wrapped error, so leave the retry to the shared policy.
         retry:
           mayRetry &&
+          !wrapped &&
           (status === 429 ||
             status >= 500 ||
             (status === 404 &&
@@ -1954,7 +2209,12 @@ export async function runAcpHarnessAttempt(params: {
                 text || preToolFallbackText || sawSilentSegment || reasoning || toolUpdates.size,
               ))),
         error: Object.assign(
-          new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
+          new Error(
+            ownMessage ? `${summary}: ${ownMessage}` : summary,
+            quoteStart < 0
+              ? undefined
+              : { cause: new Error(`${code} (code ${status}): ${message}`) },
+          ),
           { status, code },
         ),
       };
@@ -1990,6 +2250,7 @@ export async function runAcpHarnessAttempt(params: {
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
     if (backendError) {
       backendFailed = true;
+      retriesExhausted = backendError.exhausted === true && !approvalFailure;
       throw approvalFailure ?? backendError.error;
     }
     if (!text && preToolFallbackText) {
@@ -2206,6 +2467,22 @@ export async function runAcpHarnessAttempt(params: {
 
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
+  const replayMetadata = {
+    hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
+    // Another model never sees an accepted follow-up or form answer.
+    replaySafe: replaySafe || (backendFailed && !unsharedInputs && toolUpdates.size === 0),
+  };
+  if (
+    retriesExhausted &&
+    (input.isFinalFallbackAttempt === true ||
+      !replayMetadata.replaySafe ||
+      replayMetadata.hadPotentialSideEffects)
+  ) {
+    // This error type stops model fallback, so use it only when no other model may answer.
+    failure = new AgentHarnessPreflightError(formatErrorMessage(failure), {
+      userMessage: `${params.label} ran out of retries before it could answer. Choose another model, and check what this turn already did before you send the message again.`,
+    });
+  }
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -2245,10 +2522,7 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTargets: [],
     ...deliveredFacts,
     cloudCodeAssistFormatError: false,
-    replayMetadata: {
-      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
-    },
+    replayMetadata,
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,

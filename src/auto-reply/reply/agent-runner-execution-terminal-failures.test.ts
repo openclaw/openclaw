@@ -129,14 +129,19 @@ it.each([
     expected: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
   },
   { message: "private provider detail", expected: "Agent run failed" },
+  {
+    message: "private provider detail",
+    notice: "Choose another model before you send the message again.",
+    expected: "Choose another model before you send the message again.",
+  },
 ])(
-  "egresses only host missing-reply copy from an incomplete turn",
-  async ({ message, expected }) => {
+  "egresses only public failure copy from an incomplete turn",
+  async ({ message, notice, expected }) => {
     state.runWithModelFallbackMock.mockResolvedValueOnce({
       result: {
         payloads: [],
         meta: {
-          error: { kind: "incomplete_turn", message, fallbackSafe: false },
+          error: { kind: "incomplete_turn", message, notice, fallbackSafe: false },
           terminalReply: { disposition: "empty" },
           terminalReplyExpectation: "result-required",
         },

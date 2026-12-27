@@ -3686,6 +3686,935 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     25_000,
   );
 
+  const generationExhausted =
+    "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
+  const unfinished =
+    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): One example is:";
+  const quotedCode =
+    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Example: RESOURCE_EXHAUSTED (code 429): quota: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota";
+  const wrappedInvalidArgument =
+    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  it.each([
+    {
+      name: "exhausted generation retries",
+      notice: generationExhausted,
+      error: {
+        message:
+          "Fixture ACP generation failed: A response attempt was discarded due to a generation error. Output retries exhausted after 4 attempts",
+      },
+    },
+    {
+      name: "a wrapped HTTP 400",
+      notice: wrappedInvalidArgument,
+      error: {
+        status: 400,
+        code: "INVALID_ARGUMENT",
+        message:
+          "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      },
+    },
+    {
+      name: "a wrapped HTTP 400 that quotes another code",
+      notice: quotedCode,
+      error: {
+        status: 400,
+        code: "INVALID_ARGUMENT",
+        message: "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Example",
+        cause: {
+          message: "INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota",
+        },
+      },
+    },
+  ])(
+    "fails the turn on an executor error with $name",
+    async ({ notice, error }) => {
+      const { result, history, shown } = await runBackendErrorTurn([
+        "--antigravity",
+        "--backend-error=1",
+        `--backend-notice=${notice}`,
+      ]);
+      expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error });
+      expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: false, replaySafe: true });
+      expect(history).toHaveLength(1);
+      expect(new Set(shown)).toEqual(new Set(["Checking."]));
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+    25_000,
+  );
+
+  const [discarded, retriesLine] = generationExhausted.split("\n");
+  it.each([
+    { name: "between its lines", chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`] },
+    {
+      name: "inside its second line",
+      chunks: [`\n⚠ ${discarded}\nOutput retries exhausted after 4`, " attempts"],
+    },
+    {
+      name: "before and inside the warning",
+      chunks: ["Checking.", `⚠ ${discarded}`, `\n${retriesLine}`],
+      shown: ["Checking."],
+    },
+    {
+      name: "inside its executor prefix",
+      chunks: ["\n⚠ agent exec", generationExhausted.slice("agent exec".length)],
+    },
+    {
+      name: "inside a wrapped HTTP 400",
+      chunks: [
+        "\n⚠ agent executor error: generating and executing: transport error (InvalidArgument,",
+        wrappedInvalidArgument.slice(wrappedInvalidArgument.indexOf(" HTTP 400")),
+      ],
+      message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    },
+    {
+      name: "inside a coded error",
+      chunks: ["\n⚠ PERMISSION_DENIED (code", " 403): The caller does not have permission."],
+      message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
+    },
+    ...["Request con", "Request contains an invalid argument"].map((end) => {
+      const at = wrappedInvalidArgument.lastIndexOf(end) + end.length;
+      return {
+        name: `after "${end}" in a wrapped HTTP 400`,
+        chunks: [`\n⚠ ${wrappedInvalidArgument.slice(0, at)}`, wrappedInvalidArgument.slice(at)],
+        message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      };
+    }),
+    ...[
+      { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument, start: "Request co" },
+      {
+        name: "a wrapped HTTP 400's code",
+        notice: wrappedInvalidArgument,
+        start: "INVALID_ARGUME",
+      },
+      { name: "a wrapped HTTP 400's prefix", notice: wrappedInvalidArgument, start: "age" },
+      { name: "exhausted retries", notice: generationExhausted, start: "due to a ge" },
+    ].map(({ name, notice, start }) => {
+      const at = (start === "age" ? 0 : notice.lastIndexOf(start)) + start.length;
+      return {
+        name: `around a one-letter chunk of ${name}`,
+        chunks: [`\n⚠ ${notice.slice(0, at)}`, notice.slice(at, at + 1), notice.slice(at + 1)],
+        message:
+          notice === generationExhausted
+            ? "Output retries exhausted after 4 attempts"
+            : "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      };
+    }),
+    ...[" RESOURCE", "_EXHAUSTED", " (code 429)", " 429)", ": quota", "uota"].map((start) => {
+      const at = quotedCode.lastIndexOf(start);
+      return {
+        name: `before "${start}" in a code quoted in a wrapped HTTP 400`,
+        chunks: [`\n⚠ ${quotedCode.slice(0, at)}`, quotedCode.slice(at)],
+        message: "INVALID_ARGUMENT (code 400): Example",
+      };
+    }),
+    {
+      name: "before one letter of a code quoted in a wrapped HTTP 400",
+      chunks: [
+        `\n⚠ ${quotedCode.slice(0, quotedCode.lastIndexOf(" RESOURCE"))}`,
+        " R",
+        "ESOURCE_EXHAUSTED (code 429): quota",
+      ],
+      message: "INVALID_ARGUMENT (code 400): Example",
+    },
+    {
+      name: "before the words that lead to a quoted code",
+      chunks: [
+        `\n⚠ ${quotedCode.slice(0, quotedCode.lastIndexOf("ample:"))}`,
+        "ample:",
+        " RESOURCE_EXHAUSTED (code 429): quota",
+      ],
+      message: "INVALID_ARGUMENT (code 400): Example",
+    },
+    {
+      name: "after a space inside a wrapped HTTP 400",
+      chunks: [
+        "\n⚠ " + wrappedInvalidArgument.replace(/contains an invalid argument\.$/, ""),
+        "contains an invalid argument.",
+      ],
+      message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    },
+    {
+      name: "between its lines and before a silent wake-up",
+      chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`, "\n\nNO_REPLY"],
+    },
+    {
+      name: "between its lines and before a wake-up without a line break",
+      chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`, "NO_REPLY"],
+    },
+    {
+      name: "between its lines and around a blank chunk before a wake-up",
+      chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`, "\n\n", "NO_REPLY"],
+    },
+  ])(
+    "recognizes a warning when a usage update arrives $name",
+    async ({ chunks, shown = [], message = "Output retries exhausted after 4 attempts" }) => {
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          for (const text of chunks) {
+            await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+            await params.onEvent?.(usageUpdate(10_000));
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const onPartialReply = vi.fn();
+      const { terminal } = await runAttempt(
+        makeInput({ onPartialReply }),
+        runtime,
+        ["fixture"],
+        "antigravity",
+      );
+      expect(terminal).toMatchObject({
+        kind: "failed",
+        error: { message: expect.stringContaining(message) },
+      });
+      const partials = onPartialReply.mock.calls.map(([reply]) => reply.text).filter(Boolean);
+      expect([...new Set(partials)]).toEqual(shown);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+  );
+
+  async function runMessage(chunks: string[], messageId?: string) {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const [index, text] of chunks.entries()) {
+          if (index === 1) {
+            await params.onEvent?.(usageUpdate(10_000));
+          }
+          const event = { type: "text_delta", stream: "output", text, messageId } as const;
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const { terminal, assistantTexts } = await runAttempt(
+      makeInput({ onPartialReply }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    return { terminal, assistantTexts, partials: JSON.stringify(onPartialReply.mock.calls) };
+  }
+
+  it.each([
+    { name: "exhausted retries", notice: generationExhausted, tool: false },
+    { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument, tool: false },
+    { name: "exhausted retries before a tool call", notice: generationExhausted, tool: true },
+  ])("keeps $name through a tagged silent wake-up", async ({ notice, tool }) => {
+    for (const chunks of [
+      ["<final>NO_REPLY</final>"],
+      ["<", "final", ">NO", "_REPLY", "</fi", "nal>"],
+      ["<think>Looking</think><final>NO_REPLY</final>"],
+      ["<thi", "nk>Look", "ing</thin", "k>", "NO_", "REPLY"],
+    ]) {
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: `Checking.\n⚠ ${notice}`,
+          });
+          await params.onEvent?.(usageUpdate(10_000));
+          if (tool) {
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              title: "Read notes.md",
+              text: "Read notes.md",
+              status: "completed",
+            });
+          }
+          for (const text of chunks) {
+            await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const onPartialReply = vi.fn();
+      const { terminal } = await runAttempt(
+        makeInput({ onPartialReply }),
+        runtime,
+        ["fixture"],
+        "antigravity",
+      );
+      expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+      expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/⚠|final|NO_REPLY|Looking/);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    { name: "exhausted retries", notice: generationExhausted },
+    { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument },
+    {
+      name: "a bare HTTP 403",
+      notice: "PERMISSION_DENIED (code 403): The caller does not have permission.",
+    },
+  ])("fails on $name when its own message ends in silence", async ({ notice }) => {
+    for (const chunks of [
+      ["\n<think>Looking</think><final>NO_REPLY</final>"],
+      ["\n<thi", "nk>Look", "ing</think>", "<fin", "al>NO_", "REPLY</final>"],
+      ["\n", "NO_", "REPLY"],
+      ["\n<think>⚠ Looking</think><final>NO_REPLY</final>"],
+      ["\n<think>Looking\n", "⚠ Hm</think>", "<final>NO_REPLY</final>"],
+    ]) {
+      const { terminal, partials } = await runMessage([`Checking.\n⚠ ${notice}`, ...chunks], "m1");
+      expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+      expect(partials).not.toMatch(/⚠|final|NO_|Looking/);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    {
+      name: "a paragraph after an executor example",
+      chunks: [
+        "⚠ agent executor error: generating and executing: this is an example.",
+        "Try another model.",
+      ],
+      reply:
+        "⚠ agent executor error: generating and executing: this is an example.\n\nTry another model.",
+    },
+    {
+      name: "a paragraph after a capitalized warning",
+      chunks: ["⚠ WARNING", " (see the docs) Try another model."],
+      reply: "⚠ WARNING\n\n (see the docs) Try another model.",
+    },
+    ...[
+      quotedCode.slice(0, quotedCode.indexOf(" RESOURCE")),
+      wrappedInvalidArgument.slice(0, wrappedInvalidArgument.indexOf(" contains")),
+      "PERMISSION",
+      "agent executor",
+    ].flatMap((start) =>
+      [
+        ["OK", ", the tests pass."],
+        ["OK", ", the tests pass.\nSo", " merge it."],
+      ].map((chunks) => ({
+        name: `a reply sent as ${JSON.stringify(chunks)} after "${start.slice(-20)}"`,
+        chunks: [`⚠ ${start}`, ...chunks],
+        reply: `⚠ ${start}\n\n${chunks.join("")}`,
+      })),
+    ),
+    {
+      name: "a sentence on the line of a quoted warning",
+      chunks: [`⚠ ${wrappedInvalidArgument} Try another model.`],
+      reply: `⚠ ${wrappedInvalidArgument} Try another model.`,
+    },
+  ])("keeps $name in the reply", async ({ chunks, reply }) => {
+    const { terminal, assistantTexts } = await runMessage(chunks);
+    expect(terminal).toEqual({ kind: "ok" });
+    expect(assistantTexts).toEqual([reply]);
+  });
+
+  it.each([
+    ...["", "antml:", "mm:"].flatMap((prefix) =>
+      ["think", "thinking", "thought", "reasoning"].map((name) => prefix + name),
+    ),
+    "internal",
+    "antthinking",
+    'reasoning kind="a > b"',
+    "reasoning kind='<a> b'",
+  ])("hides a warning while a <%s> wake-up streams", async (tag) => {
+    const name = tag.split(" ")[0];
+    const wake = `\n<${tag}>Looking</${name}><final>NO_REPLY</final>`;
+    for (let at = 1; at < wake.length; at += 1) {
+      const { terminal, partials } = await runMessage(
+        [`Checking.\n⚠ ${generationExhausted}`, wake.slice(0, at), wake.slice(at)],
+        "m1",
+      );
+      expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+      expect(partials).not.toMatch(/⚠|<|NO_|Looking/);
+    }
+  });
+
+  it.each([
+    { name: "an answer", chunks: ["\nThe tests pass."], reply: "The tests pass." },
+    {
+      name: "a tagged answer",
+      before: "\n<think>Look",
+      chunks: ["ing</think>The tests pass."],
+      reply: "<think>Looking</think>The tests pass.",
+    },
+    { name: "a silent wake-up", chunks: ["\nNO_", "REPLY"], reply: undefined },
+    { name: "nothing", chunks: [], reply: undefined },
+  ])(
+    "settles a warning before a tool call when $name follows in the same message",
+    async ({ before = "", chunks, reply }) => {
+      for (const notice of [generationExhausted, wrappedInvalidArgument]) {
+        streamMock.consume.mockImplementation(
+          async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+            const say = async (text: string) => {
+              const event = {
+                type: "text_delta",
+                stream: "output",
+                text,
+                messageId: "m1",
+              } as const;
+              await params.onOutputEvent?.(event);
+            };
+            await params.onPromptStarted?.({ authoritative: true });
+            await say(`Checking.\n⚠ ${notice}${before}`);
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              title: "Read notes.md",
+              text: "Read notes.md",
+              status: "completed",
+            });
+            for (const text of chunks) {
+              await say(text);
+            }
+            return { sawOutput: true, terminalStatus: "completed" };
+          },
+        );
+        const runtime = makeRuntime();
+        vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+        const onPartialReply = vi.fn();
+        const { terminal, assistantTexts } = await runAttempt(
+          makeInput({ onPartialReply }),
+          runtime,
+          ["fixture"],
+          "antigravity",
+        );
+        expect(terminal).toMatchObject({ kind: reply ? "ok" : "failed" });
+        if (reply) {
+          expect(assistantTexts.map((text) => text.trim())).toEqual([reply]);
+        }
+        expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("⚠");
+      }
+    },
+  );
+
+  it.each(["thought", "tool call"])(
+    "never joins an error across a %s in the same message",
+    async (boundary) => {
+      const run = async (chunks: string[]) => {
+        streamMock.consume.mockImplementation(
+          async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+            await params.onPromptStarted?.({ authoritative: true });
+            for (const [index, text] of chunks.entries()) {
+              if (index === 1) {
+                await params.onOutputEvent?.(
+                  boundary === "thought"
+                    ? { type: "text_delta", stream: "thought", text: "Now the code." }
+                    : {
+                        type: "tool_call",
+                        toolCallId: "tool-1",
+                        title: "Read notes.md",
+                        text: "Read notes.md",
+                        status: "completed",
+                      },
+                );
+              }
+              const event = {
+                type: "text_delta",
+                stream: "output",
+                text,
+                messageId: "m1",
+              } as const;
+              await params.onOutputEvent?.(event);
+            }
+            return { sawOutput: true, terminalStatus: "completed" };
+          },
+        );
+        const runtime = makeRuntime();
+        vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+        return await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+      };
+      for (const notice of [generationExhausted, wrappedInvalidArgument]) {
+        const example = `One example:\n⚠ ${notice}`;
+        for (let at = example.indexOf("⚠") + 1; at < example.length; at += 1) {
+          const [head, tail] = [example.slice(0, at), example.slice(at)];
+          const { terminal, assistantTexts } = await run([head, tail.slice(0, 1), tail.slice(1)]);
+          expect(terminal).toEqual({ kind: "ok" });
+          expect(assistantTexts.join("").replace(/\s/g, "")).toBe(example.replace(/\s/g, ""));
+        }
+      }
+      const { terminal, assistantTexts } = await run(["⚠ WARNING", " (see", " the docs)."]);
+      expect(terminal).toEqual({ kind: "ok" });
+      expect(assistantTexts).toEqual(["⚠ WARNING (see the docs)."]);
+    },
+  );
+
+  it("keeps a literal NO_REPLY in front of reasoning", async () => {
+    for (const chunks of [
+      ["NO_REPLY<think>Checking.</think>"],
+      ["NO_", "REPLY<thi", "nk>Checking.</think>"],
+    ]) {
+      const { terminal, assistantTexts } = await runMessage(chunks, "m1");
+      expect(terminal).toEqual({ kind: "ok" });
+      expect(assistantTexts).toEqual(["NO_REPLY<think>Checking.</think>"]);
+    }
+  });
+
+  it.each([
+    { name: "exhausted retries", notice: generationExhausted, split: " attempts" },
+    { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument, split: "ment." },
+    {
+      name: "a bare HTTP 429",
+      notice: "RESOURCE_EXHAUSTED (code 429): Quota reached.",
+      split: "9): Quota",
+    },
+  ])("hides $name that ends in the same chunk as the next line", async ({ notice, split }) => {
+    const at = notice.lastIndexOf(split);
+    const start = `Checking.\n⚠ ${notice.slice(0, at)}`;
+    const failed = await runMessage([
+      start,
+      `${notice.slice(at)}\n⚠ PERMISSION_DENIED (code 403): Denied.`,
+    ]);
+    expect(failed.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
+    expect(failed.partials).not.toMatch(/⚠|agent executor|RESOURCE/);
+
+    const answered = await runMessage([start, `${notice.slice(at)}\nThe tests pass.`]);
+    expect(answered.terminal).toEqual({ kind: "ok" });
+    expect(answered.assistantTexts).toEqual([`Checking.\n⚠ ${notice}\nThe tests pass.`]);
+  });
+
+  it.each([
+    "Unsupported identifier <final>NO_REPLY</final>",
+    "Upstream: INVALID_ARGUMENT (code 400): bad input",
+  ])("keeps a wrapped error's own message whole: %s", async (message) => {
+    const notice = `agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): ${message}: INVALID_ARGUMENT (code 400): ${message}`;
+    for (const chunks of [[`⚠ ${notice}`], [`⚠ ${notice}`, "\n\nNO_REPLY"]]) {
+      const { terminal, partials } = await runMessage(chunks);
+      expect(terminal).toMatchObject({ kind: "failed", error: { status: 400 } });
+      const error = (terminal as { error: Error }).error;
+      expect(`${error.message} ${(error.cause as Error | undefined)?.message}`).toContain(message);
+      expect(partials).not.toContain("⚠");
+    }
+  });
+
+  it.each(["IGNORE_NO_REPLY", "NO_REPLY", "<think>", "<final>NO_REPLY</final>"])(
+    "keeps %s at the end of an error's own message",
+    async (word) => {
+      const text = `PERMISSION_DENIED (code 403): Unsupported identifier ${word}`;
+      const { terminal } = await runMessage([`⚠ ${text}`]);
+      expect(terminal).toMatchObject({
+        kind: "failed",
+        error: { message: `Fixture ACP backend error: ${text}` },
+      });
+    },
+  );
+
+  it.each([
+    { name: "text that ends in an ordinary tag", chunks: ["<file"], commentary: "<file" },
+    {
+      name: "a literal NO_REPLY in front of reasoning",
+      chunks: ["NO_REPLY<think>Checking.</think>"],
+      commentary: "NO_REPLY<think>Checking.</think>",
+    },
+    {
+      name: "a paragraph after an unfinished warning",
+      chunks: [`⚠ ${unfinished}`, " The tests pass."],
+      commentary: `⚠ ${unfinished}\n\n The tests pass.`,
+    },
+  ])("keeps $name before a tool call", async ({ chunks, commentary }) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const text of chunks) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+          await params.onEvent?.(usageUpdate(10_000));
+        }
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "tool-1",
+          title: "Read notes.md",
+          text: "Read notes.md",
+          status: "completed",
+        });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "The tests pass.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onCommentaryText = vi.fn();
+    const { terminal, assistantTexts } = await runAttempt(
+      makeInput({ onCommentaryText }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    expect(terminal).toEqual({ kind: "ok" });
+    expect(assistantTexts).toEqual(["The tests pass."]);
+    expect(onCommentaryText.mock.calls.map(([{ text }]) => text)).toEqual([commentary]);
+  });
+
+  it.each([503, 429])("leaves a wrapped HTTP %i to the shared retry", async (status) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: `Checking.\n⚠ agent executor error: generating and executing: transport error (Unavailable, HTTP ${status}): Try again later.: UNAVAILABLE (code ${status}): Try again later.`,
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const { terminal } = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    expect(terminal).toMatchObject({ kind: "failed", error: { status } });
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "⚠ PERMISSION_DENIED (code 403): Request denied ",
+    `⚠ ${wrappedInvalidArgument} `,
+    `⚠ ${generationExhausted} `,
+  ])("fails on %j before a wake-up whose blank line comes alone", async (warning) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: warning });
+        await params.onEvent?.(usageUpdate(10_000));
+        for (const text of ["\n\n", "NO_REPLY"]) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const { terminal } = await runAttempt(
+      makeInput({ onPartialReply }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/⚠|NO_REPLY/);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "a silent wake-up", next: "NO_REPLY", failed: true },
+    { name: "a new answer", next: "The tests pass.", failed: false },
+  ])("keeps a warning before a tool call out of chat with $name", async ({ next, failed }) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const text of ["Checking.", `\n⚠ ${generationExhausted}`]) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+        }
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "tool-1",
+          title: "Read notes.md",
+          text: "Read notes.md",
+          status: "completed",
+        });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: next });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const onAgentEvent = vi.fn();
+    const result = await runAttempt(
+      makeInput({ onPartialReply, onAgentEvent }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    if (failed) {
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { message: expect.stringContaining("Output retries exhausted after 4 attempts") },
+      });
+      expect(result.replayMetadata.replaySafe).toBe(false);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    } else {
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(result.assistantTexts).toEqual([next]);
+    }
+    expect(JSON.stringify([onPartialReply.mock.calls, onAgentEvent.mock.calls])).not.toContain("⚠");
+  });
+
+  it.each([
+    {
+      name: "a new message completes the format",
+      chunks: [
+        {
+          text: "⚠ agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): One example is:",
+          messageId: "0",
+        },
+        { text: " " },
+        { text: "INVALID_ARGUMENT (code 400): Check the request.", messageId: "1" },
+      ],
+    },
+    {
+      name: "another reply follows a finished warning",
+      chunks: [{ text: `⚠ ${wrappedInvalidArgument}` }, { text: "Try another model." }],
+    },
+    {
+      name: "a lowercase reply follows a finished warning without a full stop",
+      chunks: [
+        { text: `⚠ ${wrappedInvalidArgument.replaceAll("argument.", "argument")}` },
+        { text: "try another model." },
+      ],
+    },
+    ...["The tests pass.", "try another model."].map((text) => ({
+      name: `"${text}" follows a finished warning that quotes another code`,
+      chunks: [{ text: `⚠ ${quotedCode}` }, { text }],
+    })),
+    {
+      name: "a sentence follows a warning that stops inside its first copy",
+      chunks: [
+        { text: `⚠ ${quotedCode.slice(0, quotedCode.indexOf(" RESOURCE"))}` },
+        { text: "The tests pass." },
+      ],
+    },
+    ...["1. The tests pass.", "the tests pass.", "(The tests pass.)"].map((text) => ({
+      name: `"${text}" follows a bare coded error`,
+      chunks: [{ text: "⚠ PERMISSION_DENIED (code 403): Request denied" }, { text }],
+    })),
+    {
+      name: "a lowercase reply follows a finished warning",
+      chunks: [{ text: `⚠ ${wrappedInvalidArgument}` }, { text: "try another model." }],
+    },
+    {
+      name: "a thought comes before text that completes the format",
+      chunks: [
+        {
+          text: "⚠ agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): One example is:",
+        },
+        { text: "Now the code.", stream: "thought" as const },
+        { text: "INVALID_ARGUMENT (code 400): Check the request." },
+      ],
+    },
+  ])("keeps separate replies when $name", async ({ chunks }) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const chunk of chunks) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", ...chunk });
+          await params.onEvent?.(usageUpdate(10_000));
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts[0]?.split(/\s*\n\n/)).toEqual([
+      chunks[0]!.text,
+      chunks.at(-1)!.text,
+    ]);
+  });
+
+  it.each([
+    `Antigravity printed this:\n⚠ ${generationExhausted}\nTry another model.`,
+    `Antigravity printed this:\n⚠ ${wrappedInvalidArgument.replace(/Request[^:]*$/, "something else.")}`,
+    `Antigravity printed "⚠ ${generationExhausted}"`,
+    `Antigravity printed "⚠ ${wrappedInvalidArgument}"`,
+    "Check this first:\n⚠ agent executor error: is how Antigravity starts these lines.",
+    "For example:\n⚠ agent executor error: one example is: INVALID_ARGUMENT (code 400): check the request.",
+    "For example:\n⚠ agent executor error: generating and executing: one example is: INVALID_ARGUMENT (code 400): check the request.",
+    "For example:\n⚠ agent executor error: one example is: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts",
+  ])("keeps a reply that quotes an executor error: %j", async (reply) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: reply });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual([reply]);
+  });
+
+  it.each([
+    "⚠ agent executor error: is how this warning starts.\n",
+    `⚠ ${generationExhausted.split("\n")[0]}\n`,
+  ])("streams the ordinary text that follows a quoted executor error: %j", async (quoted) => {
+    const onPartialReply = vi.fn();
+    const shownBeforeEnd: string[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const text of [quoted, "Try another model."]) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+        }
+        shownBeforeEnd.push(...onPartialReply.mock.calls.map(([reply]) => reply.text));
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput({ onPartialReply }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(shownBeforeEnd.at(-1)).toBe(`${quoted}Try another model.`);
+  });
+
+  it.each([
+    "⚠ agent executor error: is how this warning starts.",
+    `⚠ ${generationExhausted.split("\n")[0]}`,
+  ])("still fails on a coded error that follows an executor line: %j", async (line) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: `${line}\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission.\n`,
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { status: 403, code: "PERMISSION_DENIED" },
+    });
+  });
+
+  it.each([
+    { name: "another model can still answer", isFinalFallbackAttempt: false, advice: false },
+    { name: "no other model is left", isFinalFallbackAttempt: true, advice: true },
+    { name: "a tool already ran", isFinalFallbackAttempt: false, tool: true, advice: true },
+  ])("advises the user on exhausted retries only when $name", async (scenario) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        if (scenario.tool) {
+          await params.onOutputEvent?.({
+            type: "tool_call",
+            toolCallId: "tool-1",
+            title: "Write notes.md",
+            text: "Write notes.md",
+            status: "completed",
+          });
+        }
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: `\n⚠ ${generationExhausted}`,
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const { isFinalFallbackAttempt } = scenario;
+    const { terminal } = await runAttempt(makeInput({ isFinalFallbackAttempt }), runtime);
+    expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    const error = terminal.kind === "failed" ? terminal.error : undefined;
+    expect(error).toHaveProperty("message", expect.stringContaining("Output retries exhausted"));
+    expect((error as { userMessage?: string }).userMessage).toBe(
+      scenario.advice
+        ? "Fixture ACP ran out of retries before it could answer. Choose another model, and check what this turn already did before you send the message again."
+        : undefined,
+    );
+  });
+
+  it.each([
+    { action: "steer", safe: false },
+    { action: "steer", rejection: "ACP_TURN_NOT_ACTIVE", safe: true },
+    { action: "steer", rejection: "ACP_STEERING_UNSUPPORTED", safe: true },
+    { action: "steer", rejection: "ACP_TURN_FAILED", safe: false },
+    { action: "tool", safe: false },
+    { action: "host tool", safe: false },
+    { action: "accept", safe: false },
+    { action: "decline", safe: true },
+    { action: "cancel", safe: true },
+  ])(
+    "reports whether a failed turn can be replayed: $action $rejection -> $safe",
+    async ({ action, rejection, safe }) => {
+      streamMock.createElicitationHandler
+        .mockReset()
+        .mockReturnValue(vi.fn().mockResolvedValue({ action }));
+      let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+      await captureActiveRun((registered) => {
+        handle = registered;
+      });
+      const runtime = Object.assign(toolsRuntime(), {
+        getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+        steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+          // acpx checks this before and after it waits for the prompt.
+          request.assertActive?.();
+          request.assertActive?.();
+          if (rejection) {
+            throw Object.assign(new Error("steer failed"), { code: rejection });
+          }
+        }),
+      });
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      if (action === "host tool") {
+        toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
+      }
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          if (action === "steer") {
+            const steered = handle?.messageInjectionV2?.queueMessageAsync?.(
+              "Also check the tests",
+              {},
+              {
+                assertCurrent: () => {},
+                prepareCurrent: async () => {},
+                compatAssertCurrent: () => {},
+              },
+              "source-bound",
+            );
+            await (rejection ? expect(steered).rejects.toThrow("steer failed") : steered);
+          } else if (["accept", "decline", "cancel"].includes(action)) {
+            const { turn } = params as unknown as {
+              turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
+            };
+            await turn.onElicitation?.({}, { requestId: 1, signal: new AbortController().signal });
+          } else if (action === "tool") {
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              title: "Write notes.md",
+              text: "Write notes.md",
+              status: "completed",
+            });
+          }
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission.\n",
+          });
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const result = await runToolsTurn(withTools(), runtime);
+      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
+      const { replaySafe, hadPotentialSideEffects } = result.replayMetadata;
+      expect(replaySafe && !hadPotentialSideEffects).toBe(safe);
+      if (action === "steer") {
+        expect(runtime.steerTurn).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   it("leaves warning text alone for agents that are not Antigravity", async () => {
     const { result, history } = await runBackendErrorTurn(["--backend-error=1:NOT_FOUND:404"]);
     expect(result.terminal).toEqual({ kind: "ok" });
