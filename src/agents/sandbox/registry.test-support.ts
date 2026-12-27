@@ -25,7 +25,11 @@ export function acquireSandboxGatewayOwner(configRoot: string) {
   return { ...owner, [Symbol.dispose]: () => owner.release() };
 }
 
-export function useSandboxRegistryState(prefix: string, dispose = () => {}) {
+export function useSandboxRegistryState(
+  prefix: string,
+  dispose = () => {},
+  observeRemovalError?: (error: unknown) => void,
+) {
   const dirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterEach(async () => {
       dispose();
@@ -35,7 +39,12 @@ export function useSandboxRegistryState(prefix: string, dispose = () => {}) {
       await closeStateDatabaseForTest();
       clearRuntimeConfigSnapshot();
       vi.unstubAllEnvs();
-      cleanup();
+      try {
+        cleanup();
+      } catch (error) {
+        observeRemovalError?.(error);
+        throw error;
+      }
     }),
   );
   const state = { root: "", make: (...args: Parameters<typeof dirs.make>) => dirs.make(...args) };

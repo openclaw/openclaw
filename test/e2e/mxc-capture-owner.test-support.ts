@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isMissingPathError } from "../../src/infra/errno.js";
 import { inspectLocalPluginCaptureForTest } from "../../src/plugins/plugin-source-capture-directory.js";
 import type { AttachmentBrokerHost } from "../../src/process/spawn-broker/host-contract.js";
@@ -17,11 +18,19 @@ const rules = [
   { layout: "compact", dir: "pg", name: /^[a-z0-9]{25}$/u },
 ] as const;
 
+export function matchesFixtureRemovalFailure(failure: unknown, root: string) {
+  const errors: unknown[] = failure instanceof AggregateError ? failure.errors : [failure];
+  return errors.some(
+    (error) =>
+      isRecord(error) && error.code === "EPERM" && error.syscall === "rm" && error.path === root,
+  );
+}
+
 async function physical(file: string, directory: boolean) {
   try {
     const stat = await fs.lstat(file);
     return (
-      (directory ? stat.isDirectory() : stat.isFile()) &&
+      (directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1) &&
       path.relative(file, await fs.realpath(file)) === ""
     );
   } catch (error) {

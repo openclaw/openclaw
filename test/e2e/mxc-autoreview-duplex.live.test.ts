@@ -46,9 +46,13 @@ import {
   identifyFixtureOwners,
   inspectFixtureCaptureRoots,
   inspectWindowsCaptureHolder,
+  matchesFixtureRemovalFailure,
 } from "./mxc-capture-owner.test-support.js";
 
-const state = useSandboxRegistryState("mxc-autoreview-duplex-");
+let stateRemovalRefused = false;
+const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, (error) => {
+  stateRemovalRefused = matchesFixtureRemovalFailure(error, state.root);
+});
 const api = "openai-completions";
 const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
 const marker = "private workspace instructions must stay out of the reviewer";
@@ -145,6 +149,7 @@ afterAll(async () => {
   }
   console.error("[mxc-autoreview] fixture cleanup residuals", JSON.stringify(counts));
   if (
+    stateRemovalRefused &&
     !counts.capped &&
     !counts.unreadable &&
     !counts.links &&
