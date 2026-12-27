@@ -1,5 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Page, WebSocket } from "playwright";
+import type { Page, WebSocket, WebSocketRoute } from "playwright";
 
 type HistoryEvent = {
   order: number;
@@ -37,6 +37,7 @@ export type HistoryRpc = {
   disposedAt?: number;
   ok?: boolean;
   cursor: boolean;
+  limit?: number;
   olderCursor?: boolean;
   messages?: number;
   responseBytes?: number;
@@ -44,7 +45,12 @@ export type HistoryRpc = {
 
 export function trackHistoryRpc(
   page: Pick<Page, "on" | "off">,
-  options: { sessionKeys: readonly string[]; trackBranches?: boolean; traceEvents?: boolean },
+  options: {
+    sessionKeys: readonly string[];
+    trackBranches?: boolean;
+    traceEvents?: boolean;
+    replyDelayMs?: number;
+  },
 ) {
   let phase = "cold-open";
   const records: HistoryRpc[] = [];
@@ -59,8 +65,8 @@ export function trackHistoryRpc(
   let nextSocketId = 0;
   let order = 0;
   const pending = new Set<HistoryRpc>();
-  const observers = new Map<WebSocket, () => void>();
-  const observeSocket = (socket: WebSocket) => {
+  const observers = new Map<WebSocket | WebSocketRoute, () => void>();
+  const observeSocket = (socket: WebSocket | WebSocketRoute) => {
     const socketId = ++nextSocketId;
     const socketRecord: (typeof sockets)[number] | undefined =
       options.traceEvents && sockets.length < 64 ? { socketId, openedAt: Date.now() } : undefined;
@@ -105,6 +111,7 @@ export function trackHistoryRpc(
         method: String(frame.method),
         sentAt: Date.now(),
         cursor: typeof history.cursor === "string",
+        limit: typeof history.limit === "number" ? history.limit : undefined,
       };
       records.push(record);
       socketPending.set(frame.id, record);
@@ -207,10 +214,16 @@ export function trackHistoryRpc(
       record.olderCursor = typeof history.olderCursor === "string";
       record.messages = Array.isArray(history.messages) ? history.messages.length : undefined;
     };
+    const timers = new Set<ReturnType<typeof setTimeout>>();
     const detach = () => {
-      socket.off("framesent", sent);
-      socket.off("framereceived", received);
-      socket.off("close", closed);
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+      if (!("connectToServer" in socket)) {
+        socket.off("framesent", sent);
+        socket.off("framereceived", received);
+        socket.off("close", closed);
+      }
       observers.delete(socket);
     };
     const closed = () => {
@@ -228,12 +241,47 @@ export function trackHistoryRpc(
       }
       detach();
     });
+    if ("connectToServer" in socket) {
+      const server = socket.connectToServer();
+      socket.onMessage((payload) => {
+        sent({ payload });
+        server.send(payload);
+      });
+      server.onMessage((payload) => {
+        const { id } = JSON.parse(payload.toString()) as { id?: string };
+        const deliver = () => {
+          socket.send(payload);
+          received({ payload });
+        };
+        if (id && socketPending.get(id)?.cursor) {
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            deliver();
+          }, options.replyDelayMs);
+          timers.add(timer);
+        } else {
+          deliver();
+        }
+      });
+      socket.onClose((code, reason) => {
+        closed();
+        void server.close({ code, reason });
+      });
+      server.onClose((code, reason) => {
+        closed();
+        void socket.close({ code, reason });
+      });
+      return;
+    }
     socket.on("framesent", sent);
     socket.on("framereceived", received);
     socket.on("close", closed);
   };
-  page.on("websocket", observeSocket);
+  if (!options.replyDelayMs) {
+    page.on("websocket", observeSocket);
+  }
   return {
+    route: observeSocket,
     records,
     events,
     sockets,

@@ -35,7 +35,7 @@ For a remote Gateway, connect over [SSH or Tailscale](/gateway/remote). You do n
 
 ### History
 
-- Scroll up to load older messages.
+- Scroll up to load older messages. In long chats, the first page you request can show shorter tool previews. Select **Show full output** to read the rest.
 - Very long messages load shortened first, then in full. `[chat.history omitted: message too large]` marks a message that is too large to show.
 - Compaction appears as a divider. Earlier messages stay readable.
 - Select the time on a finished reply to see its statistics. Generation speed (`tok/s`) appears only for supported local models.

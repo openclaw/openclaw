@@ -69,6 +69,9 @@ it.each([true, false])(
       page([found ? target : nativeHistoryMessage(1), nativeHistoryMessage(2)], found ? 6 : 4),
     );
     const { pane, state } = fixture(request, found ? 6 : 4);
+    if (found) {
+      state.chatHistoryPagination = { hasMore: true, olderCursor: "older-2", totalMessages: 3200 };
+    }
     const messageId = found ? sourceId : "missing-message";
     vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
     const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
