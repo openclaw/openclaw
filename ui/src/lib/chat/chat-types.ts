@@ -404,6 +404,7 @@ export type MessageGroup = {
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   recipientSession?: MessageGroup["senderSession"];
+  runGroups?: MessageGroup[];
   sender?: SenderIdentity;
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];

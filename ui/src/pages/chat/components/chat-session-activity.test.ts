@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  sourcePreviewFixture,
+  sourcePreviewHistory,
+} from "../../../e2e/chat-source-previews.test-support.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
@@ -521,6 +525,30 @@ describe("session activity", () => {
         expect(attribution?.querySelector(`[data-session-key="${requesterKey}"]`)).not.toBeNull();
       },
     );
+
+    it("keeps the sources cited in a reply to another session", async () => {
+      const request = {
+        ...peerExchange()[0],
+        idempotencyKey: `${sourcePreviewFixture.runId}:user`,
+        __openclaw: {
+          id: "request",
+          seq: 1,
+          idempotencyKey: `${sourcePreviewFixture.runId}:user`,
+          repliesToSource: true,
+        },
+      };
+      const history = sourcePreviewHistory(`${location.origin}/chat/trip-planning`);
+      const projection = chain([request, ...history.slice(1)]);
+      drawMessage(groupWith(projection, "Pack a repair kit"));
+      expect(container.querySelector(".chat-group--inter-session")).not.toBeNull();
+      await vi.waitFor(() => {
+        const titles = [...container.querySelectorAll(".chat-source-card__title")];
+        expect(titles.map((title) => title.textContent)).toEqual([
+          sourcePreviewFixture.checklistTitle,
+          sourcePreviewFixture.forecastTitle,
+        ]);
+      });
+    });
 
     it.each([
       ["without a recorded reply route", {}],

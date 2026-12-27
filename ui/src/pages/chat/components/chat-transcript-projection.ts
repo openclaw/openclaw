@@ -395,6 +395,7 @@ export function projectChatTranscript(
     return {
       ...sharedMessageRenderOptions,
       pluginToolIcons: props.pluginToolIcons?.forGroup?.(item, chatItems) ?? props.pluginToolIcons,
+      sessionPublicOrigin: props.sessionPublicOrigin,
       activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,

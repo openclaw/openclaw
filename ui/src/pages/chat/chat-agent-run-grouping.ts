@@ -352,8 +352,11 @@ export function coalesceAgentRunFrames(
       continue;
     }
     if (item.kind === "group" && item.recipientSession) {
+      const runGroups = [...detached, ...parts.flatMap(chatItemGroups)].filter(
+        (group) => group.runId === candidateRunId,
+      );
       flush();
-      result.push(item);
+      result.push(runGroups.length > 0 ? { ...item, runGroups } : item);
       continue;
     }
     const failed =

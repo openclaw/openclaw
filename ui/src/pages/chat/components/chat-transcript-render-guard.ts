@@ -33,6 +33,7 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
     group.recipientSession?.sessionKey,
     group.recipientSession?.agentId,
     group.recipientSession?.label,
+    ...(group.runGroups ?? []).flatMap((source) => source.messages.map(({ message }) => message)),
     JSON.stringify(group.sender),
     messageClientSourcesKey(group.sourceClients ?? []),
     JSON.stringify(group.replyToSender),

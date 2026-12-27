@@ -6,7 +6,6 @@ import {
   createSignal,
   For,
   getOwner,
-  lazy,
   Match,
   merge,
   onSettled,
@@ -32,7 +31,6 @@ import {
   type ProjectedContinuationSource,
 } from "../chat-turn-boundary.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
-import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
 import {
   ActivityGroup,
@@ -47,13 +45,10 @@ import {
   type StreamGroupPart,
 } from "./chat-message-stream-view.tsx";
 import { NO_REPLY_LINE, resolveGroupReplyLine } from "./chat-reply-attribution.ts";
+import { ChatSourceStrip } from "./chat-source-strip.tsx";
 import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
-
-const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
-  export: "ChatSourcePreviews",
-});
 
 type AgentRunFrameOptions = {
   basePath?: string;
@@ -478,14 +473,10 @@ function RunFrame(props: FrameProps) {
     <Show when={props.frame.outcome.kind !== "active" && !completedFragment()}>
       <McpConnectCards groups={state().replyGroups} />
     </Show>,
-    <Show when={state().sourcePreviews.length > 0}>
-      <ChatLazyBoundary>
-        <ChatSourcePreviews
-          sources={state().sourcePreviews}
-          fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-        />
-      </ChatLazyBoundary>
-    </Show>,
+    <ChatSourceStrip
+      sources={state().sourcePreviews}
+      fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+    />,
     <Show when={props.frame.outcome.kind === "interrupted"}>
       <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
         {t("chat.composer.runInterrupted")}

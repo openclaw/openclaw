@@ -22,6 +22,7 @@ export type RenderMessageGroupOptions = Omit<
     frameReplyLine?: ReplyLine;
     mainKey?: string;
     basePath?: string;
+    sessionPublicOrigin?: string;
     onOpenSidebar?: (content: SidebarContent) => void;
     loadFullAssistantMessage?: SidebarFullMessageLoader;
     getAssistantMessageExpansion?: (
