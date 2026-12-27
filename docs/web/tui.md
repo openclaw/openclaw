@@ -60,7 +60,7 @@ openclaw tui --local
 Each session belongs to an agent. `/session main` opens the current agent's `main` session. `/session agent:other:main` switches to another agent's session.
 
 - With `per-sender` scope (default), each agent has many sessions. With `global` scope, there is one `global` session, and the picker may be empty.
-- Without `--session`, the TUI resumes your last session. If that session is gone, it opens Home. An initial `--message` is then not sent, and the TUI tells you.
+- Without `--session`, the TUI resumes your last session. If that session is no longer available or its saved reference is damaged, it opens Home. An initial `--message` is then not sent: the TUI puts it in the input box and tells you why.
 - Unsent drafts stay with their chat while the TUI is open.
 - If history fails to load, run `/session <key>` again or choose another session.
 
