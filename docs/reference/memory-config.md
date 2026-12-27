@@ -60,9 +60,9 @@ Legacy `provider: "auto"` means `openai`.
 For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID from the server's `/v1/models` endpoint. Memory shares its URL and credentials with chat. For a memory-only connection, set `memory.search.remote.apiKey`, for example to `"${OMLX_API_KEY}"`.
 
 <Warning>
-Source or scope changes can trigger background reindexing and provider charges.
+Enabling chat indexing or changing scope can trigger background reindexing and provider charges.
 For scope-only changes, search still returns in-scope notes.
-Changing providers, models, provider settings, chunking or tokenizers can pause vector search until you rebuild.
+Other source changes or changes to providers, models, provider settings, chunking or tokenizers can pause vector search until you rebuild.
 
 Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
 `openclaw memory index --force --agent <id>`.

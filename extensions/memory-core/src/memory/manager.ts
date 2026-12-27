@@ -305,9 +305,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.dirty =
       (this.sources.has("memory") && (!transient || !meta)) ||
       this.memorySourceProvenanceRepairPending;
-    if (this.sources.has("sessions") && invalidatedSources.has("sessions")) {
-      this.sessionsDirty = true;
-      this.sessionsFullRetryDirty = true;
+    if (this.sources.has("sessions")) {
+      this.sessionsFullRetryDirty = invalidatedSources.has("sessions");
+      this.sessionsDirty =
+        this.sessionsFullRetryDirty ||
+        (this.indexIdentityState.status === "mismatched" &&
+          this.indexIdentityState.code === "sources");
     }
     this.batch = this.resolveBatchConfig();
     if (!transient) {

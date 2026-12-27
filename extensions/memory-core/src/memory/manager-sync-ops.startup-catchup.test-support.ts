@@ -77,6 +77,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     extraPaths: [],
     multimodal: { enabled: false, modalities: [], maxFileBytes: 0 },
     provider: "none",
+    sources: ["sessions"],
     store: {
       databasePath: path.join(resolveStateDir(), "memory-index.sqlite"),
       fts: { tokenizer: "unicode61" },
@@ -120,7 +121,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     await harness.publishedDatabase.writeMetadata({
       model: "fts-only",
       provider: "none",
-      sources: ["sessions"],
+      sources: harness.settings.sources,
       scopeHash: resolveConfiguredScopeHash({
         workspaceDir: harness.workspaceDir,
         extraPaths: harness.settings.extraPaths,
