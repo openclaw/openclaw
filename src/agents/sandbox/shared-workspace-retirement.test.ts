@@ -20,9 +20,11 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
   execContainer: vi.fn(),
 }));
+// mock-isolation: Keep skill library bootstrap and its filesystem workers outside runtime retirement.
 vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
   syncWorkspaceSkills: async () => [],
 }));
+// mock-isolation: Keep remote node registry state and host probing outside runtime retirement.
 vi.mock("../../skills/runtime/remote.js", () => ({ getRemoteSkillEligibility: () => undefined }));
 // mock-isolation: Workspace preparation does not need host approval storage.
 vi.mock("../exec-defaults.js", () => ({

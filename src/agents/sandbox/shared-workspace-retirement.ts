@@ -271,11 +271,11 @@ export async function retireLegacySharedSandboxes(
   assertCallerCurrent: () => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const owner = await captureSandboxStateOwner();
+  const stateOwner = await captureSandboxStateOwner();
   const assertCurrent = () => {
     signal.throwIfAborted();
     assertCallerCurrent();
-    owner.assertCurrent();
+    stateOwner.assertCurrent();
   };
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
   assertCurrent();
@@ -289,9 +289,9 @@ export async function retireLegacySharedSandboxes(
           ...engine,
           baseEnv: engine.baseEnv ?? { ...process.env },
           stateGuard: {
-            assertHost: owner.assertCurrent,
-            prepareHost: owner.prepareCurrent,
-            stateOwnerPath: owner.stateOwnerPath,
+            assertHost: stateOwner.assertCurrent,
+            prepareHost: stateOwner.prepareCurrent,
+            stateOwnerPath: stateOwner.stateOwnerPath,
           },
         },
         target,

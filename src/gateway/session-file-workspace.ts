@@ -202,6 +202,7 @@ export async function prepareSessionFileWorkspace(
                   : {}),
               });
             }
+            return;
           } catch (error) {
             if (error instanceof SessionMutationAuthorizationChangedError) {
               throw error;
@@ -210,10 +211,10 @@ export async function prepareSessionFileWorkspace(
             if (administrative) {
               throw error;
             }
-            throw new Error(
-              "This sandbox workspace needs attention. Ask a Gateway administrator to open Files for recovery details.",
-            );
           }
+          throw new Error(
+            "This sandbox workspace needs attention. Ask a Gateway administrator to open Files for recovery details.",
+          );
         }
       : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(

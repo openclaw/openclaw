@@ -160,10 +160,10 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         resetWorkspaceChecks();
         workspaceSelection = selection;
       }
-      while (
-        !workspaceInventoryComplete ||
-        engines.some((engine) => !workspaceChecks.has(engine))
-      ) {
+      for (;;) {
+        if (workspaceInventoryComplete && engines.every((engine) => workspaceChecks.has(engine))) {
+          return true;
+        }
         if (!workspaceCheck) {
           const controller = workspaceController;
           const gatewayOwned = work.hasGateways;
@@ -207,7 +207,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         await racePromiseWithAbortSignal(workspaceCheck, signal);
         assertCurrent();
       }
-      return true;
     },
     async acquire(target: RuntimeUseTarget): Promise<Disposable> {
       if (work.isClosing) {

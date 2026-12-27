@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import { execEmptySandboxContainerInventory } from "./container-engine.inventory.test-support.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
@@ -326,14 +327,14 @@ describe("maybePruneSandboxes", () => {
     const { acquireSandboxRuntimeUse, prepareSandboxRegistryClose } =
       await import("./registry-lifecycle.js");
     const { scheduleSandboxPrune } = await import("./prune.js");
-    const engine = await import("./container-engine.js");
-    using _inventory = vi
-      .spyOn(engine, "execContainer")
-      .mockImplementation(async (engine, args) =>
-        args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")
-          ? { code: 0, stdout: `${"a".repeat(64)}\tshared-runtime\t1\n`, stderr: "" }
-          : execEmptySandboxContainerInventory(engine, args),
-      );
+    const engineModule = await import("./container-engine.js");
+    const configHash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
+    using inventory = vi.spyOn(engineModule, "execContainer");
+    inventory.mockImplementation(async (engine, args) =>
+      args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")
+        ? { code: 0, stdout: `${"a".repeat(64)}\tshared-runtime\t${configHash}\n`, stderr: "" }
+        : execEmptySandboxContainerInventory(engine, args),
+    );
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     const gateway = prepareSandboxRegistryClose();
     const held = await acquireSandboxRuntimeUse({ scopeKey: "shared" });
@@ -344,6 +345,7 @@ describe("maybePruneSandboxes", () => {
       entries: [
         entry("shared-runtime", "main", {
           sessionKey: "shared",
+          configHash,
           createdAtMs: Date.now() - 2 * 86_400_000,
         }),
       ],

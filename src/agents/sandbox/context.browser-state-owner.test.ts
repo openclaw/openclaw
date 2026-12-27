@@ -16,7 +16,8 @@ vi.mock("./docker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker.js")>()),
   ...docker,
 }));
-vi.mock("./registry.js", () => ({
+vi.mock("./registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./registry.js")>()),
   readRegistry: async () => ({ entries: [] }),
   readRegisteredSandboxRuntimeIds: async () => [],
   updateRegistry: vi.fn(),

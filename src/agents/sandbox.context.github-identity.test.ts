@@ -33,7 +33,8 @@ vi.mock("./sandbox/docker-backend.js", () => ({
   dockerSandboxBackendManager: {},
   podmanSandboxBackendManager: {},
 }));
-vi.mock("./sandbox/registry.js", () => ({
+vi.mock("./sandbox/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sandbox/registry.js")>()),
   readRegistry: async () => ({ entries: [] }),
   readBrowserRegistry: async () => ({ entries: [] }),
   readRegisteredSandboxRuntimeIds: async () => [],
