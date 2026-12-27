@@ -776,7 +776,7 @@ function requestFailureNotification(
 function failureRecoveryScope(
   detail?: CronFailureNotificationDetail,
 ): FailureAlertIncident["scope"] {
-  return detail?.kind === "script-failure" && detail.source === "trigger" ? "trigger" : "run";
+  return detail && "source" in detail && detail.source === "trigger" ? "trigger" : "run";
 }
 
 function recordUnresolvedFailure(

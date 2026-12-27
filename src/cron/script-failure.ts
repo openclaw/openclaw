@@ -43,7 +43,7 @@ export function cronScriptFailureOutcome(
       status: "error" as const,
       error: failure.error,
       errorClassification: failure.errorClassification,
-      failureNotificationDetail: failure.errorClassification,
+      failureNotificationDetail: { ...failure.errorClassification, source },
       executionStarted: false,
       delivered: false,
       deliveryAttempted: false,

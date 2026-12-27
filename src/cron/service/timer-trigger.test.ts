@@ -11,10 +11,12 @@ import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
 import { cronScriptFailureOutcome } from "../script-failure.js";
 import { withCronStore } from "../store.worker.test-support.js";
+import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
 import { createCronScriptRuntime } from "../trigger-script.js";
+import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { executeJobCore } from "./timer-execution.js";
-import { applyJobResult } from "./timer-outcomes.js";
+import { applyJobResult, applyTriggerNoFireResult } from "./timer-outcomes.js";
 import { resolveTransientCronRetryDecision } from "./timer-trigger.js";
 
 const startedAt = Date.parse("2026-08-20T12:00:00.000Z");
@@ -45,6 +47,15 @@ async function executeAndApply(
   state.store = { version: 1, jobs: [job] };
   const result = await executeJobCore(state, job);
   const deferredNotifications: DeferredCronNotifications = [];
+  if (result.status === "ok" && result.triggerEval?.fired === false) {
+    applyTriggerNoFireResult(
+      state,
+      job,
+      { startedAt: attemptAt, endedAt: completedAt, triggerEval: result.triggerEval },
+      { deferredNotifications },
+    );
+    return deferredNotifications;
+  }
   applyJobResult(
     state,
     job,
@@ -89,9 +100,7 @@ describe("resolveTransientCronRetryDecision", () => {
         };
         job.delivery = { mode: "none" };
         job.failureAlert = { after: 1 };
-        if (source === "trigger") {
-          job.trigger = { script: "return { fire: false };" };
-        }
+        job.trigger = { script: "return { fire: false };" };
         const run = vi.fn<NonNullable<CronServiceDeps["runScriptJob"]>>(async (params) => {
           const result = await runtime.executePayload(params);
           if (result.kind !== "error") {
@@ -101,7 +110,10 @@ describe("resolveTransientCronRetryDecision", () => {
         });
         const notices = await executeAndApply(job, {
           admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
-          evaluateCronTrigger: runtime.evaluateTrigger,
+          evaluateCronTrigger:
+            source === "trigger"
+              ? runtime.evaluateTrigger
+              : async () => ({ kind: "evaluated", fire: true }),
           runScriptJob: run,
         });
         expect(run).toHaveBeenCalledTimes(source === "payload" ? 1 : 0);
@@ -114,6 +126,48 @@ describe("resolveTransientCronRetryDecision", () => {
             text: expect.stringContaining('toolsAllowMode to "exact"'),
           },
         ]);
+        expect(cronJobNeedsCreatorReauthorization({ job })).toBe(true);
+        expect(job.state.lastFailureAlertAtMs).toBe(endedAt);
+        reconcileToolsAllowAuthority({
+          job,
+          previouslyUsedToolRuntime: true,
+          explicitlyMutatesToolsAllow: true,
+          scheduledToolPolicy: job.scheduledToolPolicy,
+          toolsAllowProvenance: {
+            version: 1,
+            source: "final-executable-surface",
+            callerOrigin: { kind: "external", channel: "telegram" },
+          },
+        });
+        expect(cronJobNeedsCreatorReauthorization({ job })).toBe(false);
+        const quiet = await executeAndApply(
+          job,
+          {
+            evaluateCronTrigger: async () => ({ kind: "evaluated", fire: false }),
+          },
+          startedAt + 60_000,
+        );
+        expect(quiet).toEqual([]);
+        expect
+          .soft(job.state.failureAlertIncident?.scope)
+          .toBe(source === "trigger" ? undefined : "run");
+        expect
+          .soft(job.state.lastFailureAlertAtMs)
+          .toBe(source === "trigger" ? undefined : endedAt);
+        const later = await executeAndApply(
+          job,
+          {
+            evaluateCronTrigger: async () => ({
+              kind: "error",
+              code: "internal_error",
+              error: "new check failed",
+            }),
+          },
+          startedAt + 120_000,
+        );
+        expect(later.map((notice) => notice.kind)).toEqual(
+          source === "trigger" ? ["failure-repair"] : [],
+        );
       });
     },
   );
