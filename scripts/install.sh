@@ -2253,6 +2253,28 @@ use_supported_nvm_node() {
 
 install_node_with_existing_nvm() {
     local reason="${1:-no compatible Node.js runtime is available}"
+    if ! command -v nvm >/dev/null 2>&1; then
+        ui_warn "nvm traces detected, but the nvm command is not available; ${reason}"
+        echo "Detected nvm traces:"
+        if [[ -n "${NVM_DIR:-}" ]]; then
+            echo "  NVM_DIR=${NVM_DIR}"
+        fi
+        if [[ -d "$HOME/.nvm" ]]; then
+            echo "  directory: ${HOME}/.nvm"
+        fi
+        local profile
+        for profile in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
+            "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zprofile"; do
+            if [[ -r "$profile" ]] && grep -Eq '^[[:space:]]*([^#[:space:]].*)?(NVM_DIR|nvm[.]sh)' "$profile"; then
+                echo "  nvm lines in: ${profile}"
+            fi
+        done
+        echo "The nvm command is not loaded, so nvm install/use cannot run here."
+        echo "If nvm was uninstalled, remove the leftover traces above (directory and profile lines), then rerun the installer to install Node.js ${NODE_DEFAULT_MAJOR} automatically."
+        echo "If nvm is installed elsewhere, load it in your shell (source its nvm.sh), then rerun the installer."
+        ui_error "Installation stopped without changing Node.js; resolve the nvm traces above, then rerun the installer"
+        return 1
+    fi
     local default_version="" default_note="Your existing default alias setting will be preserved."
     if command -v nvm >/dev/null 2>&1; then
         default_version="$(nvm version default 2>/dev/null || true)"
