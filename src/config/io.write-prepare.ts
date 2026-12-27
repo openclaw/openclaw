@@ -466,6 +466,9 @@ function isRootOwnedArray(authored: unknown, baseline: unknown, sourceBeforeMigr
 }
 
 function projectRootAuthoredIncludeSibling(params: {
+  path: string[];
+  removed: string[][];
+  nested?: boolean;
   authored: unknown;
   baseline: unknown;
   sourceBeforeMigrations: unknown;
@@ -481,9 +484,13 @@ function projectRootAuthoredIncludeSibling(params: {
     return { ok: true, present: true, value: params.authored };
   }
   if (!params.nextPresent) {
-    return collectIncludeOwnedPaths(params.authored).length > 0
-      ? { ok: false }
-      : { ok: true, present: false };
+    if (collectIncludeOwnedPaths(params.authored).length > 0) {
+      return { ok: false };
+    }
+    if (params.nested || params.path[0] === "mcp") {
+      params.removed.push(params.path);
+    }
+    return { ok: true, present: false };
   }
   const nestedInclude = hasOwnValidIncludeDirective(params.authored);
   if (nestedInclude && (!isRecord(params.baseline) || !isRecord(params.next))) {
@@ -555,6 +562,9 @@ function projectRootAuthoredIncludeSibling(params: {
       }
     }
     const projected = projectRootAuthoredIncludeSibling({
+      path: [...params.path, key],
+      removed: params.removed,
+      nested: params.nested || nestedInclude,
       authored: authoredPresent ? params.authored[key] : {},
       baseline: params.baseline[key],
       sourceBeforeMigrations: getPathValue(params.sourceBeforeMigrations, [key]),
@@ -586,6 +596,7 @@ function includeOwnershipError(rootAuthoredConfig: unknown, includePath: string[
 }
 
 function preserveUntouchedIncludes(params: {
+  removedIncludeOverrides?: string[][];
   runtimeConfig: unknown;
   sourceConfig: unknown;
   sourceConfigBeforeMigrations?: unknown;
@@ -635,8 +646,12 @@ function preserveUntouchedIncludes(params: {
     for (const siblingPath of mutableSiblingPaths) {
       const relativeSiblingPath = siblingPath.slice(includePath.length);
       const nextPresent = hasPathValue(params.persistedCandidate, siblingPath);
-      const projectAgainst = (baselineConfig: unknown) =>
-        projectRootAuthoredIncludeSibling({
+      const removed: string[][] = [];
+      const projectAgainst = (baselineConfig: unknown) => {
+        removed.length = 0;
+        return projectRootAuthoredIncludeSibling({
+          path: siblingPath,
+          removed,
           authored: getPathValue(params.rootAuthoredConfig, siblingPath),
           baseline: getPathValue(baselineConfig, siblingPath),
           sourceBeforeMigrations: getPathValue(params.sourceConfigBeforeMigrations, siblingPath),
@@ -644,6 +659,7 @@ function preserveUntouchedIncludes(params: {
           baselinePresent: hasPathValue(baselineConfig, siblingPath),
           nextPresent,
         });
+      };
       const sourceProjection = projectAgainst(params.sourceConfig);
       const projection = sourceProjection.ok
         ? sourceProjection
@@ -651,6 +667,7 @@ function preserveUntouchedIncludes(params: {
       if (!projection.ok) {
         throw includeOwnershipError(params.rootAuthoredConfig, includePath);
       }
+      params.removedIncludeOverrides?.push(...removed);
       authoredIncludeValue = projection.present
         ? setPathValue(authoredIncludeValue, relativeSiblingPath, projection.value)
         : deletePathValue(authoredIncludeValue, relativeSiblingPath);
@@ -1474,6 +1491,7 @@ export function projectConfigWriteSource(params: ConfigWriteSourceProjectionPara
 
 export function resolvePersistCandidateForWrite(
   params: ConfigWriteSourceProjectionParams & {
+    removedIncludeOverrides?: string[][];
     sourceConfigValid?: boolean;
     sourceConfigBeforeMigrations?: unknown;
     rootAuthoredConfig?: unknown;

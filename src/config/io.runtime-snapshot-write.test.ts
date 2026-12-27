@@ -184,6 +184,49 @@ it.each([true, false])(
   },
 );
 
+it.each([true, false])(
+  "checks a removed override inside an included array entry (inherited: %s)",
+  async (inherited) => {
+    const { readSourceConfigSnapshot } = await import("./io.js");
+    const root = {
+      hooks: {
+        mappings: [
+          { $include: "./mapping.json", match: { $include: "./match.json", source: "root" } },
+        ],
+      },
+    };
+    await withTempHomeConfig(root, async ({ configPath }) => {
+      const outer = path.join(path.dirname(configPath), "mapping.json");
+      const inner = path.join(path.dirname(configPath), "match.json");
+      await fs.writeFile(outer, JSON.stringify({ id: "probe", action: "wake" }));
+      await fs.writeFile(
+        inner,
+        JSON.stringify({ path: "probe", ...(inherited ? { source: "fallback" } : {}) }),
+      );
+      const bytes = () =>
+        Promise.all([configPath, outer, inner].map((file) => fs.readFile(file, "utf8")));
+      const before = await bytes();
+      const snapshot = await readSourceConfigSnapshot();
+      expect(snapshot.valid).toBe(true);
+      const config = structuredClone(snapshot.sourceConfig);
+      const match = config.hooks?.mappings?.[0]?.match;
+      expect(match).toEqual({ path: "probe", source: "root" });
+      delete match?.source;
+      const save = replaceConfigFile({ sourceConfig: config });
+      if (inherited) {
+        await expect(save).rejects.toMatchObject({ code: "CONFIG_INCLUDE_OWNERSHIP" });
+        expect(await bytes()).toEqual(before);
+      } else {
+        await save;
+        expect((await readSourceConfigSnapshot()).sourceConfig.hooks?.mappings?.[0]?.match).toEqual(
+          { path: "probe" },
+        );
+        expect((await bytes()).slice(1)).toEqual(before.slice(1));
+      }
+    });
+  },
+);
+
 it.each(["traceContextTargets", "traceparentOrigins"] as const)(
   "rejects removing %s when a nested include would restore sharing",
   async (key) => {

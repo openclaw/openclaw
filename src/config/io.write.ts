@@ -16,6 +16,7 @@ import {
   recordUpdateDoctorConfigWrite,
 } from "../infra/update-doctor-config-capture.js";
 import { initializeNativeSessionCatalogPreferences } from "../plugins/native-session-catalog-config.js";
+import { readObjectPath } from "../shared/dot-path.js";
 import { assertAgentDeletionTargetsUnchanged } from "./agent-workspace-roster-transition.js";
 import { prepareConfigFileWrite } from "./backup-rotation.js";
 import { collectChangedPaths, collectConfigWriteChangedPaths } from "./config-change-paths.js";
@@ -31,17 +32,13 @@ import {
   applyUnsetPathsForWrite,
   resolveManagedUnsetPathsForWrite,
 } from "./config-path-mutation.js";
-import { getConfigValueAtPath } from "./config-paths.js";
 import { assertConfigWriteAllowedInCurrentMode } from "./config-write-guard.js";
 import {
   readConfigWriteMigrationFacts,
   preserveDeferredPluginMigrationConfig,
   setDeferredPluginMigrationConfigFacts,
 } from "./deferred-plugin-migration-config.js";
-import {
-  collectChangedConfigPaths,
-  resolveKeyedAgentEntryIncludePreservation,
-} from "./include-write-boundary.js";
+import { resolveKeyedAgentEntryIncludePreservation } from "./include-write-boundary.js";
 import {
   appendConfigAuditRecord,
   capConfigAuditIssues,
@@ -201,6 +198,7 @@ export async function writeConfigFileFromContext(
         })
       : undefined;
 
+  const removedIncludeOverrides: string[][] = [];
   let persistCandidate: unknown = authoredConfig;
   const changedPaths = collectConfigWriteChangedPaths(inputBasis.config, authoredConfig, [
     ...explicitSetPaths,
@@ -217,6 +215,7 @@ export async function writeConfigFileFromContext(
       provenance: snapshot.includeProvenance,
     });
     persistCandidate = resolvePersistCandidateForWrite({
+      removedIncludeOverrides,
       inputBasis,
       runtimeConfig: authoredRuntimeConfig,
       sourceConfig: authoredSourceConfig,
@@ -356,20 +355,12 @@ export async function writeConfigFileFromContext(
     includeFileTargets,
     validationEnvBase,
   );
-  if (hasAuthoredIncludes) {
+  if (removedIncludeOverrides.length) {
     const requested = applyUnsetPathsForWrite(configForWrite, unsetPaths);
-    const overrides =
-      snapshot.includeProvenance?.filter((entry) => entry.hasSiblingOverrides) ?? [];
-    for (const segments of collectChangedConfigPaths(snapshot.sourceConfig, requested).paths) {
+    for (const segments of removedIncludeOverrides) {
       if (
-        getConfigValueAtPath(requested, segments) !== undefined ||
-        getConfigValueAtPath(sourceConfigForPreflight, segments) === undefined
-      ) {
-        continue;
-      }
-      if (
-        segments[0] === "mcp" ||
-        overrides.filter((entry) => entry.path.every((part, i) => segments[i] === part)).length > 1
+        readObjectPath(requested, segments, "bounded") === undefined &&
+        readObjectPath(sourceConfigForPreflight, segments, "bounded") !== undefined
       ) {
         throw createConfigIncludeOwnershipError({ ownedConfigPath: segments.join(".") });
       }
