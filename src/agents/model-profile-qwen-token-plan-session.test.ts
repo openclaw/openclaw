@@ -584,15 +584,15 @@ it.each([
     const { send } = captureConfiguredClear(providerId, id, "high", configured);
     const original = await send();
     expect(original).toMatchObject({ reasoning_effort: null, thinking: configured });
-    const shared = await send((body) => {
-      assert(body && typeof body === "object" && "thinking" in body);
-      const control = body.thinking;
-      assert(control && typeof control === "object");
-      Reflect.deleteProperty(control, "clear_thinking");
-      return { ...body };
-    });
-    expect(shared).toEqual(original);
     for (const deep of [false, true]) {
+      const removed = await send((body) => {
+        assert(body && typeof body === "object" && "thinking" in body);
+        const control = body.thinking;
+        assert(control && typeof control === "object");
+        Reflect.deleteProperty(control, "clear_thinking");
+        return deep ? structuredClone(body) : { ...body };
+      });
+      expect(removed).toEqual(original);
       const partial = await send((body) => {
         assert(body && typeof body === "object");
         const copy = { ...body, thinking: { type: "enabled" } };
@@ -1349,7 +1349,16 @@ it.each([
       extra_body: { ...clearEffort, reasoning },
     });
     const { send } = captureCompletion(model, "high");
-    for (const style of ["shallow", "assign", "deep", "partial", "shared", "controls"]) {
+    for (const style of [
+      "shallow",
+      "assign",
+      "deep",
+      "partial",
+      "shared",
+      "before-clone",
+      "controls",
+    ]) {
+      const partial = style === "partial" || style === "shared" || style === "before-clone";
       const result = await send(stream, (source) => {
         assert(source && typeof source === "object" && "reasoning" in source);
         if (style === "assign") {
@@ -1357,21 +1366,20 @@ it.each([
           return { ...source };
         }
         const body =
-          style === "shallow" || style === "shared" ? { ...source } : structuredClone(source);
+          style === "shallow" || style === "shared" || style === "before-clone"
+            ? { ...source }
+            : structuredClone(source);
         const options = body.reasoning;
         assert(options && typeof options === "object");
         Object.assign(options, { exclude: false });
-        if (style === "partial" || style === "shared") {
+        if (partial) {
           Reflect.deleteProperty(options, "enabled");
         } else if (style === "controls") {
           Object.assign(options, { enabled: false, effort: "max", max_tokens: 1024 });
         }
-        return body;
+        return style === "before-clone" ? structuredClone(body) : body;
       });
-      expect(result).toHaveProperty("reasoning", {
-        enabled: true,
-        exclude: style === "partial" || style === "shared",
-      });
+      expect(result).toHaveProperty("reasoning", { enabled: true, exclude: partial });
       if (tiers.length) {
         expect(result).toHaveProperty("reasoning_effort", null);
       } else {

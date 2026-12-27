@@ -220,38 +220,45 @@ function captureCopiedEdits(
 
   const writableRecord = (key: string) =>
     Object.getOwnPropertyDescriptor(merged, key)?.writable ? copiedRecord(merged, key) : undefined;
+  // The hook may have deleted keys before cloning. Check the reattached
+  // control independently of whether the returned copy shares its identity.
+  const completeControl = <T extends object>(saved: T, issued: T) =>
+    retainsConfiguredKeys(saved, issued) ? issued : structuredClone(saved);
 
   // The hook can replace fields on the original before spreading it. The
   // second merge reattaches the controls issued for this request, so use
   // those as the baseline and the captured fields as the proposed edits.
   return () => {
-    const issued = returnedThinking && writableRecord("thinking");
+    const issued = thinking && writableRecord("thinking");
     const saved = issued && thinking?.get(issued);
-    if (thinking && saved && issued && returnedThinking) {
-      if (returnedThinking === issued) {
-        if (!retainsConfiguredKeys(saved, issued)) {
-          const restored = structuredClone(saved);
-          thinking.set(restored, saved);
-          merged.thinking = restored;
-        }
-      } else {
-        const edited = copiedValues(returnedThinking, saved);
-        if (
-          edited.type === Object.getOwnPropertyDescriptor(issued, "type")?.value &&
-          retainsConfiguredKeys(saved, edited)
-        ) {
-          thinking.set(edited, saved);
-          merged.thinking = edited;
-        }
+    if (thinking && saved && issued) {
+      const current = completeControl(saved, issued);
+      const edited =
+        returnedThinking && returnedThinking !== issued
+          ? copiedValues(returnedThinking, saved)
+          : undefined;
+      const next =
+        edited &&
+        edited.type === Object.getOwnPropertyDescriptor(current, "type")?.value &&
+        retainsConfiguredKeys(saved, edited)
+          ? edited
+          : current;
+      if (next !== issued) {
+        thinking.set(next, saved);
+        merged.thinking = next;
       }
     }
-    const reasoning = returnedReasoning && writableRecord("reasoning");
-    if (reasoning && configuredReasoning && returnedReasoning) {
-      if (!retainsConfiguredKeys(configuredReasoning, returnedReasoning)) {
-        if (reasoning === returnedReasoning) {
-          merged.reasoning = structuredClone(configuredReasoning);
-        }
-      } else if (reasoning !== returnedReasoning) {
+    const issuedReasoning = configuredReasoning && writableRecord("reasoning");
+    if (issuedReasoning && configuredReasoning) {
+      const reasoning = completeControl(configuredReasoning, issuedReasoning);
+      if (reasoning !== issuedReasoning) {
+        merged.reasoning = reasoning;
+      }
+      if (
+        returnedReasoning &&
+        issuedReasoning !== returnedReasoning &&
+        retainsConfiguredKeys(configuredReasoning, returnedReasoning)
+      ) {
         const options = reasoningResponseOptions(
           copiedValues(returnedReasoning, configuredReasoning),
         );
