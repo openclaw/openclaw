@@ -125,8 +125,11 @@ export function resolveDraftModelControls(params: {
     metadata.catalog,
   ] as const;
   const thinkingProfile = resolveThinkingDisplayProfile(...thinkingArgs);
-  const submittableLevels = resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels;
-  const submittable = submittableLevels?.map((level) => normalizeThinkingOptionValue(level.id));
+  const submittable = model
+    ? undefined
+    : resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels?.map((level) =>
+        normalizeThinkingOptionValue(level.id),
+      );
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),

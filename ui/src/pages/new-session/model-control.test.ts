@@ -1312,6 +1312,11 @@ it("keeps every level the recovered slider offers through the next load", async 
   }
 });
 
+it("offers the whole catalog ladder for an explicitly selected model", async () => {
+  const { slider } = setupRecovered({ model: "openai/gpt-5.6-sol" });
+  await waitForFast(() => expect(slider()).toBe("low,medium,high,xhigh,ultra"));
+});
+
 it("leaves the slider of a different concrete runtime unchanged", async () => {
   const { slider } = setupRecovered({}, [recoveredSol], {
     ...startupRoster,
