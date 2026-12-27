@@ -24,6 +24,13 @@ type OwnedRun = Pick<
     >
   >;
 
+function inAdmittedStore(entry: OwnedRun, storePaths: readonly string[]): boolean {
+  const storePath = entry.controllerSessionKey?.trim()
+    ? entry.controllerStorePath
+    : entry.requesterStorePath;
+  return storePath === undefined || storePaths.includes(storePath);
+}
+
 export function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagentOwner): boolean {
   const controller = resolveControllerSessionKey(entry);
   if (controller !== owner.key) {
