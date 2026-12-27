@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { startConnect, useHandshakeHarness } from "../../api/gateway-handshake.test-support.ts";
 import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
@@ -18,9 +19,20 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
 });
 
-it.each(["legacy audio", "unchanged", "newer input", "navigation", "account"])(
-  "settles a detached approval without replay after %s",
-  async (change) => {
+it.each([
+  ["legacy audio", GATEWAY_STARTUP_ADMISSION_WAIT_MS, undefined],
+  ["unchanged", 60_000, undefined],
+  ["newer input", 60_000, undefined],
+  ["navigation", 60_000, undefined],
+  ["account", 60_000, undefined],
+  ["unchanged", 90_000, "ui.gateway.startup-admission"],
+  ["unchanged", 3_000, "ui.gateway.first-reply"],
+] as const)(
+  "settles a detached approval without replay after %s at %i ms (%s)",
+  async (change, deadline, override) => {
+    if (override) {
+      onTestFinished(bindUiTimeouts((key) => (key === override ? deadline : undefined)));
+    }
     const legacy = change === "legacy audio";
     const message = "/approve approval-123 allow-once";
     const attachment = legacy
@@ -80,7 +92,6 @@ it.each(["legacy audio", "unchanged", "newer input", "navigation", "account"])(
       host.connectionEpoch = (host.connectionEpoch ?? 0) + 1;
       await connect("account-b");
     }
-    const deadline = legacy ? GATEWAY_STARTUP_ADMISSION_WAIT_MS : 60_000;
     for (let seq = 1; seq < deadline / 1_000; seq++) {
       await vi.advanceTimersByTimeAsync(1_000);
       for (const socket of wsInstances) {

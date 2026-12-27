@@ -993,6 +993,7 @@ export class GatewayBrowserClient {
     options?: GatewayProtocolRequestOptions & {
       detachedCommand?: true;
       background?: true;
+      defaultTimeout?: true;
       resentOnReconnect?: true;
     },
   ): Promise<T> {
@@ -1004,19 +1005,21 @@ export class GatewayBrowserClient {
     const firstReplyMs = resolveUiTimeoutMs("ui.gateway.first-reply", FIRST_REPLY_TIMEOUT_MS);
     const discussionTitleMs =
       method === "session.discussion.open" ? configuredUiTimeoutMs("session-title") : undefined;
+    const explicitTimeoutMs = options?.defaultTimeout ? undefined : options?.timeoutMs;
     const timeoutMs =
-      options?.timeoutMs !== undefined
-        ? options.timeoutMs
+      explicitTimeoutMs !== undefined
+        ? explicitTimeoutMs
         : presenceReport || (options?.detachedCommand && this.#supportsReceipts)
           ? firstReplyMs
           : method === "talk.catalog"
             ? resolveUiTimeoutMs("ui.talk.catalog", 10_000)
             : discussionTitleMs !== undefined
               ? resolveSafeTimeoutDelayMs(discussionTitleMs + 10_000)
-              : configuredUiTimeoutMs("ui.gateway.request");
+              : (options?.timeoutMs ?? configuredUiTimeoutMs("ui.gateway.request"));
+    const watchBudgetMs = options?.defaultTimeout ? undefined : timeoutMs;
     const watchMs =
-      typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
-        ? Math.max(firstReplyMs, resolveSafeTimeoutDelayMs(timeoutMs, { minMs: 0 }))
+      typeof watchBudgetMs === "number" && Number.isFinite(watchBudgetMs)
+        ? Math.max(firstReplyMs, resolveSafeTimeoutDelayMs(watchBudgetMs, { minMs: 0 }))
         : firstReplyMs;
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,

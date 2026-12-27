@@ -31,3 +31,10 @@ export function configuredUiTimeoutMs(key: UiTimeoutKey): number | undefined {
 export function resolveUiTimeoutMs(key: UiTimeoutKey, fallbackMs: number): number {
   return configuredUiTimeoutMs(key) ?? fallbackMs;
 }
+
+export function resolveUiRequestTimeoutMs(key: UiTimeoutKey, fallbackMs: number) {
+  const configured = configuredUiTimeoutMs(key);
+  return configured === undefined
+    ? { timeoutMs: fallbackMs, defaultTimeout: true as const }
+    : { timeoutMs: configured };
+}

@@ -84,11 +84,8 @@ function expectOlderRequest(
       toolResultMaxChars: 2_000,
       cursor: `older-${offset}`,
     },
-    { signal: expect.any(AbortSignal), timeoutMs: expect.any(Number) },
+    { signal: expect.any(AbortSignal) },
   ]);
-  const timeoutMs = request.mock.calls.at(index)?.[2].timeoutMs;
-  expect(timeoutMs).toBeGreaterThan(0);
-  expect(timeoutMs).toBeLessThanOrEqual(60_000);
 }
 
 function pagination(totalMessages = 4, nextOffset?: number): ChatHistoryPagination {

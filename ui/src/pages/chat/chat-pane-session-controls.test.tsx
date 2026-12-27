@@ -871,6 +871,7 @@ describe("chat pane model controls", () => {
         }),
         expect.objectContaining({
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          defaultTimeout: true,
           signal: expect.any(AbortSignal),
           onSent: expect.any(Function),
           retainSentResultOnAbort: true,

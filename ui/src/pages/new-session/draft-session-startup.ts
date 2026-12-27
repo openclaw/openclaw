@@ -1,5 +1,5 @@
 import { SESSION_CREATE_RETRY_WINDOW_MS } from "../../../../packages/gateway-protocol/src/session-limits.js";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
@@ -7,7 +7,6 @@ import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-sessio
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { SessionCreateOutcome, SessionCreateParams } from "../../lib/sessions/create.ts";
 import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   formatTerminalChatSendAckError,
@@ -125,10 +124,7 @@ export class DraftSessionStartup {
           idempotencyKey: runId,
         },
         {
-          timeoutMs: resolveUiTimeoutMs(
-            "ui.gateway.startup-admission",
-            GATEWAY_STARTUP_ADMISSION_WAIT_MS,
-          ),
+          ...startupAdmissionTimeouts(),
           signal,
           retainSentResultOnAbort: true,
         },

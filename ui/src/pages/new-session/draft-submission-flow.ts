@@ -29,7 +29,6 @@ import type { DraftGatewayState } from "./draft-gateway-state.ts";
 import { NewSessionDraftPersistence, type NewSessionDraftHandoff } from "./draft-persistence.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 import {
-  completeDraftSessionPlacement,
   projectDraftSessionPlacementRecovery,
   resolveDraftSessionPlacement,
 } from "./draft-session-placement.ts";
@@ -600,6 +599,8 @@ export class DraftSubmissionFlow {
         return;
       }
       if (placementTarget && submissionPlacementRecovery) {
+        const { completeDraftSessionPlacement } =
+          await import("./draft-session-placement-completion.ts");
         await completeDraftSessionPlacement({
           context,
           client: input.client,

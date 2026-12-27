@@ -4,8 +4,8 @@ import type {
   SessionPlacement,
   SessionsDispatchResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
@@ -25,7 +25,10 @@ import {
 import type { HumanMention } from "../chat/chat-types.ts";
 import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import type { SessionCapability } from "./session-capability.ts";
-import { readSessionPlacementPolicy } from "./session-placement-policy.ts";
+import {
+  readSessionPlacementPolicy,
+  sessionPlacementDispatchParams,
+} from "./session-placement-policy.ts";
 import type {
   SessionPlacementStartMode,
   SessionPlacementTarget,
@@ -78,26 +81,6 @@ const PENDING_PLACEMENT_STATES = new Set([
   "draining",
   "reconciling",
 ]);
-
-export function sessionPlacementDispatchParams(params: {
-  key: string;
-  agentId: string;
-  target: SessionPlacementTarget;
-}) {
-  return {
-    key: params.key,
-    agentId: params.agentId,
-    ...(params.target.kind === "profile"
-      ? {
-          profileId: params.target.profileId,
-          ...(params.target.os ? { os: params.target.os } : {}),
-          ...(params.target.machineClass ? { machineClass: params.target.machineClass } : {}),
-        }
-      : params.target.kind === "device"
-        ? { deviceId: params.target.deviceId }
-        : { autoDevice: true }),
-  };
-}
 
 function isAmbiguousDispatchError(error: unknown): boolean {
   if (error instanceof GatewayRequestError) {
@@ -518,10 +501,7 @@ export async function startSessionPlacementInitialTurn(
         idempotencyKey: messageId,
       },
       {
-        timeoutMs: resolveUiTimeoutMs(
-          "ui.gateway.startup-admission",
-          GATEWAY_STARTUP_ADMISSION_WAIT_MS,
-        ),
+        ...startupAdmissionTimeouts(),
         signal: params.signal,
         retainSentResultOnAbort: true,
       },

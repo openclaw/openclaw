@@ -237,6 +237,7 @@ function harness(provider?: string) {
         expect.objectContaining({ sessionKey, message: transcript, ...extra }),
         {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          defaultTimeout: true,
           signal: expect.any(AbortSignal),
           onSent: expect.any(Function),
           retainSentResultOnAbort: true,

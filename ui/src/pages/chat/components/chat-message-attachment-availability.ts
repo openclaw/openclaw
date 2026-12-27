@@ -4,7 +4,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { formatUiExternalText } from "../../../lib/format-error.ts";
 import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
-import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
+import { buildChatMediaFetchHeaders } from "./chat-media-headers.ts";
 import {
   buildAssistantAttachmentUrl,
   isLocalAssistantAttachmentSource,

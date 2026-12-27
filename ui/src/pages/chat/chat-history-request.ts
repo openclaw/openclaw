@@ -12,7 +12,11 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import {
+  configuredUiTimeoutMs,
+  resolveUiRequestTimeoutMs,
+  resolveUiTimeoutMs,
+} from "../../lib/ui-timeouts.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequestParams,
@@ -318,14 +322,16 @@ export async function requestOlderChatHistoryPage(
   signal?: AbortSignal,
   compactFill = false,
 ): Promise<ChatHistoryResult> {
+  const window = compactFill
+    ? resolveUiRequestTimeoutMs("ui.chat.history-compact-fill", COMPACT_FILL_TIMEOUT_MS)
+    : resolveUiRequestTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
+  const attemptOverride = configuredUiTimeoutMs("ui.chat.history-request");
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
       controller: new AbortController(),
       signal,
-      timeoutMs: compactFill
-        ? resolveUiTimeoutMs("ui.chat.history-compact-fill", COMPACT_FILL_TIMEOUT_MS)
-        : undefined,
+      timeoutMs: window.timeoutMs,
       isCurrent,
       request: (readSignal, _afterTimeout, remainingMs) =>
         client.request<ChatHistoryResult>(
@@ -342,7 +348,12 @@ export async function requestOlderChatHistoryPage(
               : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
             ...selector,
           },
-          { signal: readSignal, timeoutMs: remainingMs },
+          {
+            signal: readSignal,
+            ...(!window.defaultTimeout || attemptOverride !== undefined
+              ? { timeoutMs: Math.min(remainingMs, attemptOverride ?? remainingMs) }
+              : {}),
+          },
         ),
     }),
   );

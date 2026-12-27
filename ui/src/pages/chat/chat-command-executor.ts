@@ -2,12 +2,12 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import {
   isSessionDefaultDirectiveValue,
   normalizeUsageDisplay,
   normalizeVerboseLevel,
 } from "../../../../src/auto-reply/thinking.shared.js";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   AgentsListResult,
@@ -47,7 +47,6 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { requestSessionUsage } from "../../lib/sessions/usage.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { normalizeChatSendAck } from "./chat-send-ack.ts";
@@ -746,10 +745,7 @@ async function executeRunCommand(
         idempotencyKey: runId,
       },
       {
-        timeoutMs: resolveUiTimeoutMs(
-          "ui.gateway.startup-admission",
-          GATEWAY_STARTUP_ADMISSION_WAIT_MS,
-        ),
+        ...startupAdmissionTimeouts(),
         signal: context.runRequest?.signal,
         retainSentResultOnAbort: true,
       },

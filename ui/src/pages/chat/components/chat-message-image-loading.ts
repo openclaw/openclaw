@@ -2,7 +2,7 @@ import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-ima
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
-import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
+import { buildChatMediaFetchHeaders } from "./chat-media-headers.ts";
 import {
   isManagedOutgoingMediaSource,
   resolveManagedOutgoingMediaSessionKey,

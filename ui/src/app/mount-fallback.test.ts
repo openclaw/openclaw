@@ -320,8 +320,14 @@ describe("Control UI mount fallback", () => {
 
   it.each([2, 3])("bounds recovery navigations after attempt %s", async (attempt) => {
     const fetch = vi.fn().mockRejectedValue(new Error("offline"));
-    boot(fetch, `http://localhost:3000/?openclaw_mount_recovery=${attempt}`, "complete");
+    const win = boot(
+      fetch,
+      `http://localhost:3000/?openclaw_mount_recovery=${attempt}`,
+      "complete",
+    );
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    const actions = fallbackElement(win).querySelector(".mount-fallback__actions")!;
+    expect(win.getComputedStyle(actions).display).toBe(attempt < 3 ? "none" : "flex");
     if (attempt < 3) {
       expect(fetch).toHaveBeenCalledOnce();
       expect(new URL(fetch.mock.calls[0]![0]).searchParams.get("openclaw_mount_recovery")).toBe(

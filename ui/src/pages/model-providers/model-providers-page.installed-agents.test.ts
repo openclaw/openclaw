@@ -184,7 +184,7 @@ it("enables for the selected agent through the shared consent wizard", async () 
         runtimeId: "acp-opencode",
         configPatch: nativeAgents(true),
       },
-      { timeoutMs: null },
+      { timeoutMs: null, background: true },
     );
     expect(enabled).toBe(false);
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
@@ -449,7 +449,7 @@ it("signs an app's own CLI in from its row through the setup dialog", async () =
           plugins: { entries: { acpx: { config: { nativeAgents: { antigravity: true } } } } },
         },
       }),
-      { timeoutMs: null },
+      { timeoutMs: null, background: true },
     );
     const input = wizard(page)!.querySelector<HTMLInputElement>("input[name='wizard-text']")!;
     input.value = "pasted-code";

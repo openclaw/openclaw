@@ -1,6 +1,7 @@
 import { raceWithTimeout, sleepWithAbort } from "@openclaw/retry";
 import { fetchControlUiResource } from "../../../app/browser-http.ts";
 import { configuredUiTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { buildChatMediaFetchHeaders } from "./chat-media-headers.ts";
 
 export type ChatMediaPlaybackMode = "native" | "transcode";
 
@@ -25,15 +26,6 @@ export function appendChatMediaPlaybackParam(source: string): string {
   const params = new URLSearchParams(queryIndex === -1 ? "" : withoutHash.slice(queryIndex + 1));
   params.set("playback", "1");
   return `${path}?${params.toString()}${hash}`;
-}
-
-export function buildChatMediaFetchHeaders(authToken: string | null | undefined): Headers {
-  const headers = new Headers();
-  const token = authToken?.trim();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  return headers;
 }
 
 export async function waitForChatMediaPlayback(params: {

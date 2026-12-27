@@ -4,8 +4,8 @@ import type {
   ChatSendIntent,
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { startupAdmissionTimeouts } from "../../api/gateway-startup-admission.ts";
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
@@ -16,7 +16,6 @@ import {
   normalizeAgentId,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import {
@@ -203,10 +202,7 @@ export async function requestChatSend(
         attachments,
       },
       {
-        timeoutMs:
-          hasAudio && !params.detachedCommand
-            ? null
-            : resolveUiTimeoutMs("ui.gateway.startup-admission", GATEWAY_STARTUP_ADMISSION_WAIT_MS),
+        ...(hasAudio && !params.detachedCommand ? { timeoutMs: null } : startupAdmissionTimeouts()),
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand
