@@ -31,8 +31,9 @@ extension OpenClawChatViewModel {
         case let .health(ok):
             self.handleTransportHealth(ok)
         case .tick:
+            guard !self.healthOK else { return nil }
             let context = self.currentSessionSnapshot()
-            Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
+            return Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
         case .chatMetadataChanged, .modelSelectionChanged:
             if case .modelSelectionChanged = evt {
                 self.invalidateModelChoices(awaitingRefresh: true)
