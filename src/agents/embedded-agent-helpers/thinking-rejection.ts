@@ -170,28 +170,134 @@ function isFailureLabel(value: unknown): boolean {
   );
 }
 
-// Echoed values can have their own message, type and status. An error or
-// proxy envelope can veto the surrounding offer, ordinary metadata cannot.
-function isFailureFragment(data: Record<string, unknown>): boolean {
+// A status in rejected input can veto changing the request, but cannot
+// establish an outage by itself. Error identities are evidence in both paths.
+function isFailureFragment(
+  data: Record<string, unknown>,
+  purpose: "offer" | "retry" = "offer",
+): boolean {
   if (data.error || (data.attempts != null && typeof data.attempts !== "number")) {
     return true;
   }
-  if (!("message" in data)) {
+  const diagnostic = "message" in data;
+  if (diagnostic && (hasNonEmptyString(data.param) || hasNonEmptyString(data.code))) {
+    return true;
+  }
+  if (purpose === "retry") {
+    return isFailureLabel(data.type) || isFailureLabel(data.code);
+  }
+  if (!diagnostic) {
     return false;
   }
   const response = asOptionalRecord(data.response);
+  return [
+    data.type,
+    data.code,
+    data.status,
+    data.statusCode,
+    response?.status,
+    response?.statusCode,
+  ].some(isFailureLabel);
+}
+
+const REJECTED_LABEL =
+  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?(?:\s*:)?\s*/iu;
+const REQUEST_LABEL = /\b(?:invalid request|param(?:eter)? incorrect)(?:\s*:)?\s*/iu;
+const REJECTED_VALUE = new RegExp(`${REJECTED_LABEL.source}$`, "iu");
+const REJECTED_REQUEST = new RegExp(`${REQUEST_LABEL.source}$`, "iu");
+const REJECTED_STRING = new RegExp(
+  `(${REJECTED_LABEL.source}|${REQUEST_LABEL.source})(${/"(?:[^"\\]|\\.)*"/u.source})`,
+  "giu",
+);
+
+// A generic request label may introduce an upstream error. Require the
+// provider's supported-values list before treating that value as caller input.
+function isRejectedValue(prefix: string, suffix: string): boolean {
   return (
-    hasNonEmptyString(data.param) ||
-    hasNonEmptyString(data.code) ||
-    [
-      data.type,
-      data.code,
-      data.status,
-      data.statusCode,
-      response?.status,
-      response?.statusCode,
-    ].some(isFailureLabel)
+    REJECTED_VALUE.test(prefix) ||
+    (REJECTED_REQUEST.test(prefix) && /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(suffix))
   );
+}
+
+function cleanProse(prose: string): string {
+  return prose.replace(
+    REJECTED_STRING,
+    (match: string, prefix: string, quoted: string, start: number) =>
+      isRejectedValue(prefix, prose.slice(start + match.length)) &&
+      typeof safeParseJson(quoted) === "string"
+        ? prefix + "(omitted)"
+        : match,
+  );
+}
+
+function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
+  const envelope = safeParseJson(json);
+  if (envelope === undefined) {
+    return json;
+  }
+  // Preserve the upstream record but still inspect its diagnostic. A proxy
+  // can report a real status and quote a rejected value in the same attempt.
+  if (
+    echoed &&
+    !(Array.isArray(envelope) ? envelope : [envelope]).some(
+      (item) => isRecord(item) && isFailureFragment(item, "retry"),
+    )
+  ) {
+    return "(omitted)";
+  }
+  let changed = false;
+  try {
+    const cleaned = JSON.stringify(envelope, function (this: unknown, key, field: unknown) {
+      if (key === "received") {
+        const parent = asOptionalRecord(this);
+        const label = parent?.error ?? parent?.message;
+        if (
+          parent?.type === "invalid_request_error" ||
+          (typeof label === "string" &&
+            /^(?:input )?validation (?:failed|error)[.!:]?$/iu.test(label.trim()))
+        ) {
+          changed = true;
+          return "(omitted)";
+        }
+      }
+      if (
+        typeof field !== "string" ||
+        (key !== "message" && key !== "details" && key !== "error")
+      ) {
+        return field;
+      }
+      const prose = withoutRejectedInput(field, depth + 1);
+      changed ||= prose !== field;
+      return prose;
+    });
+    return changed ? cleaned : json;
+  } catch {
+    return json;
+  }
+}
+
+export function withoutRejectedInput(raw: string, depth = 0): string {
+  if (
+    depth > MAX_PROVIDER_ERROR_DEPTH ||
+    !raw.includes('"') ||
+    !/\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(raw)
+  ) {
+    return raw;
+  }
+  let text = "";
+  let offset = 0;
+  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw, {
+    skipQuotedOpeners: true,
+  })) {
+    if (!json.includes('"')) {
+      continue;
+    }
+    const prefix = raw.slice(offset, startIndex);
+    const echoed = isRejectedValue(prefix, raw.slice(endIndex + 1));
+    text += cleanProse(prefix) + cleanDiagnostic(json, echoed, depth);
+    offset = endIndex + 1;
+  }
+  return text + cleanProse(raw.slice(offset));
 }
 
 export function readValidationContent(

@@ -17,6 +17,7 @@ import {
   isImageDimensionErrorMessage,
   isImageSizeError,
 } from "../embedded-agent-helpers/image-errors.js";
+import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 import {
   classifyAuthWrappedTransientHttpStatusReason,
@@ -56,7 +57,6 @@ import {
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
-import { withoutRejectedInput } from "./signal-details.js";
 import type {
   FailoverClassification,
   FailoverReason,

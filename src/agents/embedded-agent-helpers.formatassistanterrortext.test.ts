@@ -636,6 +636,10 @@ describe("formatAssistantErrorText", () => {
   });
 
   it.each([
+    'Invalid value: {"response":{"statusCode":429},"code":"rate_limit_exceeded","message":"Too many requests"}',
+    'Invalid value: [{"response":{"status":429},"code":429,"message":"Too many requests"}]',
+    'Invalid value: [{"status":429,"param":"model","message":"Too many requests"}]',
+    'Invalid value: {"code":"rate_limit_exceeded","statusCode":429}',
     'Invalid value: [{"statusCode":429,"type":"rate_limit_error","message":"Too many requests"}]',
     'Invalid value: {"response":{"status":429},"type":"rate_limit_error","message":"Too many requests"}',
     'Invalid value: [{"response":{"statusCode":429},"type":"rate_limit_error","message":"Too many requests"}]',

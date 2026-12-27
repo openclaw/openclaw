@@ -13,8 +13,9 @@ import {
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
-import { extractFailoverSignalDetails, withoutRejectedInput } from "../failover/signal-details.js";
+import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
+import { withoutRejectedInput } from "./thinking-rejection.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
