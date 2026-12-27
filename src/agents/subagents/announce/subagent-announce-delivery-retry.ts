@@ -1,6 +1,7 @@
 import { collectErrorGraphCandidates } from "@openclaw/normalization-core/error-coercion";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { SessionEntryChangedDuringReadError } from "../../../config/sessions/session-entry-read-errors.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
 const DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS = 120_000;
@@ -44,6 +45,18 @@ export function failedBeforeVisibleReply(error: unknown): boolean {
     const record = asOptionalObjectRecord(candidate);
     return record?.providerStarted === false || record?.code === "incomplete_result";
   });
+}
+
+export function isUnstartedSessionReadConflict(error: unknown): boolean {
+  const candidates = collectErrorGraphCandidates(error, (candidate) => [
+    candidate.cause,
+    candidate.error,
+    candidate.reason,
+  ]);
+  return (
+    candidates.some((candidate) => candidate instanceof SessionEntryChangedDuringReadError) &&
+    candidates.some((candidate) => asOptionalObjectRecord(candidate)?.providerStarted === false)
+  );
 }
 
 export function hasAnnounceSendEvidence(error: unknown): boolean {

@@ -260,6 +260,7 @@ export type RequesterSettleWakeParams = RequesterSettleWakeBatchCallbacks & {
   onAccepted?: () => void;
   isSourceCurrent: () => boolean;
   onDescendantsPending?: (deadline?: number) => void;
+  onRetryPending?: (retryAt: number) => void;
 };
 
 export function waitForRequesterDescendants(

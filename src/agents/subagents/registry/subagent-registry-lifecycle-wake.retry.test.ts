@@ -256,6 +256,7 @@ describe("requester settle retry lifetime", () => {
   it.each([
     { trigger: "descendant event", nextAttemptAt: undefined },
     { trigger: "stale deadline", nextAttemptAt: 5_000 },
+    { trigger: "retry time", nextAttemptAt: 310_000 },
   ] as const)(
     "waits without repeated preparation or writes until $trigger (retry=$nextAttemptAt)",
     async ({ trigger, nextAttemptAt }) => {
@@ -269,7 +270,11 @@ describe("requester settle retry lifetime", () => {
         const initial = structuredClone(currentCompletionRun(input).requesterSettleWake);
         driver.wake.mockImplementation(async (params) => {
           if (driver.wake.mock.calls.length === 1) {
-            params.onDescendantsPending?.(trigger === "stale deadline" ? 310_000 : undefined);
+            if (trigger === "retry time") {
+              params.onRetryPending?.(310_000);
+            } else {
+              params.onDescendantsPending?.(trigger === "stale deadline" ? 310_000 : undefined);
+            }
             return false;
           }
           await params.completeBatch([params.settledEntry], 1);

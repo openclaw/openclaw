@@ -52,7 +52,10 @@ import { captureRequesterContinuationCaller } from "../requester-cron-authority.
 import { transferRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../spawn/subagent-depth.js";
 import { reserveSubagentControllerSource } from "./subagent-announce-controller-source.js";
-import { summarizeDeliveryError } from "./subagent-announce-delivery-retry.js";
+import {
+  isUnstartedSessionReadConflict,
+  summarizeDeliveryError,
+} from "./subagent-announce-delivery-retry.js";
 import {
   deliverSubagentAnnouncement,
   loadRequesterSessionEntry,
@@ -82,6 +85,9 @@ import {
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
 } from "./subagent-announce.requester-settle-state.js";
+
+const MAX_REQUESTER_WAKE_ATTEMPTS = 3;
+const REQUESTER_WAKE_RETRY_DELAY_MS = 1_000;
 
 export async function maybeWakeRequesterAfterAllChildrenSettled(
   params: RequesterSettleWakeParams,
@@ -640,7 +646,11 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         requesterTurnRunId: directIdempotencyKey,
       });
     }
+    const dispatchedBatchRunIds = pauseNotice
+      ? dispatchState.batchRunIds
+      : batchRunIds.concat(closedRunIds).toSorted();
     let dispatchPrepared = false;
+    let deliveryError: unknown;
     const attemptCount =
       state.status === "dispatching" ? state.attemptCount : Math.max(1, state.attemptCount + 1);
     let delivery: Awaited<ReturnType<typeof deliverSubagentAnnouncement>>;
@@ -691,14 +701,15 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             controllerInput: reservedInput,
             onAccepted: acceptDispatch,
             onExecutionStarted: acceptDispatch,
+            onDeliveryError: (error) => {
+              deliveryError = error;
+            },
             onBeforeDispatch: async () => {
               await params.transitionBatch(
                 settledBatch,
                 {
                   ...dispatchState,
-                  batchRunIds: pauseNotice
-                    ? dispatchState.batchRunIds
-                    : batchRunIds.concat(closedRunIds).toSorted(),
+                  batchRunIds: dispatchedBatchRunIds,
                   status: "dispatching",
                   attemptCount,
                   nextAttemptAt: undefined,
@@ -767,6 +778,31 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         (await settleRevokedBatch()) ||
         delivery.path === "queued")
     ) {
+      return false;
+    }
+    if (
+      !settledDelivery.delivered &&
+      !parentOnly &&
+      !followup &&
+      attemptCount < MAX_REQUESTER_WAKE_ATTEMPTS &&
+      isUnstartedSessionReadConflict(deliveryError) &&
+      (await checkSavedInputs([directIdempotencyKey], requester, retireUnusedInput))
+    ) {
+      const nextAttemptAt = Date.now() + REQUESTER_WAKE_RETRY_DELAY_MS;
+      await params.transitionBatch(
+        settledBatch,
+        {
+          ...state,
+          batchRunIds: dispatchedBatchRunIds,
+          status: "pending",
+          attemptCount,
+          nextAttemptAt,
+          privateInput: undefined,
+          lastError: delivery.error,
+        },
+        refreshBatch,
+      );
+      params.onRetryPending?.(nextAttemptAt);
       return false;
     }
     try {
