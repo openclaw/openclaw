@@ -573,6 +573,12 @@ it.each<{
     next: "2026.12.14-beta.1",
   },
   {
+    name: "counts a beta with build metadata",
+    installed: "2026.12.12",
+    versions: ["2026.12.15-beta.1", "2026.12.14-beta+build.1", "2026.12.13", "2026.12.12"],
+    next: "2026.12.14-beta+build.1",
+  },
+  {
     name: "updates to latest when no beta fits",
     host: "2026.12.13",
     installed: "2026.12.12",

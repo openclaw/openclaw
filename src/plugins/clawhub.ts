@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { prerelease as parseSemverPrerelease } from "semver";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
@@ -72,7 +73,6 @@ import {
   type PluginInstallLogger,
 } from "./clawhub-presentation.js";
 import { prepareClawHubInstalledRetention } from "./clawhub-retained-install.js";
-import { resolvePrereleaseChannel } from "./install-npm-metadata.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
 import type { PluginInstallArtifactCallbacks } from "./install-types.js";
@@ -568,7 +568,7 @@ async function resolveCompatibleCodePluginUpdate(
         (version) =>
           isExactSemverVersion(version) &&
           (!isPrereleaseSemverVersion(version) ||
-            (channelSelected && resolvePrereleaseChannel(version) === "beta")) &&
+            (channelSelected && parseSemverPrerelease(version)?.[0] === "beta")) &&
           comparePackageUpdateVersions(version, latest.version) < 0 &&
           acceptCodePluginUpdate(version),
       )
