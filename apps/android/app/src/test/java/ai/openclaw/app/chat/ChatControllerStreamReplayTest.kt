@@ -1094,13 +1094,22 @@ class ChatControllerStreamReplayTest {
   fun runlessResultSettlesItsOriginalRowAfterTheAttachedRunEnds() = assertRunlessToolOwnership(retireRemote = true)
 
   @Test
-  fun attachedCallWithoutItsPromptStaysAtTheTurnWhereItArrived() =
+  fun attachedCallWithoutItsPromptStaysAtTheTurnWhereItArrived() = assertAttachedTurn(finished = false)
+
+  @Test
+  fun finishedAttachedCallKeepsItsVisibleOriginalTurn() = assertAttachedTurn(finished = true)
+
+  private fun assertAttachedTurn(finished: Boolean) =
     runTest {
       withPendingRunReplay {
         assertTrue(send("original"))
         controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
         val payload = json.parseToJsonElement(remoteResult).jsonObject + ("sessionKey" to JsonPrimitive(owner.sessionKey))
         controller.handleGatewayEvent("session.tool", JsonObject(payload).toString())
+        if (finished) {
+          terminal("remote", "lifecycle-end")
+          assertTrue(controller.toolActivities.value.isEmpty())
+        }
         assertTrue(send("newer"))
         val visible = controller.selectedActiveRunPresentation.value
         val groups =
@@ -1420,6 +1429,21 @@ class ChatControllerStreamReplayTest {
       assertNull(completedCommandText(row))
       assertEquals("Not permitted", row.result)
       assertEquals("Blocked", completedToolResultPresentation(row).outcome)
+    }
+
+  @Test
+  fun delayedDispatcherStartRestoresTheCommandAfterAPreparedEnd() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"exec","title":"Exec","status":"blocked"}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":true,"result":"Not permitted"}""")
+      controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"exec","args":{"command":"check report"}}}""")
+      val row = controller.attachedRows().single()
+      assertEquals("check report", completedCommandText(row))
+      assertEquals("Not permitted", row.result)
+      assertEquals("Blocked", completedToolResultPresentation(row).outcome)
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
     }
 
   @Test

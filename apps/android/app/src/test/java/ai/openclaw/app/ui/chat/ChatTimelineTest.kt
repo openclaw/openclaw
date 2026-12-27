@@ -28,6 +28,8 @@ class ChatTimelineTest {
         ChatMessage("quiet", "assistant", listOf(ChatMessageContent(type = "toolResult", toolActivity = quiet)), 1, activity = emptyList()),
         ChatMessage("unknown", "assistant", listOf(ChatMessageContent(type = "toolResult", toolActivity = quiet.copy(toolCallId = "unknown"))), 2, activity = listOf(unknown)),
       )
+    val onlyPoll = prepareChatHistory(messages.take(2), "agent:main:main", mainSessionKey = "agent:main:main").buildTimeline(1, emptyList(), null)
+    assertTrue(onlyPoll.items.none { it is ChatTimelineItem.ToolActivity })
     val group =
       prepareChatHistory(messages, "agent:main:main", mainSessionKey = "agent:main:main")
         .buildTimeline(0, emptyList(), null)

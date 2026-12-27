@@ -7734,7 +7734,9 @@ class ChatController internal constructor(
 
               phase == "start" -> {
                 if (call.isComplete) {
-                  call.copy(args = mergeToolArgs(args, call.args))
+                  val start = unwrapToolCallForDisplay(name, args, call.activity?.name)
+                  val completed = unwrapToolCallForDisplay(call.name, call.args, start.name)
+                  call.copy(name = completed.name, args = mergeToolArgs(start.args, completed.args))
                 } else {
                   call.copy(name = name, args = mergeToolArgs(call.args, args))
                 }

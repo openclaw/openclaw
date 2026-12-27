@@ -569,6 +569,31 @@ class ChatUnifiedToolActivityTest {
     assertEquals("saved", row.result)
   }
 
+  @Test fun unpairedPlaceholderCannotSettleALiveFailure() {
+    val json = Json { ignoreUnknownKeys = true }
+    val unpaired =
+      json.decodeFromString(
+        ChatAgentActivity.serializer(),
+        """{"itemId":"tool:exec","kind":"tool","phase":"end","title":"Exec","toolCallId":"exec","unpairedCall":true}""",
+      )
+    val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))
+    val invocation = ChatMessage("call", "assistant", listOf(call), 1, runId = "run", activity = listOf(unpaired))
+    val live = second.copy(isError = true, isComplete = true, result = "report missing")
+
+    fun display(receipt: ChatMessage): ChatToolActivity {
+      val frame = timeline(listOf(user, invocation, receipt), listOf(live))
+      val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      return group.tools.single().activity
+    }
+
+    val pending = display(result("exec", output = "placeholder").copy(activity = listOf(unpaired)))
+    assertEquals("report missing", pending.result)
+    assertTrue(pending.hasFailedOutcome)
+    val saved = display(result("exec", output = "recorded"))
+    assertEquals("recorded", saved.result)
+    assertFalse(saved.hasFailedOutcome)
+  }
+
   @Test fun emptyResultWithoutACallRetiresOnlyItsOwnLiveOutput() {
     val empty = ChatToolActivity("exec", "tool", null, null, false)
     val saved = result("exec").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = empty)))

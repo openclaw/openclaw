@@ -58,6 +58,7 @@ internal class LiveToolActivityBridge(
     promptRunId: String?,
   ) {
     val prompts = mutableMapOf<String, String>()
+    val visiblePrompts = mutableSetOf<String>()
     val saved = mutableSetOf<Pair<String, String>>()
     val ownerless = mutableSetOf<String>()
     val scopes by lazy(LazyThreadSafetyMode.NONE) { toolScopes(messages) }
@@ -65,10 +66,15 @@ internal class LiveToolActivityBridge(
       val message = messages[index]
       if (message.turnBoundary || message.transcriptMarker != null || message.isForwardedBoundary()) break
       val run = message.runId
-      if (run != null && message.startsUserTurn()) prompts[run] = message.toolScopeKey()
+      if (message.startsUserTurn()) {
+        val key = message.toolScopeKey()
+        visiblePrompts.add(key)
+        if (run != null) prompts[run] = key
+      }
       for (part in message.content) {
         val id = part.toolActivity?.toolCallId ?: continue
         if (!part.type.equals("toolResult", ignoreCase = true)) continue
+        if (message.activity?.any { it.toolCallId == id && it.unpairedCall } == true) continue
         if (run != null) {
           saved.add(run to id)
         } else if (!hadParallelRuns && scopes[index] == scope) {
@@ -84,7 +90,7 @@ internal class LiveToolActivityBridge(
     calls.entries.removeAll { entry ->
       val call = entry.value
       val run = call.runId ?: return@removeAll true
-      if (run !in prompts) return@removeAll true
+      if (run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
       val matched = prompts[run] == scope && claims[call.toolCallId] == 1
       if (run != promptRunId && (matched || (run to call.toolCallId) in saved)) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)

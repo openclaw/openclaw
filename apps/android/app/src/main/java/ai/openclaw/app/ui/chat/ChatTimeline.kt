@@ -678,6 +678,7 @@ private fun projectTranscriptToolActivity(
     message.content.forEach { content ->
       val tool = content.toolActivity?.let { raw -> raw.copy(activity = message.activity?.firstOrNull { it.toolCallId == raw.toolCallId }, activityPrepared = message.activity != null) } ?: return@forEach
       val result = content.type.equals("toolResult", ignoreCase = true)
+      if (result && tool.activity?.unpairedCall == true) return@forEach
       val candidates = if (result) tool.toolCallId?.let(calls::get) else null
       val owner =
         if (message.runId != null) {

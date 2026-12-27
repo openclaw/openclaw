@@ -108,11 +108,13 @@ internal fun PreparedChatHistory.projectToolActivity(
     groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (settled) call.copy(isComplete = true) else call))
   }
   val visibleScopes = items.filterIsInstance<ChatTimelineItem.ToolActivity>().map { it.disclosureKey }.toSet()
-  groups.entries.removeAll { (key, group) ->
-    key !in visibleScopes &&
-      group.tools.all { entry ->
-        group.liveTools[entry.identity]?.showsProgress == false && !entry.activity.hasFailedOutcome && entry.activity.activity?.status !in setOf("blocked", "skipped")
-      }
+  groups.values.removeAll { group ->
+    group.tools.all { entry ->
+      val tool = entry.activity
+      val quietProcess = tool.activityPrepared && tool.activity == null && tool.name == "process" && !tool.isError
+      val quiet = quietProcess || tool.activity?.isVisible == false || group.liveTools[entry.identity]?.showsProgress == false
+      quiet && !tool.hasFailedOutcome && tool.activity?.status !in setOf("blocked", "skipped")
+    }
   }
   groups.replaceAll { _, group ->
     val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }
@@ -142,8 +144,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     items.drop(prefix.size).forEach { item ->
       if (item is ChatTimelineItem.Message) emitAt(item.message.toolScopeKey())
       if (item is ChatTimelineItem.ToolActivity) {
-        val group = groups.getValue(item.disclosureKey)
-        if (group.tools.isNotEmpty() && emitted.add(item.disclosureKey)) add(group)
+        if (emitted.add(item.disclosureKey)) groups[item.disclosureKey]?.let(::add)
       } else {
         add(item)
         if (item is ChatTimelineItem.Message && item.message.toolScopeKey() == rootAnchor) emitAt("root")
