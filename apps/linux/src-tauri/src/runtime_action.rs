@@ -641,21 +641,30 @@ fn capture(
     probe: bool,
     deadline: Option<Instant>,
 ) -> Result<Observation, String> {
-    let mut command = cli
-        .command(["gateway", "status", "--deep", "--json"])
-        .map_err(|error| error.to_string())?;
-    if !probe {
-        command.arg("--no-probe");
-    } else if let Some(end) = deadline {
+    let mut args = vec!["gateway", "status", "--deep", "--json"];
+    let state: Value = if let Some(end) = deadline.filter(|_| probe) {
         let remaining = end
             .checked_duration_since(Instant::now())
             .filter(|time| !time.is_zero())
             .ok_or(UNHEALTHY)?;
-        command.args(["--timeout", &remaining.as_millis().max(1).to_string()]);
-    }
-    let output = checked_output(command, "Gateway runtime inspection")?;
-    let state: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "Gateway status returned invalid JSON.")?;
+        let millis = remaining.as_millis().max(1).to_string();
+        args.extend(["--timeout", millis.as_str()]);
+        cli.json_before(&args, end, "gateway status")
+            .map_err(|error| match error {
+                crate::cli::CliError::InvalidJson(_) => {
+                    "Gateway status returned invalid JSON.".into()
+                }
+                error => format!("Gateway runtime inspection failed: {error}"),
+            })?
+    } else {
+        if !probe {
+            args.push("--no-probe");
+        }
+        let command = cli.command(args).map_err(|error| error.to_string())?;
+        let output = checked_output(command, "Gateway runtime inspection")?;
+        serde_json::from_slice(&output.stdout)
+            .map_err(|_| "Gateway status returned invalid JSON.")?
+    };
     if !state.get("service").is_some_and(Value::is_object) {
         return Err(UPGRADE.into());
     }

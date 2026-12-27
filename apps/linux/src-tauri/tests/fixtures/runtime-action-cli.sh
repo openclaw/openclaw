@@ -19,6 +19,20 @@ case "$*" in
     if test -f "$root/setup-state.json"; then /bin/cp "$root/setup-state.json" "$root/state.json"; fi
     printf '{"ok":true}\n' ;;
   *'gateway status'*)
+    if test -f "$root/probe-case"; then
+      printf '%s\n' "$*" >> "$root/status-args"
+      case "$*" in
+        *' --no-probe') ;;
+        *)
+          case "$(/bin/cat "$root/probe-case")" in
+            stderr) printf 'fixture probe diagnostic\n' >&2; exit 1 ;;
+            stall)
+              printf '%s\n' "$$" > "$root/probe.pid"
+              printf 'fixture probe diagnostic\n' >&2
+              exec /bin/sleep 3 ;;
+          esac ;;
+      esac
+    fi
     /bin/cat "$root/state.json"
     if test -f "$root/next.json"; then /bin/mv "$root/next.json" "$root/state.json"; fi ;;
   *'gateway install'*)
