@@ -33,23 +33,17 @@ export function findReplyEnvelopeStart(source: string): number | undefined {
   return isInsideCode(end - "<final>".length, code) ? undefined : end;
 }
 
-export function findReplyEnvelope(source: string): { start: number; end: number } | undefined {
+export function readTaggedReplyControl(
+  source: string,
+): { text: string | undefined; start: number } | undefined {
   const end = /<\/final>\s*$/i.exec(source)?.index;
   if (end === undefined) {
     return undefined;
   }
   const start = findReplyEnvelopeStart(source);
-  return start === undefined || start > end ? undefined : { start, end };
-}
-
-export function readTaggedReplyControl(
-  source: string,
-): { text: string | undefined; start: number } | undefined {
-  const envelope = findReplyEnvelope(source);
-  if (!envelope) {
+  if (start === undefined || start > end) {
     return undefined;
   }
-  const { start, end } = envelope;
   const body = source.slice(start, end);
   if (isSilentReplyText(body)) {
     return { text: undefined, start };

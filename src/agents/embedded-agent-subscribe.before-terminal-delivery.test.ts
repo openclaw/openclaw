@@ -16,15 +16,6 @@ import { textAssistant, textToolResult } from "./test-helpers/sparse-transcript.
 
 const visibleTexts = (replies: { text?: unknown }[]) =>
   replies.map(({ text }) => text).filter(Boolean);
-const deliveryFacts = (payload: { text?: string }) => {
-  const metadata = getReplyPayloadMetadata(payload);
-  return [
-    payload.text,
-    metadata?.tts?.text,
-    metadata?.tts?.directives?.[0]?.values.voice,
-    metadata?.precedingInputAnswer,
-  ];
-};
 type Options = Parameters<typeof createSubscribedSessionHarness>[0];
 const subscriptions: ReturnType<typeof createSubscribedSessionHarness>["subscription"][] = [];
 afterEach(() => {
@@ -367,8 +358,12 @@ it.each(["read", "skipped"] as const)(
 it.each([
   { name: "note", text: "A1", earlier: [] },
   { name: "note after an interrupted tool", text: "A1", interrupted: true, earlier: [] },
-  { name: "rejected attachment", text: "A1\nMEDIA:http://example.com/a.png", earlier: [1] },
-])("does not resend a steered pre-tool $name", async ({ text, interrupted = false, earlier }) => {
+  {
+    name: "attachment",
+    text: "A1\nMEDIA:/tmp/report.pdf",
+    earlier: [{ text: "A1", mediaUrls: ["/tmp/report.pdf"] }],
+  },
+])("handles a steered pre-tool $name", async ({ text, interrupted = false, earlier }) => {
   const h = setup({ deferred: true });
   const progress = assistantMessage([{ type: "text", text }, readCall()], "toolUse");
   const final = answer("A3");
@@ -384,9 +379,9 @@ it.each([
   h.message(final);
   h.turn(final);
   await h.finish([progress, final]);
-  const expected = [...earlier.map(() => expect.stringMatching(/^(?!.*A1).*not attached/i)), "A3"];
-  expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
-  expect(h.replies().map((payload) => payload.text)).toEqual(expected);
+  const expected = [...earlier, { text: "A3" }];
+  expect(payloads(h.subscription)).toMatchObject(expected);
+  expect(h.replies()).toMatchObject(expected);
 });
 
 it("keeps a steered pre-tool answer in a final envelope", async () => {
@@ -410,19 +405,9 @@ it("keeps a steered pre-tool answer in a final envelope", async () => {
   expect(h.replies().map((payload) => payload.text)).toEqual(expected);
 });
 
-it.each([
-  { name: "speech only", text: "[[tts:text]]Spoken A1[[/tts:text]]" },
-  { name: "speech beside a caption", text: "A1 [[tts:text]]Spoken A1[[/tts:text]]" },
-  {
-    name: "speech beside a caption with the same words",
-    text: "Is Spoken A1 done? [[tts:text]]Spoken A1[[/tts:text]]",
-  },
-  { name: "speech shown as text", text: "[[tts:Spoken A1]]", shown: "Spoken A1" },
-  { name: "shown speech beside a caption", text: "A1 [[tts:Spoken A1]]", shown: "Spoken A1" },
-  { name: "shown speech block", text: "A1 [[tts]]Spoken A1[[/tts]]", shown: "Spoken A1" },
-])("keeps steered pre-tool $name", async ({ text, shown }) => {
+it("keeps steered pre-tool tagged speech unchanged", async () => {
   const h = setup({ deferred: true });
-  const progress = answer("[[tts:voice=nova]]" + text, "toolUse");
+  const progress = answer("A1 [[tts:text]]Spoken A1[[/tts:text]]", "toolUse");
   progress.content.push(readCall());
   const final = answer("A3");
   const result = readResult("Read complete.");
@@ -435,45 +420,13 @@ it.each([
   h.message(final);
   h.turn(final);
   await h.finish([progress, final]);
-  expect(h.replies().map(deliveryFacts)).toEqual([
-    [shown, "Spoken A1", "nova", true],
-    ["A3", undefined, undefined, undefined],
-  ]);
-  expect(
-    payloads(h.subscription).map((payload) => [
-      payload.text || undefined,
-      getReplyPayloadMetadata(payload)?.tts?.text,
-    ]),
-  ).toEqual([
-    [shown, "Spoken A1"],
+  const facts = (replies: { text?: string }[]) =>
+    replies.map((payload) => [payload.text, getReplyPayloadMetadata(payload)?.tts?.text]);
+  expect(facts(payloads(h.subscription))).toEqual([
+    ["A1", "Spoken A1"],
     ["A3", undefined],
   ]);
-});
-
-it("keeps the voice of steered pre-tool speech split across replies, without older speech", async () => {
-  const h = setup({ deferred: true, blockReplyBreak: "text_end" });
-  const toolTurn = (id: string, ...texts: string[]) => {
-    const value = assistantMessage(
-      [...texts.map((text) => ({ type: "text" as const, text })), { ...readCall(), id }],
-      "toolUse",
-    );
-    h.message(value);
-    applyAssistantDeliveryDirectives(value);
-    h.tool("read", undefined, false, id);
-    h.turn(value);
-    return value;
-  };
-  const older = toolTurn("read-1", "[[tts:text]]Spoken A1[[/tts:text]]");
-  const closing = toolTurn("read-2", "[[tts:voice=nova]]A2", "[[tts:text]]Spoken A2[[/tts:text]]");
-  h.rawMessage(user("Next question"));
-  const final = answer("A3");
-  h.message(final);
-  h.turn(final);
-  await h.finish([older, closing, final]);
-  expect(h.replies().map(deliveryFacts)).toEqual([
-    [undefined, "Spoken A2", "nova", true],
-    ["A3", undefined, undefined, undefined],
-  ]);
+  expect(h.replies()).toHaveLength(2);
 });
 
 it("preserves the undelivered prefix when a deferred answer extends it", async () => {

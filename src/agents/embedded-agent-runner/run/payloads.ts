@@ -4,7 +4,6 @@ import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-opti
 import { buildProviderLoginRecovery } from "../../../auto-reply/provider-login-recovery.js";
 import {
   addReplyPayloadMediaFailures,
-  appendReplyMediaFailures,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   hasReplyPayloadSpeechContent,
@@ -46,7 +45,7 @@ import type {
 } from "../../embedded-agent-messaging.types.js";
 import { withAssistantReplySource } from "../../embedded-agent-reply-source.js";
 import type { EmbeddedAgentSubscribeState } from "../../embedded-agent-subscribe.handlers.types.js";
-import { endsInToolNarration } from "../../embedded-agent-subscribe.run-state.js";
+import { isPlainToolNote } from "../../embedded-agent-subscribe.run-state.js";
 import type { ToolResultFormat } from "../../embedded-agent-subscribe.shared-types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import {
@@ -173,7 +172,7 @@ export function buildEmbeddedRunPayloads(params: {
     keptAnswer,
     sourceReplyDeliveryState,
     rateLimitRetriesExhausted,
-    omitAssistantText,
+    omitAnswer,
   }: Pick<
     typeof params,
     | "assistantTexts"
@@ -183,7 +182,7 @@ export function buildEmbeddedRunPayloads(params: {
     | "keptAnswer"
     | "sourceReplyDeliveryState"
     | "rateLimitRetriesExhausted"
-  > & { omitAssistantText?: boolean }) => {
+  > & { omitAnswer?: boolean }) => {
     const completedSourceReplyViaMessageTool =
       sourceReplyDeliveryState !== undefined
         ? sourceReplyDeliveryState === "delivered"
@@ -340,7 +339,12 @@ export function buildEmbeddedRunPayloads(params: {
       replyItems.push({ text: reasoningText, isReasoning: true });
     }
     hasUserFacingReply ||= Boolean(errorText);
-    if (!suppressAssistantArtifacts && !runAborted && !lastAssistantNeedsErrorSurface) {
+    if (
+      !omitAnswer &&
+      !suppressAssistantArtifacts &&
+      !runAborted &&
+      !lastAssistantNeedsErrorSurface
+    ) {
       const fallbackAnswerText = assistantForPayload
         ? extractAssistantVisibleText(assistantForPayload)
         : "";
@@ -420,16 +424,10 @@ export function buildEmbeddedRunPayloads(params: {
               : sanitizeUserFacingText(sanitizeAssistantVisibleText(prepared.text), {
                   errorContext: false,
                 }));
-        const ttsFacts =
-          shouldUseCanonicalFinalAnswer && (!omitAssistantText || storedDelivery?.tts?.text?.trim())
-            ? storedDelivery?.tts
-            : undefined;
-        const answerText = parseReplyDirectives(
+        const ttsFacts = shouldUseCanonicalFinalAnswer ? storedDelivery?.tts : undefined;
+        const cleanedText = parseReplyDirectives(
           ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
         ).text;
-        const cleanedText = omitAssistantText
-          ? (appendReplyMediaFailures(storedDelivery?.tts?.visibleText, mediaFailures ?? []) ?? "")
-          : answerText;
         hasIntentionalSilentFinal = prepared.terminalReply.disposition === "silent";
         const delivery = shouldUseCanonicalFinalAnswer
           ? {
@@ -442,7 +440,7 @@ export function buildEmbeddedRunPayloads(params: {
         if (
           !cleanedText &&
           (!mediaUrls || mediaUrls.length === 0) &&
-          (!delivery.audioAsVoice || omitAssistantText) &&
+          !delivery.audioAsVoice &&
           !ttsFacts
         ) {
           continue;
@@ -476,9 +474,6 @@ export function buildEmbeddedRunPayloads(params: {
         setReplyPayloadMetadata(replyPayload, {
           ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
           ...(assistantTranscriptSource ? { assistantTranscriptSource } : {}),
-          ...(omitAssistantText && cleanedText && !mediaFailures?.length
-            ? { precedingInputSourceText: answerText }
-            : {}),
         });
         replyItems.push(
           ttsFacts ? setReplyPayloadMetadata(replyPayload, { tts: ttsFacts }) : replyPayload,
@@ -488,11 +483,8 @@ export function buildEmbeddedRunPayloads(params: {
     }
   };
   let textStart = 0;
-  let messageStart = 0;
-  const noteIndexes: number[] = [];
   for (const segment of params.answerSegments ?? []) {
     const replyStart = replyItems.length;
-    const endsInNote = endsInToolNarration(segment, params.toolMetas ?? []);
     appendSegmentAnswer({
       assistantTexts: params.assistantTexts.slice(textStart, segment.textEnd),
       lastAssistant: segment.lastAssistant,
@@ -500,16 +492,12 @@ export function buildEmbeddedRunPayloads(params: {
       assistantMessageIndex: segment.messageEnd,
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
-      omitAssistantText: endsInNote,
+      omitAnswer: isPlainToolNote(segment, params.toolMetas ?? []),
     });
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
     }
     textStart = segment.textEnd;
-    for (; messageStart < segment.messageEnd + Number(endsInNote); messageStart += 1) {
-      noteIndexes.push(messageStart);
-    }
-    messageStart = segment.messageEnd + 1;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
   replyItems.push(...sourceReplyStateFor([...pendingAuthoredReplies]).replyItems);
@@ -549,9 +537,6 @@ export function buildEmbeddedRunPayloads(params: {
         ...item,
         text: trimTextPreservingCode(item.text ?? "") || undefined,
       });
-      if (noteIndexes.length > 0) {
-        setReplyPayloadMetadata(payload, { precedingInputNoteIndexes: noteIndexes });
-      }
       if (
         item.isError === true &&
         params.sourceReplyDeliveryMode === "message_tool_only" &&

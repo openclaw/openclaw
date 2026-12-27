@@ -8,7 +8,6 @@ import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
-  hasReplyPayloadSpeechContent,
   isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
   readReplyPayloadSourceOccurrence,
@@ -30,7 +29,6 @@ export type BlockReplyPipeline = {
   didStreamTerminalReply?: (minimumAssistantMessageIndex?: number) => boolean;
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
-  getSentSourceTexts?: (payload: ReplyPayload) => string[];
   getSourceRecovery?: (payload: ReplyPayload) => readonly BlockReplySource[] | undefined;
   hasSentExactPayload?: (payload: ReplyPayload) => boolean;
   isFinalPayloadRetryBlocked?: (payload: ReplyPayload) => boolean;
@@ -291,7 +289,6 @@ export function createBlockReplyPipeline(params: {
     contentKey: string;
     mediaUrls: readonly string[];
     terminal: boolean;
-    precedingInputAnswer: boolean;
     messageStart?: number;
     terminalDeliveryConfirmed?: true;
   };
@@ -349,7 +346,6 @@ export function createBlockReplyPipeline(params: {
       contentKey,
       mediaUrls: reply.mediaUrls,
       terminal: isTerminalContent && hasOutboundReplyContent(payload, { trimText: true }),
-      precedingInputAnswer: metadata?.precedingInputAnswer === true,
       messageStart: metadata?.assistantMessageStartIndex,
     };
     const index = metadata?.assistantMessageIndex;
@@ -498,7 +494,7 @@ export function createBlockReplyPipeline(params: {
       { ...payload, text: undefined, mediaUrl: undefined, mediaUrls: undefined },
       { trimText: true },
     );
-    if (coalescer && !hasNonTextContent && !hasReplyPayloadSpeechContent(payload)) {
+    if (coalescer && !hasNonTextContent) {
       enqueueCoalescedPayload(payload);
       return;
     }
@@ -557,7 +553,7 @@ export function createBlockReplyPipeline(params: {
     didStream: () => didStream,
     didStreamTerminalReply: (minimumAssistantMessageIndex = 0) =>
       hasAttempt(
-        (attempt) => attempt.terminalDeliveryConfirmed === true && !attempt.precedingInputAnswer,
+        (attempt) => attempt.terminalDeliveryConfirmed === true,
         minimumAssistantMessageIndex,
       ),
     isAborted: () => aborted,
@@ -596,17 +592,6 @@ export function createBlockReplyPipeline(params: {
       }
       return false;
     },
-    getSentSourceTexts: (payload) =>
-      Array.from(matchingTerminalAttempts(payload), (attempts) =>
-        attempts
-          .filter(
-            (attempt) =>
-              hasBlockReplyDeliveryCustody(attempt) ||
-              (attempt.outcome === "delivered" && attempt.source?.complete !== false),
-          )
-          .map((attempt) => attempt.sourceText)
-          .join(""),
-      ),
     hasSentPayload: (payload) => {
       const payloadKey = createIndexedBlockReplyContentKey(payload);
       if (sentContentKeys.has(payloadKey)) {
@@ -637,10 +622,7 @@ export function createBlockReplyPipeline(params: {
     hasRetryBlockedDelivery: () => hasAttempt(hasBlockReplyDeliveryCustody),
     hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex = 0) =>
       hasAttempt(
-        (attempt) =>
-          attempt.terminal &&
-          !attempt.precedingInputAnswer &&
-          hasBlockReplyDeliveryCustody(attempt),
+        (attempt) => attempt.terminal && hasBlockReplyDeliveryCustody(attempt),
         minimumAssistantMessageIndex,
       ),
     getRetryBlockedMediaUrls: () =>

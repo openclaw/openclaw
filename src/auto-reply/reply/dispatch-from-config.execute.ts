@@ -120,7 +120,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       if (fallback.queuedFinal || fallback.routedFinalCount !== 0) {
         state.progressState.accumulatedBlockText = "";
         state.progressState.accumulatedBlockTtsText = "";
-        state.progressState.blockTtsRanges = [];
         didDeliverVisiblePartialReply = true;
       }
     } catch (error) {

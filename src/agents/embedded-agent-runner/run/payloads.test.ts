@@ -195,13 +195,13 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       name: "attachment",
       text: `${note}\nMEDIA:/tmp/report.pdf`,
       toolMetas: [ran],
-      earlier: [{ text: undefined, mediaUrls: ["/tmp/report.pdf"] }],
+      earlier: [{ text: note, mediaUrls: ["/tmp/report.pdf"] }],
     },
     {
       name: "rejected attachment",
       text: `${note}\nMEDIA:http://example.com/a.png`,
       toolMetas: [ran],
-      earlier: [{ text: expect.stringMatching(/^(?!.*Checking).*not attached/i) }],
+      earlier: [{ text: expect.stringMatching(/Checking.*not attached/is) }],
     },
     {
       name: "tool skipped",
@@ -227,7 +227,6 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       earlier: [{ text: note }],
     },
     { name: "a lone final marker", text: `${note} <final/>`, toolMetas: [ran], earlier: [] },
-    { name: "an unclosed final tag", text: `<final>${note}`, toolMetas: [ran], earlier: [] },
     {
       name: "a quoted final tag",
       text: `${note} \`<final>x</final>\``,
@@ -235,7 +234,7 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       earlier: [],
     },
   ])(
-    "keeps only answers and media from a steered tool call ($name)",
+    "drops only a plain note from a steered tool call ($name)",
     ({ text = note, textSignature, toolMetas, earlier }) => {
       const beforeTool = makeAgentAssistantMessage({
         stopReason: "toolUse",
@@ -258,61 +257,41 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
         assistantMessageIndex: 2,
       });
       expect(payloads).toMatchObject([...earlier, { text: "Both files are fine." }]);
-      const keepsNote = earlier.some((payload) => payload.text === note);
-      expect(getReplyPayloadMetadata(payloads.at(-1) ?? {})?.precedingInputNoteIndexes).toEqual(
-        keepsNote ? [0] : [0, 1],
-      );
     },
   );
 
   it.each([
-    { name: "speech only", text: "" },
-    { name: "speech beside a caption", text: "Checking the first file." },
-    { name: "speech beside a caption with the same words", text: "Spoken answer. Checking." },
-    { name: "speech shown as text", text: "Spoken answer.", shown: "Spoken answer." },
-    {
-      name: "speech shown as text beside a caption",
-      text: "Checking the first file. Spoken answer.",
-      shown: "Spoken answer.",
-    },
-  ])("keeps authored speech from a steered tool call ($name)", ({ text, shown }) => {
-    const tts = {
-      tagged: true as const,
-      text: "Spoken answer.",
-      ...(shown ? { visibleText: shown } : {}),
-    };
+    { name: "tagged speech", delivery: { tts: { tagged: true as const, text: "Spoken answer." } } },
+    { name: "a voice flag", delivery: { audioAsVoice: true as const } },
+    { name: "a stored attachment", delivery: { mediaUrls: ["/tmp/report.pdf"] } },
+  ])("leaves a steered tool call with $name unchanged", ({ delivery }) => {
     const beforeTool: AssistantMessage = {
       ...makeAgentAssistantMessage({
         stopReason: "toolUse",
         content: [
-          { type: "text", text },
+          { type: "text", text: note },
           { type: "toolCall", id: "read-1", name: "read", arguments: {} },
         ],
       }),
-      openclawDelivery: { tts },
+      openclawDelivery: delivery,
     };
     const final = makeAgentAssistantMessage({
       content: [{ type: "text", text: "Both files are fine." }],
     });
-    const payloads = buildPayloads({
-      assistantTexts: [text, "Both files are fine."],
-      answerSegments: [
-        { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: beforeTool },
-      ],
-      toolMetas: [{ toolName: "read", toolCallId: "read-1" }],
-      lastAssistant: final,
-      currentAssistant: final,
-      assistantMessageIndex: 2,
-    });
-    expect(
-      payloads.map((payload) => [payload.text || undefined, getReplyPayloadMetadata(payload)?.tts]),
-    ).toEqual([
-      [shown, tts],
-      ["Both files are fine.", undefined],
-    ]);
-    expect(
-      payloads.map((payload) => getReplyPayloadMetadata(payload)?.precedingInputSourceText),
-    ).toEqual([shown ? text : undefined, undefined]);
+    const build = (toolMetas: { toolName: string; toolCallId: string }[]) =>
+      buildPayloads({
+        assistantTexts: [note, "Both files are fine."],
+        answerSegments: [
+          { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: beforeTool },
+        ],
+        toolMetas,
+        lastAssistant: final,
+        currentAssistant: final,
+        assistantMessageIndex: 2,
+      });
+    const payloads = build([ran]);
+    expect(payloads).toMatchObject([{ text: note }, { text: "Both files are fine." }]);
+    expect(payloads).toEqual(build([]));
   });
 
   it.each([

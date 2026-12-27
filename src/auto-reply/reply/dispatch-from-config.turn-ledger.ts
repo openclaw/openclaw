@@ -24,9 +24,6 @@ import type {
   ReplyDispatcher,
 } from "./reply-dispatcher.types.js";
 
-const isCurrentInputTerminalContent = (payload: ReplyPayload) =>
-  isReplyPayloadTerminalContent(payload) && !getReplyPayloadMetadata(payload)?.precedingInputAnswer;
-
 const SETTLE_QUEUED_TIMEOUT_MS = 30_000;
 
 const RAW_REPLY_SEND_METHODS = {
@@ -39,7 +36,6 @@ export type LedgerQueuedSend = {
   queued: boolean;
   outcome?: Promise<ReplyDispatchDeliveryOutcome>;
   hasPendingDelivery?: () => boolean;
-  getAttemptedPayload?: () => ReplyPayload | undefined;
 };
 
 type LedgerSettleResult = "settled" | "aborted" | "timed-out";
@@ -94,7 +90,7 @@ export function createReplyTurnLedger(
     observedPartial ||= partial;
     const terminalFailureNotice =
       kind === "final" && payload.isError === true && payload.isStatusNotice === true;
-    if (kind === "tool" || (!isCurrentInputTerminalContent(payload) && !terminalFailureNotice)) {
+    if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
       return;
     }
     const delivery =
@@ -142,7 +138,7 @@ export function createReplyTurnLedger(
     const terminal =
       hasOutboundReplyContent(payload, { trimText: true }) &&
       kind !== "tool" &&
-      (isCurrentInputTerminalContent(payload) ||
+      (isReplyPayloadTerminalContent(payload) ||
         (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
     queuedTerminalDeliveries += Number(terminal);
     const outcome = capture.promise.then((settled) => {
@@ -155,12 +151,7 @@ export function createReplyTurnLedger(
       );
       return settled;
     });
-    return {
-      queued: true,
-      outcome,
-      hasPendingDelivery: capture.hasPendingDelivery,
-      getAttemptedPayload: capture.getAttemptedPayload,
-    };
+    return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };
   };
   return {
     sendQueued: (kind: ReplyDispatchKind, payload: ReplyPayload) =>
