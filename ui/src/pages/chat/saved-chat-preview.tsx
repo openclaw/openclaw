@@ -146,7 +146,13 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
       }
       // SAFETY: Chat and Dashboard matches carry this route's ChatRouteData.
       const next = application.router.getState().matches[0]?.data as ChatRouteData | undefined;
-      if (kept && root && shown?.isConnected && next?.kind === "session") {
+      if (
+        kept &&
+        root &&
+        shown?.isConnected &&
+        next?.kind === "session" &&
+        next.sessionKey === props.data.sessionKey
+      ) {
         holdUntilChatDrawn(root);
       }
       transcript.dispose();

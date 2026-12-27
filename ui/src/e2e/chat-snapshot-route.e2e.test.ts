@@ -412,7 +412,7 @@ suite.define(() => {
       async ({ page }) => {
         const budgetKey = `agent:main:chat:${id.slice(0, 8)}-0000-4000-8000-000000000000`;
         const budget = createControlUiSessionRow(budgetKey, "Budget review", 2);
-        const { gateway, preview } = await openPreview(
+        const { gateway } = await openPreview(
           page,
           `/chat/main/budget-review-${id.slice(0, 8)}?draft=Check+the+totals`,
         );
@@ -428,8 +428,8 @@ suite.define(() => {
         await gateway.resolveDeferred("sessions.resolve", { ok: true, ...budget });
         const composer = page.locator(".chat-pane-cache__pane--active .agent-chat__input textarea");
         await expect.poll(() => composer.inputValue()).toContain("A reply to the saved chat");
+        expect(await page.getByText(transcript, { exact: true }).count()).toBe(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        await preview.waitFor({ state: "detached" });
         expect(
           (await gateway.getRequests("chat.startup")).map((request) => request.params),
         ).toEqual([expect.objectContaining({ sessionKey: budgetKey })]);
