@@ -166,6 +166,7 @@ pass it to token requests and release resources when it aborts.
     - `plan`: subscription or key label
     - `windows`: resettable quota windows as used percentages
     - `billing`: `balance`, `spend`, or `budget` entries; `unit` is an ISO currency or a provider unit such as `credits`
+    - `costHistory`: daily costs for the selected account. Keep organization-wide costs in the provider summary.
     - `summary`: compact context that fits none of those fields
 
     If a provider-wide request falls back to a different login, set `usageSource` to `"provider"`

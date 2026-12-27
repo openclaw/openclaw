@@ -188,6 +188,30 @@ describe("usage.status provider usage cache", () => {
     expect(mocks.loadSummary).toHaveBeenCalledTimes(3);
   });
 
+  it("preserves cost history as the only account reading without exposing profile identity", async () => {
+    const descriptor = { provider: "deepseek", displayName: "DeepSeek" };
+    mocks.listDescriptors.mockReturnValue([{ ...descriptor, profileTypes: ["api_key"] }]);
+    publishStore({
+      version: 1,
+      profiles: { work: { type: "api_key", provider: descriptor.provider, key: "fixture" } },
+    });
+    const costHistory = {
+      unit: "USD",
+      periodDays: 1,
+      daily: [{ date: "2026-06-01", amount: 3, inputTokens: 5, outputTokens: 2, totalTokens: 7 }],
+      models: [],
+      categories: [],
+    };
+    const reading = { ...descriptor, windows: [], costHistory };
+    mocks.loadSummary.mockResolvedValueOnce({
+      updatedAt: now,
+      providers: [{ ...reading, authProfileId: "work", accountEmail: "name@example.test" }],
+    });
+    const [ok, result] = await accountUsage("work");
+    expect(ok).toBe(true);
+    expect(result).toEqual({ updatedAt: now, providers: [reading] });
+  });
+
   it.each([
     ["github-copilot", { type: "token", token: "fixture" }],
     ["deepseek", { type: "api_key", key: "fixture" }],

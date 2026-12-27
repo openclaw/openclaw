@@ -112,6 +112,65 @@ describe("ModelProvidersPage usage convergence", () => {
     },
   );
 
+  it("shows a native Claude allowance beside a saved account with only daily costs", async () => {
+    const { context, request, setUsageStatus } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    const anthropic = { provider: "anthropic", displayName: "Anthropic" };
+    setUsageStatus({
+      updatedAt: 1,
+      providers: [
+        {
+          ...anthropic,
+          usageSource: "provider",
+          plan: "Max",
+          windows: [{ label: "5h", usedPercent: 40 }],
+        },
+      ],
+    });
+    request.mockImplementation(async (method) => {
+      if (method === "models.authStatus") {
+        return createAuthStatus([
+          { ...anthropic, profiles: [profile("anthropic:work", { accountUsage: true })] },
+        ]);
+      }
+      if (method === "usage.account") {
+        return {
+          updatedAt: 2,
+          providers: [
+            {
+              ...anthropic,
+              windows: [],
+              costHistory: {
+                unit: "USD",
+                periodDays: 1,
+                daily: [
+                  {
+                    date: "2026-06-01",
+                    amount: 3,
+                    inputTokens: 5,
+                    outputTokens: 2,
+                    totalTokens: 7,
+                  },
+                ],
+                models: [],
+                categories: [],
+              },
+            },
+          ],
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const row = await expandProvider(page, "anthropic");
+    const account = () =>
+      row.querySelector('[data-profile-id="anthropic:work"] .model-providers__account-limits');
+    await waitForSolid(() => expect(account()?.textContent).toContain("$3.00"));
+    expect(account()?.querySelector('[role="meter"]')).toBeNull();
+    expect(row.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("60");
+  });
+
   it.each(["replace", "remove", "mixed keys", "web fallback"] as const)(
     "keeps the provider reading separate on %s",
     async (change) => {

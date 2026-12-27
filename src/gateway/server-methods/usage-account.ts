@@ -71,10 +71,10 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
       throw new Error("Account usage unavailable");
     }
     authority.assertCurrent();
-    const { displayName, windows, summary, plan, billing } = snapshot;
+    const { displayName, windows, summary, plan, billing, costHistory } = snapshot;
     respond(true, {
       updatedAt,
-      providers: [{ provider, displayName, windows, summary, plan, billing }],
+      providers: [{ provider, displayName, windows, summary, plan, billing, costHistory }],
     });
   } catch (error) {
     if (error instanceof SessionMutationAuthorizationChangedError) {

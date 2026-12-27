@@ -185,6 +185,8 @@ it("keeps OAuth usage for an OAuth profile whose token is also the configured be
     resolveOAuthToken: async () => oauth,
   });
   expect(result).toEqual(oauth);
+  const snapshot = await fetchUsage({ ...oauth, requiredAuthProfileId: oauth.authProfileId });
+  expect(snapshot.usageSource).not.toBe("provider");
 });
 
 it("prefers a stored Admin API key when normal API and OAuth credentials coexist", async () => {
@@ -266,6 +268,7 @@ it.each([
   const snapshot = await fetchUsage({ ...auth, fetchFn });
   expect(snapshot).toMatchObject({
     plan: "Max (20x)",
+    usageSource: "provider",
     accountEmail: "cli@example.com",
     windows: [{ label: "5h", usedPercent: 40 }],
   });

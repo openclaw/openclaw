@@ -83,6 +83,7 @@ export async function fetchAnthropicUsage(
       snapshot.plan ?? (snapshot.windows.length > 0 ? resolveClaudePlanLabel(ctx) : undefined);
     return {
       ...snapshot,
+      ...(!ctx.authProfileId ? { usageSource: "provider" as const } : {}),
       ...(plan ? { plan } : {}),
       ...(accountEmail ? { accountEmail } : {}),
     };
