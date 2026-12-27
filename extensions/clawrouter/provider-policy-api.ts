@@ -1,4 +1,8 @@
-import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+  ProviderRuntimeModel,
+} from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ProviderFastModePolicyContext,
   ProviderNativeWebSearchPolicyContext,
@@ -10,6 +14,38 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const CLAWROUTER_ROUTE_METADATA_KEY = "clawrouterRoute";
+const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
+const OPENAI_GPT5_CLASS = "openclaw:openai-gpt-5";
+const OPENAI_CLASS = "openclaw:openai";
+
+function resolveOpenAIGptMajor(modelId: string): number | undefined {
+  const major = Number(/^openai\/gpt-(\d+)(?:[.-]|$)/i.exec(modelId)?.[1]);
+  return major >= 5 ? major : undefined;
+}
+
+export function supportsTextVerbosity(modelId: string): boolean {
+  return resolveOpenAIGptMajor(modelId) !== undefined;
+}
+
+export function resolveModelProfileClasses(ctx: ProviderModelProfileClassesContext) {
+  const major = ctx.provider === "clawrouter" ? resolveOpenAIGptMajor(ctx.modelId) : undefined;
+  if (major === undefined) {
+    return undefined;
+  }
+  return [
+    ...ctx.classes.filter((value) => value !== GPT5_PROMPT_CLASS),
+    major === 5 ? OPENAI_GPT5_CLASS : OPENAI_CLASS,
+  ];
+}
+
+export function prepareModelProfileExtraParams(ctx: ProviderModelProfileExtraParamsContext) {
+  const verbosity = ctx.defaults?.generation?.verbosity;
+  return verbosity === undefined ||
+    Object.hasOwn(ctx.extraParams, "text_verbosity") ||
+    Object.hasOwn(ctx.extraParams, "textVerbosity")
+    ? { ...ctx.extraParams }
+    : { ...ctx.extraParams, text_verbosity: verbosity };
+}
 
 export function isResponseModelEquivalent(params: ProviderResponseModelEquivalenceContext) {
   if (params.provider.trim().toLowerCase() !== "clawrouter") {

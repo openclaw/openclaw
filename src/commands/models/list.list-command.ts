@@ -42,6 +42,10 @@ async function runModelsListCommand(
   ensureFlagCompatibility(opts);
   signal?.throwIfAborted();
   const rawProvider = opts.provider?.trim();
+  if (opts.provider !== undefined && !rawProvider) {
+    const message = "--provider must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   if (rawProvider && /\s/u.test(rawProvider)) {
     const message = `Invalid provider filter "${sanitizeTerminalText(rawProvider)}". Use a provider id such as "moonshot", not a display label.`;
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });

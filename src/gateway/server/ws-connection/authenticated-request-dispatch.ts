@@ -49,6 +49,7 @@ import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import {
+  browserSessionQueueEffect,
   isAuthenticatedBrowserOperator,
   isBrowserSessionStop,
   isGitHubPublicationReadMethod,
@@ -372,7 +373,9 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       deviceCredentialMutationBarrier = barrier;
     }
     const browserStart =
-      client.connect.role === "operator" && isAuthenticatedBrowserOperator(client)
+      client.connect.role === "operator" &&
+      (isAuthenticatedBrowserOperator(client) ||
+        browserSessionQueueEffect(req.method, asOptionalRecord(req.params)) === "messages")
         ? (orderBrowserStop ??= createBrowserStopOrder())(
             frameBytes,
             req,
@@ -448,7 +451,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           diagnostics?.response(
             sendResult.kind === "sent" ? (responseOk ? "ok" : "error") : "unavailable",
             sendResult.kind === "sent" ? sendResult.bytes : undefined,
-            { payload, params: req.params },
+            { payload, params: req.params, errorCode: responseError?.code },
           );
           let logMeta = meta;
           if (
