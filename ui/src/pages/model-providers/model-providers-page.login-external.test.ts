@@ -150,7 +150,6 @@ describe("Models provider login", () => {
       await waitForSolid(() => expect(page.querySelector(close)).not.toBeNull());
       click(page, close);
       await page.updateComplete;
-      refresh.resolve();
       const remaining = (profileId: string) =>
         row
           .querySelector(`[data-profile-id="${profileId}"] [role="meter"]`)

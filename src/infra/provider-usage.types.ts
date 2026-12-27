@@ -67,6 +67,8 @@ export type ProviderUsageSnapshot = {
   authProfileId?: string;
   /** Distinguishes a saved account from an independent provider reading without revealing a profile ID. */
   usageSource?: "profile" | "provider";
+  /** Whether usage.account can also read the saved profile behind this agent's summary. */
+  accountUsage?: boolean;
   error?: string;
 };
 

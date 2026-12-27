@@ -655,6 +655,7 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
         const method = accountUsageMethod(owner, profile);
         return (
           method &&
+          (method !== "usage.account" || usage.accountUsage !== false) &&
           props.accountUsage?.(method, profileId) &&
           canonicalModelAuthProviderId(owner) === id &&
           (!usage.authProfileId || usage.authProfileId === profileId)

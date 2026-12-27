@@ -48,7 +48,11 @@ import {
   MINIMAX_RECOMMENDED_MAX_TOKENS,
 } from "./model-definitions.js";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
-import { getOAuthEndpoints, resolveMiniMaxRefreshRegion } from "./oauth-region.js";
+import {
+  getOAuthEndpoints,
+  resolveMiniMaxRefreshRegion,
+  resolveMiniMaxRegionFromBaseUrl,
+} from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
 import {
@@ -152,6 +156,7 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
 }
 
 const API_PROVIDER_ID = "minimax";
+const API_KEY_PROFILE_IDS = { cn: "minimax:cn", global: "minimax:global" } as const;
 const PORTAL_PROVIDER_ID = "minimax-portal";
 const MINIMAX_USAGE_ENV_VAR_KEYS = [
   "MINIMAX_OAUTH_TOKEN",
@@ -187,6 +192,16 @@ function resolveMinimaxUsageOptions(
     return "error" in region
       ? undefined
       : { baseUrl: configured ?? getOAuthEndpoints(region.region).baseUrl };
+  }
+  if (owner === API_PROVIDER_ID) {
+    // Setup records the region in these two reserved IDs but shares one provider URL.
+    const region = (["cn", "global"] as const).find(
+      (key) => API_KEY_PROFILE_IDS[key] === ctx.authProfileId,
+    );
+    const configuredRegion = resolveMiniMaxRegionFromBaseUrl(configured);
+    if (region && (!configured || (configuredRegion && configuredRegion !== region))) {
+      return { baseUrl: getOAuthEndpoints(region).baseUrl };
+    }
   }
   // Without an account route, preserve the configured portal, then API, then the CN default.
   return {
@@ -384,7 +399,7 @@ function createMinimaxApiKeyMethod(region: MiniMaxRegion) {
     promptMessage: isCn
       ? "Enter MiniMax CN API key (sk-api- or sk-cp-)\nhttps://platform.minimaxi.com/user-center/basic-information/interface-key"
       : "Enter MiniMax API key (sk-api- or sk-cp-)\nhttps://platform.minimax.io/user-center/basic-information/interface-key",
-    profileId: isCn ? "minimax:cn" : "minimax:global",
+    profileId: API_KEY_PROFILE_IDS[region],
     allowProfile: false,
     defaultModel: `${API_PROVIDER_ID}/${MINIMAX_DEFAULT_MODEL_ID}`,
     expectedProviders: isCn ? ["minimax", "minimax-cn"] : ["minimax"],

@@ -306,6 +306,9 @@ export async function loadUsageStatusStaleWhileRevalidate(options: {
     }
     if (authProfileId) {
       usage.usageSource = "profile";
+      if (options.agentId) {
+        usage.accountUsage = snapshot.accountProviders.get(authProfileId) === usage.provider;
+      }
     }
     return usage;
   });

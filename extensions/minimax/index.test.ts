@@ -683,6 +683,34 @@ describe("minimax provider hooks", () => {
   });
 
   it.each([
+    ["minimax:global", cnApi, "https://api.minimax.io"],
+    ["minimax:cn", globalApi, "https://api.minimaxi.com"],
+    ["minimax:cn", currentCnApi, "https://api.minimax.cn"],
+    ["minimax:global", undefined, "https://api.minimax.io"],
+    ["minimax:cn", "https://proxy.example.invalid/v1", "https://proxy.example.invalid"],
+    ["team:cn", globalApi, "https://api.minimax.io"],
+  ] as const)("preserves the saved setup route for %s with base %s", async (id, base, origin) => {
+    const fetchFn = vi.fn(async (_input: string | URL | Request) =>
+      Response.json({ data: { used_percent: 13 } }),
+    );
+    const snapshot = await apiProvider.fetchUsageSnapshot?.({
+      provider: "minimax",
+      config: base ? modelConfig(base, "minimax") : {},
+      env: {},
+      token: "fixture",
+      authProfileId: id,
+      requiredAuthProfileId: id,
+      authProfileProvider: "minimax",
+      timeoutMs: 5000,
+      fetchFn: fetchFn as typeof fetch,
+    });
+    expect(snapshot?.windows[0]?.usedPercent).toBe(13);
+    expect(fetchFn.mock.calls.map(([input]) => usageRequestUrl(input))).toEqual([
+      origin + "/v1/token_plan/remains",
+    ]);
+  });
+
+  it.each([
     ["minimax", globalApi, cnApi, undefined, "https://api.minimax.io"],
     ["minimax", undefined, globalApi, undefined, "https://api.minimax.io"],
     ["minimax-portal", cnApi, undefined, globalToken, "https://api.minimax.io"],

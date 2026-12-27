@@ -321,6 +321,48 @@ describe("ModelProvidersPage usage convergence", () => {
     expect(requestCount(request, "usage.account")).toBe(0);
   });
 
+  it("keeps a saved token’s balance visible beside a different key’s account reading", async () => {
+    const { context, request, setUsageStatus } = createHarness("main");
+    const service = { provider: "deepseek", displayName: "DeepSeek" };
+    const balance = (amount: number) => ({
+      ...service,
+      windows: [],
+      billing: [{ type: "balance" as const, amount, unit: "USD" }],
+    });
+    setUsageStatus({
+      updatedAt: 1,
+      providers: [{ ...balance(12), usageSource: "profile", accountUsage: false }],
+    });
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.authStatus") {
+        return createAuthStatus([
+          {
+            ...service,
+            profiles: [
+              profile("deepseek:token", { type: "token" }),
+              profile("deepseek:key", { type: "api_key", status: "static", accountUsage: true }),
+            ],
+          },
+        ]);
+      }
+      if (method === "usage.account") {
+        return { updatedAt: 1, providers: [balance(37)] };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const row = await expandProvider(page, service.provider);
+    await waitForSolid(() =>
+      expect(row.querySelector('[data-profile-id="deepseek:key"]')?.textContent).toContain(
+        "$37.00",
+      ),
+    );
+    expect(row.textContent).toContain("$12.00");
+    expect(requestCount(request, "usage.account")).toBe(1);
+  });
+
   it.each(["save", "publication"] as const)(
     "clears a replaced key's balance on %s",
     async (source) => {

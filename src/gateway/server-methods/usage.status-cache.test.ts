@@ -268,6 +268,32 @@ describe("usage.status provider usage cache", () => {
     expect(mocks.loadSummary).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Token expired", "Sign in to this account again"],
+    ["sign-in expired", "Sign in to this account again"],
+    ["Timeout", "timed out"],
+    ["No usage data", "no usage data"],
+    [undefined, "no usage data"],
+  ] as const)("reports a safe account action for %s", async (error, action) => {
+    mocks.loadSummary.mockResolvedValue({
+      updatedAt: now,
+      providers: error
+        ? [
+            {
+              ...providerDescriptor,
+              windows: [],
+              error,
+              ...(error === "Token expired" ? { authProfileId: "openai:default" } : {}),
+            },
+          ]
+        : [],
+    });
+    const [ok, result, failure] = await accountUsage("openai:default");
+    expect(ok).toBe(false);
+    expect(result).toBeUndefined();
+    expect(failure.message).toContain(action);
+  });
+
   it.each(["account replaced", "wrong profile", "no profile", "provider error"])(
     "discards an unbound account reading (%s)",
     async (reason) => {
@@ -338,6 +364,47 @@ describe("usage.status provider usage cache", () => {
     expect((await read("work", reader))[2]?.code).toBe("FORBIDDEN");
     expect(mocks.loadSummary).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    ["token", false],
+    ["api_key", true],
+  ] as const)(
+    "indicates whether the selected %s has an account reading without exposing its ID",
+    async (type, available) => {
+      const provider = "deepseek";
+      const descriptor = { provider, displayName: "DeepSeek" };
+      publishStore({
+        version: 1,
+        profiles: {
+          token: { provider, type: "token", token: "fixture-token" },
+          api_key: { provider, type: "api_key", key: "fixture-key" },
+        },
+      });
+      mocks.listDescriptors.mockReturnValue([{ ...descriptor, profileTypes: ["api_key"] }]);
+      mocks.loadSummary.mockResolvedValue({
+        updatedAt: now,
+        providers: [
+          {
+            ...descriptor,
+            windows: [],
+            authProfileId: type,
+            billing: [{ type: "balance", amount: 12, unit: "USD" }],
+          },
+        ],
+      });
+      const [ok, summary] = usageReply(
+        await invokeUsage("usage.status", { agentId: "main" }, config, {
+          context: { getRuntimeConfig: () => config },
+        }),
+      );
+      expect(ok).toBe(true);
+      expect(summary.providers[0]).toMatchObject({
+        usageSource: "profile",
+        accountUsage: available,
+      });
+      expect(summary.providers[0]).not.toHaveProperty("authProfileId");
+    },
+  );
 
   it("keeps internal quota auth profile identity out of usage.status", async () => {
     const summary = usageSummary(now, 10);

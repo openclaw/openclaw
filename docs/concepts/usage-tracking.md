@@ -324,10 +324,15 @@ authors add a provider by declaring `contracts.usageProviders` and implementing
 | **Xiaomi MiMo**                                         | `XIAOMI_API_KEY` (pay-as-you-go) or `XIAOMI_TOKEN_PLAN_API_KEY` (Token Plan)                                                                                                                                                                                                          | No quota windows today                                                                                                                       |
 | **z.ai**                                                | `ZAI_API_KEY` or `Z_AI_API_KEY` via env/config/auth store                                                                                                                                                                                                                             | Token periods, including weekly windows, and monthly tool quotas                                                                             |
 
-MiniMax uses the saved account's provider URL and checks the sign-in region
-when available. Otherwise, it checks
-`models.providers.minimax-portal.baseUrl`, then `models.providers.minimax.baseUrl`.
-The default usage host is MiniMax CN.
+MiniMax uses the region saved by API key setup (`minimax:global` or
+`minimax:cn`) even if the last key you added changed the default region.
+A custom API proxy URL still takes precedence. OAuth checks the saved token
+endpoint against the portal region. Without an account route, MiniMax checks
+`models.providers.minimax-portal.baseUrl`, then `models.providers.minimax.baseUrl`,
+and defaults to MiniMax CN.
+
+OpenRouter shows a single provider reading when a proxy replaces the
+account key through `request.auth` or an explicit `Authorization` header.
 
 ## Related
 

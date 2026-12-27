@@ -121,6 +121,7 @@ export type PluginManifestProviderEndpoint = {
 
 export type PluginManifestProviderRequestProvider = {
   family?: string;
+  appliesToUsage?: boolean;
   compatibilityFamily?: "moonshot";
   modelParamsSchema?: JsonSchemaObject;
   openAICompletions?: {

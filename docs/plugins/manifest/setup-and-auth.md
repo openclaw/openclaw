@@ -169,6 +169,12 @@ Use `token` for saved tokens. Only list types whose [usage hooks](/plugins/sdk-p
 can honor `requiredAuthProfileId`. A host login or organization report cannot
 stand in for the requested account.
 
+If usage calls reuse the model request credentials, set
+`providerRequest.providers.<id>.appliesToUsage` to `true`. When an operator
+overrides the authorization header or sets a custom `request.auth`, Models
+then shows only the provider summary. The hook must also decline an account
+request if the transport replaces the selected credential.
+
 ### setup.providers reference
 
 | Field          | Type       | What it means                                                                          |

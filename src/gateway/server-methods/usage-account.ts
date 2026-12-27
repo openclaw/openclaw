@@ -11,6 +11,21 @@ import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler } from "./types.js";
 
+function accountUsageFailure(error?: string): string {
+  switch (error) {
+    case "Token expired":
+    case "sign-in expired":
+    case "not signed in":
+      return "Sign in to this account again to see its usage.";
+    case "No usage data":
+      return "The provider has no usage data for this account.";
+    case "Timeout":
+      return "The usage request timed out. Refresh Models to try again.";
+    default:
+      return "Could not read usage for this account. Refresh Models and try again.";
+  }
+}
+
 const paramsSchema = z.strictObject({ agentId: z.string().min(1), profileId: z.string().min(1) });
 
 export const accountUsageHandler: GatewayRequestHandler = async (options) => {
@@ -55,15 +70,12 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
       providers: [provider],
       requiredAuthProfileId: profileId,
     });
-    const snapshot = providers.find(
-      (entry) => entry.provider === provider && entry.authProfileId === profileId,
-    );
+    const snapshot = providers.find((entry) => entry.provider === provider);
     const current = await getProviderUsageRuntimeSnapshot({ config, agentId });
     const active = current.store.profiles[profileId];
     if (
-      !snapshot ||
-      snapshot.error ||
       context.getRuntimeConfig() !== config ||
+      (snapshot?.authProfileId && snapshot.authProfileId !== profileId) ||
       !active ||
       current.accountProviders.get(profileId) !== provider ||
       fingerprintUsageProfile(profileId, active) !== identity
@@ -71,6 +83,12 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
       throw new Error("Account usage unavailable");
     }
     authority.assertCurrent();
+    if (!snapshot?.authProfileId || snapshot.error) {
+      // Timeout and auth failures can precede selection. Never return upstream text or unbound data.
+      const reason = providers.length ? snapshot?.error : "No usage data";
+      respondError(respond, ErrorCodes.UNAVAILABLE, accountUsageFailure(reason));
+      return;
+    }
     const { displayName, windows, summary, plan, billing, costHistory } = snapshot;
     respond(true, {
       updatedAt,
@@ -80,10 +98,6 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
     if (error instanceof SessionMutationAuthorizationChangedError) {
       throw error;
     }
-    respondError(
-      respond,
-      ErrorCodes.UNAVAILABLE,
-      "Could not read usage for this account. Refresh Models and try again.",
-    );
+    respondError(respond, ErrorCodes.UNAVAILABLE, accountUsageFailure());
   }
 };
