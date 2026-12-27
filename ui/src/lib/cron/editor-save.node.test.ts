@@ -122,6 +122,27 @@ it("Use new instructions replaces only the message", async () => {
 });
 
 describe("automation save editor ownership", () => {
+  it("preserves failure counts on edits and resets them on re-enable", async () => {
+    const stored = storedJob({
+      enabled: true,
+      state: { consecutiveErrors: 4, scheduleErrorCount: 2 },
+    });
+    const readJob = () => readPublicJob(stored);
+    const state = createSaveState(stored);
+    startCronEdit(state, readJob());
+    state.cronForm.description = "Edited";
+    await saveAndReopen(state, readJob);
+    expect(stored.state).toMatchObject({ consecutiveErrors: 4, scheduleErrorCount: 2 });
+
+    state.cronForm.enabled = false;
+    await saveAndReopen(state, readJob);
+    expect(stored.enabled).toBe(false);
+    state.cronForm.enabled = true;
+    await saveAndReopen(state, readJob);
+    expect(stored.enabled).toBe(true);
+    expect(stored.state).toMatchObject({ consecutiveErrors: 0, scheduleErrorCount: 0 });
+  });
+
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {
     const stored = storedJob({
       sessionTarget: enabled ? "main" : "session:agent:main:main",
