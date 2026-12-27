@@ -263,13 +263,18 @@ describe("MCP HTTP fetch helpers", () => {
     const resourceUrl = "https://mcp.example.test/mcp";
     const trace = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: "01" };
     const parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
-    const config = { resourceUrl, propagateTraceparent: true };
+    const config = { resourceUrl, propagateTraceparent: true, propagateTraceState: true };
     const observed = () => fetchCalls.map((init) => new Headers(init?.headers).get("traceparent"));
+    const states = () => fetchCalls.map((init) => new Headers(init?.headers).get("tracestate"));
     function enableExport() {
       onTestFinished(
         registerDiagnosticTracePropagationBridge({
           prepareEvent() {},
-          resolveTraceContext: (active) => ({ ...active, exportEligible: true }),
+          resolveTraceContext: (active) => ({
+            ...active,
+            exportEligible: true,
+            traceState: "vendor=value",
+          }),
         }),
       );
     }
@@ -288,6 +293,7 @@ describe("MCP HTTP fetch helpers", () => {
         await resource(resourceUrl, post);
       });
       expect(observed()).toEqual([null, null, null, null, null, null, parent]);
+      expect(states()).toEqual([null, null, null, null, null, null, "vendor=value"]);
     });
 
     it("applies config, a per-hop provider, then the automatic fallback in that order", async () => {
@@ -320,6 +326,7 @@ describe("MCP HTTP fetch helpers", () => {
         await buildMcpHttpFetch(config)(resourceUrl, { method: "POST" });
       });
       expect(observed()).toEqual([configured, provider, parent]);
+      expect(states()).toEqual([null, null, "vendor=value"]);
     });
 
     it.each([
@@ -345,6 +352,7 @@ describe("MCP HTTP fetch helpers", () => {
         );
         expect(fetchCalls.map((init) => init?.method)).toEqual(["POST", method]);
         expect(observed()).toEqual([parent, expected]);
+        expect(states()).toEqual(["vendor=value", expected && "vendor=value"]);
       },
     );
   });

@@ -43,6 +43,8 @@ export function createKernelStores(
       registerIfUpdatedAt: async (...args) => kernel.cards.registerIfUpdatedAt(...args),
       claimIfOwnerAvailable: async (...args) => kernel.cards.claimIfOwnerAvailable(...args),
       deleteIfUpdatedAt: async (...args) => kernel.cards.deleteIfUpdatedAt(...args),
+      maxPosition: async (boardId, status) => kernel.cards.maxPosition(boardId, status),
+      listReferencingCardIds: async (id) => kernel.cards.listReferencingCardIds(id),
       findCardIdsByPrefix: async (prefix) => kernel.cards.findCardIdsByPrefix(prefix),
       listCardStatuses: async (ids) => kernel.cards.listCardStatuses(ids),
       listBoardAggregates: async () => kernel.cards.listBoardAggregates(),
