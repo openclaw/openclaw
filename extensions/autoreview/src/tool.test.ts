@@ -597,9 +597,8 @@ it.each(["python", "native"] as const)(
         return terminal;
       }
       if (options.argv[0] !== "/bin/sh") {
-        return options.signal!.aborted
-          ? Promise.reject(options.signal!.reason)
-          : rejectOnAbort(options.signal);
+      options.signal?.throwIfAborted();
+      return rejectOnAbort(options.signal);
       }
       return run(options);
     };
@@ -624,9 +623,7 @@ it("withholds a Git preflight marker after the reviewer ran", async () => {
 it.each(["windows", "posix"])(
   "rejects blank revisions before the %s helper starts",
   async (guest) => {
-    if (guest === "windows") {
-      windowsExchange([], 2);
-    }
+    const selected = guest === "windows" ? windowsExchange([], 2).selected : undefined;
     const run = vi.spyOn(context.sandbox!, "run");
     for (const field of ["commit", "base"]) {
       await expect(execute({ [field]: " \t " })).rejects.toThrow(
@@ -634,6 +631,9 @@ it.each(["windows", "posix"])(
       );
     }
     expect(run).not.toHaveBeenCalled();
+    if (selected) {
+      expect(selected).not.toHaveBeenCalled();
+    }
     expect(admitted).not.toHaveBeenCalled();
     expect(command).not.toHaveBeenCalled();
   },
