@@ -188,8 +188,8 @@ function createSnippetLookup(text: string) {
   }[] = [];
   let start = 0;
   let offset = 0;
-  return (index: number) => {
-    while (offset <= index && start < text.length) {
+  function findBlock(index: number, key: "start" | "offset") {
+    while ((key === "start" ? start : offset) <= index && start < text.length) {
       const boundary = segments.containing(start + 255);
       const end = boundary ? boundary.index + boundary.segment.length : text.length;
       blocks.push({ start, end, offset, starts: [], ends: [] });
@@ -200,13 +200,16 @@ function createSnippetLookup(text: string) {
     let high = blocks.length;
     while (high - low > 1) {
       const mid = Math.floor((low + high) / 2);
-      if (blocks[mid]!.offset <= index) {
+      if (blocks[mid]![key] <= index) {
         low = mid;
       } else {
         high = mid;
       }
     }
-    const block = blocks[low]!;
+    return blocks[low]!;
+  }
+  function span(index: number) {
+    const block = findBlock(index, "offset");
     const local = index - block.offset;
     block.offsets ??= snippetOffsets(text.slice(block.start, block.end), block.starts, block.ends);
     while (block.starts.length <= local) {
@@ -218,7 +221,8 @@ function createSnippetLookup(text: string) {
       first: block.start + (block.starts[local] ?? local),
       end: block.start + (block.ends[local] ?? local + 1),
     };
-  };
+  }
+  return { span, seek: (source: number) => findBlock(source, "start").offset };
 }
 
 function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
@@ -230,20 +234,20 @@ function findSnippetRange(text: string, phrase: string, tokens: string[], limit:
     if (!term || (!needsMapping && term.length > limit)) {
       return undefined;
     }
-    let index = normalized.indexOf(term, from);
+    const lowerBound = minStart && offsets ? offsets.seek(minStart) : minStart;
+    let index = normalized.indexOf(term, Math.max(from, lowerBound));
     while (index >= 0) {
       let first = index;
       let end = index + term.length;
       if (offsets) {
-        first = text.length;
-        end = 0;
-        for (let i = index; i < index + term.length; i++) {
-          const span = offsets(i);
+        const left = offsets.span(index);
+        const right = term.length === 1 ? left : offsets.span(index + term.length - 1);
+        first = Math.min(left.first, right.first);
+        end = Math.max(left.end, right.end);
+        for (let i = index + 1; i < index + term.length - 1 && end - first <= limit; i++) {
+          const span = offsets.span(i);
           first = Math.min(first, span.first);
           end = Math.max(end, span.end);
-          if (end - first > limit) {
-            break;
-          }
         }
       }
       if (first >= minStart && end - first <= limit) {
@@ -281,9 +285,7 @@ function findSnippetRange(text: string, phrase: string, tokens: string[], limit:
       break;
     }
     hits = hits
-      .map((hit) =>
-        hit.first < next ? findHit(hit.term, offsets ? hit.index + 1 : next, next) : hit,
-      )
+      .map((hit) => (hit.first < next ? findHit(hit.term, hit.index + 1, next) : hit))
       .filter((hit) => hit !== undefined);
   }
   return best;

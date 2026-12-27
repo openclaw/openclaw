@@ -420,25 +420,35 @@ describe("searchMemoryWiki", () => {
     },
   );
 
-  it.each(["needle", "needle ready"])("skips the decomposed gap when previewing %s", (query) => {
-    const raw = "needle " + "cafe\u0301 ".repeat(2_000) + "ready";
-    const relativePath = "entities/status.md";
-    const scan = scanWikiPageSummary({
-      raw,
-      relativePath,
-      absolutePath: path.resolve(relativePath),
-    });
-    if (scan.status !== "valid") {
-      throw new Error("Expected a valid wiki page");
-    }
-    const page = { ...scan.page, raw, parsed: scan.parsed };
-    const normalize = vi.spyOn(String.prototype, "normalize");
-    try {
-      expect(toWikiSearchResult(page, query, "auto").snippet).toBe(raw.slice(0, 700));
-      expect(normalize.mock.calls.filter(([form]) => form === "NFD").length).toBeLessThan(700);
-    } finally {
-      normalize.mockRestore();
-    }
+  it.each(["needle", "needle ready", "needle café ready"])(
+    "skips the decomposed gap when previewing %s",
+    (query) => {
+      const raw = "needle " + "cafe\u0301 ".repeat(2_000) + "separate ready";
+      const relativePath = "entities/status.md";
+      const scan = scanWikiPageSummary({
+        raw,
+        relativePath,
+        absolutePath: path.resolve(relativePath),
+      });
+      if (scan.status !== "valid") {
+        throw new Error("Expected a valid wiki page");
+      }
+      const page = { ...scan.page, raw, parsed: scan.parsed };
+      const normalize = vi.spyOn(String.prototype, "normalize");
+      try {
+        expect(toWikiSearchResult(page, query, "auto").snippet).toBe(raw.slice(0, 700));
+        expect(normalize.mock.calls.filter(([form]) => form === "NFD").length).toBeLessThan(700);
+      } finally {
+        normalize.mockRestore();
+      }
+    },
+  );
+
+  it("keeps a later compact phrase after overlapping hits exceed the preview", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const phrase = Array(140).fill("café").join(" ");
+    await writeNote("entities/status.md", "Report", "cafe\u0301 ".repeat(300) + "gap " + phrase);
+    expect((await search(phrase))[0]?.snippet).toContain(phrase);
   });
 
   it("counts decomposed characters against the original preview length", async () => {
