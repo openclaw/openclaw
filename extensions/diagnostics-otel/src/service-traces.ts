@@ -22,6 +22,7 @@ import type {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
+import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 
 const HTTP_METHODS = new Set([
@@ -38,7 +39,11 @@ const HTTP_METHODS = new Set([
 
 export function createDiagnosticsTraceRuntime(
   tracer: Tracer,
-  runtimeOptions: { captureContent?: boolean; sdkPreloaded?: boolean } = {},
+  runtimeOptions: {
+    captureContent?: boolean;
+    sdkPreloaded?: boolean;
+    dispatchSpans: RpcDispatchSpans;
+  },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
@@ -159,6 +164,13 @@ export function createDiagnosticsTraceRuntime(
       (http
         ? retainedHttpContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId))
         : retainedTrustedSpanContext(traceContext, spanId, owner));
+    if (!span && target === "parent" && !http) {
+      const dispatch = runtimeOptions.dispatchSpans.parentContext({
+        traceId: traceContext.traceId,
+        spanId,
+      });
+      return dispatch && trace.getSpanContext(dispatch);
+    }
     return span && isSpanContextValid(span) ? span : undefined;
   };
   const httpParentContext = (request: DiagnosticTraceContext) => {

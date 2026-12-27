@@ -7,6 +7,7 @@ import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { PluginStateStoreError } from "../plugin-state/plugin-state-store.types.js";
 import {
   capturePluginStateWorkerFailure,
@@ -214,6 +215,22 @@ it("captures trace fields before message serialization invokes caller code", asy
     spanId: SPAN_ID,
     message: '"serialized"',
   });
+});
+
+it("correlates active HTTP request logs with the exported server span", async () => {
+  const capture = createDiagnosticLogRecordCapture();
+  const exported = { traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: "01" };
+  const stop = registerDiagnosticTracePropagationBridge({ resolveTraceContext: () => exported });
+  try {
+    const request = createDiagnosticTraceContext({ httpRequest: true });
+    runWithDiagnosticTraceContext(request, () => getLogger().info("request completed"));
+    await capture.flush();
+    expect((await readRecords())[0]).toMatchObject(exported);
+    expect(capture.records[0]?.trace).toMatchObject(exported);
+  } finally {
+    stop();
+    capture.cleanup();
+  }
 });
 
 it("writes active request trace context as top-level JSONL fields", async () => {

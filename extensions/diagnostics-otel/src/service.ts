@@ -557,7 +557,9 @@ export function createDiagnosticsOtelService(
       const tracer = active.traceProvider
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
+      const dispatchSpans = createRpcDispatchSpans();
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
+        dispatchSpans,
         captureContent,
         sdkPreloaded,
       });
@@ -597,7 +599,6 @@ export function createDiagnosticsOtelService(
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
-      const dispatchSpans = createRpcDispatchSpans();
       active.stopActiveTrustedSpans = () => {
         dispatchSpans.endAll(Date.now());
         diagnosticsTrace.stopActiveTrustedSpans();

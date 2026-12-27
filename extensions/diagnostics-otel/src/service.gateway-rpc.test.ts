@@ -1314,6 +1314,58 @@ test.each([
   },
 );
 
+test("links live and delayed agent harness runs to the caller's RPC dispatch", async () => {
+  await startOtelService({ traces: true });
+  const caller = {
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    spanId: "00f067aa0ba902b7",
+    traceFlags: "01",
+  };
+  const rpc = {
+    type: "gateway.rpc",
+    method: "agent",
+    trace: createChildDiagnosticTraceContext(caller),
+  } as const;
+  emit({ ...rpc, phase: "received" });
+  const execute = (runId: string) => {
+    const harness = {
+      runId,
+      harnessId: "test",
+      trace: createChildDiagnosticTraceContext(rpc.trace),
+    };
+    const run = { runId, trace: createChildDiagnosticTraceContext(harness.trace) };
+    emit({ ...harness, type: "harness.run.started" });
+    emit({ ...run, type: "run.started" });
+    emit({ ...run, type: "run.completed", ...completed });
+    emit({ ...harness, type: "harness.run.completed", ...completed });
+  };
+  execute("live");
+  await waitForDiagnosticEventsDrained();
+  emit({ ...rpc, ...dispatched(10) });
+  await waitForDiagnosticEventsDrained();
+  execute("late");
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  expect(dispatch.parentSpanContext).toMatchObject({
+    traceId: caller.traceId,
+    spanId: caller.spanId,
+  });
+  const harnesses = spans.filter((span) => span.name === "openclaw.harness.run");
+  expect(harnesses).toHaveLength(2);
+  for (const harness of harnesses) {
+    expect(harness.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
+    expect(harness.spanContext().traceId).toBe(caller.traceId);
+    expect(harness.attributes["openclaw.parent_missing"]).toBeUndefined();
+    const run = spans.find(
+      (span) =>
+        span.name === "openclaw.run" &&
+        span.parentSpanContext?.spanId === harness.spanContext().spanId,
+    );
+    expect(run?.spanContext().traceId).toBe(caller.traceId);
+  }
+});
+
 test("keeps live and retained PostgreSQL dispatch parents out of the plugin trace getter", async () => {
   const { rpc, traceparent, resolve } = await startPostgresRpc();
   const pluginTrace = () =>
