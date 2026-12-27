@@ -837,10 +837,10 @@ async function materializePromptMediaMessages(
             !fact.unresolvedThisTurn
           ) {
             projected.push(
-              options.videoView.offer(ref.resolved, async () => {
+              options.videoView.offer(ref.resolved, async (signal) => {
                 const loaded = await loadMediaFromRef(
                   ref,
-                  { ...options, maxBytes: MAX_VIDEO_BYTES },
+                  { ...options, signal, maxBytes: MAX_VIDEO_BYTES },
                   "Video attachment",
                   true,
                 );
@@ -933,7 +933,7 @@ export async function materializeProviderContext(
 ): Promise<ProviderContext> {
   const videoView =
     params.videoViewOwner &&
-    params.supportsNativeVideo === false &&
+    params.supportsNativeVideo !== true &&
     params.context.tools?.some((tool) => tool.name === "video_view")
       ? prepareVideoView(params.videoViewOwner, params.supportsNativeAudio === true)
       : undefined;

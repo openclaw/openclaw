@@ -4,8 +4,10 @@ import { Type } from "typebox";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import type { AnyAgentTool } from "./common.js";
 
+// Loaders run during a later tool call, after the model request that offered them has closed.
+type VideoLoader = (signal: AbortSignal) => Promise<Buffer>;
 type VideoTurn = {
-  sources: Map<string, () => Promise<Buffer>>;
+  sources: Map<string, VideoLoader>;
   audio: Map<string, VideoToolClip>;
   acceptsAudio: boolean;
 };
@@ -13,7 +15,7 @@ const turns = new WeakMap<AbortSignal, VideoTurn>();
 
 export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
   const turn = turns.get(owner) ?? {
-    sources: new Map<string, () => Promise<Buffer>>(),
+    sources: new Map<string, VideoLoader>(),
     audio: new Map<string, VideoToolClip>(),
     acceptsAudio,
   };
@@ -22,7 +24,7 @@ export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
   turns.set(owner, turn);
   return {
     audio: turn.audio,
-    offer(identity: string, load: () => Promise<Buffer>): TextContent {
+    offer(identity: string, load: VideoLoader): TextContent {
       const ref = createHash("sha256").update(identity).digest("hex").slice(0, 24);
       turn.sources.set(ref, load);
       return {
@@ -65,7 +67,7 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
       const active = signal ? AbortSignal.any([owner, signal]) : owner;
       active.throwIfAborted();
       const { readVideoPage } = await import("../../media/video-view.js");
-      const page = await readVideoPage(await load(), args, turn.acceptsAudio, active);
+      const page = await readVideoPage(await load(active), args, turn.acceptsAudio, active);
       active.throwIfAborted();
       const content: (TextContent | ImageContent)[] = [
         { type: "text", text: JSON.stringify(page.metadata) },
