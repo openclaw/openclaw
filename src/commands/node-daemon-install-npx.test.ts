@@ -8,6 +8,7 @@ import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { stageLaunchAgent } from "../daemon/launchd-install.js";
 import { readLaunchAgentProgramArgumentsFromFile } from "../daemon/launchd-plist.js";
+import * as serviceCommand from "../daemon/service-command.js";
 import type { GatewayServiceInstallArgs } from "../daemon/service-types.js";
 import { buildSystemdUnit, parseSystemdExecStart } from "../daemon/systemd-unit.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -15,7 +16,7 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 
 const { serviceInstall, writeJson } = vi.hoisted(() => ({
   serviceInstall: vi.fn<(args: GatewayServiceInstallArgs) => Promise<void>>(),
-  writeJson: vi.fn(),
+  writeJson: vi.fn<(response: { message?: string }) => void>(),
 }));
 vi.mock("../daemon/node-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/node-service.js")>()),
@@ -45,6 +46,7 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalArgv = [...process.argv];
 afterEach(() => {
+  vi.restoreAllMocks();
   process.argv = originalArgv;
 });
 
@@ -81,7 +83,8 @@ it.skipIf(process.platform === "win32")(
     process.argv = [nodePath, path.join(sourceRoot, "dist", "index.js")];
     const durableRoot = path.join(state, "npm", "lib", "node_modules", "openclaw");
     await fs.cp(sourceRoot, durableRoot, { recursive: true });
-    await withEnvAsync(env, () =>
+    const gateway = vi.spyOn(serviceCommand, "readGatewayServiceCommand").mockResolvedValue(null);
+    const install = () =>
       runNodeDaemonInstall({
         host: "127.0.0.1",
         port: 19872,
@@ -89,21 +92,13 @@ it.skipIf(process.platform === "win32")(
         runtimePath: nodePath,
         force: true,
         json: true,
-      }),
-    );
+      });
+    await withEnvAsync(env, install);
     const plan = serviceInstall.mock.calls[0]?.[0];
     if (!plan) {
       throw new Error("Node service was not installed");
     }
-    const expectedEntrypoint = path.join(
-      state,
-      "npm",
-      "lib",
-      "node_modules",
-      "openclaw",
-      "openclaw.mjs",
-    );
-    expect(plan.programArguments[1]).toBe(expectedEntrypoint);
+    expect(plan.programArguments[1]).toBe(path.join(durableRoot, "openclaw.mjs"));
     expect(writeJson).toHaveBeenCalledWith(
       expect.objectContaining({
         ok: true,
@@ -113,6 +108,13 @@ it.skipIf(process.platform === "win32")(
         ),
       }),
     );
+    gateway.mockResolvedValue({
+      programArguments: [nodePath, path.join(durableRoot, "dist", "index.js"), "gateway"],
+    });
+    await withEnvAsync(env, install);
+    const message = writeJson.mock.lastCall?.[0].message;
+    expect(message).toContain("update the Gateway first");
+    expect(message).not.toContain("node install --force");
     const unit = buildSystemdUnit(plan);
     const systemdCommand = parseSystemdExecStart(
       unit

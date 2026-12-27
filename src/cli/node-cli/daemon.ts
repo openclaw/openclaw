@@ -607,16 +607,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     normalizePathForComparison(shellConfig) !== normalizePathForComparison(freshShellConfig)
       ? `& { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH=${quotePowerShellArg(shellConfig)}; ${updateCommand} } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`
       : [...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ");
-  const installationMessage = [
-    `OpenClaw ${VERSION}`,
-    `Runtime: ${runtime} (${programArguments[0]})`,
-    `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${updateLine}`,
-  ].join("\n");
-
-  if (!json) {
-    defaultRuntime.log(installationMessage);
-  }
+  let installationMessage: string;
   await installDaemonServiceAndEmit({
     serviceNoun: "Node",
     service,
@@ -629,8 +620,17 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         replacement: durableCliReplacement,
         verify: () => service.isLoaded({ env: process.env }),
         warn,
-        install: (beforeMutation, beforeRecovery) =>
-          service.install({
+        install: (beforeMutation, beforeRecovery, updateHint) => {
+          installationMessage = [
+            `OpenClaw ${VERSION}`,
+            `Runtime: ${runtime} (${programArguments[0]})`,
+            `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
+            updateHint ?? `Update this node: ${updateLine}`,
+          ].join("\n");
+          if (!json) {
+            defaultRuntime.log(installationMessage);
+          }
+          return service.install({
             beforeMutation,
             beforeRecovery,
             runtimePinUpdate: {
@@ -667,7 +667,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             ...(restoreServiceCli
               ? { workingDirectory: existingManagedCommand?.workingDirectory }
               : {}),
-          }),
+          });
+        },
       }),
     onVerified: () => warnIfSystemdUserLingerDisabled("node", warn),
   });

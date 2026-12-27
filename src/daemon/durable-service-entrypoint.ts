@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
+import { pathExists } from "../infra/fs-safe.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { VERSION } from "../version.js";
@@ -72,11 +73,7 @@ export type DurableServiceCliReplacement = {
 };
 
 async function collectDurableCopyErrors(packageRoot: string, version: string): Promise<string[]> {
-  const exists = await fs.access(path.join(packageRoot, "openclaw.mjs")).then(
-    () => true,
-    () => false,
-  );
-  if (!exists) {
+  if (!(await pathExists(path.join(packageRoot, "openclaw.mjs")))) {
     return ["missing"];
   }
   const [{ collectPackageDistContentInventoryErrors }, { collectInstalledGlobalPackageErrors }] =
@@ -155,6 +152,7 @@ export async function installDurableServiceCli(params: {
   install: (
     beforeMutation?: () => Promise<void>,
     beforeRecovery?: () => Promise<void>,
+    updateHint?: string,
   ) => Promise<void>;
   verify: () => Promise<boolean>;
   warn: (message: string) => void;
@@ -184,25 +182,26 @@ async function installUnderPackageLock(
   },
 ): Promise<void> {
   const replacement = params.replacement;
-  if ((await collectDurableCopyErrors(replacement.packageRoot, replacement.version)).length === 0) {
-    await params.install();
-    return;
-  }
-  const replacesExisting = await fs.access(replacement.packageRoot).then(
-    () => true,
-    () => false,
-  );
-  if (replacesExisting && replacement.service === "node") {
+  const reusable =
+    (await collectDurableCopyErrors(replacement.packageRoot, replacement.version)).length === 0;
+  const exists = reusable || (await pathExists(replacement.packageRoot));
+  if (exists && replacement.service === "node") {
     const gateway = await readGatewayServiceCommand(params.env, {
-      requireEffective: true,
+      requireEffective: !reusable,
       allowMissingDefinition: true,
     });
     const { gatewayServiceCommandMatchesRoot } = await import("./service-layout.js");
     if (await gatewayServiceCommandMatchesRoot(replacement.packageRoot, gateway)) {
-      throw new Error(
-        "The node and Gateway share this copy of OpenClaw. Neither service changed. To update both, update the Gateway first. Learn more at https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
-      );
+      const hint =
+        "The node and Gateway share this copy of OpenClaw. To update both, update the Gateway first. Learn more at https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand";
+      if (!reusable) {
+        throw new Error(`Neither service changed. ${hint}`);
+      }
+      return params.install(undefined, undefined, hint);
     }
+  }
+  if (reusable) {
+    return params.install();
   }
   const staged = await stageDurableCopy(params.env, replacement);
   let activation: Promise<void> | undefined;
@@ -225,7 +224,7 @@ async function installUnderPackageLock(
     }
     await activation.catch(() => undefined);
     if (swapped) {
-      await settle(replacesExisting ? "restore" : "retire");
+      await settle(exists ? "restore" : "retire");
     }
   };
   try {
@@ -252,7 +251,7 @@ async function installUnderPackageLock(
       } catch (error) {
         params.warn(`Durable OpenClaw copy cleanup failed: ${String(error)}`);
       }
-    } else if (!settled && outcome === "failed" && replacesExisting && staged.published()) {
+    } else if (!settled && outcome === "failed" && exists && staged.published()) {
       params.warn(
         `The service install failed without a settled service recovery, so the durable OpenClaw copy at ${replacement.packageRoot} was left as installed and the previous copy's backup was kept. Check the service, then rerun the install.`,
       );
