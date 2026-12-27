@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import {
+  hideConfigNames,
   redactSupportString,
   type SupportRedactionContext,
 } from "./diagnostic-support-redaction.js";
@@ -162,7 +163,7 @@ function addLogObjectFields(
 }
 
 function sanitizeLogString(value: string, redaction: SupportRedactionContext): string {
-  return redactSupportString(value, redaction, {
+  return redactSupportString(hideConfigNames(value, redaction), redaction, {
     maxLength: MAX_LOG_STRING_LENGTH,
     truncationSuffix: "",
   });

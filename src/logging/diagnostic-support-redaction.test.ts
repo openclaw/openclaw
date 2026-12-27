@@ -449,6 +449,10 @@ describe("diagnostic support redaction", () => {
           modelByChannel: { googlechat: "Private Lobby", slack: { lobby: "openai/gpt-5.5" } },
           slack: { channels: { chat: { requireMention: false } }, users: "Alice" },
           madeup: { users: { alice: { enabled: true }, bob: { enabled: false } } },
+          discord: {
+            execApprovals: { target: "dm" },
+            voice: { agentSession: { mode: "target", target: "channel:123" } },
+          },
         },
       },
       { env: {}, stateDir: tempDir },
@@ -463,6 +467,10 @@ describe("diagnostic support redaction", () => {
         slack: { channels: { "<identifier#4>": { requireMention: false } }, users: "<redacted>" },
         madeup: {
           users: { "<identifier#1>": { enabled: true }, "<identifier#2>": { enabled: false } },
+        },
+        discord: {
+          execApprovals: { target: "dm" },
+          voice: { agentSession: { mode: "target", target: "<redacted>" } },
         },
       },
     });

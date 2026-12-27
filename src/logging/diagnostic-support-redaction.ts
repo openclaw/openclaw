@@ -33,6 +33,16 @@ const CHANNEL_PRIVATE_MAP_RE =
 const CHANNEL_PRIVATE_FIELD_RE =
   /^(?:account|accountSid|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botDisplayName|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|deviceId|deviceName|displayName|dmAllowRoles|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|messagingServiceSid|name|nick|ownerShip|profile|reactionAllowlist|realname|replySignature|repo|section|sessionFilter|ship|slug|to|workspace)$/u;
 const CHANNEL_PUBLIC_PARENT_RE = /^(?:failureRoute|slashCommand)$/u;
+const RAW_PATH_RE = /((?:config (?:change|hot|reload:)|changedPaths=).{0,9999}?)(channels[.[].*)/su;
+const CHANNEL_CONFIG_PATH_RE = new RegExp(
+  String.raw`\b(channels(?:\.[\w-]+|\["(?:[^"\\\n]|\\.)+"\]))` +
+    String.raw`(?!(?<!modelByChannel)(?:\.(?:\*|(?!(?:${PRIVATE_MAP_SUPPORT_FIELD_RE.source.slice(1, -1)}|${CHANNEL_PRIVATE_MAP_RE.source.slice(1, -1)})(?:\[|\.[^\n*]))[A-Za-z]+))+(?:[\s=,;)"'\x60!?>|]|[.:](?:\s|$)|$))` +
+    String.raw`(?:(\.[A-Za-z][A-Za-z-]*)(?=\.[^\n]|\[)|(?=\[|\.\S|(?<=modelByChannel)\.\s))` +
+    String.raw`(?:(?:\.[A-Za-z_$][\w$:-]*|\["(?:[^"\\\n]|\\.)*"\]|\[\d+\])+(?=:\s(?:[Ee]mpty|[Ee]xpected|[Ii]nvalid|Legacy|[Mm]issing|[Mm]ust|[Rr]equired|[Tt]oo|[Uu]nknown|[Uu]nrecognized)\b)|[^\n]*)`,
+  "gu",
+);
+const UNKNOWN_SETTING_NAMES_RE =
+  /(?<!(?:(?:^|[\s,;(])(?!channels\b)[\w-]+(?:\.[\w-]+|\[\d+\])+|(?:^|\n|\): |[;,] )(?:- )?(?!channels\b)[\w-]+): (?:must not have )?)\b((?:additional properties|unrecognized keys?): )(?:"[^"\n]*"(?:, "[^"\n]*")*(?=[;)\n]|, [\w.-]+: |$)|[^\n]*)/giu;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const MAX_SUPPORT_STRING_LENGTH = 2000;
@@ -336,6 +346,17 @@ export function redactKnownPathPrefixesForSupport(
   }
   return next;
 }
+
+export const hideConfigNames = (
+  value: string,
+  redaction: SupportRedactionContext,
+  rawPaths = RAW_PATH_RE,
+): string =>
+  redactKnownPathPrefixesForSupport(value, redaction)
+    .replace(UNKNOWN_SETTING_NAMES_RE, "$1<redacted>")
+    .replace(/(\bchannels\.\w+\.defaultAccount=)"[^\n]*"/gu, "$1<redacted>")
+    .replace(rawPaths, (_, before, tail) => before + tail.replace(/:\s+|(?<=\.\*)\s+|\n/gu, ":"))
+    .replace(CHANNEL_CONFIG_PATH_RE, "$1$2.<redacted>");
 
 export function redactSupportString(
   value: string,
@@ -682,9 +703,10 @@ function sanitizeSupportValue(
     return privateField ? "<redacted>" : value;
   }
   if (typeof value === "string") {
+    const rawPaths = key === "path" ? /^()(channels[.[][\s\S]*)/u : undefined;
     return privateField || (config && value === REDACTED_SENTINEL)
       ? "<redacted>"
-      : redactSupportString(value, redaction);
+      : redactSupportString(hideConfigNames(value, redaction, rawPaths), redaction);
   }
   if (depth >= MAX_SUPPORT_SNAPSHOT_DEPTH) {
     return "<truncated>";
@@ -729,7 +751,8 @@ function sanitizeSupportValue(
     const chatSettings = mapEntry && key !== "accounts" && asOptionalRecord(entryValue);
     const entryName = named && !Array.isArray(entryValue) ? `#${entryKey}` : entryKey;
     const namedEntry = chatSettings ? "" : entryName;
-    const aliasTarget = mapEntry && /aliases$/iu.test(key) ? "to" : namedEntry;
+    const isTarget = key === "agentSession" && entryKey === "target";
+    const aliasTarget = isTarget || (mapEntry && /aliases$/iu.test(key)) ? "to" : namedEntry;
     const publicValue = CHANNEL_PUBLIC_PARENT_RE.test(key) && /^(?:channel|name)$/u.test(entryKey);
     const childKey = modelOverrides ? "channels" : publicValue ? `#${entryKey}` : aliasTarget;
     const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;
