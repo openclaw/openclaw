@@ -51,6 +51,9 @@ function generationValidPrivateFieldsForSameSession(
     ...(existingEntry.resumeAfterRestart
       ? { resumeAfterRestart: existingEntry.resumeAfterRestart }
       : {}),
+    ...(existingEntry._fastModeDeclined
+      ? { _fastModeDeclined: existingEntry._fastModeDeclined }
+      : {}),
   };
   return Object.keys(state).length > 0 ? state : undefined;
 }

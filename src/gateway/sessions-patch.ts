@@ -60,7 +60,7 @@ import {
 } from "../config/sessions/session-model-fallback.js";
 import { normalizeSessionToolOverrides } from "../config/sessions/session-tool-overrides.js";
 import { projectCanonicalSessionEntryShape } from "../config/sessions/store-entry-shape.js";
-import type { SessionAcpMeta } from "../config/sessions/types.js";
+import type { SessionAcpMeta, SessionFastModeFields } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeExecTarget } from "../infra/exec-approvals.js";
 import {
@@ -425,6 +425,9 @@ function* projectSessionPatchSteps(
   if (fastModeError) {
     return invalid(fastModeError);
   }
+  if (patch.fastMode !== undefined) {
+    delete next._fastModeDeclined;
+  }
 
   if ("toolOverrides" in patch) {
     const raw = patch.toolOverrides;
@@ -681,6 +684,15 @@ function* projectSessionPatchSteps(
     }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
+      const selected = resolveSessionModelRef(cfg, next, sessionAgentId);
+      const before: SessionFastModeFields | undefined = existing;
+      const declined = before?._fastModeDeclined;
+      const retried =
+        patch.fastMode !== undefined && selected && sameModelRoute(selected, declined);
+      if (declined && !retried) {
+        const kept: SessionFastModeFields = next;
+        kept._fastModeDeclined = declined;
+      }
     }
   }
 

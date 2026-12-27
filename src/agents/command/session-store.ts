@@ -32,6 +32,7 @@ import { resolveContextTokensForModel } from "../context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import type { CompactionAccountingFact } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
+import { recordFastModeDeclined } from "../fast-mode.js";
 import { prepareSessionAccessProgramRepair } from "../session-access-program.js";
 import { deriveSessionTotalTokens, hasNonzeroUsage } from "../usage.js";
 
@@ -118,7 +119,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
         sessionEntry: entry,
       });
   const touchActivity = (visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0);
-  const next: SessionEntry = {
+  const next: InternalSessionEntry = {
     ...entry,
     updatedAt: now,
     sessionStartedAt: entry.sessionStartedAt ?? now,
@@ -151,6 +152,15 @@ export async function updateSessionStoreAfterAgentRun(params: {
     if (!preserveRuntimeModel) {
       next.contextBudgetStatus = contextBudgetStatus;
     }
+  }
+  const fastModeDeclined = recordFastModeDeclined({
+    agentMeta: result.meta.agentMeta,
+    provider: providerUsed,
+    model: modelUsed,
+    session: sessionKey,
+  });
+  if (fastModeDeclined) {
+    next._fastModeDeclined = fastModeDeclined;
   }
   const hasUsage = hasNonzeroUsage(usage);
   if (!preserveUserFacingRunState) {
@@ -213,11 +223,19 @@ export async function updateSessionStoreAfterAgentRun(params: {
       ) {
         return null;
       }
-      const patch: Partial<SessionEntry> = preserveUserFacingRunState
-        ? metadataPatch
+      const patch: Partial<InternalSessionEntry> = preserveUserFacingRunState
+        ? { ...metadataPatch }
         : projectSessionSnapshotChanges({ initial: entry, next, current: currentEntry });
       if (accessProgramRepair) {
         Object.assign(patch, reduceSessionBookkeeping(currentEntry, accessProgramRepair));
+      }
+      if (
+        preserveUserFacingRunState &&
+        fastModeDeclined &&
+        context.existingEntry &&
+        isSameSessionLifecycleOwner(context.existingEntry, entry)
+      ) {
+        patch._fastModeDeclined = fastModeDeclined;
       }
       if (updatesContext) {
         patch.totalTokens = next.totalTokens;

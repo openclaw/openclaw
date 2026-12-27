@@ -21,6 +21,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { readSessionMembersInWorker } from "../../config/sessions/session-sharing-store.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -36,6 +37,7 @@ import {
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugins.js";
+import { withAgentSessionModelPatchOrigin } from "../session-model-patch-origin.js";
 import { isSessionPermissionChangePending } from "../session-permission-change.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import {
@@ -279,6 +281,117 @@ describe("sessions.patch", () => {
       expect(entry?.fastMode).toBe(false);
       expect(entry?.modelFallback).toBeUndefined();
     }));
+
+  type SwitchStep =
+    | { probe: "sonnet" | "opus" | "haiku"; fast?: true }
+    | { user: "model" | "speed" }
+    | { settle: number; ok: boolean };
+  const fail = (settle: number): SwitchStep => ({ settle, ok: false });
+  const pass = (settle: number): SwitchStep => ({ settle, ok: true });
+  const sonnet: SwitchStep = { probe: "sonnet" };
+  const opus: SwitchStep = { probe: "opus" };
+  const haiku: SwitchStep = { probe: "haiku" };
+  const switchCases: Array<[string, SwitchStep[], "kept" | "dropped"]> = [
+    ["rolled back", [opus, fail(0)], "kept"],
+    ["validated", [opus, pass(0)], "dropped"],
+    ["same model twice, rolled back", [opus, opus, fail(1)], "kept"],
+    ["same model twice, validated", [opus, opus, pass(1)], "dropped"],
+    ["same model twice, earlier one validated late", [opus, opus, pass(0), fail(1)], "dropped"],
+    ["two models, both rolled back", [opus, haiku, fail(1)], "kept"],
+    ["two models, later one validated", [opus, haiku, pass(1)], "dropped"],
+    ["two models, earlier one validated late", [opus, haiku, pass(0), fail(1)], "dropped"],
+    ["away and back, rolled back", [opus, sonnet, fail(1)], "kept"],
+    ["away and back, validated", [opus, sonnet, pass(1)], "kept"],
+    ["current model again, rolled back", [sonnet, fail(0)], "kept"],
+    ["current model again, validated", [sonnet, pass(0)], "kept"],
+    ["switch with a speed, rolled back", [{ probe: "opus", fast: true }, fail(0)], "kept"],
+    ["current model with a speed", [{ probe: "sonnet", fast: true }, pass(0)], "dropped"],
+    ["user picks a model meanwhile", [opus, { user: "model" }, fail(0)], "dropped"],
+    ["user picks a speed meanwhile", [opus, { user: "speed" }, fail(0)], "dropped"],
+  ];
+
+  it.each(switchCases)(
+    "settles a declined Fast across agent model switches: %s",
+    (name, steps, expected) =>
+      withSessionMutationState(async (state) => {
+        const id = name.replaceAll(/\W+/g, "-");
+        const sessionKey = `agent:main:declined-fast-${id}`;
+        const scope = { agentId: "main", env: state.env, sessionKey };
+        const declined = {
+          provider: "anthropic",
+          model: "claude-sonnet-4-6",
+          runtime: "claude-cli",
+          reason: "extra_usage_disabled",
+        };
+        const seeded = {
+          sessionId: `declined-fast-${id}`,
+          updatedAt: 1,
+          providerOverride: declined.provider,
+          modelOverride: declined.model,
+          fastMode: true,
+          _fastModeDeclined: declined,
+        };
+        await upsertSessionEntryCore(scope, seeded);
+        const requestContext = context({});
+        requestContext.loadGatewayModelCatalogSnapshot = async () => ({
+          agentId: "main",
+          agentDir: state.agentDir("main"),
+          workspaceDir: state.workspaceDir,
+          config: requestContext.getRuntimeConfig(),
+          catalogComplete: true,
+          routeVariants: [],
+          entries: [
+            { provider: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet" },
+            { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus" },
+            { provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku" },
+          ],
+        });
+        const patch = async (fields: Record<string, unknown>) =>
+          expectSuccess(
+            await mutate(
+              "sessions.patch",
+              { key: sessionKey, ...fields },
+              { context: requestContext },
+            ),
+            expect.any(Object),
+          );
+        const ids = {
+          sonnet: "claude-sonnet-4-6",
+          opus: "claude-opus-4-6",
+          haiku: "claude-haiku-4-5",
+        };
+        const guards: Array<Awaited<ReturnType<typeof createAgentPatchedSessionModelRunGuard>>> =
+          [];
+        for (const step of steps) {
+          if ("probe" in step) {
+            await withAgentSessionModelPatchOrigin(() =>
+              patch({
+                model: `anthropic/${ids[step.probe]}`,
+                ...(step.fast ? { fastMode: true } : {}),
+              }),
+            );
+            guards.push(
+              await createAgentPatchedSessionModelRunGuard({
+                cfg: {},
+                agentId: "main",
+                sessionKey,
+                storePath: resolveSessionStorePathCore(undefined, scope),
+              }),
+            );
+          } else if ("user" in step) {
+            await patch(
+              step.user === "model" ? { model: `anthropic/${ids.haiku}` } : { fastMode: true },
+            );
+          } else if (step.ok) {
+            await guards[step.settle]!.finish(true);
+          } else {
+            await guards[step.settle]!.fail(new Error("missing"), "model_not_found");
+          }
+        }
+        const entry: InternalSessionEntry | undefined = loadSessionEntry(scope);
+        expect(entry?._fastModeDeclined).toEqual(expected === "kept" ? declined : undefined);
+      }),
+  );
 
   it("persists preference clears with an agent model rollback marker", () =>
     withSessionMutationState(async (state) => {

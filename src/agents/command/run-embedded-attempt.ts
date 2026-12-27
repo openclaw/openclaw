@@ -590,6 +590,7 @@ async function runCommandAttempts(
             agentId: sessionAgentId,
             sessionEntry,
             sessionModel: speedModel,
+            agentRuntimeId: runOptions.route.kind === "cli" ? runOptions.route.backend : undefined,
           });
           const fastMode = params.opts.fastMode ?? fastModeState.requestMode;
           const { plan } = runOptions;

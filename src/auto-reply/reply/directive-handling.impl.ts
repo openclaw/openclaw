@@ -294,6 +294,7 @@ export async function handleDirectiveOnly(
     agentId: activeAgentId,
     sessionEntry: directives.clearFastMode ? undefined : sessionEntry,
     sessionModel: speedModel,
+    agentRuntimeId: thinkingRuntime,
   });
   const effectiveFastMode =
     directives.fastMode ??
@@ -351,6 +352,9 @@ export async function handleDirectiveOnly(
         mode: effectiveFastMode,
         source: fastModeState.source,
         fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,
+        ...(fastModeState.declinedReason
+          ? { declined: { provider: resolvedProvider, reason: fastModeState.declinedReason } }
+          : {}),
       });
       return acknowledgeIgnoredDirective(
         isFastStatus

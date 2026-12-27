@@ -69,6 +69,7 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   fastMode?: FastMode;
   effectiveFastMode?: FastMode;
   effectiveFastModeSource?: FastModeSource;
+  fastModeDeclinedReason?: string;
   fastAutoOnSeconds?: number;
   verboseLevel?: string;
   traceLevel?: string;
