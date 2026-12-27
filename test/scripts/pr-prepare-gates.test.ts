@@ -4,6 +4,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -334,6 +335,7 @@ it.each([
       fixtureGit(repoDir, ["rm", "file.txt"]);
       fixtureGit(repoDir, ["commit", "-qm", "delete"]);
     }
+    const scratch = join(repoDir, ".local");
     const result = runGatesBash(
       [
         ...(stage === "diff"
@@ -350,12 +352,13 @@ it.each([
         "pr_gh_plain() { touch .local/gh-called; return 99; }",
         `graphql_push_to_fork example/repo topic ${base} 42 '{}' HEAD || exit $?`,
       ].join("\n"),
-      { cwd: repoDir, sourcePush: true },
+      { cwd: repoDir, sourcePush: true, env: { TMPDIR: scratch } },
     );
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("fixture-failure");
-    expect(existsSync(join(repoDir, ".local/gh-called"))).toBe(false);
+    expect(existsSync(join(scratch, "gh-called"))).toBe(false);
+    expect(readdirSync(scratch)).toEqual([]);
   },
 );
 
@@ -382,12 +385,12 @@ it("batches ordered deletions with empty and large committed blobs before transp
   );
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("GraphQL push failed: transport refused");
-  const { input } = JSON.parse(
-    readFileSync(join(repoDir, ".local/payload.json"), "utf8"),
-  ).variables;
+  const payload = JSON.parse(readFileSync(join(repoDir, ".local/payload.json"), "utf8"));
+  expect(payload.query).toContain("createCommitOnBranch(input: $input)");
+  const { input } = payload.variables;
   expect(input.expectedHeadOid).toBe(headSha);
   expect(input.fileChanges.deletions).toEqual([{ path: "first.txt" }, { path: "old file.txt" }]);
-  expect(readFileSync(join(repoDir, ".local/jq-calls")).length).toBeLessThanOrEqual(4);
+  expect(readFileSync(join(repoDir, ".local/jq-calls")).length).toBeLessThanOrEqual(3);
   expect(input.fileChanges.additions).toEqual([
     { path: "empty file.txt", contents: "" },
     { path: "large.txt", contents: Buffer.from(contents).toString("base64") },
