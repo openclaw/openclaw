@@ -1089,6 +1089,32 @@ class ChatControllerStreamReplayTest {
   fun runlessResultSettlesItsOriginalRowAfterTheAttachedRunEnds() = assertRunlessToolOwnership(retireRemote = true)
 
   @Test
+  fun attachedCallWithoutItsPromptStaysAtTheTurnWhereItArrived() =
+    runTest {
+      withPendingRunReplay {
+        assertTrue(send("original"))
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
+        val payload = json.parseToJsonElement(remoteResult).jsonObject + ("sessionKey" to JsonPrimitive(owner.sessionKey))
+        controller.handleGatewayEvent("session.tool", JsonObject(payload).toString())
+        assertTrue(send("newer"))
+        val visible = controller.selectedActiveRunPresentation.value
+        val groups =
+          prepareChatHistory(controller.messages.value, owner.sessionKey, owner.sessionKey)
+            .buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
+            .items
+            .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        val group = groups.single()
+        assertEquals("original:user", group.toolScope)
+        assertEquals(
+          "refused",
+          group.tools
+            .single()
+            .activity.result,
+        )
+      }
+    }
+
+  @Test
   fun legacyCallIdCanStartFreshOnTheNextPrompt() = assertRunlessToolOwnership(retireRemote = true, nextPrompt = true)
 
   private fun assertRunlessToolOwnership(

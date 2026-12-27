@@ -3742,12 +3742,13 @@ class ChatController internal constructor(
           if (staged.finishedIn == null && telemetry[run.runId]?.terminal == true) return@removeAll true
           if (awaitingToolHistory()) return@removeAll false
           if (!matchesToolWindow(run.owner, session) || (staged.sessionId != null && staged.sessionId != _sessionId.value)) return@removeAll true
+          val call = staged.call.copy(originalScope = staged.call.originalScope ?: toolScope)
           if (staged.finishedIn != null) {
-            if (staged.finishedIn == _sessionId.value) toolBridge.remember(staged.call.copy(runId = run.runId))
+            if (staged.finishedIn == _sessionId.value) toolBridge.remember(call.copy(runId = run.runId))
             return@removeAll true
           }
           if (!session.advertisesRun(run.runId) && run.runId !in liveLocalRunIds) return@removeAll false
-          turnToolCallsById[key] = staged.call
+          turnToolCallsById[key] = call
           true
         }
       val selectedRunId =
@@ -7675,7 +7676,7 @@ class ChatController internal constructor(
           val existing = turnToolCallsById[owner to toolCallId]
           if (existing?.isComplete == true && activity.phase != "end") return
           turnToolCallsById[owner to toolCallId] =
-            (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
+            (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope)).copy(activity = activity, isComplete = activity.phase == "end")
           publishPendingToolCalls()
         }
       }
@@ -7699,7 +7700,7 @@ class ChatController internal constructor(
           if (staged?.finishedIn != null) return
           val existing = if (awaiting != null) staged?.call else turnToolCallsById[key]
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
-          val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")
+          val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope.takeUnless { awaitingToolHistory() })
           val args = data["args"].asObjectOrNull()
           val updated =
             when (phase) {
@@ -7876,8 +7877,8 @@ class ChatController internal constructor(
     _messages.value = messages
     val next = messages.currentToolScope()
     if (toolScope == next) return
-    toolScope = next
     turnToolCallsById.keys.removeAll { it.first == null }
+    toolScope = next
     val prompt = messages.lastOrNull { it.startsToolScope() }
     publishPendingToolCalls(promptRunId = prompt?.takeIf { it.startsUserTurn() && !it.turnBoundary && it.transcriptMarker == null }?.runId)
   }

@@ -286,6 +286,7 @@ data class ChatPendingToolCall(
   /** Stable across provisional-to-canonical run ownership changes. */
   val presentationId: String? = null,
   val result: String? = null,
+  val originalScope: String? = null,
 ) {
   internal fun presentationKey(): Pair<String, String?> = (if (runId == null) "live" else presentationId ?: "$runId:$toolCallId") to toolCallId
 }

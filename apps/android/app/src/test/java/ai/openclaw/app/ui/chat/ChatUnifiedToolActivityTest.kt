@@ -510,6 +510,33 @@ class ChatUnifiedToolActivityTest {
     assertTrue(group.liveTools.getValue("run:read" to "read").isComplete)
   }
 
+  @Test fun preparedCompletionDoesNotHideTheLiveFailure() = assertLiveFailureUntilResult(folded = false)
+
+  @Test fun foldedWorkKeepsTheLiveFailureUntilAResultArrives() = assertLiveFailureUntilResult(folded = true)
+
+  private fun assertLiveFailureUntilResult(folded: Boolean) {
+    val status = ChatAgentActivity("tool:exec", "tool", "end", "Run command", toolCallId = "exec", status = "completed")
+    val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))
+    val history = listOf(user.copy(runId = "run"), ChatMessage("call", "assistant", listOf(call), 1, runId = "run", activity = listOf(status)))
+    val ending = if (folded) listOf(ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")) else emptyList()
+    val live = second.copy(isComplete = true, isError = true, result = "refused")
+
+    fun projection(messages: List<ChatMessage>) =
+      timeline(messages + ending, listOf(live), runs = if (folded) 0 else 1)
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .flatMap { it.tools }
+        .singleOrNull()
+        ?.activity
+
+    val shown = projection(history)
+    assertEquals("refused", shown?.result)
+    assertTrue(shown?.hasFailedOutcome == true)
+    val saved = projection(history + result("exec", output = null))
+    assertNull(saved?.result)
+    assertFalse(saved?.hasFailedOutcome == true)
+  }
+
   @Test fun terminalHistoryKeepsLiveOutputUntilAnEmptyResultArrives() {
     val status = ChatAgentActivity("tool:exec", "tool", "end", "Run command", toolCallId = "exec", status = "completed")
     val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))
