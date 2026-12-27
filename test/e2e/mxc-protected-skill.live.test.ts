@@ -61,34 +61,42 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
     const program = "protected-probe.exe";
     const fixture = fileURLToPath(new URL("../fixtures/mxc-protected-skill.rs", import.meta.url));
     const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-    await promisify(execFile)("rustc", [
-      fixture,
-      "--target",
-      `${arch}-pc-windows-msvc`,
-      "-o",
-      path.join(install, program),
-    ]);
-    const installNames = [name];
+    const buildDir = await fs.mkdtemp(path.join(state.root, "fixture-build-"));
+    await promisify(execFile)(
+      "rustc",
+      [fixture, "--target", `${arch}-pc-windows-msvc`, "-o", program],
+      { cwd: buildDir },
+    );
+    const compilerOutputs = (await fs.readdir(buildDir)).toSorted();
+    await fs.copyFile(path.join(buildDir, program), path.join(install, program));
+    const catalog = new Map([[name, ["SKILL.md", "marker.txt", program]]]);
     const reference = Buffer.alloc(11 * 1024, "x");
     for (let index = 1; index < 52; index++) {
       const sibling = `catalog-skill-${index}`;
       const dir = path.join(state.root, "skills", sibling);
       await writeSkill({ dir, name: sibling, description: "Catalog measurement fixture" });
+      const expectedFiles = ["SKILL.md"];
       if (index <= 31) {
         await fs.writeFile(path.join(dir, "reference.txt"), reference);
+        expectedFiles.push("reference.txt");
       }
-      installNames.push(sibling);
+      catalog.set(sibling, expectedFiles);
     }
     let sourceBytes = 0;
     let files = 0;
-    for (const skill of installNames) {
+    for (const [skill, expectedFiles] of catalog) {
       const directory = path.join(state.root, "skills", skill);
-      for (const file of await fs.readdir(directory)) {
-        sourceBytes += (await fs.stat(path.join(directory, file))).size;
+      const entries = (await fs.readdir(directory)).toSorted();
+      expect(entries, skill).toEqual(expectedFiles.toSorted());
+      for (const file of entries) {
+        const stat = await fs.lstat(path.join(directory, file));
+        expect(stat.isFile(), `${skill}/${file}`).toBe(true);
+        sourceBytes += stat.size;
         files++;
       }
     }
     expect(files).toBe(85);
+    const installNames = [...catalog.keys()];
     const config = createConfig(
       {
         backend: "mxc",
@@ -159,6 +167,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
         JSON.stringify({
           installations: installations.length,
           files,
+          compilerOutputs,
           sourceBytes,
           firstSetupMs,
           warmSetupMs,

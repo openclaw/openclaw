@@ -8,12 +8,17 @@ import {
   watchCliRespawnParent,
 } from "../node-runtime-recovery.mjs";
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
-import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
+import {
+  AGENT_EXEC_WORKER_ARG,
+  isStandaloneAgentExec,
+  resolveCliArgvInvocation,
+} from "./cli/argv-invocation.js";
 import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
+import type { AgentExecSupervisor } from "./cli/one-shot-exit.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
@@ -120,9 +125,14 @@ const isEntryMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
   wrapperEntryPairs: [...ENTRY_WRAPPER_PAIRS],
 });
+// Only our executable child may resume the admitted command on its private IPC channel.
 if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) {
   try {
-    await runEntryMain();
+    const worker =
+      process.argv[2] === AGENT_EXEC_WORKER_ARG
+        ? await (await import("./cli/agent-exec-process.js")).admitAgentExecWorker(process.argv)
+        : undefined;
+    await runEntryMain(worker);
   } catch (error) {
     if (!(error instanceof ExitError)) {
       throw error;
@@ -131,7 +141,7 @@ if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.u
   }
 }
 
-async function runEntryMain(): Promise<void> {
+async function runEntryMain(supervisor?: AgentExecSupervisor): Promise<void> {
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
   watchCliRespawnParent();
   if (isUpdateAdmissionInvocation(resolveCliArgvInvocation(process.argv))) {
@@ -173,6 +183,7 @@ async function runEntryMain(): Promise<void> {
   gatewayEntryStartupTrace.mark("bootstrap");
 
   const waitingForCompileCacheRespawn =
+    !supervisor &&
     !isNodeHostLauncherChild() &&
     (await respawnWithoutOpenClawCompileCacheIfNeeded({
       currentFile: entryFile,
@@ -216,7 +227,7 @@ async function runEntryMain(): Promise<void> {
       return true;
     }
 
-    if (!(await ensureCliRespawnReady())) {
+    if (supervisor || !(await ensureCliRespawnReady())) {
       await assertSupportedRuntime(undefined, undefined, process.argv, true, inheritedRuntimeEnv);
       if (!shouldPreserveGatewayProcessArgv(process.argv)) {
         process.title = "openclaw";
@@ -248,12 +259,17 @@ async function runEntryMain(): Promise<void> {
       gatewayEntryStartupTrace.mark("argv");
 
       if (!tryHandleRootVersionFastPath(process.argv)) {
+        if (!supervisor && isStandaloneAgentExec(process.argv)) {
+          const { runSupervisedAgentExec } = await import("./cli/agent-exec-process.js");
+          process.exitCode = await runSupervisedAgentExec(process.argv);
+          return;
+        }
         const run = async (finalize?: () => Promise<void>) => {
           const { withCliProcessScope } = await import("./cli/runtime-cleanup-scope.js");
           return withCliProcessScope(() =>
             runMainOrRootHelp(process.argv, {
               finalize,
-              executable: true,
+              supervisor,
             }),
           );
         };
@@ -374,7 +390,10 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
 
 export async function runMainOrRootHelp(
   argv: string[],
-  options: { finalize?: () => Promise<void>; executable?: true } = {},
+  options: {
+    finalize?: () => Promise<void>;
+    supervisor?: AgentExecSupervisor;
+  } = {},
 ): Promise<void> {
   let commandStarted = false;
   let failureHandler: Awaited<ReturnType<typeof prepareCliFailureHandler>> | undefined;
@@ -382,7 +401,7 @@ export async function runMainOrRootHelp(
     await import("./cli/one-shot-exit.js");
   await runCliWithExitFinalization({
     finalize: options.finalize,
-    executableArgv: options.executable ? argv : undefined,
+    supervisor: options.supervisor,
     run: async () => {
       if (isNativeHookRelayArgv(argv) && !argv.includes("--help") && !argv.includes("-h")) {
         const { runNativeHookRelayCliFromArgv } = await import("./cli/native-hook-relay-cli.js");

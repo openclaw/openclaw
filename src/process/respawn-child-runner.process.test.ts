@@ -9,6 +9,70 @@ import { killPidIfAlive } from "../test-utils/process-tree.js";
 const moduleArgs = ["--input-type=module", "-e"];
 const moduleUrl = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
 
+it.runIf(process.platform === "win32").each(["entry", "launcher"])(
+  "forwards cancellation through the real Windows %s agent exec respawn",
+  { timeout: 20_000 },
+  async (owner) => {
+    const lifetime = moduleUrl("../../cli-parent-lifetime.mjs");
+    const argv = 'process.argv = ["node", "openclaw", "--profile", "fixture", "agent", "exec"];';
+    const worker = `
+      import { bindAgentExecParentSignals } from ${lifetime};
+      ${argv}
+      const backstop = setTimeout(() => { process.exitCode = 1; }, 8_000);
+      bindAgentExecParentSignals(signal => setTimeout(() => {
+        clearTimeout(backstop);
+        process.stdout.write("disposed");
+        process.exitCode = signal === "SIGINT" ? 130 : 1;
+      }, 2_500));
+      process.stdout.write("ready");
+    `;
+    const entry = owner === "entry";
+    const source = `
+      import { ${entry ? "runRespawnChildWithSignalBridge" : "runRespawnedChild"} as run }
+        from ${moduleUrl(entry ? "./respawn-child-runner.ts" : "../../node-runtime-recovery.mjs")};
+      ${argv}
+      ${entry ? "process.exitCode = " : ""}await run({
+        command: process.execPath,
+        args: ${JSON.stringify(["--import", CLI_PARENT_BOUND_PRELOAD, ...moduleArgs, worker])},
+        env: process.env, onError: console.error
+      });`;
+    const wrapper = spawn(
+      resolveTestNodeExecPath(),
+      [
+        "--import",
+        CLI_PARENT_BOUND_PRELOAD,
+        "--import",
+        import.meta.resolve("tsx"),
+        ...moduleArgs,
+        source,
+      ],
+      { stdio: ["ignore", "pipe", "inherit", "ipc"] },
+    );
+    const closed = once(wrapper, "close");
+    const stdout = wrapper.stdout!;
+    let output = "";
+    stdout.on("data", (chunk) => {
+      output += chunk.toString();
+    });
+    try {
+      await Promise.race([
+        once(stdout, "data", { signal: AbortSignal.timeout(10_000) }),
+        closed.then(() => {
+          throw new Error("Respawn closed before worker readiness");
+        }),
+      ]);
+      wrapper.send({ type: "openclaw.cli.agent-exec.cancel", signal: "SIGINT" });
+      expect(await closed).toEqual([130, null]);
+      expect(output).toBe("readydisposed");
+    } finally {
+      if (wrapper.exitCode === null && wrapper.signalCode === null) {
+        wrapper.kill("SIGKILL");
+      }
+      await closed;
+    }
+  },
+);
+
 it.each([
   { lifetime: "complete", transport: "preload" },
   { lifetime: "parent-bound", transport: "preload" },
@@ -189,10 +253,12 @@ it.runIf(process.platform !== "win32").each([
 it.runIf(process.platform !== "win32").each([
   { owner: "entry", command: "update", closed: [143, null] },
   { owner: "launcher", command: "--update", closed: [143, null] },
+  { owner: "entry", command: "agent exec", closed: [143, null] },
+  { owner: "launcher", command: "agent exec", closed: [143, null] },
   { owner: "entry", command: "status", closed: [null, "SIGKILL"] },
   { owner: "launcher", command: "status", closed: [null, "SIGKILL"] },
 ] as const)(
-  "$owner launcher lets only update ($command) outlast the generic signal escalation",
+  "$owner launcher gives $command its own shutdown interval",
   { timeout: 20_000 },
   async ({ owner, command, closed }) => {
     const child =
@@ -204,7 +270,7 @@ it.runIf(process.platform !== "win32").each([
         : ["../../node-runtime-recovery.mjs", "runRespawnedChild"];
     const source = `
       import { ${run} as run } from ${moduleUrl(module)};
-      process.argv = ${JSON.stringify(["node", "openclaw", "--profile", "e2e", command])};
+      process.argv = ${JSON.stringify(["node", "openclaw", "--profile", "e2e", ...command.split(" ")])};
       ${owner === "entry" ? "process.exitCode = " : ""}await run({
         command: process.execPath, args: ['-e', ${JSON.stringify(child)}], env: {},
         ${owner === "entry" ? "onError: console.error" : ""}

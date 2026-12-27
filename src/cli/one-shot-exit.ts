@@ -4,18 +4,21 @@ import { writeSync } from "node:fs";
 import { drainProcessOutput } from "../process/output-drain.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime, ExitError, restoreRuntimeTerminalState } from "../runtime.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { waitForPendingCliDisposers } from "./runtime-cleanup.js";
 import { waitForCliSignalExit } from "./signal-exit-barrier.js";
 
 let requestedExitCode: number | "process" | undefined;
-const retainedWork = new AsyncLocalStorage<{ pending?: () => boolean }>();
+export type AgentExecState =
+  | { disposition: "temporary" | "durable" | "retained"; directory: string }
+  | { disposition: "removed" };
+export type AgentExecSupervisor = {
+  state: (state: AgentExecState) => Promise<void>;
+  terminal: (code: number, drained: boolean) => Promise<void>;
+};
+const agentExecOwner = new AsyncLocalStorage<AgentExecSupervisor>();
 
-export function retainOneShotProcessWork(pending: () => boolean): void {
-  const owner = retainedWork.getStore();
-  if (owner) {
-    owner.pending = pending;
-  }
+export function reportAgentExecState(state: AgentExecState): Promise<void> | undefined {
+  return agentExecOwner.getStore()?.state(state);
 }
 let settledExitWatchdog:
   | {
@@ -40,19 +43,13 @@ export async function runCliWithExitFinalization(params: {
   run: () => Promise<void>;
   onError: (error: unknown) => void | Promise<void>;
   finalize?: () => Promise<void>;
-  executableArgv?: string[];
+  supervisor?: AgentExecSupervisor;
   runtime?: RuntimeEnv;
 }): Promise<void> {
   const runtime = params.runtime ?? defaultRuntime;
-  const command = params.executableArgv && resolveCliArgvInvocation(params.executableArgv);
-  const standaloneExec =
-    command?.commandPath[0] === "agent" &&
-    command.commandPath[1] === "exec" &&
-    !command.hasHelpOrVersion;
-  const retained: { pending?: () => boolean } = {};
   let finalizationFailure: { error: unknown } | undefined;
   try {
-    await (standaloneExec ? retainedWork.run(retained, params.run) : params.run());
+    await (params.supervisor ? agentExecOwner.run(params.supervisor, params.run) : params.run());
   } catch (error) {
     if (error instanceof ExitError) {
       if (!requestExitAfterOneShotOutput(runtime, error.code)) {
@@ -94,14 +91,6 @@ export async function runCliWithExitFinalization(params: {
       if (signalExitCode !== undefined || requestedCode !== undefined) {
         restoreRuntimeTerminalState("CLI exit", { resumeStdinIfPaused: false });
       }
-      if (standaloneExec && retained.pending?.()) {
-        await new Promise<void>((resolve) => {
-          drainProcessOutput(resolve);
-        });
-        if (retained.pending()) {
-          process.exit(resolveProcessExitCode(1));
-        }
-      }
       if (settledExitWatchdog !== undefined) {
         await (
           settledExitWatchdog.flushLogs ??
@@ -117,6 +106,15 @@ export async function runCliWithExitFinalization(params: {
   }
   if (finalizationFailure) {
     throw finalizationFailure.error;
+  }
+  if (params.supervisor && runtime === defaultRuntime) {
+    const drained = await new Promise<boolean>((resolve) =>
+      drainProcessOutput(
+        () => resolve(true),
+        () => resolve(false),
+      ),
+    );
+    await params.supervisor.terminal(resolveProcessExitCode(), drained);
   }
 }
 

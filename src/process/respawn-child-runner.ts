@@ -1,6 +1,7 @@
 import childProcess from "node:child_process";
 import os from "node:os";
-import { isUpdateCommandArgv } from "../infra/cli-root-options.js";
+import { bindAgentExecParentSignals, forwardAgentExecSignal } from "../../cli-parent-lifetime.mjs";
+import { isAgentExecCommandArgv, isUpdateCommandArgv } from "../infra/cli-root-options.js";
 import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
   resolveLauncherStopTimeoutMs,
@@ -26,10 +27,12 @@ export function runRespawnChildWithSignalBridge(params: {
     windowsHide: !stdioIsTerminal,
   });
 
+  const agentExec = isAgentExecCommandArgv(process.argv);
   const signalExitGraceMs =
     resolveLauncherStopTimeoutMs({
       platform: process.platform,
       foreground: false,
+      agentExec,
       update: isUpdateCommandArgv(process.argv),
     }) - RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
   let signalExitTimer: NodeJS.Timeout | undefined;
@@ -71,7 +74,18 @@ export function runRespawnChildWithSignalBridge(params: {
     signalExitTimer.unref?.();
   };
 
-  const bridge = attachChildProcessBridge(child, scheduleParentExit);
+  const forward = agentExec
+    ? (signal: NodeJS.Signals) => forwardAgentExecSignal(child, signal)
+    : undefined;
+  const bridge = attachChildProcessBridge(child, scheduleParentExit, forward);
+  const unbindParent =
+    forward &&
+    bindAgentExecParentSignals((signal) => {
+      if (!childExited) {
+        scheduleParentExit(signal);
+        forward(signal);
+      }
+    });
 
   child.once("exit", () => {
     childExited = true;
@@ -118,6 +132,7 @@ export function runRespawnChildWithSignalBridge(params: {
       resolve(
         reporting.then(() => {
           bridge.detach();
+          unbindParent?.();
           if (!failed && signal && process.platform !== "win32") {
             process.kill(process.pid, signal);
           }
