@@ -120,6 +120,7 @@ internal data class PreparedChatHistory(
   val workSpans: List<PreparedChatWorkSpan>,
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
+  val anchoredToolRuns: Set<String>,
   val liveDisclosureKeys: Map<String, String>,
   val emptyResults: Map<String, List<ChatTimelineTool>>,
   val firstPrompt: String?,
@@ -138,7 +139,15 @@ internal fun prepareChatHistory(
     }
   val rows = buildTranscriptTimeline(messages, toolScopes, tools)
   val workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey)
-  val toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap()
+  val toolScopesByRun = mutableMapOf<String, String>()
+  val anchoredToolRuns = mutableSetOf<String>()
+  messages.forEachIndexed { index, message ->
+    val run = message.runId ?: return@forEachIndexed
+    toolScopesByRun.putIfAbsent(run, toolScopes[index])
+    if (message.startsToolScope() || message.content.any { it.toolActivity != null && !it.type.equals("toolResult", ignoreCase = true) }) {
+      anchoredToolRuns.add(run)
+    }
+  }
   val liveDisclosureKeys = mutableMapOf<String, String>()
   var spanIndex = 0
   rows.forEachIndexed { index, row ->
@@ -178,6 +187,7 @@ internal fun prepareChatHistory(
     workSpans = workSpans,
     toolScope = messages.currentToolScope(toolScopes),
     toolScopesByRun = toolScopesByRun,
+    anchoredToolRuns = anchoredToolRuns,
     liveDisclosureKeys = liveDisclosureKeys,
     emptyResults = emptyResults,
     firstPrompt =
@@ -700,7 +710,7 @@ private fun projectTranscriptToolActivity(
         // output and failures, and keep empty named calls (they may still be running).
         val emptyOrphan =
           result && tool.name == "tool" && tool.detail.isNullOrBlank() &&
-            tool.result.isNullOrBlank() && !tool.isError && tool.arguments.isNullOrEmpty()
+            tool.result.isNullOrBlank() && !tool.isError && !tool.requiresReply && tool.arguments.isNullOrEmpty()
         if (emptyOrphan) {
           tool.toolCallId?.let { id -> onEmptyResult(messageIndex, ChatTimelineTool("${message.runId.orEmpty()}:$id", tool)) }
         } else {

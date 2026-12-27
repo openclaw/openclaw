@@ -413,6 +413,34 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf("output"), rows.single().tools.map { it.activity.result })
   }
 
+  @Test fun resultAloneSettlesTheOriginalCallWithoutMovingTheNextRunsTools() {
+    val next = user.copy(id = "next", runId = "next-run")
+    val older = second.copy(originalScope = "root", result = "live", isComplete = true)
+    val history = listOf(next, result("exec", output = "saved"), result("read", run = "next-run"))
+    val frame = timeline(history, listOf(older), runs = 2)
+    assertEquals(listOf("run:exec", "next", "next-run:read"), displayOrder(frame))
+    val receipt = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single { it.toolScope == "root" }
+    val tool = receipt.tools.single().activity
+    assertEquals("saved", tool.result)
+  }
+
+  @Test fun savedOutputDoesNotReplaceTheOnlyCopyOfAnOlderCommand() {
+    val bridge = LiveToolActivityBridge()
+    val prompt = user.copy(runId = "run")
+    val args = Json.parseToJsonElement("""{"command":"check build"}""").jsonObject
+    val call = second.copy(args = args, originalScope = "user", result = "old", isError = true, isComplete = true)
+    bridge.update("user", listOf(call), messages = listOf(prompt))
+    bridge.update("user", emptyList(), messages = listOf(prompt))
+    val history = listOf(prompt, result("exec", output = "recorded"), user.copy(id = "next", runId = "next-run"))
+    val calls = bridge.update("next", emptyList(), messages = history)
+    val group = timeline(history, calls).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val tool = group.tools.single().activity
+    assertEquals("check build", completedCommandText(tool))
+    assertEquals("recorded", tool.result)
+    assertFalse(tool.hasFailedOutcome)
+    assertNull(calls.single().result)
+  }
+
   @Test fun latePreparedOutcomeControlsVisibilityOutsideFoldedCompletedWork() {
     val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
     for ((status, visible) in listOf("blocked" to true, "failed" to true, "skipped" to false, "completed" to false, null to false)) {

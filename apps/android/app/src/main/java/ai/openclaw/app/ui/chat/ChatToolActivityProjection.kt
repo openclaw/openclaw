@@ -28,16 +28,12 @@ internal fun PreparedChatHistory.projectToolActivity(
       }
   }
   val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
-  val messages = items.filterIsInstance<ChatTimelineItem.Message>()
-  val anchors = messages.map { it.message.toolScopeKey() }.toSet()
+  val anchors = items.filterIsInstance<ChatTimelineItem.Message>().map { it.message.toolScopeKey() }.toSet()
   val rootAnchor = firstPrompt?.takeIf { toolScope != "root" && it in anchors }
 
   fun ChatPendingToolCall.historyScope(): String {
-    val run = runId ?: return originalScope ?: toolScope
-    val recorded = toolScopesByRun[run] ?: return originalScope ?: toolScope
-    if (originalScope == null || originalScope == recorded) return recorded
-    val anchored = messages.any { it.message.runId == run && it.message.startsToolScope() } || durable.any { run in it.knownRunIds }
-    return if (anchored) recorded else originalScope
+    if (originalScope != null && runId !in anchoredToolRuns) return originalScope
+    return runId?.let(toolScopesByRun::get) ?: originalScope ?: toolScope
   }
 
   val claimCounts = if (!parallelToolRuns && live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
@@ -46,41 +42,43 @@ internal fun PreparedChatHistory.projectToolActivity(
     if (scope != toolScope && scope !in anchors && durable.none { it.toolScope == scope }) {
       if (scope != "root" || rootAnchor == null || call.runId == null) return@forEach
     }
-    val uniqueClaim = scope == toolScope && !parallelToolRuns && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
+    val recorded = call.runId?.let(toolScopesByRun::get) ?: scope
+    val uniqueClaim = recorded == scope && scope == toolScope && !parallelToolRuns && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
     val qualifiedKey = call.runId?.let { "$it:${call.toolCallId}" }
 
     fun matchesCall(entry: ChatTimelineTool): Boolean =
       entry.activity.toolCallId == call.toolCallId &&
         (entry.key == qualifiedKey || (uniqueClaim && (call.runId == null || entry.key == ":${call.toolCallId}")))
 
-    val matches = durable.filter { it.toolScope == scope }.flatMap { it.tools.filter(::matchesCall) }
+    val matches = durable.filter { it.toolScope == recorded }.flatMap { it.tools.filter(::matchesCall) }
     val key = matches.singleOrNull()?.identity ?: call.presentationKey()
     val saved =
       if (matches.isEmpty()) {
-        val recorded = call.runId?.let(toolScopesByRun::get) ?: scope
-        emptyResults[recorded]?.singleOrNull { matchesCall(it) && (scope == recorded || it.key == qualifiedKey) }?.activity
+        emptyResults[recorded]?.singleOrNull(::matchesCall)?.activity
       } else {
         matches.firstOrNull { it.identity == key && it.savedResult != null }?.savedResult
       }
     val liveActivity = call.activity.takeUnless { saved?.hasTerminalOutcome == true }
     val liveFailure = saved == null && call.isError == true && liveActivity?.status !in setOf("blocked", "skipped", "completed")
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
-    val visible = groups.values.firstOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } }
+    val visible = groups.values.firstOrNull { it.toolScope == recorded && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null
-    val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
+    val hiddenOwner = if (folded && recorded == scope) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
     if (folded && !liveFailure && liveActivity?.status !in setOf("blocked", "failed")) return@forEach
+    if (visible != null && recorded != scope) {
+      groups[visible.disclosureKey] = visible.copy(tools = visible.tools.filterNot { it.identity == key }, settledToolKeys = visible.settledToolKeys - key)
+    }
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
-      visible ?: hiddenOwner?.let { owner ->
+      visible?.takeIf { recorded == scope } ?: hiddenOwner?.let { owner ->
         groups[owner.disclosureKey] ?: owner.copy(tools = listOf(owner.tools.first { it.identity == key }))
       } ?: groups[liveKey] ?: ChatTimelineItem.ToolActivity(liveKey, emptyList(), toolScope = scope)
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
     val displayCall = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name ?: saved?.activity?.name)
     if (index < 0) {
-      val hidden = hiddenOwner?.tools?.first { it.identity == key }
       val activity = saved ?: ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, activityPrepared = call.activity != null)
-      tools.add(hidden ?: ChatTimelineTool(key.first, activity, saved))
+      tools.add(matches.singleOrNull() ?: ChatTimelineTool(key.first, activity, saved))
       index = tools.lastIndex
     }
     val entry = tools[index]
@@ -143,7 +141,8 @@ internal fun PreparedChatHistory.projectToolActivity(
     items.drop(prefix.size).forEach { item ->
       if (item is ChatTimelineItem.Message) emitAt(item.message.toolScopeKey())
       if (item is ChatTimelineItem.ToolActivity) {
-        if (emitted.add(item.disclosureKey)) add(groups.getValue(item.disclosureKey))
+        val group = groups.getValue(item.disclosureKey)
+        if (group.tools.isNotEmpty() && emitted.add(item.disclosureKey)) add(group)
       } else {
         add(item)
         if (item is ChatTimelineItem.Message && item.message.toolScopeKey() == rootAnchor) emitAt("root")

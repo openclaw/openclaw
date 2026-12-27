@@ -62,9 +62,16 @@ internal class LiveToolActivityBridge(
         if (part.type.equals("toolResult", ignoreCase = true)) saved.add(run to id)
       }
     }
-    calls.values.removeAll { call ->
-      val run = call.runId
-      run == null || run !in prompts || (run != promptRunId && (run to call.toolCallId) in saved)
+    calls.entries.removeAll { entry ->
+      val call = entry.value
+      val run = call.runId ?: return@removeAll true
+      if (run !in prompts) return@removeAll true
+      if (run != promptRunId && (run to call.toolCallId) in saved) {
+        val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
+        val args = toolPresentationArguments(display.args) ?: return@removeAll true
+        entry.setValue(call.copy(name = display.name, args = args, result = null, isError = null, activity = null, liveDiff = null, isComplete = true))
+      }
+      false
     }
   }
 }

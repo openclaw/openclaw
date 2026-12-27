@@ -354,6 +354,19 @@ class ChatToolResultProjectionTest {
   }
 
   @Test
+  fun emptyResultWithoutAnInvocationStillShowsPreparedFailuresAndBlocks() {
+    val empty = ChatToolActivity("orphan", "tool", null, null, false)
+    val receipt = activity("saved", "toolResult", empty)
+    for (status in listOf("failed", "blocked")) {
+      val item = ChatAgentActivity("tool:orphan", "tool", "end", "Exec", toolCallId = "orphan", name = "exec", status = status)
+      val group = timeline(listOf(receipt.copy(activity = listOf(item)))).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      val tool = group.tools.single().activity
+      assertEquals(status, tool.activity?.status)
+      assertEquals(status == "failed", tool.hasFailedOutcome)
+    }
+  }
+
+  @Test
   fun consecutiveCallResultPairsRemainOneGroup() {
     val first = ChatToolActivity("call-1", "bash", "command: pwd", null, false)
     val second = first.copy(toolCallId = "call-2", detail = "command: ls")

@@ -9908,7 +9908,7 @@ internal fun toolDetail(args: JsonObject?): String? {
   }
 }
 
-private fun toolPresentationArguments(args: JsonObject?): JsonObject? {
+internal fun toolPresentationArguments(args: JsonObject?): JsonObject? {
   if (args == null) return null
   val projected =
     buildJsonObject {
