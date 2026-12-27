@@ -69,6 +69,15 @@ function formatRegistryErrorValue(value: unknown): string {
   }
 }
 
+const unsettledDeletes = new WeakMap<object, Set<string>>();
+function unsettledDeletesFor(openStore: object): Set<string> {
+  let ids = unsettledDeletes.get(openStore);
+  if (!ids) {
+    unsettledDeletes.set(openStore, (ids = new Set()));
+  }
+  return ids;
+}
+
 function disablePersistentComponentRegistry(error: unknown): void {
   discordComponentRegistryState.persistentRegistryDisabled = true;
   discordComponentRegistryState.persistentComponentStore = undefined;
@@ -216,11 +225,15 @@ async function deletePersistentEntry<T extends { id: string }>(params: {
 }): Promise<void> {
   const store = params.openStore();
   if (!store) {
+    if (getOptionalDiscordRuntime()) {
+      unsettledDeletesFor(params.openStore).add(params.id);
+    }
     return;
   }
   try {
     await store.delete(params.id);
   } catch (error) {
+    unsettledDeletesFor(params.openStore).add(params.id);
     disablePersistentComponentRegistry(error);
   }
 }
@@ -239,7 +252,7 @@ async function resolvePersistentRegistryEntry<T extends { id: string }>(params: 
   openStore: () => DiscordRegistryStore<T> | undefined;
 }): Promise<T | null> {
   const store = params.openStore();
-  if (!store) {
+  if (!store || unsettledDeletesFor(params.openStore).has(params.id)) {
     return null;
   }
   try {

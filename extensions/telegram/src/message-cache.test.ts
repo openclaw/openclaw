@@ -11,7 +11,9 @@ import {
 } from "./message-cache-persistence.js";
 import { buildTelegramReplyChain, createTelegramMessageCache } from "./message-cache.js";
 import { photo, useMessageCacheFixture } from "./message-cache.test-support.js";
+import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { resetTelegramMessageCacheForTest as resetCache } from "./runtime.test-support.js";
+import type { TelegramRuntime } from "./runtime.types.js";
 type Cache = ReturnType<typeof createTelegramMessageCache>;
 type PersistedValue = Omit<
   PersistedTelegramMessageCacheValue,
@@ -94,6 +96,24 @@ describe("telegram message cache", () => {
   beforeEach(() => {
     store = fixture.store<PersistedValue>();
     cache = createTelegramMessageCache();
+  });
+
+  it("keeps a replaced cache's late write out of its successor's store", async () => {
+    const live = getTelegramRuntime();
+    const openKeyedStore: TelegramRuntime["state"]["openKeyedStore"] = <T>(
+      options: Parameters<TelegramRuntime["state"]["openKeyedStore"]>[0],
+    ) => ({
+      ...live.state.openKeyedStore<T>(options),
+      register: async () => {
+        throw new Error('Plugin "telegram" runtime is no longer active.');
+      },
+    });
+    setTelegramRuntime({ ...live, state: { ...live.state, openKeyedStore } });
+    const replaced = createTelegramMessageCache();
+    setTelegramRuntime(live);
+    cache = createTelegramMessageCache();
+    await replaced.record({ accountId, chatId, msg: message(41, "Ada", { text: "late" }) });
+    expect(await store.lookup(key("41"))).toBeUndefined();
   });
 
   it("keeps a same-second caption edit across restart and replay of the original", async () => {

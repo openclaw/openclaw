@@ -116,7 +116,9 @@ function createLoadedThreadBindingManager(
 
   const runtime = getOptionalDiscordRuntime();
   if (runtime && runtime !== THREAD_BINDINGS_STATE.ownerRuntime) {
-    THREAD_BINDINGS_STATE.persistenceAvailable ||= THREAD_BINDINGS_STATE.ownerRuntime !== undefined;
+    THREAD_BINDINGS_STATE.persistenceAvailable ||=
+      THREAD_BINDINGS_STATE.ownerRuntime !== undefined &&
+      THREAD_BINDINGS_STATE.restoredBindings === true;
     THREAD_BINDINGS_STATE.ownerRuntime = runtime;
   }
   const persist = params.persist ?? shouldDefaultPersist();

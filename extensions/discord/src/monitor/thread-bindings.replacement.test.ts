@@ -14,7 +14,7 @@ const binding = {
   accountId: "work",
   channelId: "parent-1",
   threadId: "thread-1",
-  targetKind: "subagent",
+  targetKind: "subagent" as const,
   targetSessionKey: "agent:main:subagent:child",
   agentId: "main",
   boundBy: "system",
@@ -22,16 +22,16 @@ const binding = {
   lastActivityAt: 100,
 };
 
-function runtime(openSyncKeyedStore: () => unknown) {
+function runtime(
+  openSyncKeyedStore: () => unknown,
+  asyncStore: object = {
+    entries: async () => [{ key: "work:thread-1", value: binding, createdAt: 100 }],
+    register: async () => {},
+    delete: async () => true,
+  },
+) {
   return {
-    state: {
-      openSyncKeyedStore,
-      openKeyedStoreV2: () => ({
-        entries: async () => [{ key: "work:thread-1", value: binding, createdAt: 100 }],
-        register: async () => {},
-        delete: async () => true,
-      }),
-    },
+    state: { openSyncKeyedStore, openKeyedStoreV2: () => asyncStore },
     logging: { getChildLogger: () => ({ warn() {} }) },
   };
 }
@@ -77,4 +77,24 @@ it("keeps the current owner's persistence when a replaced owner's write is refus
   runtimes.current = current;
   manager.touchThreadSync({ threadId: "thread-1", at: 300 });
   expect(update).toHaveBeenCalledWith("work:thread-1", expect.any(Function));
+});
+
+it("keeps saved bindings when the first load failed before the owner was replaced", async () => {
+  const unavailable = {
+    entries: async () => {
+      throw new Error("state unavailable");
+    },
+  };
+  runtimes.current = runtime(() => unavailable, unavailable);
+  await (await create()).stop();
+  const deleted = vi.fn(async () => true);
+  const saved = { key: "work:thread-saved", value: { ...binding, threadId: "thread-saved" } };
+  const store = { entries: async () => [saved], register: async () => {}, delete: deleted };
+  runtimes.current = runtime(
+    () => ({ ...store, entries: () => [saved], update: () => true }),
+    store,
+  );
+  const successor = await create();
+  await successor.bindTarget({ ...binding, webhookId: "webhook", webhookToken: "token" });
+  expect(deleted).not.toHaveBeenCalled();
 });

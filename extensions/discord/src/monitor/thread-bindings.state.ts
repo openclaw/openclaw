@@ -31,6 +31,7 @@ type ThreadBindingsGlobalState = {
   loadedBindings: boolean;
   loadingBindings?: Promise<void>;
   loadedPersistentBindings: boolean;
+  restoredBindings?: boolean;
   persistenceAvailable: boolean;
   lastPersistedAtMs: number;
   mutationTail: Promise<void>;
@@ -341,10 +342,12 @@ function beginBindingsLoad() {
   BINDINGS_BY_SESSION_KEY.clear();
   REUSABLE_WEBHOOKS_BY_ACCOUNT_CHANNEL.clear();
   THREAD_BINDINGS_STATE.loadedPersistentBindings = false;
+  THREAD_BINDINGS_STATE.restoredBindings = false;
 }
 
 function restoreBindings(entries: PluginStateEntry<ThreadBindingRecord>[]) {
   THREAD_BINDINGS_STATE.persistenceAvailable = true;
+  THREAD_BINDINGS_STATE.restoredBindings = true;
   THREAD_BINDINGS_STATE.loadedPersistentBindings = entries.length > 0;
   for (const entry of entries) {
     const normalized = normalizePersistedBinding(entry.key, entry.value);
