@@ -50,6 +50,16 @@ function withSpanOrigin(context: DiagnosticTraceContext, local: boolean): Diagno
   return context;
 }
 
+export function copyDiagnosticTraceOrigin(source: object, snapshot: object): void {
+  if (!("trace" in snapshot) || typeof snapshot.trace !== "object" || snapshot.trace === null) {
+    return;
+  }
+  const original = Object.getOwnPropertyDescriptor(source, "trace")?.value;
+  if (localSpans.has(original)) {
+    localSpans.add(snapshot.trace);
+  }
+}
+
 export function isValidDiagnosticTraceId(value: unknown): value is string {
   return typeof value === "string" && TRACE_ID_RE.test(value) && isNonZeroHex(value);
 }

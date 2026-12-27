@@ -9,6 +9,7 @@ import {
   emitTrustedDiagnosticEventWithPrivateData,
   formatDiagnosticTraceparent,
   getActiveDiagnosticTraceContext,
+  onInternalDiagnosticEvent,
   type DiagnosticTraceContext,
   type DiagnosticEventPrivateData,
   waitForDiagnosticEventsDrained,
@@ -126,6 +127,20 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   expect(child.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
   expect(child.attributes["openclaw.parent_missing"]).toBeUndefined();
   const probe = createDiagnosticTraceContext();
+  let copiedParent: DiagnosticTraceContext | undefined;
+  const unsubscribe = onInternalDiagnosticEvent((event) => {
+    if (event.type === "message.received") {
+      copiedParent = event.trace;
+    }
+  });
+  try {
+    emit({ type: "message.received", channel: "hook", source: "http", trace: probe });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    unsubscribe();
+  }
+  expect(copiedParent?.spanId).toBe(probe.spanId);
+  expect(copiedParent).not.toBe(probe);
   start?.(probe, "GET", "http")(200);
   expect(resolve?.(probe)).toBeDefined();
   for (let i = 0; i < 1025; i++) {
@@ -136,7 +151,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   for (const started of [true, false]) {
     const late = {
       channel: "hook",
-      trace: structuredClone(createChildDiagnosticTraceContext(probe)),
+      trace: structuredClone(createChildDiagnosticTraceContext(started ? copiedParent! : probe)),
     };
     if (started) {
       emit({ type: "message.dispatch.started", ...late, source: "http" });

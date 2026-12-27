@@ -1,3 +1,5 @@
+import { copyDiagnosticTraceOrigin } from "./diagnostic-trace-context.js";
+
 const immutableSnapshots = new WeakSet<object>();
 
 export function cloneDiagnosticValueForListener<T extends object>(value: T, owned = false): T {
@@ -12,7 +14,9 @@ export function cloneDiagnosticValueForListener<T extends object>(value: T, owne
     immutableSnapshots.add(value);
     return Object.freeze(value);
   }
-  return freezeOwnedDiagnosticSnapshot(structuredClone(value));
+  const snapshot = structuredClone(value);
+  copyDiagnosticTraceOrigin(value, snapshot);
+  return freezeOwnedDiagnosticSnapshot(snapshot);
 }
 
 export function freezeOwnedDiagnosticSnapshot<T extends object>(snapshot: T): T {
