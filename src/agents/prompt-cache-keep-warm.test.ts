@@ -383,15 +383,6 @@ describe("keep-warm eligibility", () => {
         (turn === 0 ? params.firstAnswer?.provider : undefined) ??
         (turn === 1 ? params.middleProvider : undefined) ??
         target.provider;
-      if (params.signedReasoning) {
-        // Each request records the model it ran on; a change is a model switch.
-        await manager.appendCustomEntryAsync("model-snapshot", {
-          timestamp: earlierAt + turn * 2,
-          provider,
-          modelApi: target.api,
-          modelId: target.model,
-        });
-      }
       await manager.appendMessageAsync({
         role: "user",
         content: `earlier question ${turn}`,
@@ -401,7 +392,7 @@ describe("keep-warm eligibility", () => {
       await manager.appendMessageAsync({
         role: "assistant",
         content: [
-          ...(turn === 0 && params.signedReasoning
+          ...(turn === 1 && params.signedReasoning
             ? [
                 {
                   type: "thinking" as const,
@@ -1618,14 +1609,20 @@ describe("keep-warm eligibility", () => {
       middleProvider: "anthropic",
       slot: "summary",
     },
-    // The request drops reasoning written before the switch back, so the history fits the byte
-    // limit and the idle summary stays eligible.
+    // The request drops another model's reasoning, so the history fits the byte limit and the
+    // idle summary stays eligible. The model's own reasoning is sent and counts.
     {
-      name: "a session that returned warm from another model, past its pre-switch reasoning",
+      name: "a session that returned warm from another model, without that model's reasoning",
       middleProvider: "anthropic",
       signedReasoning: 200_000,
       maxBytes: 100_000,
       slot: "summary",
+    },
+    {
+      name: "a session whose own reasoning exceeds the byte limit",
+      signedReasoning: 200_000,
+      maxBytes: 100_000,
+      slot: "ping",
     },
     // The same, when that answer lies before the bounded suffix the plan reads: the summary
     // refuses on the full source and the slot pings instead.

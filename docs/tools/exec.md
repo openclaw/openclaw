@@ -73,8 +73,8 @@ On these hosts, a service without `pty: true` also survives Gateway restarts (se
 - macOS in a logged-in desktop session
 
 Such a service accepts no input; use `pty: true` if it needs input. Its output is saved under `$OPENCLAW_STATE_DIR/processes/`. A managed
-GitHub token is not refreshed while it runs. Everywhere else, including sandboxes, nodes, workers, Windows, incognito sessions, and when the
-[secret-egress proxy](/gateway/secrets#secret-egress-proxy) is on, it is an ordinary background process.
+GitHub token is not refreshed while it runs. Everywhere else, including sandboxes, nodes, workers, Windows, incognito sessions, and services that use the
+[secret-egress proxy](/gateway/secrets#secret-egress-proxy), it is an ordinary background process.
 
 On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>
@@ -111,6 +111,10 @@ Device name or ID. For a [saved SSH machine](/nodes/node-exec#ssh-machines), use
 
 <ParamField path="elevated" type="boolean" default="false">
 Run outside the sandbox when [elevated mode](/tools/elevated) is enabled for the session.
+</ParamField>
+
+<ParamField path="secretProxy" type="boolean" default="true">
+Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
 </ParamField>
 
 ## Behavior
@@ -200,6 +204,7 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 | `tools.exec.reviewer.thinking`        | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | provider default         | Reviewer reasoning effort. Not inherited from the main agent.                                                                |
 | `tools.exec.reviewer.fastMode`        | boolean                                            | provider default         | Request Fast (priority) processing on supported OpenAI Responses and ChatGPT/OAuth routes. May cost more.                    |
 | `tools.exec.node`                     | string                                             | unset                    | Device for `host=node`, by name or ID. Use the full ID for an SSH machine. Needed when several devices qualify.              |
+| `tools.exec.allowMachines`            | string[]                                           | unset (none)             | [SSH machines](#saved-ssh-machines) agents can use.                                                                          |
 | `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Give the agent a new turn when a background command ends.                                                                    |
 | `tools.exec.notifyOnExitEmptySuccess` | boolean                                            | `true`                   | Do this also for successful commands without output.                                                                         |
 | `tools.exec.approvalRunningNoticeMs`  | number                                             | `10000`                  | Emit one "running" notice when an approval-gated exec runs longer than this. `0` disables it.                                |
@@ -299,11 +304,11 @@ openclaw config set 'agents.entries.main.tools.exec.node' "node-id-or-name"
 
 Everyone on the same Gateway shares the [saved SSH machines](/nodes/node-exec#ssh-machines). Anyone who can use an agent can ask it to run commands on that agent's allowed machines, as the SSH account saved for the machine. Access limits apply per agent, not per person.
 
-To restrict an agent, open **Settings → Agents**, choose the agent, then open **Tools → SSH machines**. **All saved machines** includes future additions. With **Selected only**, choose the allowed machines; leave them all off to allow none.
+Agents need permission first: set `allowMachines` to machine names, or `["*"]` for all, under `tools.exec` or one agent's `tools.exec`. See [SSH access](/nodes/node-exec#allow-agents-to-use-ssh-machines).
 
 Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. In the Control UI, admins can [add an SSH machine to a request](/nodes/node-exec#ssh-machines) with `/devices`. SSH runs foreground commands only, without `env` overrides or `pty`.
 
-Your exec approval settings apply. In `full` mode, ordinary SSH commands run without a prompt. In `ask` and `auto` modes, a person must approve each SSH command, even if it is on the allowlist.
+By default, `full` mode runs SSH commands without a prompt. In `ask` and `auto`, a person must approve each one, even if allowlisted. `deny` and `allowlist` block them. Gateway approval settings can change this; see [SSH approval](/nodes/node-exec#command-approval-on-ssh-machines).
 
 If a command times out, check the remote machine before retrying. The command may still be running.
 
