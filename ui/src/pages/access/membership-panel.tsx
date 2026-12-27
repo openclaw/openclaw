@@ -333,10 +333,11 @@ export function MembershipPanel(props: {
               setReviewing(true);
               void props.host
                 .reviewDevice(device().operationId)
-                .then(props.refresh, () =>
-                  setError({ message: roleText("deviceRequestFailed"), diagnostic: "" }),
-                )
-                .finally(() => setReviewing(false));
+                .catch(() => setError({ message: roleText("deviceRequestFailed"), diagnostic: "" }))
+                .then(() => {
+                  setReviewing(false);
+                  return props.refresh();
+                });
             }}
           />
         )}

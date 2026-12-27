@@ -217,6 +217,7 @@ it("opens one code check however often the button is pressed", async () => {
   button(view.container, "Review request")!.click();
   flush();
   expect(view.reviewDevice).toHaveBeenCalledOnce();
+  view.stallInventory();
   opened.resolve();
   await view.settle();
   expect(button(view.container, "Review request")!.disabled).toBe(false);
