@@ -27,11 +27,15 @@ export function holdUntilChatDrawn(root: HTMLElement) {
   if (!(copy instanceof HTMLElement)) {
     return;
   }
-  const originals = root.querySelectorAll("*");
-  const copies = copy.querySelectorAll("*");
+  const originals = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const copies = document.createTreeWalker(copy, NodeFilter.SHOW_ELEMENT);
   const scrolled: Array<[Element, Element]> = [];
-  originals.forEach((original, index) => {
-    const twin = copies[index];
+  while (true) {
+    const original = originals.nextNode();
+    const twin = copies.nextNode();
+    if (!(original instanceof Element && twin instanceof Element)) {
+      break;
+    }
     if (original.scrollTop || original.scrollLeft) {
       scrolled.push([original, twin]);
     }
@@ -39,7 +43,7 @@ export function holdUntilChatDrawn(root: HTMLElement) {
       twin.removeAttribute("id");
       twin.value = original.value;
     }
-  });
+  }
   for (const log of copy.getElementsByClassName("chat-thread")) {
     log.removeAttribute("role");
   }
