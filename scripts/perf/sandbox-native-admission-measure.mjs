@@ -620,7 +620,7 @@ async function measured(name, sessionKey, expected, waitForPreparation = true) {
           .includes("managed worktree preparation kind=sandbox "),
       `Gateway ${currentArm} waiting for ${name} sandbox preparation`,
       180_000,
-      cancellation.signal,
+      { signal: cancellation.signal },
     );
     settledAtMs = performance.timeOrigin + performance.now();
   }

@@ -116,6 +116,22 @@ it("retries transient startup probes and reports a terminal child exit", async (
   }
 });
 
+it("cancels a benchmark wait while sandbox preparation is still pending", async () => {
+  const controller = new AbortController();
+  await expect(
+    waitForSandboxBenchmarkProcess(
+      { exitCode: null, signalCode: null },
+      () => {
+        controller.abort();
+        return false;
+      },
+      "sandbox preparation",
+      1_000,
+      { signal: controller.signal },
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+});
+
 it("counts container export aliases in both engine traces", () => {
   for (const args of [
     ["export", "runtime"],

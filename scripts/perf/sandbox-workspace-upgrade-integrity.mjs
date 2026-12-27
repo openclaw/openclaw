@@ -49,7 +49,7 @@ export async function waitForSandboxBenchmarkProcess(
   probe,
   label,
   timeout = 180_000,
-  signal = undefined,
+  options = {},
 ) {
   const end = Date.now() + timeout;
   while (child.exitCode === null && child.signalCode === null) {
@@ -64,7 +64,7 @@ export async function waitForSandboxBenchmarkProcess(
         return;
       }
     } catch {}
-    await delay(100, undefined, { signal });
+    await delay(100, undefined, options);
   }
   throw new Error(`${label} exited ${child.exitCode ?? child.signalCode}`);
 }
