@@ -548,6 +548,24 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["too many requests", 'quoted "HTTP 503" and [data]'])(
+    "ignores a quoted rejection of %s without hiding the following diagnostic",
+    (input) => {
+      const message = "Invalid value for 'reasoning.effort': " + JSON.stringify(input);
+      const make = (errorMessage: string) =>
+        makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+      const assistant = make(message + ". Supported values are: low.");
+      expect(isRateLimitAssistantError(assistant)).toBe(false);
+      expect(
+        shouldRetryFailoverSignal({
+          signal: buildAssistantFailoverSignal(assistant),
+          classification: null,
+        }),
+      ).toBe(false);
+      expect(isRateLimitAssistantError(make(message + ". HTTP 429 Too many requests."))).toBe(true);
+    },
+  );
+
   it.each(["", ". Supported values are: low."])(
     "recognizes a named field across proxy encodings (%s)",
     (suffix) => {
@@ -578,6 +596,9 @@ describe("formatAssistantErrorText", () => {
     'Invalid request: {"status":503,"message":"too many requests"}',
     'Invalid value: {"error":{"message":"too many requests"}}. Supported values are: low.',
     'Invalid choice {"attempts":[{"status":429,"details":"too many requests"}]}. Supported values are: low.',
+    'Invalid value: [{"attempts":[{"status":429,"message":"too many requests"}]}]',
+    'Invalid value: [{"error":{"message":"too many requests"}}]',
+    'Invalid value: "too many requests',
     'Invalid choice {"broken":"too many requests"',
     '{"error":"Upstream response","received":"too many requests"}',
     '{"error":"validation failed","received":"bad","message":"too many requests"}',

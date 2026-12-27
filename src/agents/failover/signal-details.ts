@@ -3,9 +3,29 @@ import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
-const REJECTED_VALUE =
-  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?\s*:?\s*$/iu;
+const REJECTED_LABEL =
+  /\b(?:invalid (?:choice|value)|unsupported value)(?:\s+for\s+["'`]?[\w.[\]-]+["'`]?)?(?:\s*:)?\s*/iu;
+const REJECTED_VALUE = new RegExp(`${REJECTED_LABEL.source}$`, "iu");
+const REJECTED_STRING = new RegExp(
+  `(${REJECTED_LABEL.source})(${/"(?:[^"\\]|\\.)*"/u.source})`,
+  "giu",
+);
 const REJECTED_REQUEST = /\b(?:invalid request|param(?:eter)? incorrect)\s*:?\s*$/iu;
+
+// Only the quoted input belongs to the caller. Text after it may still
+// report a rate limit or a failed upstream attempt.
+function cleanProse(prose: string): string {
+  return prose.replace(REJECTED_STRING, (match: string, prefix: string, quoted: string) =>
+    typeof safeParseJson(quoted) === "string" ? prefix + "(omitted)" : match,
+  );
+}
+
+function isFailureEnvelope(value: unknown): boolean {
+  const record = asOptionalRecord(value);
+  return Boolean(
+    record && (record.error || (record.attempts != null && typeof record.attempts !== "number")),
+  );
+}
 
 function cleanDiagnostic(json: string, depth: number): string {
   const envelope = safeParseJsonRecord(json);
@@ -52,7 +72,9 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   }
   let text = "";
   let offset = 0;
-  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw)) {
+  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(raw, {
+    skipQuotedOpeners: true,
+  })) {
     if (!json.includes('"')) {
       continue;
     }
@@ -64,22 +86,18 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
     let value = json;
     if (echoed) {
       const data = safeParseJson(json);
-      const record = asOptionalRecord(data);
-      if (
-        Array.isArray(data) ||
-        (record &&
-          !record.error &&
-          (record.attempts == null || typeof record.attempts === "number"))
-      ) {
+      // An array may itself be a list of upstream failures. Treat it as
+      // evidence if any entry looks like an error or proxy envelope.
+      if (data !== undefined && !(Array.isArray(data) ? data : [data]).some(isFailureEnvelope)) {
         value = "(omitted)";
       }
     } else {
       value = cleanDiagnostic(json, depth);
     }
-    text += prefix + value;
+    text += cleanProse(prefix) + value;
     offset = endIndex + 1;
   }
-  return text + raw.slice(offset);
+  return text + cleanProse(raw.slice(offset));
 }
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
