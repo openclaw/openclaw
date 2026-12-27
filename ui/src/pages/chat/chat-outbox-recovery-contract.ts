@@ -22,10 +22,10 @@ export type RecoveryMutationContext = {
   owner: { gatewayOwner: string; recoveryScope: string };
   isCurrent: () => boolean;
   setError: (error: string) => void;
-  loadDraftStore: () => Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
 };
 
 // Solid resumes each yield with its promise result, so retain Generator's input default.
 export type RecoveryMutation = (
-  context: RecoveryMutationContext,
+  host: RecoveryHost,
+  owner: RecoveryMutationContext["owner"],
 ) => Generator<Promise<unknown>, "restored" | "discarded" | undefined>;

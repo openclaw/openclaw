@@ -5,7 +5,7 @@ import {
   captureChatOutboxRecoveryDestination as captureDestination,
   restoreChatOutboxRecovery as restoreRecovery,
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
-import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
+import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.runtime.ts";
 import {
   normalizeStoredQueueItem,
   sameQueuedDeliveryVersion,

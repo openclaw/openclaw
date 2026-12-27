@@ -20,8 +20,8 @@ import {
   readTransfer,
   sameRecovery,
   transferClaims,
-  type ChatOutboxRecoveryEntry,
-} from "./outbox-recovery.ts";
+} from "./outbox-recovery.runtime.ts";
+import type { ChatOutboxRecoveryEntry } from "./outbox-recovery.ts";
 import { hasValidQueuedRoutingSessionKey } from "./outbox-store-codec.ts";
 import { nextDraftRevision, readDraftRevisionState } from "./outbox-store-draft-state.ts";
 import { outboxPayloadCanRecover } from "./outbox-store-scope.ts";

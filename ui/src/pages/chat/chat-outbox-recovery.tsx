@@ -11,13 +11,10 @@ import {
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { DurableComposerRecoveryEntry } from "../../lib/chat/composer-draft-store.runtime.ts";
-import {
-  loadDurableComposerStore,
-  loadExistingComposerStore,
-} from "../../lib/chat/composer-draft-store.ts";
+import { loadExistingComposerStore } from "../../lib/chat/composer-draft-store.ts";
 import "../../styles/chat/outbox-recovery.css";
 import {
-  readChatOutboxRecovery,
+  readOutboxRecoverySource,
   type ChatOutboxRecoveryEntry,
 } from "../../lib/chat/outbox-recovery.ts";
 import {
@@ -25,11 +22,7 @@ import {
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import type {
-  RecoveryEntry,
-  RecoveryHost,
-  RecoveryMutation,
-} from "./chat-outbox-recovery-contract.ts";
+import type { RecoveryHost, RecoveryMutation } from "./chat-outbox-recovery-contract.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 
@@ -44,6 +37,10 @@ type RecoveryProps = {
   identity: string;
   onRestored?: () => void;
 };
+
+function hasReceipts(entries: ChatOutboxRecoveryEntry[]) {
+  return entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId));
+}
 
 function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLElement) {
   const [entries, setEntries] = createSignal<ChatOutboxRecoveryEntry[]>([]);
@@ -89,7 +86,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
           return;
         }
         messages = host.chatMessages;
-        if (entries().some((entry) => entry.session.queue?.some((item) => item.sendRunId))) {
+        if (hasReceipts(entries())) {
           void refresh();
         }
       });
@@ -118,13 +115,13 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       host?.client === client &&
       host?.connectionEpoch === connectionEpoch &&
       JSON.stringify(readOwner()) === JSON.stringify(owner);
-    if (!owner) {
+    if (!host || !owner) {
       setDrafts([]);
       setEntries([]);
       setError("");
       return;
     }
-    let recovery: ReturnType<typeof readChatOutboxRecovery> | null = null;
+    let blocked = false;
     let storageFailed = false;
     let pendingSources = 2;
     const settleSource = () => {
@@ -134,18 +131,12 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         setError(
           storageFailed
             ? t("chat.outboxRecoveryStorageFailed")
-            : recovery?.blocked
+            : blocked
               ? t("chat.outboxRecoveryFull")
               : "",
         );
       }
     };
-    try {
-      recovery = host ? readChatOutboxRecovery(host) : null;
-      setEntries(recovery?.entries ?? []);
-    } catch {
-      storageFailed = true;
-    }
     const preparingDrafts = (async () => {
       try {
         const store = await loadExistingComposerStore();
@@ -165,22 +156,32 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       }
     })();
     try {
-      if (
-        host &&
-        recovery?.entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId))
-      ) {
-        // Receipt retirement must not wait for the optional recovery view to load.
-        const { retireDeliveredChatOutboxRecovery } =
-          await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+      const source = readOutboxRecoverySource(host);
+      blocked = source.blocked;
+      if (source.legacy || Object.keys(source.recovery).length) {
+        const { readChatOutboxRecovery } =
+          await import("../../lib/chat/outbox-recovery.runtime.ts");
         if (!isCurrent()) {
           return;
         }
-        const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
-        if (result !== "unchanged") {
-          recovery = readChatOutboxRecovery(host);
-        }
-        storageFailed ||= result === "storage-failed";
+        const recovery = readChatOutboxRecovery(host, source);
         setEntries(recovery.entries);
+        if (hasReceipts(recovery.entries)) {
+          const { retireDeliveredChatOutboxRecovery } =
+            await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+          if (!isCurrent()) {
+            return;
+          }
+          const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
+          if (result !== "unchanged") {
+            const next = readChatOutboxRecovery(host);
+            blocked = next.blocked;
+            setEntries(next.entries);
+          }
+          storageFailed ||= result === "storage-failed";
+        }
+      } else {
+        setEntries([]);
       }
     } catch {
       storageFailed = true;
@@ -190,82 +191,34 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     await preparingDrafts;
   }
 
-  const commitRecovery = action(function* (
-    entry: RecoveryEntry,
-    operation: "restore" | "discard",
-    executeMutation: RecoveryMutation,
-  ): ReturnType<RecoveryMutation> {
+  const commit = action(function* (work: RecoveryMutation): ReturnType<RecoveryMutation> {
     const host = props.host;
     const owner = readOwner();
     if (!host || !owner || changeInFlight || !isConnected()) {
       return undefined;
     }
-    const identity = props.identity;
-    const client = host.client;
-    const sessionId = host.currentSessionId;
-    const connectionEpoch = host.connectionEpoch;
-    const restoring = operation === "restore";
-    const isCurrent = () =>
-      isConnected() &&
-      props.host === host &&
-      props.identity === identity &&
-      host.client === client &&
-      (!restoring || host.currentSessionId === sessionId) &&
-      host.connectionEpoch === connectionEpoch &&
-      JSON.stringify(readOwner()) === JSON.stringify(owner) &&
-      (!restoring ||
-        (!host.chatMessage &&
-          !host.chatGoalDraftMode &&
-          !host.chatReplyTarget &&
-          !host.chatAttachments.length &&
-          !host.chatQueue.length));
     changeInFlight = true;
     setBusy(true);
     setError("");
     try {
-      // Keep admission and action lifetime here even when recovery controls load later.
-      return yield* executeMutation({
-        entry,
-        operation,
-        host,
-        owner,
-        isCurrent,
-        setError,
-        loadDraftStore: loadDurableComposerStore,
-      });
-    } catch {
-      if (active && (restoring || isCurrent())) {
-        setError(t("chat.outboxRecoveryStorageFailed"));
-      }
+      return yield* work(host, owner);
     } finally {
       changeInFlight = false;
     }
-    return undefined;
   });
-  async function changeRecovery(
-    entry: RecoveryEntry,
-    operation: "restore" | "discard",
-    executeMutation: RecoveryMutation,
-  ) {
-    const host = props.host;
-    const identity = props.identity;
-    try {
-      const result = await commitRecovery(entry, operation, executeMutation);
-      if (!result || !isConnected() || props.host !== host || props.identity !== identity) {
-        return;
-      }
-      if (result === "restored") {
-        props.onRestored?.();
-      }
-      await refresh();
-    } catch {
-      if (isConnected() && props.host === host && props.identity === identity) {
-        setError(t("chat.outboxRecoveryStorageFailed"));
-      }
-    }
-  }
-  return { rows, error, busy, canRecover: () => readOwner() !== null, changeRecovery };
+  const controls = {
+    props,
+    commit,
+    isConnected,
+    isActive: () => active,
+    readOwner,
+    setError,
+    refresh,
+  };
+  return { rows, error, busy, canRecover: () => readOwner() !== null, controls };
 }
+
+export type RecoveryControls = ReturnType<typeof createChatOutboxRecovery>["controls"];
 
 export function PaneOutboxRecovery(props: {
   state: RecoveryHost;
@@ -304,7 +257,7 @@ export function PaneOutboxRecovery(props: {
                       host={current.host}
                       busy={recovery.busy()}
                       canRecover={recovery.canRecover()}
-                      onChange={recovery.changeRecovery}
+                      controls={recovery.controls}
                     />
                   </ChatLazyBoundary>
                 </Show>

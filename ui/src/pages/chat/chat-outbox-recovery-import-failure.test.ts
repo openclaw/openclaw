@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.ts";
-import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
+import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.runtime.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";

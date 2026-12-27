@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
-import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
+import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.runtime.ts";
 import {
   notifyStoredChatOutboxChanges,
   readStoredOutboxStore,
