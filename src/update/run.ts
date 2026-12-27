@@ -127,7 +127,7 @@ export async function prepareUpdate(params: {
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
-  const { channel, sha } = params;
+  const { channel, sha, signal } = params;
   const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
@@ -566,8 +566,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      releaseRoot = await publishStaging(staging);
-      staging = undefined;
+      releaseRoot = await publishStaging(staging, { deadlineAtMs: deadline, signal });
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
@@ -665,7 +664,7 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
+      const abandonedRoot = releaseRoot ?? staging?.releaseRoot;
       if (
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
@@ -677,7 +676,7 @@ export async function prepareUpdate(params: {
           ).catch(() => undefined);
         }
         await fs
-          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
+          .rm(path.dirname(abandonedRoot), { recursive: true, force: true })
           .catch(() => undefined);
       }
       try {
