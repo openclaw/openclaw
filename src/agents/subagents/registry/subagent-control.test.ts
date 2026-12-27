@@ -30,6 +30,7 @@ import { forceKillAdmittedSession } from "../../../gateway/session-force-kill.js
 import {
   admittedSessionSnapshot,
   forceKillTestContext,
+  startForceKillTestCommand,
   startForceKillTestTurn,
 } from "../../../gateway/session-force-kill.test-support.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
@@ -2482,9 +2483,20 @@ describe("killSubagentRunAdmin", () => {
     );
   });
 
-  it("force-kill leaves a replaced subagent session's turn alone", async () => {
+  it("force-kill stops a finished helper’s command and spares its replacement turn", async () => {
     const owner = runOwner("agent:main:force-kill-replaced-parent");
-    const run = await addRun(runFixture("force-kill-replaced-child", owner));
+    const run = await addRun(
+      runFixture("force-kill-replaced-child", {
+        ...owner,
+        endedAt: Date.now() - 1_000,
+        expectsCompletionMessage: false,
+      }),
+    );
+    const command = startForceKillTestCommand(
+      run.childSessionKey,
+      "sess-force-kill-replaced-child",
+      run.runId,
+    );
     const { operation } = startForceKillTestTurn(
       run.childSessionKey,
       "replacement-session",
@@ -2502,6 +2514,7 @@ describe("killSubagentRunAdmin", () => {
         cfg,
       }),
     });
+    expect(command.signal.aborted).toBe(true);
     await cleanup;
 
     expect(operation.abortSignal.aborted).toBe(false);

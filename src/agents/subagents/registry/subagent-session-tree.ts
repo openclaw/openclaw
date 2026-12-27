@@ -2,6 +2,7 @@ import { getSystemEventStorePath } from "../../../infra/system-event-ownership.j
 import { normalizeAgentId, parseAgentSessionKey } from "../../../routing/session-key.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
+import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -103,7 +104,7 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
   return {
     runs,
     ownsRoot,
-    live: [...runs].filter((entry) => entry.execution.status !== "terminal"),
+    live: [...runs].filter(captureSubagentRetainedWork()),
     roots: [...runs].filter(ownsRoot),
   };
 }

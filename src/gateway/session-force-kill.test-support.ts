@@ -1,7 +1,9 @@
 import { onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createExecRequestOwner, withExecRequestTurn } from "../infra/exec-request-context.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { createChatRunState } from "./server-chat-state.js";
 import type { ChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -53,4 +55,16 @@ export function startForceKillTestTurn(sessionKey: string, sessionId: string, st
     await operation.ownerSettlement;
   });
   return { operation, target };
+}
+
+export function startForceKillTestCommand(sessionKey: string, sessionId: string, runId: string) {
+  const identity = { sessionKey, sessionId, agentId: "main", runId };
+  const owner = createExecRequestOwner(identity);
+  const release = createDeferredCore();
+  const turn = withExecRequestTurn({ identity, owners: [owner] }, () => release.promise);
+  onTestFinished(async () => {
+    release.resolve();
+    await turn;
+  });
+  return owner;
 }

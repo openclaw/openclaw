@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createExecRequestOwner, withExecRequestTurn } from "../infra/exec-request-context.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
   reserveSessionControllerSource,
   retireSessionControllerInput,
 } from "../sessions/session-controller.mailbox.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import * as sessionRead from "./server-methods/chat-aborted-partial.js";
 import {
   FORCE_KILL_SESSION_READ_TIMEOUT_MS,
@@ -17,6 +15,7 @@ import {
 import {
   admittedSessionSnapshot,
   forceKillTestContext,
+  startForceKillTestCommand,
   startForceKillTestTurn,
 } from "./session-force-kill.test-support.js";
 
@@ -72,17 +71,8 @@ it("stops only the admitted store's turn when the key is active in two stores", 
 
 it("spares commands from a replaced session and commands started during cleanup", async () => {
   const session = stuckSession("force-kill-command-owner");
-  const command = (sessionId: string, runId: string) => {
-    const identity = { sessionKey: session.sessionKey, sessionId, agentId: "main", runId };
-    const owner = createExecRequestOwner(identity);
-    const release = createDeferredCore();
-    const turn = withExecRequestTurn({ identity, owners: [owner] }, () => release.promise);
-    onTestFinished(async () => {
-      release.resolve();
-      await turn;
-    });
-    return owner;
-  };
+  const command = (sessionId: string, runId: string) =>
+    startForceKillTestCommand(session.sessionKey, sessionId, runId);
   const admitted = command(session.sessionId, "admitted-run");
   const replaced = command("replaced-session", "replaced-run");
 
