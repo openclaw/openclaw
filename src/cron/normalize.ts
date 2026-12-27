@@ -27,7 +27,7 @@ import {
   assertSafeCronSessionTargetId,
   resolveCronCurrentSessionTarget,
 } from "./session-target.js";
-import { hasSkillReferenceOptIn } from "./skill-reference-semantics.js";
+import { stripInvalidSkillReferenceMarker } from "./skill-reference-semantics.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "./stagger.js";
 import { normalizeCronStreamBatching } from "./stream-schedule.js";
 import { normalizeCronToolsAllowProvenance } from "./tools-allow-provenance.js";
@@ -343,18 +343,6 @@ export function normalizeCronJobInput(
       delete next[field];
     }
   }
-  const storedPayload = isRecord(next.payload) ? next.payload : undefined;
-  if (
-    options.authored ||
-    storedPayload?.kind !== "agentTurn" ||
-    typeof storedPayload.message !== "string" ||
-    !hasSkillReferenceOptIn(
-      typeof base.skillReferenceSemantics === "string" ? base.skillReferenceSemantics : undefined,
-      storedPayload.message,
-    )
-  ) {
-    delete next.skillReferenceSemantics;
-  }
   if (base.runtimeAuthorityRecoveryRequired === true) {
     next.runtimeAuthorityRecoveryRequired = true;
   } else {
@@ -403,6 +391,12 @@ export function normalizeCronJobInput(
 
   if (isRecord(base.payload)) {
     next.payload = normalizeCronPayload(base.payload, options.authored);
+  }
+
+  if (options.authored) {
+    delete next.skillReferenceSemantics;
+  } else {
+    stripInvalidSkillReferenceMarker(next);
   }
 
   if ("trigger" in base && base.trigger !== null) {

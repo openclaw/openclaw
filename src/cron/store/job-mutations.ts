@@ -326,6 +326,7 @@ export function planCronJobMutation(
         });
         if (pluginCommand) {
           nextJob.pluginCommand = pluginCommand;
+          delete nextJob.skillReferenceSemantics;
           nextJob.state.pluginCommandRuns = 0;
           if (options.pluginCommandSourceDigest) {
             nextJob.state.pluginCommandBinding = {

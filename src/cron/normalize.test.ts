@@ -509,3 +509,69 @@ it("stored load drops a marker bound to a different message", () => {
     "skillReferenceSemantics",
   );
 });
+
+it("stored load shares the storage marker rule for plugin and access payloads", () => {
+  const marker = stampSkillReferenceSemantics("hello");
+  const cases: Array<{ job: UnknownRecord; kept: boolean }> = [
+    { job: { ...AGENT_JOB, skillReferenceSemantics: marker }, kept: true },
+    {
+      job: { ...AGENT_JOB, pluginCommand: { pluginId: "p" }, skillReferenceSemantics: marker },
+      kept: false,
+    },
+    {
+      job: { ...AGENT_JOB, cyberAccessProgram: "standard", skillReferenceSemantics: marker },
+      kept: true,
+    },
+    {
+      job: {
+        ...AGENT_JOB,
+        payload: { kind: "AGENTTURN", message: "hello" },
+        skillReferenceSemantics: marker,
+      },
+      kept: true,
+    },
+    {
+      job: {
+        ...AGENT_JOB,
+        payload: { text: "hello", model: "mock" },
+        skillReferenceSemantics: marker,
+      },
+      kept: true,
+    },
+    {
+      job: {
+        ...AGENT_JOB,
+        payload: { kind: "agentTurn", message: "   " },
+        skillReferenceSemantics: stampSkillReferenceSemantics("   "),
+      },
+      kept: false,
+    },
+    { job: { ...AGENT_JOB, pluginCommand: null, skillReferenceSemantics: marker }, kept: false },
+    {
+      job: {
+        ...AGENT_JOB,
+        payload: { kind: "command", argv: ["true"] },
+        skillReferenceSemantics: marker,
+      },
+      kept: false,
+    },
+    { job: { ...AGENT_JOB, skillReferenceSemantics: 42 }, kept: false },
+    { job: { ...AGENT_JOB, skillReferenceSemantics: null }, kept: false },
+    {
+      job: {
+        ...AGENT_JOB,
+        payload: { kind: "systemEvent", text: "hello" },
+        skillReferenceSemantics: marker,
+      },
+      kept: false,
+    },
+  ];
+  for (const { job, kept } of cases) {
+    const normalized = normalizeCronJobInput(job, { applyDefaults: true });
+    if (kept) {
+      expect(normalized).toMatchObject({ skillReferenceSemantics: marker });
+    } else {
+      expect(normalized).not.toHaveProperty("skillReferenceSemantics");
+    }
+  }
+});
