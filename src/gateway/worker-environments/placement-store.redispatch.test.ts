@@ -4,8 +4,13 @@ import { expect, it, vi } from "vitest";
 import * as brokerReply from "../../infra/sqlite-worker-broker-reply.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { REQUEST as SESSION } from "./placement-dispatch-test-fixtures.js";
+import {
+  FORCED_WORKER_ABANDONMENT_ERROR,
+  type WorkerSessionPlacementRecord,
+} from "./placement-record.js";
 import { usePlacementStoreFixture } from "./placement-store-fixture.test-support.js";
 import {
+  journalOwner,
   placementClaim,
   placementSource,
   placementTransition,
@@ -14,6 +19,7 @@ import {
   advancePlacementFixtureToActive,
   writePlacementEnvironmentFixture,
 } from "./placement-test-fixtures.js";
+import { workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
 
 const fixture = usePlacementStoreFixture();
 
@@ -186,3 +192,122 @@ it.each(["reclaimed", "failed"] as const)(
     });
   },
 );
+
+type PreviousJournal = "applied" | "unapplied" | "forced" | "pending";
+
+async function failPlacementWithJournal(journalState: PreviousJournal) {
+  const { store, database } = fixture;
+  const active = await advancePlacementFixtureToActive(store, database, SESSION, {
+    environmentId: "provider-a-environment",
+  });
+  const owner = journalOwner(active);
+  const claim = await store.claimTurn(placementClaim(active, "previous-result"));
+  await store.markWorkspaceResultPending(claim);
+  const journal = workspaceJournal(active.workspaceBaseManifestRef, `sha256:${"d".repeat(64)}`);
+  await store.beginWorkspaceReconciliation(owner, journal);
+  if (journalState !== "unapplied") {
+    await store.updateWorkspaceBaseManifest({ claim, manifestRef: journal.currentManifestRef });
+  }
+  if (journalState === "pending") {
+    runOpenClawStateWriteTransaction(
+      ({ db }) => {
+        db.prepare(`UPDATE worker_session_placements SET state = 'failed',
+            transition_generation = transition_generation + 3, turn_claim_owner = NULL,
+            turn_claim_id = NULL, turn_claim_run_id = NULL, turn_claim_generation = NULL,
+            turn_claim_owner_epoch = NULL, recovery_error = 'previous worker failure',
+            terminal_reason = 'previous worker failure', terminal_at_ms = 1
+            WHERE session_id = ?`).run(SESSION.sessionId);
+      },
+      { database },
+    );
+  } else {
+    const [pending] = await store.listPendingWorkspaceResultsAsync(SESSION.sessionId);
+    await store.failWorkspaceResultAndReleaseTurn(
+      pending!,
+      new Error(
+        journalState === "forced"
+          ? FORCED_WORKER_ABANDONMENT_ERROR
+          : "Cloud workspace changed during final reconciliation",
+      ),
+    );
+  }
+  writePlacementEnvironmentFixture(database, {
+    environmentId: active.environmentId,
+    state: "destroyed",
+    ownerEpoch: active.activeOwnerEpoch + 1,
+    attachedSessionIds: [],
+  });
+  const { placement: failed } = await store.getWithMoveAsync(SESSION.sessionId);
+  if (failed?.state !== "failed") {
+    throw new Error("expected failed worker placement");
+  }
+  return { failed, owner, journal };
+}
+
+function replacementIdentity(
+  route: "fresh" | "redispatch",
+  failed: Extract<WorkerSessionPlacementRecord, { state: "failed" }>,
+) {
+  return route === "fresh"
+    ? SESSION
+    : { ...SESSION, executionMode: failed.executionMode, expectedPlacement: failed };
+}
+
+it.each(["fresh", "redispatch"] as const)(
+  "settles a superseded applied journal when %s dispatch admits another provider",
+  async (route) => {
+    const { store, database } = fixture;
+    const previous = await failPlacementWithJournal("applied");
+    const active = await advancePlacementFixtureToActive(
+      store,
+      database,
+      replacementIdentity(route, previous.failed),
+      { environmentId: "provider-b-environment", ownerEpoch: 11 },
+    );
+    const owner = journalOwner(active);
+    expect(await store.loadWorkspaceReconciliation(owner)).toBeUndefined();
+    expect(await store.listWorkspaceReconciliationOwners()).toEqual([]);
+
+    const claim = await store.claimTurn(placementClaim(active, "replacement-result"));
+    await store.markWorkspaceResultPending(claim);
+    const journal = workspaceJournal(active.workspaceBaseManifestRef, `sha256:${"e".repeat(64)}`);
+    await store.beginWorkspaceReconciliation(owner, journal);
+    await store.updateWorkspaceBaseManifest({ claim, manifestRef: journal.currentManifestRef });
+    await expect(store.acceptWorkspaceResult(claim)).resolves.toBeUndefined();
+    expect(await store.loadWorkspaceReconciliation(owner)).toBeUndefined();
+
+    await expect(store.loadWorkspaceReconciliation(previous.owner)).rejects.toThrow(
+      "Cannot reconcile stale worker workspace",
+    );
+    await expect(
+      store.beginWorkspaceReconciliation(previous.owner, previous.journal),
+    ).rejects.toThrow("Cannot reconcile stale worker workspace");
+    expect(await store.listWorkspaceReconciliationOwners()).toEqual([]);
+  },
+);
+
+it.each([
+  ["unapplied", "fresh"],
+  ["unapplied", "redispatch"],
+  ["forced", "fresh"],
+  ["forced", "redispatch"],
+  ["pending", "fresh"],
+  ["pending", "redispatch"],
+] as const)("keeps a recoverable %s journal blocking %s dispatch", async (journalState, route) => {
+  const { store } = fixture;
+  const previous = await failPlacementWithJournal(journalState);
+  const before = {
+    placement: store.get(SESSION.sessionId),
+    journals: await store.listWorkspaceReconciliationOwners(),
+    pending: await store.listPendingWorkspaceResultsAsync(SESSION.sessionId),
+  };
+  expect(before.journals).toEqual([previous.owner]);
+  await expect(store.startDispatch(replacementIdentity(route, previous.failed))).rejects.toThrow(
+    "still has pending workspace recovery",
+  );
+  expect({
+    placement: store.get(SESSION.sessionId),
+    journals: await store.listWorkspaceReconciliationOwners(),
+    pending: await store.listPendingWorkspaceResultsAsync(SESSION.sessionId),
+  }).toEqual(before);
+});
