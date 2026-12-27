@@ -1310,6 +1310,9 @@ importers:
       mdast-util-from-markdown:
         specifier: 2.1.0
         version: 2.1.0(supports-color@10.2.2)
+      string-width:
+        specifier: 8.3.0
+        version: 8.3.0
       typebox:
         specifier: 1.4.5
         version: 1.4.5

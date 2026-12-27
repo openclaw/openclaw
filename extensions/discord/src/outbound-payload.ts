@@ -7,7 +7,16 @@ import {
 } from "openclaw/plugin-sdk/channel-send-result";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  convertMarkdownTables,
+  resolveMarkdownTableMode,
+} from "openclaw/plugin-sdk/markdown-table-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import {
+  type ChunkMode,
+  resolveChunkMode,
+  resolveTextChunkLimit,
+} from "openclaw/plugin-sdk/reply-chunking";
 import {
   getReplyPayloadTtsSupplement,
   resolvePayloadMediaUrls,
@@ -22,7 +31,11 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { createDiscordActionGate } from "./accounts.js";
+import {
+  createDiscordActionGate,
+  mergeDiscordAccountConfig,
+  resolveDefaultDiscordAccountId,
+} from "./accounts.js";
 import { formatDiscordApprovalDisplayValue } from "./approval-message-safety.js";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordAttachedOutboundTarget } from "./channel.conversation.js";
@@ -38,6 +51,7 @@ import {
   buildDiscordPresentationPayload,
   DISCORD_PRESENTATION_CAPABILITIES,
 } from "./outbound-components.js";
+import { prepareDiscordOutboundText } from "./outbound-text.js";
 import { resolveDiscordReplyReference } from "./reply-reference.js";
 import { hasDiscordMessageCreateAmbiguity, canFallbackDiscordWebhookSend } from "./retry.js";
 import {
@@ -45,8 +59,13 @@ import {
   createDiscordSendReceiptFromResults,
   toDiscordOutboundDeliveryResult,
 } from "./send.receipt.js";
-import type { DiscordSendComponents, DiscordSendEmbeds } from "./send.shared.js";
+import type {
+  DiscordAllowedMentions,
+  DiscordSendComponents,
+  DiscordSendEmbeds,
+} from "./send.shared.js";
 import type { DiscordSendResult } from "./send.types.js";
+import { discordCodeTablePages } from "./table-pages.js";
 
 type DiscordSendRuntime = typeof import("./send.js");
 
@@ -202,16 +221,39 @@ const loadDiscordComponentSendRuntime = createLazyRuntimeModule(
   () => import("./send.components.js"),
 );
 
-const createDiscordOutbound = (
-  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
-): ChannelOutboundAdapter => ({
+function needsDiscordTableContext(text: string, formatting?: DiscordOutboundContext["formatting"]) {
+  return (
+    formatting?.tableMode !== "off" &&
+    text.includes("|") &&
+    text.includes("-") &&
+    /[\r\n]/u.test(text)
+  );
+}
+
+type DiscordPayloadPlan = Pick<DiscordOutboundContext, "replyToId"> & {
+  textChunkLimit?: number;
+  renderedTableChunkMode?: ChunkMode;
+  preparedChunks?: string[];
+};
+
+const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboundAdapter => ({
   deliveryMode: "direct",
-  chunker: (text, limit, ctx) =>
-    chunkDiscordTextWithMode(text, {
+  chunker: (text, limit, ctx) => {
+    if (payloadPlan?.preparedChunks) {
+      return payloadPlan.preparedChunks;
+    }
+    if (
+      payloadPlan?.renderedTableChunkMode ||
+      (!payloadPlan && needsDiscordTableContext(text, ctx?.formatting))
+    ) {
+      return [text];
+    }
+    return chunkDiscordTextWithMode(text, {
       maxChars: limit,
       maxLines: ctx?.formatting?.maxLinesPerMessage ?? DISCORD_PRECHUNK_MAX_LINES,
-    }),
-  textChunkLimit: DISCORD_TEXT_CHUNK_LIMIT,
+    });
+  },
+  textChunkLimit: payloadPlan?.textChunkLimit ?? DISCORD_TEXT_CHUNK_LIMIT,
   pollMaxOptions: 10,
   normalizePayload: ({ payload }) => normalizeDiscordApprovalPayload(payload),
   presentationCapabilities: DISCORD_PRESENTATION_CAPABILITIES,
@@ -236,17 +278,22 @@ const createDiscordOutbound = (
     });
     const mediaUrls = resolvePayloadMediaUrls(payload);
     const payloadContext = { ...ctx, payload };
+    const plan: DiscordPayloadPlan = {};
     const deliveredResults: DiscordSendResult[] = [];
-    let createdThreadId: string | undefined;
+    let receiptThreadId: string | undefined;
     payloadContext.onDeliveryResult = async (result) => {
       await ctx.onDeliveryResult?.(result);
       const threadId = result.receipt?.threadId;
       if (threadId && payloadContext.threadId == null) {
         payloadContext.threadId = threadId;
         sendContext.target = `channel:${threadId}`;
-        createdThreadId = threadId;
+        receiptThreadId = threadId;
       }
-      if (createdThreadId && result.target?.kind === "channel" && result.receipt) {
+      if (
+        (receiptThreadId || plan.preparedChunks) &&
+        result.target?.kind === "channel" &&
+        result.receipt
+      ) {
         deliveredResults.push({
           messageId: result.messageId,
           channelId: result.target.id,
@@ -254,14 +301,14 @@ const createDiscordOutbound = (
         });
       }
     };
-    const sendContext = await createDiscordOutboundSendContext(payloadContext, replyTarget);
+    const sendContext = await createDiscordOutboundSendContext(payloadContext, payloadPlan);
     const completeResult = <T extends { receipt?: DiscordSendResult["receipt"] }>(result: T): T =>
-      createdThreadId
+      deliveredResults.length
         ? {
             ...result,
             receipt: createDiscordSendReceiptFromResults({
               results: deliveredResults,
-              threadId: createdThreadId,
+              threadId: receiptThreadId,
             }),
           }
         : result;
@@ -346,10 +393,55 @@ const createDiscordOutbound = (
         ? (discordData.embeds as DiscordSendEmbeds)
         : undefined;
     if (!literalText && !componentSpec && !nativeComponents && !embeds?.length && !filename) {
+      plan.replyToId = sendContext.replyToId;
+      if (!mediaUrls.length && needsDiscordTableContext(payload.text, ctx.formatting)) {
+        const { cfg, formatting } = ctx;
+        const accountId = ctx.accountId ?? resolveDefaultDiscordAccountId(cfg);
+        const tableMode =
+          formatting?.tableMode ?? resolveMarkdownTableMode({ cfg, channel: "discord", accountId });
+        const textLimit =
+          formatting?.textLimit ??
+          resolveTextChunkLimit(cfg, "discord", accountId, {
+            fallbackLimit: DISCORD_TEXT_CHUNK_LIMIT,
+          });
+        const config = mergeDiscordAccountConfig(cfg, accountId);
+        const chunkMode = formatting?.chunkMode ?? resolveChunkMode(cfg, "discord", accountId);
+        const chunking = {
+          maxChars: textLimit,
+          maxLines: formatting?.maxLinesPerMessage ?? config.maxLinesPerMessage,
+          chunkMode,
+        };
+        const prepare = (text: string) =>
+          prepareDiscordOutboundText(text, {
+            cfg,
+            account: { accountId, config },
+            tableMode: "off",
+          }).textWithMentions;
+        const text =
+          tableMode === "bullets" ? convertMarkdownTables(payload.text, tableMode) : payload.text;
+        if (tableMode === "code" || tableMode === "block") {
+          plan.preparedChunks = discordCodeTablePages(payload.text, chunking, prepare);
+        }
+        if (plan.preparedChunks || text !== payload.text) {
+          payloadContext.payload = { ...payload, text };
+          payloadContext.formatting = { ...formatting, textLimit, tableMode: "off" };
+          plan.renderedTableChunkMode = chunkMode;
+          if (
+            ctx.threadId != null &&
+            !ctx.silent &&
+            resolveDiscordReplyReference(ctx)?.scope === "first"
+          ) {
+            plan.preparedChunks ??= chunkDiscordTextWithMode(prepare(text), chunking);
+            receiptThreadId = String(ctx.threadId);
+          }
+        } else if (ctx.deliveryPartIndex !== undefined) {
+          plan.textChunkLimit = textLimit;
+        }
+      }
       const result = await sendTextMediaPayload({
         channel: "discord",
         ctx: payloadContext,
-        adapter: createDiscordOutbound(sendContext),
+        adapter: createDiscordOutbound(plan),
       });
       return completeResult(result);
     }
@@ -396,6 +488,13 @@ const createDiscordOutbound = (
   ...createAttachedChannelResultAdapter({
     channel: "discord",
     sendText: async (ctx) => {
+      if (
+        !payloadPlan &&
+        ctx.deliveryPartIndex !== undefined &&
+        needsDiscordTableContext(ctx.text, ctx.formatting)
+      ) {
+        return discordOutbound.sendPayload!({ ...ctx, payload: { text: ctx.text } });
+      }
       if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {
         try {
           const threadId = normalizeOptionalStringifiedId(ctx.threadId) ?? "";
@@ -412,6 +511,10 @@ const createDiscordOutbound = (
                 "";
               const { sendWebhookMessageDiscord } = await loadDiscordSendRuntime();
               const webhookResult = await sendWebhookMessageDiscord(ctx.text, {
+                allowedMentions: resolveOutboundSendDep<DiscordAllowedMentions>(
+                  ctx.deps,
+                  "discordAllowedMentions",
+                ),
                 webhookId: binding.webhookId,
                 webhookToken: binding.webhookToken,
                 accountId: binding.accountId,
@@ -421,7 +524,9 @@ const createDiscordOutbound = (
                 username: truncateUtf16Safe(username, 80) || undefined,
                 avatarUrl: normalizeOptionalString(ctx.identity?.avatarUrl),
                 tableMode: ctx.formatting?.tableMode,
+                textPrepared: Boolean(payloadPlan?.preparedChunks),
                 chunking: {
+                  chunkMode: payloadPlan?.renderedTableChunkMode,
                   maxChars: ctx.formatting?.textLimit,
                   maxLines: ctx.formatting?.maxLinesPerMessage,
                 },
@@ -439,13 +544,16 @@ const createDiscordOutbound = (
           log.warn("discord webhook persona send failed; falling back to bot send", { error });
         }
       }
-      const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
+      const prepared = await createDiscordOutboundSendContext(ctx, payloadPlan);
       return toDiscordOutboundDeliveryResult(
-        await prepared.send(prepared.target, ctx.text, prepared.options()),
+        await prepared.send(prepared.target, ctx.text, {
+          ...prepared.options(),
+          ...(payloadPlan?.preparedChunks ? { textPrepared: true } : {}),
+        }),
       );
     },
     sendMedia: async (ctx) => {
-      const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
+      const prepared = await createDiscordOutboundSendContext(ctx, payloadPlan);
       const { send, target } = prepared;
       const reply = prepared.resolveReply();
       if (ctx.audioAsVoice && ctx.mediaUrl) {
