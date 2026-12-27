@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
-import { CompactAttachmentCard, AttachmentCardHeader } from "./chat-attachment-card-solid.tsx";
+import { CompactAttachmentCard, AttachmentCardHeader } from "./chat-attachment-card.tsx";
 
 it.each(["document", "audio"] as const)(
   "keeps %s downloads separate from opening, including detached targets",

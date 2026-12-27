@@ -11,7 +11,7 @@ import {
 } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
-import { AttachmentPreviewSkeleton, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
+import { AttachmentPreviewSkeleton, CompactAttachmentCard } from "./chat-attachment-card.tsx";
 import { safeAttachmentHref } from "./chat-attachment-href.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import { createPdfPreviewWorker } from "./chat-pdf-worker.ts";

@@ -53,7 +53,7 @@ import { chatOutboxItemWaits, scheduleStoredChatOutboxDrain } from "./chat-outbo
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { readParkedChatQueueRows } from "./chat-queue-parked.ts";
+import { forgetParkedChatQueueItem, readParkedChatQueueRows } from "./chat-queue-parked.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -206,10 +206,11 @@ async function submitChat(
   const clearComposer = (
     retainAttachments: ChatComposerRetention = "references",
     sentReplyTarget = false,
+    target = host,
   ) =>
     fromComposer
       ? clearSubmittedComposerState(
-          host,
+          target,
           previousDraft,
           attachmentsToSend,
           previousMentions,
@@ -758,21 +759,25 @@ async function submitChat(
         previousMentions,
         previousReplyTarget,
       );
+    const submittedFileDraft = fromComposer && reservation && attachments;
+    const original = submittedFileDraft ? host.captureComposerRecoveryOwner?.() : undefined;
+    const savedDraft = original && host.captureSubmittedDraft?.();
+    const matchingOwner = () => {
+      const target = original ? original.resolveOwner() : host;
+      return target &&
+        target.canRestoreComposer?.() !== false &&
+        accountIsCurrent() &&
+        visibleSessionMatches(target, submittedSessionKey, submittedAgentId) &&
+        composerHasInput(target)
+        ? target
+        : undefined;
+    };
     if (reservation) {
       reservation.row = queued;
       reservation.isParked = isParked;
       reservation.parkable ||= directRun;
       if (attachments && !earlier) {
-        const original = host.captureComposerRecoveryOwner?.();
-        reservation.displaced = () => {
-          const target = original ? original.resolveOwner() : host;
-          return !(
-            target &&
-            accountIsCurrent() &&
-            visibleSessionMatches(target, submittedSessionKey, submittedAgentId) &&
-            composerHasInput(target)
-          );
-        };
+        reservation.displaced = () => !matchingOwner();
       }
       reservation.discard = () => {
         if (isParked()) {
@@ -781,12 +786,16 @@ async function submitChat(
       };
     }
     let composer: ReturnType<typeof captureChatCommandComposerRecovery> | undefined;
+    let settleAfterAdmission = false;
     const clear = () => {
       if (reservation?.ordered) {
         reservation.parkable = true;
       }
+      const visible = foreground();
+      settleAfterAdmission = Boolean(submittedFileDraft && (!visible || isParked()));
       const snapshot = {
-        ...(foreground() &&
+        ...(visible &&
+        !settleAfterAdmission &&
         (!reservation?.ordered || host.chatGoalDraftMode === previousGoalDraftMode)
           ? clearComposer(
               rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
@@ -814,13 +823,16 @@ async function submitChat(
       }
       const composerWithInput =
         !stopped &&
-        accountIsCurrent() &&
-        !isParked() &&
-        (composer
-          ? restoreWaitingChatComposer(host, composer)
-          : foreground() && composerHasInput(host) && host);
+        (submittedFileDraft && !composer && (!foreground() || isParked())
+          ? matchingOwner()
+          : accountIsCurrent() &&
+            !isParked() &&
+            (composer
+              ? restoreWaitingChatComposer(host, composer)
+              : foreground() && composerHasInput(host) && host));
       if (composerWithInput) {
         guard.preserveComposerAttachments(composerWithInput);
+        forgetParkedChatQueueItem(owner.ownerGatewayKey, admission.scope, queued.id);
         retireOutboxPayload(queued);
         owner.change(host, queued.id);
       } else {
@@ -922,6 +934,21 @@ async function submitChat(
     );
     const admittedDurably = admissionResult === "admitted";
     if (admittedDurably) {
+      let clearingStored: Promise<void> | undefined;
+      if (settleAfterAdmission && savedDraft?.current() !== false) {
+        const target = matchingOwner();
+        if (target) {
+          recovery = {
+            ...clearComposer(keepsReference ? "references" : "none", Boolean(replyTarget), target),
+            previousGoalDraftMode,
+          };
+        } else if (original && !original.resolveOwner() && accountIsCurrent()) {
+          clearingStored = savedDraft?.clearStored();
+        }
+      }
+      if (clearingStored) {
+        await clearingStored;
+      }
       releaseAdmittedInput();
     }
     if (

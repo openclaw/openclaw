@@ -35,6 +35,9 @@ export type ChatHost = ToolStreamHost &
     onChatSendDispatched?: (client: NonNullable<ChatHost["client"]>, runId: string) => void;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    captureSubmittedDraft?: () =>
+      | { current: () => boolean; clearStored: () => Promise<void> }
+      | undefined;
     isSubmitPanePresented?: () => boolean;
     autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;

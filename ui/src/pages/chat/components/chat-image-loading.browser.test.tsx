@@ -6,7 +6,7 @@ import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
-import { CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
+import { CompactAttachmentCard } from "./chat-attachment-card.tsx";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";

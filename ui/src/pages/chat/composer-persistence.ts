@@ -4,12 +4,20 @@ import {
   readDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
-import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import {
+  captureDraftRevisionFence,
+  nextDraftRevision,
+} from "../../lib/chat/outbox-store-draft-state.ts";
+import {
+  type StoredChatOutboxScope,
+  storedChatOutboxScopeKey,
+} from "../../lib/chat/outbox-store-scope.ts";
+import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import {
   hasUiSessionDefaults,
   resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
+import { getSafeSessionStorage } from "../../local-storage.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type {
@@ -147,6 +155,60 @@ export class ChatComposerPersistence {
 
   get draftRevision(): number {
     return this.#latestDraftRevision;
+  }
+
+  captureSubmittedDraft() {
+    const state = this.#getState();
+    const captured = this.#pending ?? this.#lastPersisted;
+    if (!this.#ready || !state || !captured || !this.#isUnchanged(state, captured)) {
+      return undefined;
+    }
+    const current = captureDraftRevisionFence(
+      getSafeSessionStorage() ?? state,
+      storageTargetForComposer(state).key,
+      storedChatOutboxScopeKey(captured.scope),
+      captured.draftRevision,
+    );
+    return {
+      current,
+      clearStored: async () => {
+        const durable = captured.durable;
+        const owned = () => current() && isChatComposerOwnerCurrent(state, captured.owner);
+        if (!durable || captured.incognito || !owned()) {
+          return;
+        }
+        const { snapshot: saved, revisions } = loadCapturedChatComposerState(state, captured.scope);
+        if (
+          revisions.committed !== captured.draftRevision ||
+          !saved ||
+          saved.draft !== captured.chatMessage ||
+          saved.attachmentVersion !== durable.attachmentVersion ||
+          !matchesStoredMetadata(saved, captured.mentions, captured.goalMode, captured.replyTarget)
+        ) {
+          return;
+        }
+        const revision = nextDraftRevision(captured.draftRevision);
+        const { result } = await writeDurableComposerSnapshot({
+          scope: durable.scope,
+          text: "",
+          storedAttachments: [],
+          revision,
+          writeId: `admitted:${durable.writeId}`,
+          expectedRevision: durable.revision,
+          expectedWriteId: durable.writeId,
+        });
+        if (result.status === "persisted" && owned()) {
+          persistCapturedChatComposerStateResult(state, captured, {
+            draft: "",
+            mentions: [],
+            goalMode: null,
+            replyTarget: null,
+            draftRevision: revision,
+            expectedDraftRevision: captured.draftRevision,
+          });
+        }
+      },
+    };
   }
 
   dictationRecovery(

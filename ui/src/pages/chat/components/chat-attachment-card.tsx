@@ -2,20 +2,99 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { formatBytes } from "../../../lib/agents/display.ts";
+import { formatDurationCompact } from "../../../lib/format-duration.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { attachmentAdmissionRef } from "./chat-attachment-admission-ref.ts";
-import {
-  openAttachmentCardFromClick,
-  prepareAttachmentCardHeader,
-  type AttachmentCardHeaderOptions,
-} from "./chat-attachment-card.ts";
 import { attachmentContextCopyRef } from "./chat-attachment-context-copy.ts";
 import { AttachmentFileIcon } from "./chat-attachment-file-icon-solid.tsx";
+import {
+  resolveAttachmentFileIcon,
+  type AttachmentFileVisualMode,
+} from "./chat-attachment-file-icon.ts";
+import type { AttachmentItem } from "./chat-message-media.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
-
+registerEnglishCatalog(registerChatMediaEnglish);
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
+
+export type AttachmentCardHeaderOptions = {
+  kind: AttachmentItem["attachment"]["kind"];
+  label: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  durationMs?: number;
+  onPlay?: () => void;
+  downloadHref?: string;
+  downloadPending?: boolean;
+  downloadPendingFocusable?: boolean;
+  onDownload?: () => void;
+  loading?: boolean;
+  expandLabel?: string;
+  onExpand?: () => void;
+  visualMode?: AttachmentFileVisualMode;
+  voiceNote?: boolean;
+};
+
+const attachmentCardInteractiveSelector =
+  "a, button, input, select, textarea, audio, video, iframe, [contenteditable='true'], [tabindex], [role='button']";
+
+export function openAttachmentCardFromClick(
+  event: MouseEvent,
+  onOpen: (() => void) | undefined,
+): void {
+  if (!onOpen || event.defaultPrevented) {
+    return;
+  }
+  for (const target of event.composedPath()) {
+    if (target === event.currentTarget) {
+      break;
+    }
+    if (target instanceof Element && target.matches(attachmentCardInteractiveSelector)) {
+      return;
+    }
+  }
+  onOpen();
+}
+
+const attachmentTypeLabels = new Map([
+  ["audio", "chat.attachments.audio"],
+  ["video", "chat.attachments.video"],
+  ["image", "chat.attachments.attachedFile"],
+]);
+
+function prepareAttachmentCardHeader(options: AttachmentCardHeaderOptions) {
+  const formattedSize =
+    options.sizeBytes === undefined ? undefined : formatBytes(options.sizeBytes);
+  const typeLabelKey = attachmentTypeLabels.get(options.kind);
+  const typeLabel = typeLabelKey
+    ? t(typeLabelKey)
+    : resolveAttachmentFileIcon(options.label, options.mimeType).extensionLabel;
+  const downloadLabel = options.kind === "document" ? t("chat.attachments.download") : "";
+  return {
+    compactPreview: options.visualMode === "preview-with-favicon",
+    formattedSize,
+    metadata: [
+      typeLabel,
+      formatDurationCompact(options.durationMs, { includeSeconds: true }),
+      formattedSize,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    downloadLabel,
+    downloadClass: `chat-assistant-attachment-card__action chat-assistant-attachment-card__download chat-assistant-attachment-card__download--ghost ${
+      downloadLabel
+        ? "chat-assistant-attachment-card__action--labeled"
+        : options.onExpand !== undefined
+          ? "chat-assistant-attachment-card__download--secondary"
+          : ""
+    } ${options.loading ? "skeleton" : ""}`,
+    downloadTitle: t("chat.mediaPlayer.download", { filename: options.label }),
+    expandLabel: options.expandLabel ?? t("chat.attachments.expand", { filename: options.label }),
+  };
+}
 
 export function AttachmentPreviewSkeleton() {
   return (
@@ -123,7 +202,7 @@ export function AttachmentCardHeader(
     downloadRef?: (element: HTMLAnchorElement) => void;
   },
 ) {
-  const view = createMemo(() => prepareAttachmentCardHeader(props, t));
+  const view = createMemo(() => prepareAttachmentCardHeader(props));
   const downloadContent = () => (
     <>
       {view().downloadLabel ? (

@@ -1,4 +1,5 @@
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
+import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   type StoredChatOutboxScope,
@@ -24,6 +25,7 @@ type Reservation = {
   displaced?: () => boolean;
   row?: ChatQueueItem;
   discard?: () => void;
+  resumed?: { order: ReadonlyMap<string, number>; index: number; wake?: () => void };
 };
 
 export class ChatOutboxAdmissions {
@@ -61,6 +63,28 @@ export class ChatOutboxAdmissions {
     }
   }
 
+  resume(rows: readonly ChatQueueItem[]): void {
+    if (rows.length < 2 || !this.reservations.size) {
+      return;
+    }
+    const order = new Map(rows.toSorted(compareChatQueueOrder).map(({ id }, index) => [id, index]));
+    for (const entry of this.reservations) {
+      const index = entry.row && order.get(entry.row.id);
+      if (!entry.cancelled && index !== undefined && index < rows.length - 1) {
+        entry.resumed = { order, index };
+      }
+    }
+  }
+
+  resumedPredecessor(id: string) {
+    for (const { resumed } of this.reservations) {
+      if (resumed && (resumed.order.get(id) ?? -1) > resumed.index) {
+        return resumed;
+      }
+    }
+    return undefined;
+  }
+
   reserve(scope: RequestScope, runId: string, kind: "text" | "payload") {
     const earlier = [...this.reservations].filter(
       (entry) => !entry.cancelled && sameScope(entry.scope, scope) && !entry.isParked?.(),
@@ -87,6 +111,7 @@ export class ChatOutboxAdmissions {
       release: () => {
         if (this.reservations.delete(entry)) {
           entry.settled.resolve();
+          entry.resumed?.wake?.();
           this.onRequestReleased();
         }
       },
@@ -128,12 +153,16 @@ export class ChatOutboxAdmissions {
         }
         if (entry.row && parked?.has(entry.row.id)) {
           entry.ordered = true;
+          entry.resumed = undefined;
           continue;
         }
         if (!entry.cancelled || !parked) {
           entry.cancelled = parked && entry.displaced?.() ? "interrupted" : "discarded";
         }
         entry.settled.resolve();
+        const resumed = entry.resumed;
+        entry.resumed = undefined;
+        resumed?.wake?.();
         if (runId) {
           entry.discard?.();
         }

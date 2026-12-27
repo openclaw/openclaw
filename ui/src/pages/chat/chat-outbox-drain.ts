@@ -33,6 +33,7 @@ import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { deferResumedChatQueueItem } from "./chat-outbox-resume.ts";
 import {
   consumeChatOutboxRetry,
   type RetryGuard,
@@ -395,6 +396,10 @@ async function drainStoredChatOutbox(
     const blockRoute = () => {
       blockedRoutes.add(routeKey);
     };
+    if (deferResumedChatQueueItem(host, scope, item)) {
+      blockRoute();
+      continue;
+    }
     const review = readReview(host, route, outbox.agentId);
     if (review?.providerReview) {
       if (!holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? outbox.agentId)) {

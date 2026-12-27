@@ -255,6 +255,8 @@ export function createChatState<TState extends ChatPageHost>(
       publishComposerDraft();
       previousTranscriptSources = transcriptSources(state);
       state.canRestoreComposer = () => stateValue === state && composerPersistence.active;
+      state.captureSubmittedDraft = () =>
+        stateValue === state ? composerPersistence.captureSubmittedDraft() : undefined;
       previousChatLoading = state.chatLoading;
       previousChatStream = state.chatStream;
       const presentation = chatRunPresentation(state);

@@ -27,6 +27,7 @@ import type {
   QueuedChatStorageMode,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { deferResumedChatQueueItem } from "./chat-outbox-resume.ts";
 import {
   chatProviderReviewRow,
   storedChatProviderReviewRow,
@@ -304,7 +305,8 @@ export function finishChatDeliveryAdmission(
         !sameQueuedDeliveryVersion(current, item)
       : current.sendState === "held") ||
     isQueuedMessageBeingEdited(host, current.id) ||
-    parkedChatQueueRows(host, scope)?.has(current.id)
+    parkedChatQueueRows(host, scope)?.has(current.id) ||
+    deferResumedChatQueueItem(host, scope, current)
   ) {
     return "pending";
   }

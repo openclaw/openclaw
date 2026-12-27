@@ -4,8 +4,11 @@ import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 /* @vitest-environment jsdom */
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { AttachmentStateCard, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
-import type { AttachmentCardHeaderOptions } from "./chat-attachment-card.ts";
+import {
+  AttachmentStateCard,
+  CompactAttachmentCard,
+  type AttachmentCardHeaderOptions,
+} from "./chat-attachment-card.tsx";
 import { CompactAttachmentFile } from "./chat-attachment-file.tsx";
 import { AttachmentPreviewChip } from "./chat-attachment-preview-chip.tsx";
 import { AssistantAttachmentStatusCard } from "./chat-message-attachment-status-solid.tsx";

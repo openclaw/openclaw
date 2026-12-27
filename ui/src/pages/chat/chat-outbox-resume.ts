@@ -1,8 +1,11 @@
 import type { GatewayEventFrame } from "../../api/gateway.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { collectChatOutboxes } from "./chat-outbox-scopes.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { captureOfflineDelivery, collectChatOutboxes } from "./chat-outbox-scopes.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 
 export async function resumeStoredChatOutboxes(host: ChatHost, event?: GatewayEventFrame) {
@@ -31,4 +34,25 @@ export async function flushChatQueueForEvent(host: ChatHost) {
   if (connectionIsCurrent()) {
     await flushStoredChatOutbox(host, chatOutboxDrainDependencies);
   }
+}
+
+export function deferResumedChatQueueItem(
+  host: ChatHost,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+): boolean {
+  const predecessor = chatOutboxOwner(host).admissions.resumedPredecessor(item.id);
+  if (!predecessor) {
+    return false;
+  }
+  const delivery = captureOfflineDelivery(host, scope, item.routingSessionKey);
+  predecessor.wake = () => {
+    const next = delivery.resolve();
+    if (next) {
+      void flushChatQueueForEvent(next);
+    } else if (delivery.isCurrent()) {
+      void resumeStoredChatOutboxes(host);
+    }
+  };
+  return true;
 }

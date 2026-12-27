@@ -14,7 +14,7 @@ import {
   AttachmentPreviewSkeleton,
   AttachmentStateCard,
   CompactAttachmentCard,
-} from "./chat-attachment-card-solid.tsx";
+} from "./chat-attachment-card.tsx";
 import "./chat-audio-player.tsx";
 import "./chat-video-player.tsx";
 import type { AttachmentDownload } from "./chat-attachment-download.ts";
