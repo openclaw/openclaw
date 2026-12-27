@@ -41,6 +41,7 @@ import {
   pushToolProgress,
 } from "./bot-message-dispatch-progress.js";
 import {
+  adoptProgressDraft,
   deliverReply,
   deliverPreparedReply,
   handleReplyError,
@@ -406,6 +407,8 @@ function createTelegramDispatchReplyOptions(
       turn.finalDispatchClaimed = false;
       turn.progressCompositor.beginNewTurn({ force: true });
     },
+    adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+      adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;
