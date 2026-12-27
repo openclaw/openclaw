@@ -3,11 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { CliBackendParseJsonlEvent } from "../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import type {
-  CliJsonlStreamingParserOptions,
-  CliOutput,
-  CliUsage,
-} from "./cli-output-contracts.js";
+import type * as Output from "./cli-output-contracts.js";
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
   createLeadingTaggedReasoningRouter,
@@ -52,7 +48,7 @@ import { createCliUsageObserver } from "./cli-output-usage.js";
 export { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "./cli-output-stream-output.js";
 const CLAUDE_SYNTHETIC_NO_RESPONSE_ERROR = "Claude CLI returned a synthetic no-response result.";
 
-export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOptions) {
+export function createCliJsonlStreamingParser(params: Output.CliJsonlStreamingParserOptions) {
   const lineBuffer = { pending: "" };
   let assistantText = "";
   let customThinkingText = "";
@@ -79,10 +75,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let previousMessageHadToolUse = false;
   let sessionId: string | undefined;
   let resumeCheckpointId: string | undefined;
-  let usage: CliUsage | undefined;
-  let diagnosticUsage: CliUsage | undefined;
+  let usage: Output.CliUsage | undefined;
+  let diagnosticUsage: Output.CliUsage | undefined;
   const observeUsage = createCliUsageObserver(params);
-  let output: CliOutput | null = null;
+  let output: Output.CliOutput | null = null;
   let parseErrorText = "";
   let rawChars = 0;
   let rawLines = 0;

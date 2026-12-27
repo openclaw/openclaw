@@ -324,7 +324,7 @@ export async function executeCliProcess(params: {
   };
   let managedRunPid: number | undefined;
   let nodeRunAbortSignal: AbortSignal | undefined;
-  let nodeRunTruncated = false;
+  let isCut = false;
   const pluginTimeout: { error?: FailoverError } = {};
   let terminalInterruption: Output.CliTerminalInterruption | undefined;
   let result: RunExit;
@@ -360,7 +360,7 @@ export async function executeCliProcess(params: {
       });
       result = nodeRun.result;
       nodeRunAbortSignal = nodeRun.nodeRunAbortSignal;
-      nodeRunTruncated = nodeRun.nodeRunTruncated;
+      isCut = nodeRun.nodeRunTruncated;
     } else if (context.executionTarget.kind === "plugin") {
       result = await executePluginOwnedProcess({
         context,
@@ -394,12 +394,8 @@ export async function executeCliProcess(params: {
           pluginTimeout.error = error;
         },
         onInterrupted: (reason) => {
-          const partialOutput = interruptedOutput();
-          if (
-            !partialOutput?.text.trim() ||
-            partialOutput.errorText ||
-            partialOutput.terminalFailure
-          ) {
+          const partial = interruptedOutput();
+          if (!partial?.text.trim() || partial.errorText || partial.terminalFailure) {
             return false;
           }
           terminalInterruption = { reason };
@@ -534,12 +530,7 @@ export async function executeCliProcess(params: {
   }
   // The node re-injects the terminal result after truncation. If even that is
   // missing, the turn outcome is unknowable and cannot pass as a clean exit.
-  if (
-    nodeRunTruncated &&
-    result.exitCode === 0 &&
-    !result.timedOut &&
-    !streamingParser?.hasTerminalResult()
-  ) {
+  if (isCut && result.exitCode === 0 && !result.timedOut && !streamingParser?.hasTerminalResult()) {
     throw createCliFailoverError(
       "paired node truncated the Claude CLI stream before the terminal result; refusing to accept partial output.",
       "format",
