@@ -1139,16 +1139,23 @@ for line in sys.stdin:
     }
     await fs.writeFile(path.join(proof, "commands.jsonl"), "");
     await fs.writeFile(path.join(proof, "measure"), "");
-    await start("after", "shared-upgrade-after");
+    const { readyMs } = await start("after", "shared-upgrade-after");
+    await connect();
+    const startedAtMs = Date.now();
+    const began = performance.now();
     const opened = await rpc("sessions.files.list", { sessionKey: sharedKey });
+    const firstFiles = { startedAtMs, finishedAtMs: Date.now(), ms: performance.now() - began };
     const nextRoot = path.join(legacyRoot, "shared-a4d26868");
     assert.equal(opened.root, nextRoot);
     assert(!JSON.stringify(opened).includes("shared-upgrade-marker.txt"));
     assert(!JSON.stringify(opened).includes("private-upgrade-marker.txt"));
-    const retained = inspect(id);
-    assert.equal(retained.State.Running, false);
-    assert.equal(retained.HostConfig.RestartPolicy.Name, "no");
-    assert.equal(retained.Name, previousContainer.Name);
+    const assertRetained = () => {
+      const retained = inspect(id);
+      assert.equal(retained.State.Running, false);
+      assert.equal(retained.HostConfig.RestartPolicy.Name, "no");
+      assert.equal(retained.Name, previousContainer.Name);
+    };
+    assertRetained();
     assert((await list()).some((row) => row.containerName === previous.containerName));
     assert(
       commands().some(
@@ -1170,6 +1177,7 @@ for line in sys.stdin:
     assert(replacement, "The upgraded Gateway did not allocate a new shared runtime");
     const current = inspect(replacement.containerName);
     owned.add(current.Id);
+    assertRetained();
     assert.equal(current.Config.Labels["openclaw.sharedWorkspaceCutover"], "1");
     assert.equal(
       current.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
@@ -1211,6 +1219,8 @@ for line in sys.stdin:
       retained: true,
       writableLayerPreserved: true,
       sharedRestoreOpened: true,
+      readyMs,
+      firstFiles: withSandboxChatEngineActivity(firstFiles, allCommands),
       retirement: allCommands
         .filter(
           (command) => command.args.includes(id) && ["update", "stop"].includes(command.operation),
