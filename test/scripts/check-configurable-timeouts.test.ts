@@ -90,6 +90,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   );
   write("src/entries.ts", "request(Object.fromEntries(Object.entries({ timeoutMs: 2400 })));");
   write(
+    "src/filtered.ts",
+    "const entries = Object.entries({ timeoutMs: 2600, headers }).filter(([, value]) => value !== undefined); request(Object.fromEntries(entries));",
+  );
+  write(
     "src/roundtrip.ts",
     "const entries = Object.entries({ timeoutMs: 2500 }); request(Object.fromEntries(entries));",
   );
@@ -154,6 +158,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",
     "src/extra.ts:3 fixed socket.setTimeout: 8000",
+    "src/filtered.ts:1 fixed timeoutMs: 2600",
     "src/fixed-options.ts:1 fixed timeoutMs: 1200",
     "src/frozen.ts:3 fixed timeoutMs: 1600",
     "src/frozen.ts:5 fixed timeoutMs: 1700",

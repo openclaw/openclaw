@@ -163,6 +163,8 @@ function fixedTimeouts(source: ts.SourceFile) {
       ["freeze", "entries", "values", "fromEntries"].includes(objectMethod(node.expression) ?? "")
     ) {
       collectOptions(node.arguments[0], keys, seen, properties);
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      collectOptions(node.expression.expression, keys, seen, properties);
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, properties);
     } else if (ts.isConditionalExpression(node)) {
