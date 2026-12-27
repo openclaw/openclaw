@@ -1212,6 +1212,34 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(due + 7 * DAY)).action, "close");
   });
 
+  it("uses the later verified return when proof starts before ready is handed back", async () => {
+    const proofAt = "2026-09-07T00:00:00Z";
+    const seed = handOff(snapshot(), DECISION, "2026-09-05T00:00:00Z");
+    seed.timeline.unshift({ ...statusEvent(READY, "2026-09-01T00:00:00Z"), actor: human });
+    seed.timeline.push(statusEvent("status: ⏳ waiting on author", "2026-09-06T00:00:00Z"));
+    seed.pr.labels = ["stale", "status: ⏳ waiting on author"];
+    const marker = seed.comments.at(-1);
+    marker.updated_at = RECENT;
+    marker.body =
+      reviewHistory("2026-09-02T00:00:00Z", "passed.") +
+      authorVerdict(RECENT, ` handback=${proofKind} handoff_reviewed_at=${proofAt}`);
+    const due = Date.parse(RECENT) + 7 * DAY;
+    for (const cleanup of ["2026-10-15T00:00:00Z", "2026-10-13T00:00:00Z"]) {
+      const h = harness(seed);
+      h.state.timeline.push(
+        statusEvent(DECISION, RECENT, "unlabeled"),
+        statusEvent(READY, cleanup, "unlabeled"),
+      );
+      const scan = async (at) =>
+        (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+      assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+      assert.equal((await scan(due)).action, "warn");
+      h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+      assert.equal((await scan(due + 7 * DAY - 1)).reason, "warning-grace");
+      assert.equal((await scan(due + 7 * DAY)).action, "close");
+    }
+  });
+
   it("only lets a verified repository writer release the current handoff", async () => {
     const h = harness(requestedChanges());
     const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
