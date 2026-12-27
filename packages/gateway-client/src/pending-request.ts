@@ -245,11 +245,8 @@ export class GatewayPendingRequests {
       const responseWindow = deferUntilHello && options?.initialHistoryResponseWindow;
       let deadline: number | undefined;
       const armTimeout = (start: number, timeoutMs = requestMs) => {
-        if (pending.expireIfDue?.(start)) {
-          return;
-        }
         clearTimeout(timeout);
-        if (timeoutMs === undefined) {
+        if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
           deadline = undefined;
           return;
         }
@@ -378,9 +375,9 @@ export class GatewayPendingRequests {
     });
   }
 
-  handleResponse(frame: ResponseFrame): void {
+  handleResponse(frame: ResponseFrame, receivedAt = this.nowMs()): void {
     const pending = this.#pending.get(frame.id);
-    if (!pending || pending.expireIfDue?.(this.nowMs())) {
+    if (!pending || pending.expireIfDue?.(receivedAt)) {
       return;
     }
     const status = (frame.payload as { status?: unknown } | undefined)?.status;

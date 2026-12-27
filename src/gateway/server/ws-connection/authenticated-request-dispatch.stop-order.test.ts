@@ -41,12 +41,8 @@ function browser(connId: string, options: Parameters<typeof createDispatchTestHa
   client.internal = { authenticatedControlUi: true };
   return operator(connId, options, client);
 }
-
-function operator(
-  connId: string,
-  options: Parameters<typeof createDispatchTestHarness>[0],
-  client = createOperatorWsClient({ connId }),
-) {
+type Options = Parameters<typeof createDispatchTestHarness>[0];
+function operator(connId: string, options: Options, client = createOperatorWsClient({ connId })) {
   const { dispatcher } = createDispatchTestHarness({ connId, ...options });
   return (id: string, method: string, params = {}, expectedProfileId?: string) =>
     dispatcher.dispatch({ ...requestFrame(id, method, params), expectedProfileId }, client);

@@ -486,6 +486,7 @@ export class GatewayProtocolClient<TPlan> {
     if (!this.#canDeliver(socket, generation)) {
       return;
     }
+    const receivedAt = this.#requests.nowMs();
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -547,7 +548,7 @@ export class GatewayProtocolClient<TPlan> {
       return;
     }
     this.opts.onActivity?.(parsed.id);
-    this.#requests.handleResponse(parsed);
+    this.#requests.handleResponse(parsed, receivedAt);
   }
 
   #dispatchEvent(socket: GatewayProtocolSocket, generation: number, event: EventFrame): void {

@@ -200,7 +200,7 @@ function startCursorWindow(supported = true, beforeHelloMs?: number, replyMs: nu
     .catch((error: unknown) => error);
   return { acceptance, client, connection, result, controller, method, timing };
 }
-it("waits through the challenge and sign-in before starting the reply clock", async () => {
+it.each([5, 9, 10, 11])("times reply receipt after sign-in (%i ms)", async (elapsed) => {
   const { client, connection } = startProtocolHarness({ connectTimeoutMs: 200 });
   connection.handlers.open();
   const options = { timeoutMs: 10, initialHistoryResponseWindow: "afterHello" } as const;
@@ -211,9 +211,16 @@ it("waits through the challenge and sign-in before starting the reply clock", as
   receive(connection, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
   await vi.advanceTimersByTimeAsync(150);
   receiveHello(connection);
-  await vi.advanceTimersByTimeAsync(5);
+  await vi.advanceTimersByTimeAsync(0);
+  vi.setSystemTime(Date.now() + elapsed);
+  const parse = JSON.parse;
+  vi.spyOn(JSON, "parse").mockImplementationOnce((text) => {
+    vi.setSystemTime(Date.now() + 10);
+    return parse(text);
+  });
   respond(connection, lastFrame(connection).id, "history");
-  await expect(result).resolves.toBe("history");
+  const expected = elapsed < 10 ? "history" : expect.objectContaining({ code: "CLIENT_TIMEOUT" });
+  await expect(result).resolves.toEqual(expected);
 });
 it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
   const late = startCursorWindow(pipeline, 20, null);
