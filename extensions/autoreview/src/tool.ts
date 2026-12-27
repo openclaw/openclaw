@@ -130,11 +130,14 @@ function createStreamTransport(exchange: Exchange): ReviewTransport {
     try {
       value = JSON.parse(raw);
     } catch {
+      value = null;
+    }
+    if (!isRecord(value)) {
       throw new Error(
         "Auto Review returned an invalid JSON record. Verify or reinstall the matching Windows skill and retry.",
       );
     }
-    if (isRecord(value) && Object.hasOwn(value, "code")) {
+    if (Object.hasOwn(value, "code")) {
       if (
         !Number.isSafeInteger(value.code) ||
         !Object.hasOwn(value, "report") ||

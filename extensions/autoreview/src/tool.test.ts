@@ -663,25 +663,28 @@ it("returns the Windows timeout while command cleanup is still pending", async (
   }
 });
 
-it("keeps malformed Windows guest output out of the recovery message", async () => {
-  windowsExchange([], 1);
-  const finish = vi.fn();
-  context.sandbox!.runInstalledSkillExchange = async (_options, action) =>
-    action({
-      exited: new AbortController().signal,
-      readFrame: async () => "invalid fixture record",
-      writeFrame: vi.fn(),
-      finish,
-    });
-  const failure = await execute({}).catch((error: unknown) => error);
-  assert(failure instanceof Error);
-  expect(failure.message).toMatch(
-    /invalid JSON record. Verify or reinstall the matching Windows skill and retry/,
-  );
-  expect(failure.message).not.toContain("invalid fixture record");
-  expect(command).not.toHaveBeenCalled();
-  expect(finish).not.toHaveBeenCalled();
-});
+it.each(["invalid fixture record", "null", "[]", "42", "false", '"fixture-string"'])(
+  "keeps malformed Windows guest output out of the recovery message: %s",
+  async (raw) => {
+    windowsExchange([], 1);
+    const finish = vi.fn();
+    context.sandbox!.runInstalledSkillExchange = async (_options, action) =>
+      action({
+        exited: new AbortController().signal,
+        readFrame: async () => raw,
+        writeFrame: vi.fn(),
+        finish,
+      });
+    const failure = await execute({}).catch((error: unknown) => error);
+    assert(failure instanceof Error);
+    expect(failure.message).toMatch(
+      /invalid JSON record. Verify or reinstall the matching Windows skill and retry/,
+    );
+    expect(failure.message).not.toContain(raw);
+    expect(command).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+  },
+);
 
 it("provides a recovery message after Windows EOF with whitespace-only stderr", async () => {
   windowsExchange([], 1, "autoreview-stdio-v1", " \r\n\t");
