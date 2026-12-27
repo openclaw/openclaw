@@ -74,33 +74,33 @@ function isObjectFreeze(callee: ts.Expression) {
 }
 
 function takesDeadlineOptions(callee: ts.Expression): boolean {
-  const node = unwrapExpression(callee);
-  const name = ts.isIdentifier(node)
-    ? node.text
-    : ts.isPropertyAccessExpression(node)
+  let node = unwrapExpression(callee);
+  while (true) {
+    if (ts.isCallExpression(node)) {
+      node = unwrapExpression(node.expression);
+      continue;
+    }
+    const name = ts.isPropertyAccessExpression(node)
       ? node.name.text
-      : undefined;
-  if (
-    ts.isPropertyAccessExpression(node) &&
-    /^(?:get|post|put|patch|delete|head)$/iu.test(node.name.text)
-  ) {
-    const receiver = node.expression;
-    const owner = ts.isIdentifier(receiver)
-      ? receiver.text
-      : ts.isPropertyAccessExpression(receiver)
-        ? receiver.name.text
+      : ts.isIdentifier(node)
+        ? node.text
         : "";
-    return /(?:axios|http|https|client|api|got)$/iu.test(owner);
+    if (
+      name
+        .split(/(?=[A-Z])/u)
+        .some((word) =>
+          /^(?:request|fetch|connect|send|call|invoke|probe|wait|run|exec|spawn|download|upload|client|transport|socket|worker|server|axios|got|http|https|api|browser|page|frame|locator|goto|navigate|launch)$/iu.test(
+            word,
+          ),
+        )
+    ) {
+      return true;
+    }
+    if (!ts.isPropertyAccessExpression(node)) {
+      return false;
+    }
+    node = unwrapExpression(node.expression);
   }
-  return (
-    name
-      ?.split(/(?=[A-Z])/u)
-      .some((word) =>
-        /^(?:request|fetch|connect|send|call|invoke|probe|wait|run|exec|spawn|download|upload|client|transport|socket|worker|server|axios|got)$/iu.test(
-          word,
-        ),
-      ) ?? false
-  );
 }
 
 type TimeoutHit = { key: string; line: number; advisory?: boolean };

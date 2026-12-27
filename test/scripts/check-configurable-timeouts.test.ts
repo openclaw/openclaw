@@ -65,6 +65,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     [],
   );
   expect(advice).toEqual(["src/configurable.ts:1 fixed timeoutMs: 1000"]);
+  write("src/browser.ts", "page.goto(url, { timeout: 9000 });");
+  write("src/axios.ts", "axios.create({ timeout: 5000 });");
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
   write("src/constructor.ts", "new GatewayClient({ timeoutMs: 1900 });");
   write(
@@ -110,6 +112,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "apps/linux/worker.py:1 fixed timeout=3",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "scripts/download.sh:1 fixed --max-time 60",
+    "src/axios.ts:1 fixed timeout: 5000",
+    "src/browser.ts:1 fixed timeout: 9000",
     "src/conditional.ts:1 fixed timeoutMs: 1400",
     "src/conditional.ts:1 fixed timeoutMs: 1500",
     "src/constructor.ts:1 fixed timeoutMs: 1900",
