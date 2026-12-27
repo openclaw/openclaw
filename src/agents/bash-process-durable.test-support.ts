@@ -539,7 +539,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.equal(record?.id, id);
     assert.equal(
       record.execDelivery?.reportRoute,
-      JSON.stringify(["telegram", "123", "work", "42"]),
+      JSON.stringify([JSON.stringify(["telegram", "123", "work", "42"]), null]),
     );
     assert.equal(record?.unitName, systemdDurableSupervisor.unitName(id));
     assert.doesNotMatch(JSON.stringify(record), /synthetic-/);

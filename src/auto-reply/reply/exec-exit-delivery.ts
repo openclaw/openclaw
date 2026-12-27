@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { resolveChannelAccountKey } from "../../routing/account-lookup.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
@@ -46,6 +47,19 @@ function bindReportAccount(route: DeliveryContext | undefined): DeliveryContext 
   return accountId?.trim() ? { ...route, accountId } : undefined;
 }
 
+function reportRouteKey(route: DeliveryContext | undefined): string {
+  if (!route?.channel || !route.accountId) {
+    return "";
+  }
+  const channel = asOptionalRecord(getSessionEventRuntimeConfig().channels?.[route.channel]);
+  const sender = resolveChannelAccountKey(
+    asOptionalRecord(channel?.accounts),
+    route.accountId,
+    route.channel,
+  );
+  return JSON.stringify([channelRouteDedupeKey(route), sender]);
+}
+
 export function captureExecExitDelivery(
   target: SessionEventTarget,
   route: DeliveryContext | undefined,
@@ -54,18 +68,16 @@ export function captureExecExitDelivery(
 ): ExecExitDelivery | undefined {
   const visibility =
     target.deliver !== false ? "automatic" : target.privateParentCompletion ? "parent" : "private";
-  if (!replyOnExit) {
+  if (!replyOnExit || readSessionEventTargetScheduledOrigin(target)) {
     return visibility === "automatic" ? undefined : { visibility };
   }
   if (internal || target.execReportDisabled || visibility === "private") {
     return { visibility: "private" };
   }
   const original = bindReportAccount(target.deliveryContext);
-  const routeKey = channelRouteDedupeKey(original);
+  const routeKey = reportRouteKey(original);
   const reportRoute =
-    original && (!route || channelRouteDedupeKey(bindReportAccount(route)) === routeKey)
-      ? routeKey
-      : "";
+    original && (!route || reportRouteKey(bindReportAccount(route)) === routeKey) ? routeKey : "";
   return { visibility, reportRoute };
 }
 
@@ -101,8 +113,8 @@ export function resolveExecExitDelivery(
     (!restricted || parent) &&
     Boolean(saved.reportRoute) &&
     destination !== undefined &&
-    channelRouteDedupeKey(destination) === saved.reportRoute &&
-    channelRouteDedupeKey(bindReportAccount(target.deliveryContext)) === saved.reportRoute;
+    reportRouteKey(destination) === saved.reportRoute &&
+    reportRouteKey(bindReportAccount(target.deliveryContext)) === saved.reportRoute;
   return { parent, restricted, marked, report, destination: report ? destination : undefined };
 }
 
@@ -131,7 +143,7 @@ export async function checkExecReportRoute(
   if (
     !route?.channel ||
     !route.accountId ||
-    channelRouteDedupeKey(route) !== key ||
+    reportRouteKey(route) !== key ||
     !(await allowsExecReport(cfg, sessionKey, entry))
   ) {
     return false;

@@ -884,6 +884,14 @@ describe("session event target custody", () => {
 
   it("withholds a private final after its named account disappears", async ({ state: { env } }) => {
     const named = route.accountId;
+    const config = {
+      agents: { entries: { main: {} } },
+      bindings: [{ agentId: "main", match: { channel: "telegram", accountId: named } }],
+    };
+    setRuntimeConfigSnapshot({
+      ...config,
+      channels: { telegram: { accounts: { [named]: { enabled: true } } } },
+    });
     const plugin = createChannelTestPluginBase({
       id: "telegram",
       config: { listAccountIds: () => [named] },
@@ -896,8 +904,30 @@ describe("session event target custody", () => {
     expect(key).toBeTruthy();
     const allowed = () => checkExecReportRoute(target, key!, () => {});
     expect(await allowed()).toBe(true);
+    setRuntimeConfigSnapshot({ ...config, channels: { telegram: { enabled: true } } });
+    expect(await allowed()).toBe(false);
     loaded.mockReturnValue(createChannelTestPluginBase({ id: "telegram" }));
     expect(await allowed()).toBe(false);
+  });
+
+  it("ignores a report request on a scheduled wake without removing ordinary visibility", async ({
+    state: { env },
+    onTestFinished,
+  }) => {
+    const runId = "scheduled-report";
+    registerAgentRunContext(runId, { ...eventScope, sessionEventScheduledOrigin: true });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const target = await withGatewayToolCallerIdentity(
+      {
+        ...eventScope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      () =>
+        captureTarget("main", sessionKey, { env, replyOnExit: true, retainScheduledOrigin: true }),
+    );
+    expect(target.deliver).toBeUndefined();
+    expect(captureExecExitDelivery(target, route, true, false)).toBeUndefined();
   });
 
   it("keeps private ancestry across recovered exits but never inherits the report request", async ({
