@@ -1,6 +1,7 @@
 import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
+import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { makeAssistantMessageFixture as message } from "../test-helpers/assistant-message-fixtures.js";
 import {
   buildAssistantFailoverSignal as signal,
@@ -65,6 +66,39 @@ describe("buildAssistantFailoverSignal provider timing", () => {
       new Headers(),
     );
     expect(classify(message(projectProviderError(error)), { providerOwner: null })).toBe("billing");
+  });
+
+  it.each([
+    ["Retry in 6 seconds.", 6_000],
+    [{ message: "Retry in 6 seconds." }, 6_000],
+    [{ error: { message: "Retry in 6 seconds." } }, 6_000],
+    [{ received: { message: "Retry in 6 seconds." } }, 300_000],
+    [{ message: `Invalid value for 'mode': "Retry in 6 seconds."` }, 300_000],
+  ] as const)("reads only the current wait in a detached response (%j)", (body, expected) => {
+    const error = Object.assign(new Error("Too many requests"), {
+      status: 429,
+      headers: new Headers(exhaustedTokens),
+      response: { body },
+    });
+    expect(resolveRetryAfterMs(error.message, Date.now(), error)).toBe(expected);
+    expect(signalFor(error).retryAfterMs).toBe(expected);
+  });
+
+  it.each(["body", "data"])("uses the last attempt under response.%s for timing", (key) => {
+    const error = Object.assign(new Error("Too many requests"), {
+      status: 429,
+      headers: new Headers(exhaustedTokens),
+      response: {
+        [key]: {
+          attempts: [
+            { status: 429, message: "Retry in 75 seconds." },
+            { status: 429, message: "Retry in 6 seconds." },
+          ],
+        },
+      },
+    });
+    expect(resolveRetryAfterMs(error.message, Date.now(), error)).toBe(6_000);
+    expect(signalFor(error).retryAfterMs).toBe(6_000);
   });
 
   it("keeps Gemini RetryInfo that body truncation would cut off, in any key order", () => {

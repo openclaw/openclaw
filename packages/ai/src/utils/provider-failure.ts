@@ -125,6 +125,39 @@ export function ownDataValue(value: unknown, key: string): unknown {
     : undefined;
 }
 
+// Both the display projection and retry timing need the SDK's response
+// body. Timing also runs on thrown errors, so never invoke their getters.
+export function providerErrorParts(error: unknown) {
+  const response = asOptionalRecord(ownDataValue(error, "response"));
+  const nestedError =
+    asOptionalRecord(ownDataValue(error, "error")) ??
+    asOptionalRecord(ownDataValue(response, "error")) ??
+    asOptionalRecord(ownDataValue(ownDataValue(error, "payload"), "error"));
+  const bodyValue =
+    ownDataValue(error, "errorBody") ??
+    ownDataValue(error, "body") ??
+    ownDataValue(response, "body") ??
+    ownDataValue(response, "data") ??
+    nestedError;
+  return { response, nestedError, bodyValue };
+}
+
+// An SDK can report a status outside the response and put the only
+// explicit wait inside it. An attempt list owns its own selection.
+export function detachedRetryMessage(source: unknown) {
+  const value = typeof source === "string" ? source : providerErrorParts(source).bodyValue;
+  if (typeof value === "string" && !/^\s*[{[]/u.test(value)) {
+    return value;
+  }
+  const body = typeof value === "string" ? safeParseJsonRecord(value) : value;
+  const nested = ownDataValue(body, "error");
+  if (Array.isArray(ownDataValue(nested, "attempts") ?? ownDataValue(body, "attempts"))) {
+    return undefined;
+  }
+  const message = ownDataValue(nested, "message") ?? ownDataValue(body, "message");
+  return typeof message === "string" ? message : undefined;
+}
+
 // Extraction and rejection filtering must traverse the same diagnostic fields.
 export const FAILOVER_DETAIL_KEYS: readonly string[] = [
   "message",
@@ -163,10 +196,24 @@ function readRetryDiagnostic(text: string) {
   // Interactions reports a failed HTTP response as a message, sometimes
   // carrying an SSE error frame. Unwrap the transport prefix only. An
   // arbitrary JSON fragment in a rejected value cannot supply a delay.
-  const body = diagnosticBody(status?.rest ?? text, Boolean(status)).replace(
-    /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:[ \t]*(?:event:[ \t]*error[ \t]*\r?\ndata:[ \t]*)?(?=[{[])/i,
+  const message = diagnosticBody(status?.rest ?? text, Boolean(status));
+  let body = message.replace(
+    /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:[ \t]*/i,
     "",
   );
+  if (body !== message && /^(?:event:|data:|:)/.test(body)) {
+    // As in the Interactions stream, consecutive data lines form one
+    // event. Never join separate events or consume unrelated event types.
+    const lines = body.split(/\r\n|\r|\n/);
+    if (lines.some((line) => !/^(?:data:|:|event:[ \t]*error[ \t]*$)/.test(line))) {
+      return undefined;
+    }
+    body = lines
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5))
+      .join("\n")
+      .trim();
+  }
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;

@@ -162,6 +162,17 @@ describe("provider error retry authority", () => {
     },
   );
 
+  it.each(["\n", "\r\n", "\r"])("reads one SSE error with multiple data lines (%j)", (newline) => {
+    const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
+    const data = JSON.stringify({ error: { details: [info] } });
+    const frame = "Google Interactions API error HTTP 429: ";
+    const split = data.replace("[{", "[" + newline + "data: {");
+    expect(googleDelay(frame + "data: " + data)).toBe(75);
+    expect(googleDelay(frame + "event: error" + newline + "data: " + split)).toBe(75);
+    expect(googleDelay(frame + "event: update" + newline + "data: " + data)).toBeUndefined();
+    expect(googleDelay(frame + "data: {}" + newline + newline + "data: " + data)).toBeUndefined();
+  });
+
   it("honors a typed response wait beside the selected attempt", () => {
     const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" };
     const earlier = { status: 503, details: { details: [{ ...info, retryDelay: "75s" }] } };

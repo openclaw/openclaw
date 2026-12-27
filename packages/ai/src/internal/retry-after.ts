@@ -259,7 +259,7 @@ export function parseRetryAfterTextSeconds(
   return retryAtMs === undefined ? undefined : Math.max(0, (retryAtMs - nowMs) / MS_PER_SECOND);
 }
 
-function parseRetryTextFloorSeconds(text: unknown, nowMs: number): number | undefined {
+export function parseRetryTextFloorSeconds(text: unknown, nowMs: number): number | undefined {
   if (typeof text !== "string" || !text) {
     return undefined;
   }

@@ -2,7 +2,7 @@ import {
   RETRY_AFTER_TEXT_RE,
   parseGoogleRetryDelaySeconds,
   parseRetryAfterErrorTiming,
-  parseRetryAfterTextSeconds,
+  parseRetryTextFloorSeconds,
 } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
@@ -12,6 +12,7 @@ import {
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
+  detachedRetryMessage,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
   extractProviderWrappedHttpStatus,
@@ -100,17 +101,6 @@ function hasRateLimitRetryContext(signal: Pick<FailoverSignal, "message" | "stat
   );
 }
 
-function proseRetrySeconds(message: string | undefined, nowMs: number): number | undefined {
-  let floor: number | undefined;
-  for (const match of message?.matchAll(new RegExp(RETRY_AFTER_VALUE_RE, "gi")) ?? []) {
-    const seconds = parseRetryAfterTextSeconds(match[1]?.trim() ?? "", nowMs);
-    if (seconds !== undefined) {
-      floor = Math.max(floor ?? 0, seconds);
-    }
-  }
-  return floor;
-}
-
 function maxDefined(...values: Array<number | undefined>): number | undefined {
   const defined = values.filter((value): value is number => value !== undefined);
   return defined.length > 0 ? Math.max(...defined) : undefined;
@@ -185,7 +175,7 @@ function retryTextSeconds(
   // envelope using the same attempt selection as the text reader.
   return maxDefined(
     parseGoogleRetryDelaySeconds(diagnostic),
-    proseRetrySeconds(message, nowMs),
+    parseRetryTextFloorSeconds(message, nowMs),
     claudeResetSeconds(message, nowMs),
   );
 }
@@ -197,10 +187,22 @@ export function resolveRetryAfterMs(
 ): number | undefined {
   const body = typeof errorBody === "string" ? safeParseJsonRecord(errorBody) : errorBody;
   const headers = parseRetryAfterErrorTiming(body, nowMs);
-  const { retryMessage, retryDiagnostic } = resolveRetryEvidence(message, errorBody);
+  const { retryMessage, retryDiagnostic, hasSelectedAttempt } = resolveRetryEvidence(
+    message,
+    errorBody,
+  );
+  // A detached wait contributes timing only. Keep a selected attempt in
+  // charge of its own prose and filter quoted input before reading a floor.
+  const detached = hasSelectedAttempt ? undefined : detachedRetryMessage(errorBody);
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
+      detached
+        ? parseRetryTextFloorSeconds(
+            resolveFailoverEvidence({ message: detached }).retryMessage,
+            nowMs,
+          )
+        : undefined,
       retryTextSeconds(retryMessage, nowMs, retryDiagnostic),
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;

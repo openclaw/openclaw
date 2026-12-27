@@ -5,7 +5,11 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { FAILOVER_DETAIL_KEYS, retryDetailKeys } from "../../shared/assistant-error-format.js";
+import {
+  FAILOVER_DETAIL_KEYS,
+  providerErrorParts,
+  retryDetailKeys,
+} from "../../shared/assistant-error-format.js";
 import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
@@ -149,8 +153,11 @@ export function readDirectErrorDetails(error: unknown, purpose: "classification"
   const read = purpose === "classification" ? sdkField : ownValue;
   return extractDetails(read, [
     read(record, "param"),
-    read(record, "errorBody"),
-    read(record, "body"),
+    // Use the same response body for an attempt list and for a direct
+    // wait. Classification still examines the SDK's separate diagnostics.
+    ...(purpose === "timing"
+      ? [providerErrorParts(record).bodyValue]
+      : [read(record, "errorBody"), read(record, "body")]),
     read(record, "detail"),
     read(record, "error"),
     Array.isArray(ownValue(record, "attempts")) ? projectedAttemptBody(record) : undefined,

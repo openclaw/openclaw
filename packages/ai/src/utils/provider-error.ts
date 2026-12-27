@@ -11,6 +11,7 @@ import {
 import {
   apiErrorInfo,
   captureApiRejection,
+  providerErrorParts,
   rejectionStatus,
   replayedProviderFailure,
   rememberProviderFailure,
@@ -126,16 +127,10 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const error = asOptionalRecord(snapshot);
-  const response = asOptionalRecord(error?.response);
-  const nestedError =
-    asOptionalRecord(error?.error) ??
-    asOptionalRecord(response?.error) ??
-    asOptionalRecord(asOptionalRecord(error?.payload)?.error);
+  const { response, nestedError, bodyValue } = providerErrorParts(error);
   const status = [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
     (value): value is number => typeof value === "number" && Number.isFinite(value),
   );
-  const bodyValue =
-    error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
   const body = stringifyField(bodyValue);
   const originalMessage =
     (typeof snapshot === "string" ? snapshot : undefined) ??

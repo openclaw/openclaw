@@ -695,6 +695,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
     signal,
     rejectedInput: rejection.kind,
     selectedErrorLabels,
+    hasSelectedAttempt: Boolean(rejection.attempt),
     retryDiagnostic,
     retryMessage: keepHeadline ? `${message}\n${selected}` : (selected ?? signal.message),
   };
