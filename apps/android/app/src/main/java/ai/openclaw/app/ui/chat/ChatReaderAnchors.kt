@@ -92,21 +92,21 @@ internal class ChatReaderAnchors(
       return stream
     }
     val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
-    if (paused == null || (stream != null && stream.owner?.owner != owner)) {
+    if (stream != null && (paused == null || stream.owner?.owner != owner)) {
       SideEffect { held = live }
       return stream
     }
     val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
+    if (paused == null && refresh == null) {
+      SideEffect { held = live }
+      return stream
+    }
     val run = refresh?.run ?: stream?.takeIf { it.readerKey == last.readerKey }?.owner ?: checkNotNull(last.owner)
-    val saved =
-      history.rows.asReversed().firstNotNullOfOrNull { item ->
-        val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
-        item.takeIf { message.role == "assistant" && message.runId == run.runId && !message.isSyntheticDisplay && message.phase != "commentary" }
-      }
+    val saved = history.savedReply(run.runId)
     if (saved != null) {
       SideEffect {
         held = live
-        if (reading === paused) {
+        if (paused != null && reading === paused) {
           val position = paused.bookmark(saved)
           clearReading()
           pendingReply = position
@@ -125,6 +125,12 @@ internal class ChatReaderAnchors(
     SideEffect { held = acknowledged }
     return acknowledged
   }
+
+  private fun PreparedChatHistory.savedReply(runId: String): ChatTimelineItem.Message? =
+    rows.asReversed().firstNotNullOfOrNull { item ->
+      val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
+      item.takeIf { message.role == "assistant" && message.runId == runId && !message.isSyntheticDisplay && message.phase != "commentary" }
+    }
 
   private fun Row.matchingText(
     paragraph: String,

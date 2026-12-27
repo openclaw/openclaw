@@ -1,0 +1,3 @@
+# Regression coverage for keeping a finished Android reply visible while following
+# the latest message until the saved history copy arrives.
+52

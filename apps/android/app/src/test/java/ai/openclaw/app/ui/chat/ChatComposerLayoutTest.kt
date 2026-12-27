@@ -1028,6 +1028,58 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun finishedReplyStaysWhileFollowingUntilSavedHistoryArrives() {
+    selectReaderGateway()
+    val run = "reader-run"
+    val answer = "The finished answer stays visible while the saved copy loads."
+    val finished = AtomicBoolean()
+    val releaseHistory = CompletableDeferred<Unit>()
+
+    fun message() =
+      buildJsonObject {
+        put("role", JsonPrimitive("assistant"))
+        put("runId", JsonPrimitive(run))
+        put("timestamp", JsonPrimitive(1_783_555_320_000L))
+        put("content", JsonPrimitive(answer))
+      }
+    withReaderHistory(
+      assistantCount = 12,
+      inFlightRunId = run,
+      historyReply = { history ->
+        if (!finished.get()) {
+          history
+        } else {
+          releaseHistory.await()
+          val messages =
+            buildJsonArray {
+              history.getValue("messages").jsonArray.forEach { add(it) }
+              add(message())
+            }
+          JsonObject(history - "inFlightRun" + ("messages" to messages))
+        }
+      },
+    ) { model ->
+      try {
+        val session = model.chatSessionKey.value
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 1, answer, answer)) }
+        composeRule.onNodeWithText(answer, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.runOnIdle {
+          finished.set(true)
+          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, 2, assistantText = answer))
+        }
+        composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == 0 } }
+        composeRule.mainClock.advanceTimeBy(3_000)
+        composeRule.onNodeWithText(answer, useUnmergedTree = true).assertIsDisplayed()
+      } finally {
+        releaseHistory.complete(Unit)
+      }
+      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.role == "assistant" && it.runId == run } } }
+      composeRule.waitForIdle()
+      composeRule.onNodeWithText(answer, useUnmergedTree = true).assertIsDisplayed()
+    }
+  }
+
+  @Test
   fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
 
   @Test
