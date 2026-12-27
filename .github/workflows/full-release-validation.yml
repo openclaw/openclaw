@@ -2295,8 +2295,19 @@ jobs:
           fi
 
           deadline=$((SECONDS + 8400))
+          poll_error="$(mktemp)"
+          trap 'rm -f "$poll_error"' EXIT
           while :; do
-            run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
+            for attempt in 1 2 3; do
+              if run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 2>"$poll_error")"; then
+                break
+              fi
+              cat "$poll_error" >&2
+              grep -Eq 'dial tcp [^ ]+:443: i/o timeout$' "$poll_error" || exit 1
+              (( attempt < 3 && SECONDS + attempt * 10 < deadline )) || exit 1
+              sleep $((attempt * 10))
+              (( SECONDS < deadline )) || exit 1
+            done
             jq -e \
               --arg repository "$GITHUB_REPOSITORY" \
               --arg branch "$CHILD_WORKFLOW_REF" \
