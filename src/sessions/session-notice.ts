@@ -6,7 +6,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isDeliveryRecoveryOwnedRetry,
   isRetryableDeliveryNotSentError,
+  resolveDeliveryNotSentRetryability,
 } from "../infra/delivery-recovery.shared.js";
+import { isOutboundDeliveryError } from "../infra/outbound/deliver-types.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
@@ -99,8 +101,7 @@ export async function postSessionNotice(
     config: OpenClawConfig;
     pluginId: string;
     pluginOwner?: { assertCurrent?: () => void };
-    transcriptDisplayOnly?: true;
-    onRetryableNoSend?: () => void;
+    ownerPost?: { onRetryableNoSend: () => void; onChannelRejected: () => void };
     onlyTo?: { channel?: string; to?: string; accountId?: string; threadId?: string | number };
   },
 ): Promise<PostSessionNoticeResult> {
@@ -176,6 +177,7 @@ export async function postSessionNotice(
       }) !== "deny"
         ? planned
         : undefined;
+    let channelRejected = false;
     if (delivery) {
       assertCurrent();
       try {
@@ -190,7 +192,7 @@ export async function postSessionNotice(
               : { text: notice.text },
           ],
           session: buildOutboundSessionContext({ cfg: config, sessionKey, agentId }),
-          transcriptDisplayOnly: params.transcriptDisplayOnly,
+          transcriptDisplayOnly: params.ownerPost ? true : undefined,
           deliveryIntentId: `${SESSION_NOTICE_COMPLETION_RETENTION.idPrefix}${params.pluginId}:${idempotencyKey}`,
           reusePendingDeliveryIntent: true,
           completionRetention: SESSION_NOTICE_COMPLETION_RETENTION,
@@ -210,20 +212,27 @@ export async function postSessionNotice(
           sessionGeneration,
         );
         if (
-          params.onRetryableNoSend &&
+          params.ownerPost &&
           unsentBeforeDelivery &&
           !durableMessageBatchMayHaveReachedRecipient(send)
         ) {
-          // A reused pending or completed intent can return no visible result. Only
-          // explicit suppression or an unowned pre-send failure permits another post.
-          retryableNoSend =
-            send.status === "suppressed"
-              ? send.reason !== "no_visible_result"
-              : send.status === "failed" &&
-                isRetryableDeliveryNotSentError(send.error) &&
-                !isDeliveryRecoveryOwnedRetry(send.error);
+          if (send.status === "suppressed") {
+            // Reusing a pending or completed intent can return no visible result.
+            retryableNoSend = send.reason !== "no_visible_result";
+          } else if (send.status === "failed" && !isDeliveryRecoveryOwnedRetry(send.error)) {
+            // Only the owner notice can finish privately after a permanent refusal.
+            // A recovery worker with custody might still deliver the channel message.
+            channelRejected =
+              isOutboundDeliveryError(send.error) &&
+              send.error.queueCustody === "released" &&
+              resolveDeliveryNotSentRetryability(send.error) === false;
+            retryableNoSend = channelRejected || isRetryableDeliveryNotSentError(send.error);
+            if (channelRejected) {
+              params.ownerPost.onChannelRejected();
+            }
+          }
         }
-        if (send.status === "failed" || send.status === "partial_failed") {
+        if ((send.status === "failed" || send.status === "partial_failed") && !channelRejected) {
           throw send.error;
         }
       } catch (error) {
@@ -267,10 +276,10 @@ export async function postSessionNotice(
       rethrowRevocation();
       return { status: "failed", stage: "transcript", error: String(error) };
     }
-    return { status: "posted", delivered: Boolean(delivery) };
+    return { status: "posted", delivered: Boolean(delivery) && !channelRejected };
   } finally {
     if (retryableNoSend) {
-      params.onRetryableNoSend?.();
+      params.ownerPost?.onRetryableNoSend();
     }
   }
 }

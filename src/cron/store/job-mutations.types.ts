@@ -35,6 +35,7 @@ type CronJobMutationOptions = Pick<
   operatorSourceCaptured?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
   declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery">;
+  scriptRoomSessionKey?: string;
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };

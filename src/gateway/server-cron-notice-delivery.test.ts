@@ -35,6 +35,7 @@ import {
   waitForGatewayRootWorkIdle,
 } from "../process/gateway-work-admission.js";
 import * as sessionNotice from "../sessions/session-notice.js";
+import { projectTranscriptForModel } from "../shared/transcript-model-context.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
@@ -76,7 +77,7 @@ async function readProjectedMessages(sessionKey: string) {
   return projectChatDisplayMessages(entries.map((entry) => entry.message));
 }
 
-async function expectOnlyNextQuestion() {
+async function contextWithNextQuestion() {
   const owner = expectDefined(
     await sessionNotice.captureSessionGeneration({
       config: getRuntimeConfigSnapshot()!,
@@ -88,7 +89,12 @@ async function expectOnlyNextQuestion() {
   const next = await SessionManager.openAsync(owner);
   const question = makeUserMessage("What is on the calendar?", Date.now());
   await next.appendMessageAsync(question);
-  expect(next.buildSessionContext().messages).toEqual([question]);
+  return { messages: next.buildSessionContext().messages, question };
+}
+
+async function expectOnlyNextQuestion() {
+  const { messages, question } = await contextWithNextQuestion();
+  expect(messages).toEqual([question]);
 }
 
 async function shownNoticeRoles(
@@ -637,6 +643,8 @@ it.each([
   "suppressed before rebound",
   "identityless before rebound",
   "prior receipt before rebound",
+  "permanently refused",
+  "permanently refused before rebound",
 ] as const)("settles owner renewal notices when the first post is %s", async (first) => {
   const detail = {
     kind: "missing-creator-channel",
@@ -676,6 +684,15 @@ it.each([
       first === "sent before rebound" || first === "prior receipt before rebound" ? "sent" : "",
     ...(first === "suppressed before rebound" ? { outcome: "not_sent" as const } : {}),
   }));
+  const permanent = first.startsWith("permanently refused");
+  if (permanent) {
+    sendText.mockRejectedValue(
+      new PlatformMessageNotDispatchedError("channel refused", {
+        cause: undefined,
+        retryable: false,
+      }),
+    );
+  }
   using capture = vi.spyOn(cronJobTurnTarget, "captureCronJobTurnTarget");
   const append = transcript.appendAssistantMessageToSessionTranscript;
   using receipt = vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript");
@@ -723,6 +740,8 @@ it.each([
       receipt.mockImplementationOnce((params) =>
         append({ ...params, expectedSessionId: "replaced" }),
       );
+    }
+    if (rebound || permanent) {
       batch.mockImplementationOnce(async (...args) => {
         const previous = captureActivePluginRegistrySnapshot();
         using _ = { [Symbol.dispose]: () => rollbackStagedPluginRegistry(previous) };
@@ -778,7 +797,44 @@ it.each([
     expect(enqueue).not.toHaveBeenCalled();
   } else {
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
-    await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: false });
+    const outcome = await enqueue.mock.results[0]?.value;
+    if (permanent) {
+      await expect(batch.mock.results[0]?.value).resolves.toMatchObject({
+        status: "failed",
+        error: { queueCustody: "released", cause: { retryable: false } },
+      });
+      expect(sendText).toHaveBeenCalledOnce();
+      if (!rebound) {
+        await expect(post.mock.results[0]?.value).resolves.toEqual({
+          status: "posted",
+          delivered: false,
+        });
+        expect(outcome).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(status()).toBe("delivered"));
+        await run();
+        expect(post).toHaveBeenCalledOnce();
+        expect(batch).toHaveBeenCalledOnce();
+        expect(sendText).toHaveBeenCalledOnce();
+        expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+        const { messages, question } = await contextWithNextQuestion();
+        expect(projectTranscriptForModel(messages.slice(0, -1))).toEqual([]);
+        expect(projectTranscriptForModel(messages)).toEqual([
+          expect.objectContaining({
+            role: "user",
+            synthetic: true,
+            content: [
+              expect.objectContaining({
+                type: "text",
+                text: expect.stringMatching(/it grants no permission[\s\S]*toolsAllowMode/),
+              }),
+            ],
+          }),
+          question,
+        ]);
+        return;
+      }
+    }
+    expect(outcome).toMatchObject({ ok: false });
   }
   const readFailed = first === "final session read failed";
   expect(batch).toHaveBeenCalledTimes(beforePost || readFailed || first === "rejected" ? 0 : 1);
@@ -790,7 +846,7 @@ it.each([
     expect(await readProjectedMessages(SESSION)).toEqual([]);
   }
   route.mockRestore();
-  if (rebound) {
+  if (rebound && !permanent) {
     await expect(batch.mock.results[0]?.value).resolves.toMatchObject(
       first === "sent before rebound"
         ? { status: "sent" }
@@ -805,6 +861,9 @@ it.each([
           },
     );
     expect(sendText).toHaveBeenCalledOnce();
+  }
+  if (rebound) {
+    expect(receipt).toHaveBeenCalledOnce();
     await expect(receipt.mock.results[0]?.value).resolves.toMatchObject({
       ok: false,
       code: "session-rebound",
@@ -814,7 +873,7 @@ it.each([
     first === "uncertain" ||
     first === "partial" ||
     first === "retained" ||
-    (rebound && first !== "suppressed before rebound")
+    (rebound && !permanent && first !== "suppressed before rebound")
   ) {
     await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({
       deliveryUnknown: true,

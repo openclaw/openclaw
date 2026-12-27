@@ -66,7 +66,13 @@ function applyCronStreamOperatorSource(params: {
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
   "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
-> & { nowMs: number };
+> & { nowMs: number; requireScriptRoom?: (sessionKey: string) => void };
+
+export function cronCreatorChannelRequiredError() {
+  return new TypeError(
+    `This automation needs its creator channel. No changes were saved. ${CRON_CREATOR_CHANNEL_RECOVERY}`,
+  );
+}
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
   const {
@@ -533,14 +539,24 @@ export function planCronJobMutation(
       if (
         previousJob &&
         nextJob.enabled &&
-        cronJobNeedsCreatorReauthorization({ job: nextJob }) &&
+        cronJobNeedsCreatorReauthorization({
+          job: nextJob,
+          scriptRoomSessionKey: options.scriptRoomSessionKey,
+        }) &&
         (!previousJob.enabled ||
           explicitlyMutatesToolsAllow ||
           !cronJobNeedsCreatorReauthorization({ job: previousJob }))
       ) {
-        throw new TypeError(
-          `This automation needs its creator channel. No changes were saved. ${CRON_CREATOR_CHANNEL_RECOVERY}`,
-        );
+        const key = nextJob.owner?.sessionKey?.trim();
+        if (
+          !key ||
+          nextJob.payload.kind === "agentTurn" ||
+          nextJob.openClawIdSuspension ||
+          !snapshot.requireScriptRoom
+        ) {
+          throw cronCreatorChannelRequiredError();
+        }
+        snapshot.requireScriptRoom(key);
       }
       if (
         previousJob?.ownerTransferPending &&

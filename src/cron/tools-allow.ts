@@ -1,7 +1,7 @@
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
-import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
+import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
   resolveCronScheduledToolPolicy,
@@ -86,6 +86,7 @@ function cronJobRunAdmitsScheduledAccount(job: CronCreatorReauthorizationJob): b
 
 export function cronJobNeedsCreatorReauthorization(params: {
   job: CronCreatorReauthorizationJob;
+  scriptRoomSessionKey?: string;
 }): boolean {
   const { job } = params;
   if (job.openClawIdSuspension) {
@@ -108,11 +109,16 @@ export function cronJobNeedsCreatorReauthorization(params: {
   const caller = resolveScheduledToolCallerContext({
     scheduledToolPolicy: { ...policy, ownerOrigin },
   });
-  // A dashboard origin can authorize reads without supplying a named account's
-  // channel. In that case only a group session can supply it at execution.
+  if (
+    caller.local ||
+    caller.channel ||
+    resolveSessionKeyConversationScope(policy.ownerSessionKey)
+  ) {
+    return false;
+  }
+  // Script preparation also reads the room recorded on a fork. An agent turn
+  // must pass its account check before the requester policy reads that row.
   return (
-    !caller.local &&
-    !caller.channel &&
-    parseRawSessionConversationRef(policy.ownerSessionKey)?.channel === undefined
+    job.payload?.kind === "agentTurn" || params.scriptRoomSessionKey !== policy.ownerSessionKey
   );
 }

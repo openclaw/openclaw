@@ -1,8 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { withPluginStatePublication } from "../../plugin-state/plugin-state-publication.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import { readSessionConversationScope } from "../../sessions/session-conversation-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
@@ -21,7 +24,7 @@ import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
-import { planCronJobMutation } from "../store/job-mutations.js";
+import { cronCreatorChannelRequiredError, planCronJobMutation } from "../store/job-mutations.js";
 import type {
   CronJobMutation,
   CronJobMutationPlan,
@@ -357,7 +360,7 @@ export function captureCronJobMutationSource(state: CronServiceState) {
   return {
     ...source,
     defaultAgentId: effectiveDefaultAgentId,
-    assertCurrent() {
+    assertCurrent(this: void) {
       source.assertCurrent();
       const currentDefaultAgentId = resolveDefaultAgentId();
       if (
@@ -379,15 +382,39 @@ export async function prepareCronJobMutation(
 ): Promise<CronJobMutationPlan> {
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
   source.assertCurrent();
+  let scriptRoomSessionKey: string | undefined;
   const plan = planCronJobMutation(
     state.store!,
     mutation,
     {
       ...snapshot.scheduler?.config,
       nowMs: snapshot.nowMs,
+      requireScriptRoom: (key) => {
+        scriptRoomSessionKey = key;
+      },
     },
     prepareDelivery,
   );
+  if (scriptRoomSessionKey && (mutation.kind === "update" || mutation.kind === "add")) {
+    // The commit worker replays this plan synchronously against the current job.
+    // Carry only the checked owner key. Execution rereads the room and its policy.
+    const agentId = resolveAgentIdFromSessionKey(scriptRoomSessionKey, source.defaultAgentId);
+    const entry = await readSessionEntryReadOnlyInWorker(
+      {
+        sessionKey: scriptRoomSessionKey,
+        agentId,
+        storePath: state.deps.resolveSessionStorePath?.(agentId) ?? state.deps.sessionStorePath,
+        env: state.deps.env,
+        projection: [],
+        readConsistency: "latest",
+      },
+      source.assertCurrent,
+    );
+    if (!readSessionConversationScope(entry?.forkSource?.conversationScope)) {
+      throw cronCreatorChannelRequiredError();
+    }
+    mutation.options.scriptRoomSessionKey = scriptRoomSessionKey;
+  }
   const schedule =
     mutation.kind === "add"
       ? mutation.input.schedule

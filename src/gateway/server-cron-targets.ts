@@ -1018,10 +1018,20 @@ export function createGatewayCronTargetResolver(
         assertSessionEventTargetCurrent(expectedTarget);
         try {
           const request = {
-            transcriptDisplayOnly: noticeMode === "owner-post" ? true : undefined,
-            onRetryableNoSend: () => {
-              retryableNoSend = true;
-            },
+            ownerPost:
+              noticeMode === "owner-post"
+                ? {
+                    onRetryableNoSend: () => {
+                      retryableNoSend = true;
+                    },
+                    onChannelRejected: () => {
+                      log.warn(
+                        { jobId },
+                        "cron: channel rejected the notice before dispatch, posting privately",
+                      );
+                    },
+                  }
+                : undefined,
             config: getRuntimeConfig(),
             pluginId: "cron",
             generation: {
