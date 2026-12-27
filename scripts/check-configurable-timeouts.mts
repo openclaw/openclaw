@@ -374,16 +374,34 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     }
     if (/^[ \t]*(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s+.*<</iu.test(line)) {
       const words = /(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+/gu;
-      for (const [word] of line.matchAll(words)) {
+      const [instruction, ...operands] = Array.from(line.matchAll(words), ([word]) => word);
+      const command = operands.filter((word) => !word.startsWith("--") && !word.startsWith("<<"));
+      const shell = /^(?:\/[^\s]+\/)?(?:ba|da|k|z)?sh$/u;
+      const script =
+        instruction?.toUpperCase() === "RUN" &&
+        operands.filter((word) => word.startsWith("<<")).length === 1 &&
+        (command.length === 0 || (command.length === 1 && shell.test(command[0]!)));
+      for (const word of operands) {
         const marker = /^\d*<<(-?)([^<]+)$/u.exec(word);
         if (!marker) {
           continue;
         }
         const [tag] = splitPromptArgs(marker[2]!);
         const end = new RegExp(`^${marker[1] ? "\\t*" : ""}${escapeRegExp(tag!)}$`, "gmu");
-        end.lastIndex = instructions.lastIndex + 1;
-        if (!end.test(text)) {
+        const bodyStart = instructions.lastIndex + 1;
+        end.lastIndex = bodyStart;
+        const terminator = end.exec(text);
+        if (!terminator) {
           return offsets;
+        }
+        if (script) {
+          const body = text.slice(bodyStart, terminator.index);
+          const interpreter = /^#![^\r\n]*/u.exec(body)?.[0];
+          if (!interpreter || /(?:^|[\s/])(?:ba|da|k|z)?sh(?:\s|$)/u.test(interpreter)) {
+            for (const offset of scan(body)) {
+              offsets.add(bodyStart + offset);
+            }
+          }
         }
         instructions.lastIndex = end.lastIndex;
       }

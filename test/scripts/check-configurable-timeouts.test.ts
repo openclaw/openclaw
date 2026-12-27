@@ -740,6 +740,23 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ["RUN curl --max-time=30 example.test", false],
     ["TEXT", null],
     ["RUN curl --max-time=30 example.test", true],
+    ["RUN <<'SCRIPT'", null],
+    ["curl --max-time=30 example.test", true],
+    ['echo "curl --max-time=30"', false],
+    ["SCRIPT", null],
+    ["RUN <<-SH bash", null],
+    ["\twget --read-timeout=30 example.test", true],
+    ["\tSH", null],
+    ["RUN /bin/sh <<BLOCK", null],
+    ["curl --max-time=30 example.test", true],
+    ["BLOCK", null],
+    ["RUN <<PYTHON", null],
+    ["#!/usr/bin/env python3", null],
+    ['print("curl --max-time=30")', false],
+    ["PYTHON", null],
+    ["COPY <<NOTE /help", null],
+    ["curl --max-time=30 example.test", false],
+    ["NOTE", null],
   ] as const;
   write("Dockerfile", dockerfile.map(([line]) => line).join("\n"));
   rows.push(...dockerfile.map(([, blocks], i) => ({ prefix: `Dockerfile:${i + 1} `, blocks })));
