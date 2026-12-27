@@ -294,6 +294,25 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       expect(cliRun.transcriptPrompt).toBeUndefined();
     });
 
+    it("turns off exec completion notices for a CLI run without delivery", async () => {
+      mockCliAnnounce();
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
+      await runJob();
+      expect(h.runCliAgentMock).toHaveBeenCalledTimes(1);
+      expectFields(
+        mockCall(h.runCliAgentMock)[0],
+        { execOverrides: { notifyOnExit: false, notifyOnExitEmptySuccess: false } },
+        "CLI run params",
+      );
+    });
+
+    it("keeps exec completion notices for a CLI run that announces", async () => {
+      mockCliAnnounce();
+      await runJob(announce);
+      const cliRun = expectFields(mockCall(h.runCliAgentMock)[0], {}, "CLI run params");
+      expect(cliRun.execOverrides).toBeUndefined();
+    });
+
     it("keeps automatic exec completion notifications when webhook delivery is active", async () => {
       const route = { mode: "webhook", to: "https://example.invalid/cron" };
       h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, ...route });

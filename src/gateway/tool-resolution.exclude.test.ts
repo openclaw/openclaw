@@ -187,6 +187,25 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     },
   );
 
+  it.each([[{ notifyOnExit: false, notifyOnExitEmptySuccess: false }], [undefined]] as const)(
+    "hands the MCP grant's exec completion notice settings (%j) to mediated exec construction",
+    async (execOverrides) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(execOverrides ? { execOverrides } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.exec?.notifyOnExit).toBe(execOverrides?.notifyOnExit);
+        expect(options?.exec?.notifyOnExitEmptySuccess).toBe(
+          execOverrides?.notifyOnExitEmptySuccess,
+        );
+      }
+    },
+  );
+
   it.each([true, undefined] as const)(
     "hands the MCP grant's prompt narrowing (%s) to mediated exec construction",
     async (sessionEventSteerNarrowed) => {
