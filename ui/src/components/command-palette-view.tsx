@@ -52,7 +52,7 @@ import {
   CommandPaletteHint,
   CommandPaletteInput,
 } from "./command-palette-input.tsx";
-import { createPaletteResults, matchesFilter } from "./command-palette-matches.ts";
+import { createPaletteResults } from "./command-palette-matches.ts";
 import { createModeGlide } from "./command-palette-mode-glide.ts";
 import { keepPaletteReturnNative } from "./command-palette-mode.ts";
 import { pageDestination, selectItem } from "./command-palette-navigation.ts";
@@ -227,6 +227,7 @@ function PaletteSearch(props: {
     !pluginSearchFailed() &&
     !current().sessionSearchFailed &&
     !current().sessionSearchPartial &&
+    !current().sessionSearchTruncation &&
     !current().sessionSearchIndexing;
   return (
     <>
@@ -244,9 +245,7 @@ function PaletteSearch(props: {
                 onClick={() => props.readCurrentProps().onFilterChange(filter)}
               >
                 {t(`palette.filters.${filter}`)}
-                <span>
-                  {results().matches.filter((item) => matchesFilter(item, filter)).length}
-                </span>
+                <span>{results().forFilter(filter).length}</span>
               </button>
             )}
           </For>

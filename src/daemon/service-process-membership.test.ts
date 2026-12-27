@@ -191,11 +191,12 @@ it("classifies the caller when ps stalls on several PIDs at once", () => {
 });
 
 it("does not classify the caller when ps fails for the Gateway", () => {
-  native.spawn.mockImplementation((command: string, args: string[]) =>
-    command === "ps" && args.at(-1) === String(process.pid)
-      ? { status: 0, stdout: psRows(args) }
-      : { status: null, stdout: "", error: new Error("timeout") },
-  );
+  native.spawn.mockImplementation((command: string, args: string[]) => ({
+    ...(command === "ps" && args.at(-1) === String(process.pid)
+      ? { status: 0 }
+      : { status: null, error: new Error("timeout") }),
+    stdout: command === "ps" ? psRows(args, groupRows()) : "",
+  }));
   expect(inspectServiceProcessMembershipSync(gatewayPid, "darwin")).toBe("unknown");
   expect(native.spawn.mock.calls.map(([command, args]) => [command, args.at(-1)])).toEqual([
     ["ps", String(process.pid)],
