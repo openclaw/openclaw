@@ -185,7 +185,6 @@ async function runBrowserDoctor(
     isLoopbackHost(new URL(status.cdpUrl).hostname)
       ? status.detectError
       : undefined;
-  // Status never attaches to an existing browser, so only a live check can tell whether it would work.
   const unattached = usesChromeMcpTransport(status) && !status.running;
   checks.push({
     name: "browser",

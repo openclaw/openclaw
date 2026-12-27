@@ -297,7 +297,6 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
               route === "/doctor" &&
               (toBoolean(req.query.deep) === true || toBoolean(req.query.live) === true);
             const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
-            // Status never attaches Chrome MCP, so the live probe has to come first for it to be current.
             const attachProbe =
               live && capabilities.usesChromeMcp
                 ? await runBrowserLiveProbe(profileCtx, signal)

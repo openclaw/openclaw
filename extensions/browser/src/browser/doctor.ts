@@ -58,7 +58,6 @@ export function buildBrowserDoctorReport(params: {
   });
 
   if (transport === "chrome-mcp") {
-    // Status reads the last attach and never makes one, so "not running" is not a failed attach.
     checks.push({
       id: "attach-target",
       label: "Existing browser attach",
