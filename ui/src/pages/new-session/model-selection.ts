@@ -405,16 +405,13 @@ export abstract class NewSessionModelSelection {
     return { target, runtimeChanged };
   }
 
-  thinkingLevelForSubmission(): string {
-    return this.thinkingLevel;
-  }
-
   protected persistSelection(agentRuntime = this.agentRuntime) {
-    const thinkingLevel = this.thinkingLevelForSubmission();
     this.onSelectionChange({
       model: this.selected,
       ...(agentRuntime !== undefined ? { agentRuntime } : {}),
-      ...(thinkingLevel || !this.rememberedThinkingLevel ? { thinkingLevel } : {}),
+      ...(this.thinkingLevel || !this.withheldThinkingLevel
+        ? { thinkingLevel: this.thinkingLevel }
+        : {}),
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined
         ? {}

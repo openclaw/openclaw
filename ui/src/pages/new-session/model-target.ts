@@ -121,6 +121,7 @@ export function resolveDraftModelControls(params: {
   const inherited = resolveDraftInheritedThinking(
     defaultTarget,
     metadata.catalog,
+    metadata.hasSnapshot && !metadata.displayOnly,
     policy?.restricted ? undefined : agent,
     policy?.restricted ? undefined : defaults,
   );
@@ -163,7 +164,7 @@ export function resolveDraftModelControls(params: {
       modelProvider: defaultTarget?.provider ?? null,
       model: defaultTarget?.model ?? null,
       contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
-      agentRuntime: thinkingProfile?.agentRuntime,
+      agentRuntime: thinkingProfile?.agentRuntime ?? inherited.session.agentRuntime,
       thinkingLevels: thinkingProfile?.thinkingLevels,
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
@@ -191,10 +192,14 @@ function resolveDraftThinkingTarget(
 function resolveDraftInheritedThinking(
   target: DraftModelTarget | null,
   catalog: ModelCatalogEntry[],
+  catalogAnswered: boolean,
   agent?: GatewayAgentRow,
   defaults?: SessionsListResult["defaults"],
 ) {
   const roster = resolveDraftThinkingTarget(target, agent);
+  if (!catalogAnswered) {
+    return { session: roster, defaults };
+  }
   const matchingDefaults =
     defaults?.model === roster.model && defaults?.modelProvider === roster.modelProvider
       ? defaults
@@ -432,7 +437,13 @@ export function reconcileDraftModelSelection(params: {
   }
   const inherited = selected
     ? undefined
-    : resolveDraftInheritedThinking(defaultTarget, params.catalog, agent, defaults);
+    : resolveDraftInheritedThinking(
+        defaultTarget,
+        params.catalog,
+        Boolean(params.confirmedThinkingOnly),
+        agent,
+        defaults,
+      );
   const thinkingProfile = resolveThinkingProfileForSession(
     inherited?.session ??
       resolveDraftThinkingTarget(selectedTarget, undefined, {

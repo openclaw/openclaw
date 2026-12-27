@@ -525,24 +525,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return isDraftAccountModelAvailable(this.draftAccount, this.catalog, this.agentRuntime);
   }
 
-  override thinkingLevelForSubmission(): string {
-    if (!this.thinkingLevel || this.metadataState.retired) {
-      return "";
-    }
-    return reconcileDraftModelSelection({
-      model: this.effectiveModel,
-      agentRuntime: this.agentRuntime,
-      thinkingLevel: this.thinkingLevel,
-      confirmedThinkingOnly: true,
-      agent: this.pendingAgent,
-      defaults: this.pendingContext?.sessions.state.result?.defaults,
-      modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
-      catalog: this.catalog,
-    }).thinkingLevel;
-  }
-
   private reconcileCurrentThinking() {
-    if (this.metadataState.retired) {
+    if (!this.metadataState.hasSnapshot || this.metadataState.displayOnly) {
       return;
     }
     this.reconcileThinkingLevel(
@@ -622,7 +606,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.pendingSelectionGeneration = this.selectionGeneration;
     if (this.metadataState.status === "ready") {
       this.restorePreference();
-    } else if (this.metadataState.status === "error") {
+    } else {
       this.reconcileCurrentThinking();
     }
     this.notify();
@@ -667,6 +651,12 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const { target, runtimeChanged } = change;
     this.metadataState.displayOnly = false;
     if (this.draftAccount && this.draftAccount.provider !== target?.provider) {
+      this.reconcileThinkingLevel({
+        agent: this.pendingAgent,
+        defaults: this.pendingContext?.sessions.state.result?.defaults,
+        modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
+        catalog: this.catalog,
+      });
       this.clearDraftAccount();
       this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
     } else if (this.draftAccount && target) {
