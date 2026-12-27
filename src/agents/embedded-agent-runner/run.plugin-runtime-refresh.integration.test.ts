@@ -821,11 +821,22 @@ async function queueAccountRetry(
       metas.push({ toolName, toolCallId: id, isError: false });
     }
     const sends = afterSteer === "message" ? 1 : 0;
+    const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const pendingToolMedia = delivery.toolMediaUrls?.length
+      ? setReplyPayloadMetadata(
+          {
+            mediaUrls: delivery.toolMediaUrls,
+            audioAsVoice: delivery.toolAudioAsVoice,
+            trustedLocalMedia: delivery.toolTrustedLocalMedia,
+          },
+          { toolVoiceMediaUrls: delivery.toolVoiceMediaUrls },
+        )
+      : undefined;
     return emptyAttempt({
       ...delivery,
       ...(typeof afterSteer === "object"
         ? {
-            toolMediaUrls: [...(delivery.toolMediaUrls ?? []), afterSteer.audio],
+            toolMediaUrls: [...new Set([...(delivery.toolMediaUrls ?? []), afterSteer.audio])],
             toolVoiceMediaUrls: delivery.toolMediaUrls,
             toolTrustedLocalMedia: false,
           }
@@ -838,13 +849,10 @@ async function queueAccountRetry(
               messageEnd: 1 + completed.length,
               finalMessageStart: 1 + completed.length,
               lastAssistant: completed.at(-1) ?? call,
-              pendingToolMedia: delivery.toolMediaUrls?.length
-                ? {
-                    mediaUrls: delivery.toolMediaUrls,
-                    audioAsVoice: delivery.toolAudioAsVoice,
-                    trustedLocalMedia: delivery.toolTrustedLocalMedia,
-                  }
-                : undefined,
+              ...(typeof afterSteer === "object"
+                ? { followingInputMediaUrls: new Set([afterSteer.audio]) }
+                : {}),
+              pendingToolMedia,
               sourceReplyDeliveryState: delivery.didDeliverSourceReplyViaMessageTool
                 ? "delivered"
                 : "missing",
@@ -1101,6 +1109,113 @@ it.each([
     expect(final.replyPayloads[1]?.audioAsVoice).toBeFalsy();
   }
 });
+
+it.each(["mixed", "same thread", "other thread", "remaining audio", "requested again"] as const)(
+  "settles each input's media at delivery (%s)",
+  async (scenario) => {
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const samePath = scenario === "same thread" || scenario === "other thread";
+    const mixed = scenario === "mixed";
+    const again = scenario === "requested again";
+    const recording = "https://example.test/recording.mp3";
+    const voice = "https://example.test/voice.opus";
+    const chart = "https://example.test/chart.png";
+    const summary = "https://example.test/summary.pdf";
+    const sent = samePath ? path.join(state.workspaceDir, "report.txt") : voice;
+    const receipt = delivered({ text: "Sending the file.", mediaUrls: [sent] });
+    Object.assign(receipt.messagingToolSentTargets[0]!, {
+      threadId: scenario === "other thread" ? "55" : "22",
+    });
+    const visible = mixed ? `Ready.\n\n![chart](${chart})` : "Ready.";
+    const raw = mixed
+      ? `${visible}\nMEDIA:${summary}`
+      : samePath
+        ? "Ready.\nMEDIA:./report.txt"
+        : visible;
+    const files = mixed
+      ? [chart, "https://example.test/other.png"]
+      : samePath
+        ? []
+        : again
+          ? [voice]
+          : [voice, recording];
+    await queueAccountRetry(
+      "Sending the file.",
+      {
+        ...(mixed ? {} : receipt),
+        assistantTexts: [visible],
+        lastAssistant: assistant(raw),
+        sourceReplyDeliveryState: "missing",
+        toolMediaUrls: files,
+        toolAudioAsVoice: scenario === "remaining audio",
+        toolVoiceMediaUrls: scenario === "remaining audio" ? [voice] : [],
+        toolTrustedLocalMedia: mixed,
+      },
+      "Check again.",
+      again ? { audio: voice } : "read",
+    );
+    const last = assistant("Checked.");
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        assistantTexts: ["Checked."],
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: 1,
+      }),
+    );
+    const result = await run({
+      sessionKey: "agent:main:telegram:123:topic:22",
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      messageThreadId: "22",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const { createReplyMediaPathNormalizer } =
+      await import("../../auto-reply/reply/reply-media-paths.js");
+    if (samePath) {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(sent, "report");
+    }
+    const normalizeMediaPaths = samePath
+      ? createReplyMediaPathNormalizer({ cfg: {}, workspaceDir: state.workspaceDir })
+      : undefined;
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: result.payloads ?? [],
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messageProvider: "telegram",
+      originatingTo: "telegram:123",
+      originatingThreadId: "22",
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      normalizeMediaPaths,
+    });
+    expect(replyPayloads.map((payload) => payload.text)).toEqual(["Ready.", "Checked."]);
+    const [first, second] = replyPayloads;
+    expect(second?.mediaUrls ?? []).toEqual(again ? [voice] : []);
+    if (scenario === "other thread") {
+      const prepared = await normalizeMediaPaths!({ mediaUrls: [sent] });
+      expect(prepared.mediaUrls).toHaveLength(1);
+      expect(first?.mediaUrls).toEqual(prepared.mediaUrls);
+    } else {
+      expect(first?.mediaUrls ?? []).toEqual(
+        mixed ? [summary, chart] : scenario === "remaining audio" ? [recording] : [],
+      );
+    }
+    expect(first?.audioAsVoice).toBeFalsy();
+    if (mixed) {
+      expect(first?.trustedLocalMedia).toBeFalsy();
+    }
+  },
+);
 
 it.each(["quota", "billing"] as const)(
   "keeps the pending tool reply and its delivery identity across a steer and %s failure",

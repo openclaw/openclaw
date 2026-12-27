@@ -98,6 +98,7 @@ export class EmbeddedAgentSubscribeState {
     keptAnswer?: CompletedAssistantAnswer;
     sourceReplyDeliveryState?: ReplyDeliveryState;
     pendingToolMedia?: BlockReplyPayload;
+    followingInputMediaUrls?: Set<string>;
     followingInputSends?: {
       targets: number;
       texts: number;

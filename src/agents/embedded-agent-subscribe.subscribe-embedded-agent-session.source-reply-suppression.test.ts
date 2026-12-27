@@ -294,6 +294,9 @@ describe("subscribeEmbeddedAgentSession", () => {
     audio("second", false);
     await subscription.waitForPendingEvents();
     expect(subscription.assistantTexts).toEqual(["Done."]);
+    expect(subscription.answerSegments.at(-1)?.followingInputMediaUrls).toEqual(
+      new Set(["/tmp/second.opus"]),
+    );
     expect(subscription.answerSegments.at(-1)?.pendingToolMedia).toMatchObject({
       mediaUrls: ["/tmp/first.opus"],
       audioAsVoice: true,

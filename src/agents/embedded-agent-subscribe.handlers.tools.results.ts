@@ -359,6 +359,10 @@ function queuePendingToolMedia(
     if (!normalized) {
       continue;
     }
+    const boundary = ctx.state.answerSegments.at(-1);
+    if (boundary) {
+      (boundary.followingInputMediaUrls ??= new Set()).add(normalized);
+    }
     if (mediaReply.audioAsVoice) {
       (ctx.state.pendingToolVoiceUrls ??= new Set()).add(normalized);
     }

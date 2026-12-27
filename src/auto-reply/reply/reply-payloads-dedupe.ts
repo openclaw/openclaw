@@ -100,13 +100,23 @@ export function filterMessagingToolMediaDuplicates(params: {
 
     const nextMediaUrl = stripSingle ? undefined : mediaUrl;
     const nextMediaUrls = strippedUrls ? filteredUrls : mediaUrls;
+    // Tool-derived voice delivery belongs to the surviving files. An
+    // assistant's own voice directive has no tool URL restriction.
+    const metadata = getReplyPayloadMetadata(payload);
+    const voiceUrls = metadata?.toolVoiceMediaUrls;
+    const hasVoice = (url: string) =>
+      voiceUrls?.includes(url) ||
+      metadata?.replyMediaSourceUrls
+        ?.get(normalizeMediaReferenceForComparison(url))
+        ?.some((source) => voiceUrls?.includes(source));
+    const keepVoice = voiceUrls?.length
+      ? (nextMediaUrl && hasVoice(nextMediaUrl)) || nextMediaUrls?.some(hasVoice)
+      : nextMediaUrl || nextMediaUrls?.length;
     const nextPayload = copyReplyPayloadMetadata(payload, {
       ...payload,
       mediaUrl: nextMediaUrl,
       mediaUrls: nextMediaUrls?.length ? nextMediaUrls : undefined,
-      ...(payload.audioAsVoice === true && !nextMediaUrl && !nextMediaUrls?.length
-        ? { audioAsVoice: undefined }
-        : {}),
+      ...(payload.audioAsVoice === true && !keepVoice ? { audioAsVoice: undefined } : {}),
     });
     nextPayloads ??= payloads.slice(0, index);
     nextPayloads.push(nextPayload);
@@ -317,30 +327,28 @@ export function filterMessagingToolReplyPayload(
   },
 ): ReplyPayload[] | Promise<ReplyPayload[]> {
   const metadata = getReplyPayloadMetadata(params.payload);
+  const sent = metadata?.precedingInputSends ?? params;
   const route = {
     ...params,
+    messagingToolSentTargets: sent.messagingToolSentTargets,
     replyToId: params.payload.replyToId,
     replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   };
-  // Once an earlier answer has been checked against its own sends, applying
-  // the latest input's receipts here can hide a separately owed reply.
-  const decision = metadata?.messagingToolSendsReconciled
-    ? undefined
-    : resolveMessagingToolPayloadDedupe(route);
-  if (!decision?.shouldDedupePayloads) {
+  const decision = resolveMessagingToolPayloadDedupe(route);
+  if (!decision.shouldDedupePayloads) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
   }
   const sentMediaUrls =
     decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
       ? decision.routeSentMediaUrls
-      : (params.sentMediaUrls ?? []);
+      : (sent.sentMediaUrls ?? []);
   const sentTexts =
     decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
       ? decision.routeSentTexts
-      : (params.sentTexts ?? []);
+      : (sent.sentTexts ?? []);
   const filterPayload = (normalizedSentMediaUrls: string[]) => {
     const payloads = filterMessagingToolMediaDuplicates({
       payloads: [params.payload],

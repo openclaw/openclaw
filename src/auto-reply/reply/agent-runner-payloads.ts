@@ -198,7 +198,8 @@ export async function buildReplyPayloads(params: {
   const shouldCheckMessagingToolDedupe =
     messagingToolSentTexts.length > 0 ||
     (params.messagingToolSentMediaUrls?.length ?? 0) > 0 ||
-    messagingToolSentTargets.length > 0;
+    messagingToolSentTargets.length > 0 ||
+    threadedPayloads.some((payload) => getReplyPayloadMetadata(payload)?.precedingInputSends);
   let dedupedPayloads = threadedPayloads;
   if (shouldCheckMessagingToolDedupe) {
     const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();

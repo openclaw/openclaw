@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
@@ -248,7 +249,11 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   assistantMessageStartIndex?: number;
   precedingInputAnswer?: true;
-  messagingToolSendsReconciled?: true;
+  precedingInputSends?: {
+    messagingToolSentTargets: MessagingToolSend[];
+    sentTexts: string[];
+    sentMediaUrls?: string[];
+  };
   toolVoiceMediaUrls?: readonly string[];
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];

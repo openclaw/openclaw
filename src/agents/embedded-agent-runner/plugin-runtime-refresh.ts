@@ -96,10 +96,9 @@ function attachCompletedMedia(
   }
   const explicit = payloads.flatMap(resolveOutboundMediaUrls);
   const owned = new Set(pending?.mediaUrls?.filter((url) => carry.includes(url)));
-  // Render the original options with the terminal selector. An image selected in
-  // Markdown also consumes its alternatives, never a later tool's files.
-  const canMerge = owned.size > 0 && explicit.every((url) => owned.has(url));
-  const claimed = canMerge && !explicit.length ? [...owned] : explicit;
+  // The selector needs every alternative, even when an explicit attachment
+  // came from outside the tool batch. Trust applies only to generated files.
+  const claimed = [...new Set([...owned, ...explicit])];
   if (claimed.length) {
     carry.filterMedia(
       (mediaUrls) =>
@@ -109,15 +108,41 @@ function attachCompletedMedia(
         })[0]?.mediaUrls,
     );
   }
-  return canMerge
+  return owned.size
     ? (mergeAttemptToolMediaPayloads({
         payloads,
-        toolMediaUrls: claimed,
+        toolMediaUrls: [...owned],
         toolAudioAsVoice: pending?.audioAsVoice,
         toolVoiceMediaUrls: pending && getReplyPayloadMetadata(pending)?.toolVoiceMediaUrls,
-        toolTrustedLocalMedia: pending?.trustedLocalMedia,
+        toolTrustedLocalMedia:
+          pending?.trustedLocalMedia && explicit.every((url) => owned.has(url)),
       }) ?? payloads)
     : payloads;
+}
+
+async function reconcilePendingMedia(
+  params: RunEmbeddedAgentParamsWithSessionFile,
+  receipts: Pick<
+    Attempt,
+    "messagingToolSentTargets" | "messagingToolSentMediaUrls" | "messagingToolSentTexts"
+  >,
+  pending: ReturnType<typeof createPendingToolMediaCarry>,
+) {
+  const sent = {
+    ...(await omitRewrittenSentMedia(receipts)),
+    sentTexts: receipts.messagingToolSentTexts,
+  };
+  if (pending.hasMedia) {
+    pending.filterMedia(
+      (mediaUrls) =>
+        filterMessagingToolReplyPayload({
+          ...deliveryRoute(params, receipts),
+          ...sent,
+          payload: { mediaUrls },
+        })[0]?.mediaUrls,
+    );
+  }
+  return sent;
 }
 
 async function currentInputSends(
@@ -128,13 +153,29 @@ async function currentInputSends(
     | "messagingToolSentMediaUrls"
     | "messagingToolSourceReplyPayloads"
   > &
-    Partial<Pick<Attempt, "answerSegments" | "assistantTexts" | "preparedReplyMedia">>,
+    Partial<
+      Pick<Attempt, "answerSegments" | "assistantTexts" | "preparedReplyMedia" | "toolMediaUrls">
+    >,
   precedingReplies: ReplyPayload[],
   params: RunEmbeddedAgentParamsWithSessionFile,
   pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>,
 ) {
   const segments = state.answerSegments ?? [];
   const sends = segments.at(-1)?.followingInputSends;
+  const automatic = params.sourceReplyDeliveryMode !== "message_tool_only";
+  const pending = new Set(state.toolMediaUrls);
+  // Snapshots are cumulative. Admit each file before its own send receipts,
+  // including a URL that a later input explicitly generated again.
+  const capture = (urls: string[] | undefined, previous?: (typeof segments)[number]) => {
+    const earlier = new Set(previous?.pendingToolMedia?.mediaUrls);
+    const files = urls?.filter(
+      (url) =>
+        pending.has(url) && (!earlier.has(url) || previous?.followingInputMediaUrls?.has(url)),
+    );
+    if (files?.length) {
+      pendingToolMedia.capture(state, files);
+    }
+  };
   const first = {
     messagingToolSentTargets: state.messagingToolSentTargets.slice(),
     messagingToolSentTexts: state.messagingToolSentTexts.slice(),
@@ -180,31 +221,25 @@ async function currentInputSends(
       runId: `${params.runId}:preceding:${precedingReplies.length}`,
     });
     start = end;
-    const automatic = params.sourceReplyDeliveryMode !== "message_tool_only";
+    if (automatic) {
+      capture(segment?.pendingToolMedia?.mediaUrls, segments[i - 1]);
+    }
     const completed = automatic
       ? attachCompletedMedia(answer, segment?.pendingToolMedia, pendingToolMedia)
       : answer;
-    const route =
-      automatic && completed.length
-        ? { ...deliveryRoute(params, receipts), ...(await omitRewrittenSentMedia(receipts)) }
-        : undefined;
+    // Final delivery resolves paths and reply threading. Give it this input's
+    // receipts, including an empty list when only a later input sent something.
+    const precedingInputSends = automatic
+      ? await reconcilePendingMedia(params, receipts, pendingToolMedia)
+      : undefined;
     for (const item of completed) {
-      const matched =
-        route && !getReplyPayloadMetadata(item)?.sourceReplyTranscriptMirror
-          ? filterMessagingToolReplyPayload({ ...route, payload: item })
-          : [item];
-      for (const remaining of matched) {
-        if (remaining !== item && !hasReplyPayloadContent(remaining)) {
-          continue;
-        }
-        const reply = applyPreparedReplyMedia(remaining, state.preparedReplyMedia ?? []);
-        setReplyPayloadMetadata(reply, {
-          precedingInputAnswer: true,
-          ...(route ? { messagingToolSendsReconciled: true } : {}),
-        });
-        precedingReplies.push(reply);
-      }
+      const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
+      setReplyPayloadMetadata(reply, { precedingInputAnswer: true, precedingInputSends });
+      precedingReplies.push(reply);
     }
+  }
+  if (automatic && segments.length) {
+    capture(state.toolMediaUrls, segments.at(-1));
   }
   return {
     ...current,
@@ -251,7 +286,12 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
-    pendingToolMedia.capture(attempt);
+    if (
+      !attempt.answerSegments?.length ||
+      callbacks.sourceReplyDeliveryMode === "message_tool_only"
+    ) {
+      pendingToolMedia.capture(attempt);
+    }
     sourceInput = currentInput();
     delivered = copyAttemptDeliveryState(
       attempt.answerSegments?.length
@@ -271,17 +311,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       });
     }
     if (pendingToolMedia.hasMedia && callbacks.sourceReplyDeliveryMode !== "message_tool_only") {
-      // Check the full receipts, including earlier inputs. A revised file at the
-      // original path is still pending and a send elsewhere does not count here.
-      const sent = await omitRewrittenSentMedia(attempt);
-      pendingToolMedia.filterMedia(
-        (mediaUrls) =>
-          filterMessagingToolReplyPayload({
-            ...deliveryRoute(callbacks, attempt),
-            ...sent,
-            payload: { mediaUrls },
-          })[0]?.mediaUrls,
-      );
+      await reconcilePendingMedia(callbacks, delivered, pendingToolMedia);
     }
   }
 

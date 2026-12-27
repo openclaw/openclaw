@@ -149,6 +149,11 @@ function mergeSelectedToolMedia(
       audioAsVoice: payload.audioAsVoice || voiceFor(mergedMediaUrls) || undefined,
       trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
     });
+    if (!payload.audioAsVoice && params.toolVoiceMediaUrls?.length && voiceFor(mergedMediaUrls)) {
+      setReplyPayloadMetadata(payloads[payloadIndex], {
+        toolVoiceMediaUrls: params.toolVoiceMediaUrls,
+      });
+    }
     if (params.inspectedImageUrls?.length) {
       const explicit = new Set([
         ...(payload.mediaUrls ?? []),
@@ -176,13 +181,13 @@ function mergeSelectedToolMedia(
 export function createPendingToolMediaCarry() {
   const batches: ToolMediaBatch[] = [];
   return {
-    capture(attempt: ToolMediaBatch): void {
-      if (!attempt.toolMediaUrls?.length && !attempt.toolAudioAsVoice) {
+    capture(attempt: ToolMediaBatch, toolMediaUrls = attempt.toolMediaUrls): void {
+      if (!toolMediaUrls?.length && !attempt.toolAudioAsVoice) {
         return;
       }
       batches.push(
         copyCoreTtsAttemptResultProvenance(attempt, {
-          toolMediaUrls: attempt.toolMediaUrls,
+          toolMediaUrls,
           hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
           inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,
