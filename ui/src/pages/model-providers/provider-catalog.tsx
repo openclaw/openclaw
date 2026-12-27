@@ -172,6 +172,7 @@ export function ProviderCatalog(props: {
   disabled: boolean;
   /** A provider link from another page starts the search on it. */
   providerQuery?: string;
+  providerFilter?: string;
   /** The page focuses the search when a link asks to connect a provider. */
   searchRef: (element: HTMLInputElement) => void;
   onConnect: (providerId: string, trigger: HTMLButtonElement, owner?: string) => void;
@@ -188,7 +189,7 @@ export function ProviderCatalog(props: {
     routeQuery();
     return undefined;
   });
-  const query = () => draft() ?? (props.first ? routeQuery() : "");
+  const query = () => draft() ?? (props.first ? (props.providerFilter ?? routeQuery()) : "");
   const [showAll, setShowAll] = createSignal(false);
   const connectedId = (provider: LoginProvider) =>
     provider.authProviders.find((id) => props.connected.has(normalizeProviderId(id)));

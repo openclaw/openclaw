@@ -287,6 +287,57 @@ it("opens the matching saved member of a grouped provider from search", async ()
   expect(onCatalogConnect).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "refines only untouched provider filters when regional models arrive (edited: %s)",
+  (edited) => {
+    const pull = document.createElement("input");
+    const initial = props({
+      cards: [],
+      configuredModels: [],
+      initialConfigPending: true,
+      modelPull: pull,
+      providerQuery: "minimax-cn",
+      catalogProviders: ["minimax", "minimax-cn"].map((id) => ({
+        id,
+        label: id,
+        choices: [],
+        authProviders: [id],
+        apiKeyProviders: [id],
+      })),
+      renderCatalog: (catalog) => createComponent(ProviderCatalog, catalog),
+    });
+    const container = mount(initial);
+    const catalog = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+    const shared = card({
+      id: "minimax",
+      displayName: "MiniMax",
+      credentialProviderIds: ["minimax"],
+    });
+    const loaded = { ...initial, initialConfigPending: false, cards: [shared] };
+    mount(loaded, container);
+    const accounts = container.querySelector<HTMLInputElement>(".model-providers__search input")!;
+    for (const input of [catalog, accounts]) {
+      expect(input.value).toBe("minimax");
+      if (edited) {
+        input.value = "mini";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    flush();
+    accounts.focus();
+    mount({ ...loaded, cards: [{ ...shared, catalogProviderIds: ["minimax-cn"] }] }, container);
+    expect(document.activeElement).toBe(accounts);
+    expect(accounts.value).toBe(edited ? "mini" : "minimax-cn");
+    expect(catalog.value).toBe(edited ? "mini" : "minimax-cn");
+    expect(container.querySelectorAll("[data-models-catalog-provider]")).toHaveLength(
+      edited ? 2 : 1,
+    );
+    expect(container.querySelector('[data-models-catalog-provider="minimax-cn"]')).not.toBeNull();
+    expect(pull.isConnected).toBe(true);
+    expect(catalog.compareDocumentPosition(pull) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  },
+);
+
 it.each(["ok", "expired", "catalog-only"] as const)(
   "keeps a usable regional model manageable with a rejected sibling and %s status",
   async (status) => {

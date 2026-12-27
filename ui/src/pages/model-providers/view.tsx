@@ -300,7 +300,8 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           props.firstRunUnresolved === true
         }
         loading={props.loading}
-        providerQuery={cardQuery()}
+        providerQuery={props.providerQuery}
+        providerFilter={accessQuery()}
         searchRef={props.catalogSearchRef}
         onManage={(providerId) => {
           const provider = normalizeProviderId(providerId);
@@ -333,6 +334,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const catalog = () => (props.renderCatalog ? settingsCatalog : makeCatalog(ProviderCatalog));
   const providerDetails = () => (
     <>
+      {placement() === "search" && !props.initialConfigPending ? props.modelPull : undefined}
       <Show when={props.loading && placement() === "connected"}>
         <SettingsLoadingSkeleton rows={2} />
       </Show>
@@ -346,12 +348,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         }
       >
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
-          <ProviderAccess
-            {...props}
-            providerQuery={cardQuery()}
-            filter={accessQuery()}
-            manageRequest={manageRequest()}
-          />
+          <ProviderAccess {...props} filter={accessQuery()} manageRequest={manageRequest()} />
         </div>
       </Show>
       {props.renderCatalog ? undefined : props.installedAgents}
@@ -374,7 +371,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         <Show when={hasDefaults() && defaultsFirst()}>{defaults()}</Show>
         <Show when={placement() !== undefined} fallback={loading()}>
           {props.renderCatalog ? props.installedAgents : undefined}
-          {props.renderCatalog && catalogFirst() ? props.modelPull : undefined}
+          {props.renderCatalog && placement() === "new" ? props.modelPull : undefined}
           <For
             each={
               catalogFirst()
@@ -403,12 +400,14 @@ function ProviderAccess(
   },
 ) {
   const targetId = createSettingsTargetId();
-  const routeQuery = createMemo(() => props.filter);
+  const routeQuery = createMemo(() => props.providerQuery ?? "");
   const request = createMemo(() => props.manageRequest);
-  const [search, setSearch] = createSignal(() => {
+  const [draft, setSearch] = createSignal<string | undefined>(() => {
     request();
-    return routeQuery();
+    routeQuery();
+    return undefined;
   });
+  const search = () => draft() ?? props.filter;
   const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
   const matchingCards = createMemo(() =>
     props.cards.filter((card) =>
@@ -499,6 +498,7 @@ function ProviderAccess(
                   <ProviderRow
                     {...props}
                     card={card()}
+                    providerQuery={canonicalModelAuthProviderId(routeQuery())}
                     manageRequest={request()?.id === card().id ? request() : undefined}
                     revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
                   />
