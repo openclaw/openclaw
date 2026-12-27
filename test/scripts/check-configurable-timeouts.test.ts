@@ -64,6 +64,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/overridden.ts",
     "const defaults = { timeoutMs: 1000 }; request({ ...defaults, timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
   );
+  write(
+    "src/shared-override.ts",
+    "const configured = { timeoutMs: cfg.timeoutMs }; request(flag ? configured : { timeoutMs: 1000, ...configured });",
+  );
   write("src/spread.ts", "const options = { timeoutMs: 5000 }; request({ ...options, signal });");
   write("src/conditional.ts", "request(interactive ? { timeoutMs: 1400 } : { timeoutMs: 1500 });");
   write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");

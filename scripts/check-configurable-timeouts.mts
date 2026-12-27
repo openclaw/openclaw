@@ -115,8 +115,8 @@ function fixedTimeouts(source: ts.SourceFile) {
     } else if (ts.isConditionalExpression(node)) {
       const left = new Set(keys);
       const right = new Set(keys);
-      collectOptions(node.whenTrue, left, seen);
-      collectOptions(node.whenFalse, right, seen);
+      collectOptions(node.whenTrue, left, new Set(seen));
+      collectOptions(node.whenFalse, right, new Set(seen));
       for (const key of left) {
         if (right.has(key)) {
           keys.add(key);
