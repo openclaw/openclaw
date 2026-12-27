@@ -19,12 +19,13 @@ import { findSessionControllerOperationByRunId } from "../../sessions/session-co
 import { readSessionControllerOperationState } from "../../sessions/session-controller.state.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { jsonResult, ToolInputError } from "./common.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
   runWithGatewayToolContinuationContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
-import { enqueueForReplacedSession } from "./session-tool-handoff.js";
+import { enqueueForReplacedSession, resolveInternalResumeRoute } from "./session-tool-handoff.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
 import { reportDeferredSessionVisibilityFailure } from "./sessions-tool-deferred-notice.js";
 
@@ -85,6 +86,7 @@ export async function scheduleSelfReset(params: {
   const origin = message
     ? await captureSessionEventTargetForHost(agentId, key, { retainRequesterOwner: true })
     : undefined;
+  const resumeRoute = origin && resolveInternalResumeRoute(getGatewayToolCallerIdentity(), origin);
   const permissionCeiling = readReplyOperationPermissionCeiling(requestingTurn);
   const resetKey = `${storePath}\0${key}`;
   const request = Symbol(resetKey);
@@ -162,6 +164,7 @@ export async function scheduleSelfReset(params: {
             source: "tool_handoff",
             sourceRunId: params.runId,
             contextKey: `self-reset:${randomUUID()}`,
+            ...(resumeRoute ? { deliveryContext: resumeRoute } : {}),
           },
           permissionCeiling,
         );

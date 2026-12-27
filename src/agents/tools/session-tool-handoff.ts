@@ -59,6 +59,19 @@ type HandoffWork =
   | { run: (scope: HandoffScope) => Promise<Record<string, unknown>>; request?: never }
   | { request: { method: "plugins.reload"; params: Record<string, unknown> }; run?: never };
 
+/** Keeps a resume requested in the Control UI off the external chat stored on the session. */
+export function resolveInternalResumeRoute(
+  caller: ReturnType<typeof getGatewayToolCallerIdentity>,
+  target: SessionEventTarget,
+) {
+  return caller &&
+    isInternalRouteContext({ channel: caller.turnSourceChannel }) &&
+    (!caller.turnSourceTo || caller.turnSourceTo === caller.sessionKey) &&
+    target.deliveryContext?.channel
+    ? { channel: INTERNAL_MESSAGE_CHANNEL }
+    : undefined;
+}
+
 /** Resumes a chat whose session record changed, keeping the original turn's route and limits. */
 export async function enqueueForReplacedSession(
   original: SessionEventTarget,
@@ -227,12 +240,7 @@ export async function handoffSessionTool(
     if (target.sessionId !== params.sessionId || !storePath) {
       throw new ToolInputError("The requesting session changed before handoff.");
     }
-    const resumeRoute =
-      isInternalRouteContext({ channel: caller.turnSourceChannel }) &&
-      (!caller.turnSourceTo || caller.turnSourceTo === caller.sessionKey) &&
-      target.deliveryContext?.channel
-        ? { channel: INTERNAL_MESSAGE_CHANNEL }
-        : undefined;
+    const resumeRoute = resolveInternalResumeRoute(caller, target);
     continuation.assertCurrent();
     assertSessionControllerOperation(operation);
     params.signal?.throwIfAborted();

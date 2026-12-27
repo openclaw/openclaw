@@ -426,6 +426,37 @@ describe("sessions tool self-reset", () => {
     expect(readSessionEventTargetPermissionCeiling(target)).toBe("guarded");
   });
 
+  it.each([
+    ["webchat", { channel: "webchat" }],
+    ["telegram", undefined],
+  ])("answers in the conversation that asked: %s", async (turnSourceChannel, route) => {
+    const session = await createArchiveSession("reset-route");
+    const { sessionKey, sessionId } = session;
+    const stored = { channel: "telegram", to: "-100", accountId: "ops", threadId: "7" };
+    await session.update({
+      sessionId,
+      delivery: {
+        kind: "external",
+        route: {
+          channel: "telegram",
+          accountId: "ops",
+          target: { to: "-100" },
+          thread: { id: "7" },
+        },
+        context: stored,
+        origin: { provider: "telegram" },
+      },
+      updatedAt: 2,
+    });
+    const followUp = stubFollowUp();
+    await withGatewayToolCallerIdentity({ agentId: "main", sessionKey, turnSourceChannel }, () =>
+      scheduleReset(session, async (request) => commitReset(request), undefined, "Continue"),
+    );
+    const options = followUp.mock.calls[0]![1];
+    expect(options.expectedTarget?.deliveryContext).toMatchObject(stored);
+    expect(options.deliveryContext).toEqual(route);
+  });
+
   it("rejects a message for another session", async () => {
     const session = await createArchiveSession("reset-other");
     const otherKey = "agent:main:reset-other-target";
