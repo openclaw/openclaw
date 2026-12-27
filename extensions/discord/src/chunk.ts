@@ -90,18 +90,14 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
       ? result + (result.endsWith("\n") ? "" : "\n") + close.closeLine
       : result;
   };
-  const fits = (frame: DiscordFrame) => {
-    const payload = render(frame);
-    return (
-      payload !== undefined &&
-      payload.length <= maxChars &&
-      countLines(payload) <=
-        Math.max(
-          maxLines,
-          ranges.fenceAt(frame.start)?.reopenLine || ranges.fenceAt(frame.end)?.reopenLine ? 3 : 1,
-        )
-    );
-  };
+  const fits = (frame: DiscordFrame, payload = render(frame)) =>
+    payload !== undefined &&
+    payload.length <= maxChars &&
+    countLines(payload) <=
+      Math.max(
+        maxLines,
+        ranges.fenceAt(frame.start)?.reopenLine || ranges.fenceAt(frame.end)?.reopenLine ? 3 : 1,
+      );
   const flush = (frame: DiscordFrame) => {
     let end = ranges.overlaps(frame.start, frame.end)
       ? ranges.cutBoundary(frame.start, frame.end)
@@ -109,8 +105,18 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
     if (frame.end > frame.start && end <= frame.start) {
       return frame;
     }
-    const minimum = ranges.boundary(frame.start, frame.start + 1);
-    while (end > minimum && !fits({ ...frame, end })) {
+    let minimum: number | undefined;
+    let rendered: string | undefined;
+    for (;;) {
+      const candidate = { start: frame.start, end };
+      rendered = render(candidate);
+      if (rendered !== undefined && fits(candidate, rendered)) {
+        break;
+      }
+      minimum ??= ranges.boundary(frame.start, frame.start + 1);
+      if (end <= minimum) {
+        break;
+      }
       const cut = ranges.cutBoundary(frame.start, end - 1);
       end = cut > frame.start ? cut : minimum;
     }
@@ -119,7 +125,7 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
       text[end] === "\r" &&
       text[end + 1] === "\n" &&
       !ranges.cutsSpan(end);
-    const payload = expectDefined(render({ ...frame, end }), "renderable Discord source range");
+    const payload = expectDefined(rendered, "renderable Discord source range");
     if (payload.trim()) {
       chunks.push(payload);
     }

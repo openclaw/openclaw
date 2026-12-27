@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { countLines, hasBalancedFences } from "openclaw/plugin-sdk/test-fixtures";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { chunkDiscordTextWithMode } from "./chunk.js";
 
 type ChunkOptions = Parameters<typeof chunkDiscordTextWithMode>[1];
@@ -110,6 +110,14 @@ describe("chunkDiscordText", () => {
     [`Reasoning:\n_${"abcdef".repeat(8)}_`, 1],
   ] as const)("keeps the hard size limit for %j at %i chars", (text, maxChars) => {
     expect(split(text, { maxChars, maxLines: 50 }).length).toBeGreaterThan(1);
+  });
+
+  it("splits consecutive flag pairs without segmenting the entire reply", () => {
+    const pair = "🇬🇭🇬🇭";
+    const text = pair.repeat(6);
+    using segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    expect(split(text, { maxChars: 10 })).toEqual(Array(6).fill(pair));
+    expect(segment).not.toHaveBeenCalledWith(text);
   });
 
   it("keeps a family emoji whole when the inline-code retry cut lands inside its ZWJ sequence", () => {
