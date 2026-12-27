@@ -288,7 +288,10 @@ data class ChatPendingToolCall(
   val presentationId: String? = null,
   val result: String? = null,
   val originalScope: String? = null,
+  val hideFromChannelProgress: Boolean = false,
 ) {
+  internal val showsProgress: Boolean get() = !hideFromChannelProgress && activity?.isVisible != false
+
   internal fun presentationKey(): Pair<String, String?> = (if (runId == null) "live" else presentationId ?: "$runId:$toolCallId") to toolCallId
 }
 

@@ -1120,6 +1120,30 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun finishedToolRemainsWithItsVisiblePromptAcrossFollowups() =
+    runTest {
+      withPendingRunReplay {
+        assertTrue(send("original"))
+        controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"${owner.sessionKey}","runId":"original","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"check","args":{"command":"check report"},"isError":true,"result":"report unavailable"}}""",
+        )
+        terminal("original", "lifecycle-end")
+        assertTrue(controller.toolActivities.value.isEmpty())
+        assertTrue(send("newer"))
+        val visible = controller.selectedActiveRunPresentation.value
+        val rows = prepareChatHistory(controller.messages.value, owner.sessionKey, owner.sessionKey).buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null).items
+        val group = rows.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        assertEquals("original:user", group.toolScope)
+        val tool = group.tools.single().activity
+        assertEquals("check report", completedCommandText(tool))
+        assertEquals("report unavailable", completedToolResultPresentation(tool).output)
+        assertEquals("Failed", completedToolResultPresentation(tool).outcome)
+        assertTrue(controller.pendingToolCalls.value.isEmpty())
+      }
+    }
+
+  @Test
   fun attachedResultBeforeAnyPromptStaysAboveTheFirstUnrelatedSend() =
     runTest {
       withPendingRunReplay {
@@ -1284,6 +1308,65 @@ class ChatControllerStreamReplayTest {
       }
       controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"text","result":{"content":[{"type":"text","text":"ready"}],"details":{"aggregated":"old"}}}""")
       assertEquals("ready", controller.attachedRows().single { it.toolCallId == "text" }.result)
+    }
+
+  @Test
+  fun rawAndLateVisibilityKeepPollsQuietWithoutHidingFailures() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun result(
+        id: String,
+        quiet: Boolean,
+        failed: Boolean,
+      ) = controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"process","toolCallId":"$id","hideFromChannelProgress":$quiet,"isError":$failed,"result":"process output"}}""",
+      )
+
+      result("quiet", quiet = true, failed = false)
+      assertTrue(controller.attachedRows().isEmpty())
+      result("late", quiet = false, failed = false)
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:late","toolCallId":"late","name":"process","title":"Check process","phase":"start","status":"running","hideFromChannelProgress":true}""")
+      assertTrue(controller.attachedRows().isEmpty())
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      result("failed", quiet = true, failed = true)
+      val failed = controller.attachedRows().single { it.toolCallId == "failed" }
+      assertEquals("Failed", completedToolResultPresentation(failed).outcome)
+    }
+
+  @Test
+  fun rawCommandExitUsesTheGatewayFailureRulesWithoutAnEndItem() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun checkExit(
+        name: String,
+        code: JsonPrimitive,
+        failed: Boolean,
+        reason: String? = null,
+      ) {
+        val id = "exit-$name-${code.content}-${code.isString}-$reason"
+        val details =
+          buildJsonObject {
+            put("status", JsonPrimitive("completed"))
+            put("exitCode", code)
+            put("aggregated", JsonPrimitive("report"))
+            if (reason != null) put("exitReason", JsonPrimitive(reason))
+          }
+        controller.attachedFrame("tool", """{"phase":"result","toolCallId":"$id","name":"$name","isError":false,"result":{"details":$details}}""")
+        val tool = controller.attachedRows().single { it.toolCallId == id }
+        assertEquals(id, if (failed) "Failed" else null, completedToolResultPresentation(tool).outcome)
+        assertEquals("report", tool.result)
+      }
+
+      for (name in listOf("exec", "bash", "process")) checkExit(name, JsonPrimitive(2), failed = true)
+      checkExit("exec", JsonPrimitive(0), failed = false)
+      checkExit("exec", JsonPrimitive(2), failed = false, reason = "manual-cancel")
+      checkExit("exec", JsonPrimitive("2"), failed = false)
+      checkExit("read", JsonPrimitive(2), failed = false)
     }
 
   @Test

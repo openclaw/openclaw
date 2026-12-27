@@ -112,7 +112,7 @@ internal fun PreparedChatHistory.projectToolActivity(
   groups.entries.removeAll { (key, group) ->
     key !in visibleScopes &&
       group.tools.all { entry ->
-        group.liveTools[entry.identity]?.activity?.isVisible == false && !entry.activity.hasFailedOutcome && entry.activity.activity?.status !in setOf("blocked", "skipped")
+        group.liveTools[entry.identity]?.showsProgress == false && !entry.activity.hasFailedOutcome && entry.activity.activity?.status !in setOf("blocked", "skipped")
       }
   }
   groups.replaceAll { _, group ->

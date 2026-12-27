@@ -24,11 +24,12 @@ internal class LiveToolActivityBridge(
     toolScope: String,
     live: List<ChatPendingToolCall>,
     activeRunCount: Int = 0,
-    promptRunId: String? = null,
+    messages: List<ChatMessage> = emptyList(),
   ): List<ChatPendingToolCall> {
     if (scope != toolScope) {
-      calls.values.removeAll { promptRunId == null || it.runId != promptRunId }
-      if (calls.isEmpty()) hadParallelRuns = false
+      val promptRunId = messages.lastOrNull { it.startsToolScope() }?.runId
+      if (calls.isNotEmpty()) retainAnchoredCalls(messages, promptRunId)
+      if (promptRunId == null || calls.values.none { it.runId == promptRunId }) hadParallelRuns = false
       scope = toolScope
     }
     if (activeRunCount > 1) hadParallelRuns = true
@@ -44,6 +45,27 @@ internal class LiveToolActivityBridge(
     }
     live.sortedBy { it.startedAtMs }.forEach(::remember)
     return calls.values.toList()
+  }
+
+  private fun retainAnchoredCalls(
+    messages: List<ChatMessage>,
+    promptRunId: String?,
+  ) {
+    val prompts = mutableSetOf<String>()
+    val saved = mutableSetOf<Pair<String, String>>()
+    for (message in messages.asReversed()) {
+      if (message.turnBoundary || message.transcriptMarker != null || message.isForwardedBoundary()) break
+      val run = message.runId ?: continue
+      if (message.startsUserTurn()) prompts.add(run)
+      for (part in message.content) {
+        val id = part.toolActivity?.toolCallId ?: continue
+        if (part.type.equals("toolResult", ignoreCase = true)) saved.add(run to id)
+      }
+    }
+    calls.values.removeAll { call ->
+      val run = call.runId
+      run == null || run !in prompts || (run != promptRunId && (run to call.toolCallId) in saved)
+    }
   }
 }
 

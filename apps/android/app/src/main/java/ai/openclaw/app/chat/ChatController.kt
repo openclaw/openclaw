@@ -7721,11 +7721,15 @@ class ChatController internal constructor(
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
           val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope.takeUnless { awaitingToolHistory() })
           val args = data["args"].asObjectOrNull()
-          val updated =
+          val merged =
             when {
               activity != null -> {
-                if (call.isComplete && phase != "end") return
-                call.copy(activity = activity, isComplete = phase == "end")
+                if (call.isComplete && phase != "end") {
+                  if (activity.isVisible || call.activity?.phase == "end") return
+                  call.copy(hideFromChannelProgress = true)
+                } else {
+                  call.copy(activity = activity, isComplete = phase == "end")
+                }
               }
 
               phase == "start" -> {
@@ -7739,12 +7743,13 @@ class ChatController internal constructor(
               phase == "result" -> {
                 val result = data["result"]
                 val envelope = result.asObjectOrNull()
-                val resultError = data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
+                val details = envelope?.get("details").asObjectOrNull()
+                val resultError = if (failedCommandExit(name, details)) true else data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
                 val rawResult =
                   toolResultText(result)
                     ?: toolResultText(data["text"])
                     ?: toolResultText(data["output"])
-                    ?: envelope?.get("details").asObjectOrNull().nonBlankString("aggregated")
+                    ?: details.nonBlankString("aggregated")
                     ?: envelope?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
                 call.copy(
                   name = if (args.isNullOrEmpty()) call.name else name,
@@ -7764,6 +7769,7 @@ class ChatController internal constructor(
                 return
               }
             }
+          val updated = if (activity == null && data["hideFromChannelProgress"].asBooleanOrNull() == true) merged.copy(hideFromChannelProgress = true) else merged
           if (awaiting != null) {
             val display = unwrapToolCallForDisplay(updated.name, updated.args)
             toolsAwaitingRun[awaiting] =
@@ -7905,19 +7911,15 @@ class ChatController internal constructor(
     if (toolScope == next) return
     turnToolCallsById.keys.removeAll { it.first == null }
     toolScope = next
-    val prompt = messages.lastOrNull { it.startsToolScope() }
-    publishPendingToolCalls(promptRunId = prompt?.takeIf { it.startsUserTurn() && !it.turnBoundary && it.transcriptMarker == null }?.runId)
+    publishPendingToolCalls()
   }
 
-  private fun publishPendingToolCalls(
-    run: ChatActiveRunPresentation = selectedActiveRunPresentationState.value,
-    promptRunId: String? = null,
-  ) {
+  private fun publishPendingToolCalls(run: ChatActiveRunPresentation = selectedActiveRunPresentationState.value) {
     synchronized(gatewayScopeApplyLock) {
       val activities = turnToolCallsById.map { (key, call) -> call.copy(runId = key.first?.runId) }.sortedBy { it.startedAtMs }
       _toolActivities.value = activities
       _pendingToolCalls.value = activities.filterNot { it.isComplete }
-      val calls = toolBridge.update(toolScope, activities, run.count, promptRunId)
+      val calls = toolBridge.update(toolScope, activities, run.count, _messages.value)
       val tools =
         if (calls.isEmpty()) {
           null
@@ -9879,6 +9881,15 @@ private fun toolResultText(element: JsonElement?): String? =
       null
     }
   }
+
+private fun failedCommandExit(
+  name: String,
+  details: JsonObject?,
+): Boolean {
+  val code = details?.get("exitCode").asJsonNumberOrNull() ?: return false
+  return code.isFinite() && code != 0.0 && name.lowercase() in setOf("exec", "bash", "process") &&
+    details.nonBlankString("status") == "completed" && details.nonBlankString("exitReason") != "manual-cancel"
+}
 
 private fun mergeToolArgs(
   existing: JsonObject?,
