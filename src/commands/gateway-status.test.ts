@@ -201,6 +201,7 @@ function mockLocalTokenEnvRefConfig(envTokenId = "MISSING_GATEWAY_TOKEN") {
 const localGatewayConfig = (token = "ltok", tls = false): OpenClawConfig => ({
   gateway: {
     mode: "local",
+    bind: "loopback",
     auth: { mode: "token", token },
     ...(tls ? { tls: { enabled: true } } : {}),
   },

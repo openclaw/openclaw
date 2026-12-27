@@ -1,8 +1,14 @@
+import type { OpenClawConfig } from "../config/types.js";
+import { defaultGatewayBindMode } from "../gateway/net.js";
 import {
   formatExternalSupervisorActionRequired,
   isGatewayExternallySupervised,
 } from "../infra/gateway-supervision.js";
 import { formatCliCommand } from "./command-format.js";
+
+export function gatewayStartupBind(cfg: OpenClawConfig) {
+  return cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
+}
 
 export function formatLocalGatewayStartHint(port?: number, stoppedService = false): string {
   if (isGatewayExternallySupervised()) {

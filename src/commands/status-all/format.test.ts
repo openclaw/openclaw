@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { baseStatusOverviewSurface, getStatusOverviewRowValue } from "../status.test-support.ts";
 import { createMacosAppInstallOwner } from "../test-runtime-config-helpers.js";
 import {
@@ -6,6 +6,11 @@ import {
   buildStatusUpdateSurface,
   redactStatusSecrets,
 } from "./format.js";
+
+vi.mock("../../infra/container-environment.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/container-environment.js")>()),
+  isContainerEnvironment: () => true,
+}));
 
 function row(item: string, overrides: Parameters<typeof getStatusOverviewRowValue>[1]) {
   return expect(getStatusOverviewRowValue(item, overrides));
@@ -200,7 +205,7 @@ describe("status-all format", () => {
 
   const refusedLocalGateway = {
     ...offlineGateway,
-    cfg: { gateway: { mode: "local" as const } },
+    cfg: { gateway: { mode: "local" as const, bind: "loopback" as const } },
     gatewayConnection: { url: "ws://127.0.0.1:18789", urlSource: "local loopback" },
     gatewayProbe: {
       error: "connect ECONNREFUSED 127.0.0.1:18789",
@@ -216,6 +221,10 @@ describe("status-all format", () => {
   });
 
   it.each([
+    {
+      name: "default container bind",
+      overrides: { cfg: { gateway: { mode: "local" as const } } },
+    },
     {
       name: "remote target",
       overrides: {

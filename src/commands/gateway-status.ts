@@ -6,7 +6,7 @@ import {
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
-import { formatLocalGatewayStartHint } from "../cli/gateway-start-hint.js";
+import { formatLocalGatewayStartHint, gatewayStartupBind } from "../cli/gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
 import { readBestEffortConfig, resolveGatewayPort } from "../config/config.js";
@@ -574,7 +574,7 @@ export async function gatewayStatusCommand(
       !hasExplicitUrl &&
       !opts.ssh &&
       (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
-      (cfg.gateway?.bind ?? "loopback") === "loopback" &&
+      gatewayStartupBind(cfg) === "loopback" &&
       target.kind === "localLoopback" &&
       cfg.gateway?.mode === "local" &&
       !isProbeReachable(result.probe) &&

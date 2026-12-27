@@ -9,6 +9,7 @@ import { inspectPortUsage, inspectPortUsages } from "../../infra/ports-inspect.j
 import type { PortUsage } from "../../infra/ports-types.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import type { WindowsGatewayFirewallDiagnostic } from "../../infra/windows-gateway-firewall-diagnostics.js";
+import { gatewayStartupBind } from "../gateway-start-hint.js";
 
 type GatewayStatusSummary = {
   bindMode: GatewayBindMode;
@@ -41,7 +42,7 @@ export async function resolveGatewayStatusSummary(params: {
     resolveGatewayPort(params.daemonCfg, params.mergedDaemonEnv);
   const portSource: GatewayStatusSummary["portSource"] =
     params.localPortOverride !== undefined ? "cli" : portFromArgs ? "service args" : "env/config";
-  const bindMode: GatewayBindMode = params.daemonCfg.gateway?.bind ?? "loopback";
+  const bindMode: GatewayBindMode = gatewayStartupBind(params.daemonCfg);
   const customBindHost = params.daemonCfg.gateway?.customBindHost;
   let bindHost: string;
   let bindHostWarning: string | undefined;

@@ -33,6 +33,12 @@ vi.mock("../../config/paths.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readRuntime, readCommand, isAbsent }),
 }));
+vi.mock("./status.config.js", () => ({
+  readDaemonStatusConfig: async ({ env }: { env: NodeJS.ProcessEnv }) => ({
+    summary: { valid: true },
+    cfg: { gateway: { mode: env.GATEWAY_MODE, bind: "loopback" } },
+  }),
+}));
 const { waitForGatewayDiagnosticReadiness } = await import("./diagnostic-readiness.js");
 const noAuthConfig: OpenClawConfig = { gateway: { auth: { mode: "none" } } };
 const nativeCommand = { programArguments: ["gateway", "--port", "18789"] };
@@ -129,6 +135,16 @@ it.each<{ envUrl?: string; url?: string; config?: OpenClawConfig }>([
   expect(monotonicClock.nowMs).toBe(0);
   expectNoCalls(readRuntime, inspectPortUsage, callGateway);
 });
+
+it.each(["local", "remote"])(
+  "checks the stopped service's resolved %s mode for start advice",
+  async (mode) => {
+    readCommand.mockResolvedValue({ ...nativeCommand, environment: { GATEWAY_MODE: mode } });
+    const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
+    expect(result?.waitOutcome).toBe("stopped-free");
+    expect(Boolean(result?.canStartService)).toBe(mode === "local");
+  },
+);
 
 it.each([22_000, 61_000])(
   "charges %d ms of authentication preparation to the caller's absolute deadline",

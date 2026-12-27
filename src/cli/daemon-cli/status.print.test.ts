@@ -418,6 +418,35 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("Start it with");
   });
 
+  it("keeps the manual-start restriction off a healthy service report", () => {
+    const message = "RefuseManualStart=yes";
+    printDaemonStatus({
+      gateway,
+      rpc: { ok: true },
+      service: {
+        targetRole: "target",
+        runtime: {
+          status: "running",
+          detail: message,
+          systemd: { startRefusal: { reason: "refuse-manual-start", message } },
+        },
+      },
+    });
+    expect(output() + output(runtime.error)).not.toContain(message);
+  });
+
+  it("leaves mismatched service ports to the CLI port diagnostic", () => {
+    printDaemonStatus({
+      gateway: { ...gateway, portSource: "service args" },
+      rpc: refusedRpc,
+      service: { targetRole: "target", runtime: { status: "stopped" } },
+      port: emptyPort("free"),
+      portCli: { ...emptyPort("free"), port: 18790 },
+    });
+    expect(output() + output(runtime.error)).toContain("CLI config resolves gateway port=18790");
+    expect(output(runtime.error)).not.toContain("Start it with");
+  });
+
   it("defers startup to an external supervisor", () => {
     withEnv({ OPENCLAW_SUPERVISOR_MODE: "external" }, () => {
       printDaemonStatus({ gateway, service: { targetRole: "diagnostic-only" }, rpc: refusedRpc });
@@ -465,6 +494,11 @@ describe("printDaemonStatus", () => {
     config?: DaemonStatus["config"];
     service?: StatusFixture["service"];
   }>([
+    {
+      name: "invalid config",
+      rpc: refusedRpc,
+      config: { cli: { path: "cli.json", exists: true, valid: false } },
+    },
     { name: "remote target", rpc: { ...refusedRpc, localTarget: false } },
     { name: "dispatched request", rpc: { ...refusedRpc, requestDispatched: true } },
     { name: "close without socket code", rpc: { ...refusedRpc, connectSocketCode: undefined } },

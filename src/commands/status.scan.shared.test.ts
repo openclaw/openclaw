@@ -167,6 +167,7 @@ describe("resolveGatewayProbeSnapshot", () => {
         healthy: false,
         elapsedMs: 60_000,
         waitOutcome,
+        canStartService: true,
         runtime: { status: "stopped" },
         portUsage: { status: "free" },
         startupPhase,

@@ -110,6 +110,7 @@ export async function resolveGatewayProbeSnapshot(params: {
               config: params.cfg,
               timeoutMs: remainingTimeoutMs(),
               deadlineMs: params.opts.gatewayProbeDeadlineMs,
+              checkServiceStart: params.cfg.gateway?.mode === "local",
               onProgress: params.opts.onProgress,
               signal,
               ...gatewayProbeAuthResolution.auth,
@@ -122,6 +123,7 @@ export async function resolveGatewayProbeSnapshot(params: {
     url: gatewayConnection.url,
     connectLatencyMs: null,
     ...(readiness?.waitOutcome === "stopped-free" &&
+    readiness.canStartService &&
     readiness.runtime.status === "stopped" &&
     readiness.portUsage.status === "free"
       ? { stoppedFree: true }

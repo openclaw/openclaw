@@ -95,7 +95,10 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   const runtimeStatus = service.runtime?.status;
   const systemd = service.runtime?.systemd;
   const commandEnv = service.command?.environment ?? process.env;
-  const startRefusal = serviceTargetsProbe ? systemd?.startRefusal : undefined;
+  const startRefusal =
+    serviceTargetsProbe && runtimeStatus === "stopped" && rpc?.ok === false && !rpc.gatewayReached
+      ? systemd?.startRefusal
+      : undefined;
   const targetServiceRunning = serviceTargetsProbe && serviceLoaded && runtimeStatus === "running";
   const serviceText = serviceLoaded
     ? service.loadedText
@@ -323,7 +326,10 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   }
 
   const runtimeLine = formatRuntimeStatus(
-    service.inspectionReason ? { ...service.runtime, detail: undefined } : service.runtime,
+    service.inspectionReason ||
+      (systemd?.startRefusal && service.runtime?.detail === systemd.startRefusal.message)
+      ? { ...service.runtime, detail: undefined }
+      : service.runtime,
   );
   if (runtimeLine) {
     const runtimeColor = resolveRuntimeStatusColor(runtimeStatus);
@@ -406,6 +412,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         status.port?.status !== "busy" &&
         (status.gateway?.bindMode === "loopback" || status.port?.status === "free") &&
         !status.config?.mismatch &&
+        status.config?.cli.valid !== false &&
+        status.config?.daemon?.valid !== false &&
+        (!status.portCli || status.gateway?.portSource === "cli") &&
         status.gateway
       ) {
         const { port, portSource } = status.gateway;
@@ -415,7 +424,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           runtimeStatus === "stopped" &&
           !service.runtime?.missingUnit &&
           portSource !== "cli";
-        const checkPort = portSource !== "env/config" || status.portCli ? port : undefined;
+        const checkPort = portSource !== "env/config" ? port : undefined;
         defaultRuntime.error(
           `  ${infoText(formatLocalGatewayStartHint(checkPort, stoppedService))}`,
         );
