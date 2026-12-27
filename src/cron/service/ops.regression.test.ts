@@ -349,6 +349,41 @@ it("restores a parked interval after required manual delivery recovers", async (
   });
 });
 
+it("restores backoff after a due run and a failed forced attempt", async () => {
+  const anchorMs = Date.parse("2026-03-02T00:00:00Z");
+  const everyMs = 60 * 60_000;
+  const retry = anchorMs + 3 * everyMs;
+  let now = anchorMs;
+  const job = recurringJob("due-recovery", anchorMs, {
+    schedule: { kind: "every", everyMs, anchorMs },
+    delivery: { mode: "none" },
+  });
+  const failure = {
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: retry,
+  };
+  const state = await prepareJob(job, {
+    cronEnabled: false,
+    nowMs: () => now,
+    runIsolatedAgentJob: vi
+      .fn()
+      .mockResolvedValueOnce(failure)
+      .mockResolvedValueOnce(failure)
+      .mockResolvedValue({ status: "ok" }),
+  });
+  const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+  await run(state, job.id, "due");
+  expect((await saved())?.nextRunAtMs).toBe(retry);
+  now += 10 * 60_000;
+  await run(state, job.id, "force");
+  expect((await saved())?.nextRunAtMs).toBe(retry);
+  now += 10 * 60_000;
+  await run(state, job.id, "force");
+  expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
+});
+
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
   const dueAt = nowMs - 2_000;

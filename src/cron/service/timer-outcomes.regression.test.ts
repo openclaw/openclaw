@@ -819,6 +819,26 @@ it.each([
   expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
 });
 
+it("keeps a quiet interval on its actual cadence after Run Now", () => {
+  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+  const lateStart = anchorMs + 5 * 60_000;
+  const { job, apply } = outcomeFixture(lateStart, {
+    schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs },
+  });
+  apply({ status: "ok", delivered: false, deliverySuppressionReason: "silent" });
+  expect(job.state.nextRunAtMs).toBe(anchorMs + 65 * 60_000);
+  apply(
+    {
+      status: "ok",
+      delivered: true,
+      startedAt: anchorMs + 10 * 60_000,
+      endedAt: anchorMs + 11 * 60_000,
+    },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.nextRunAtMs).toBe(anchorMs + 65 * 60_000);
+});
+
 it("keeps provider backoff when a forced report fails required delivery", () => {
   const resetAt = startedAt + 3 * 24 * 60 * 60_000;
   const { job, apply } = outcomeFixture(startedAt, {

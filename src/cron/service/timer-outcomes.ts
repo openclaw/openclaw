@@ -553,13 +553,17 @@ export function applyJobResult(
         naturalNext !== undefined &&
         nextRunAtMs < naturalNext &&
         (job.schedule.kind !== "every" ||
-          (lastRunAtMs !== undefined && nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
-      if (
-        naturalNext !== undefined &&
+          (nextRunAtMs !== forcePreservedNextRunAtMs &&
+            lastRunAtMs !== undefined &&
+            nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
+      const lateRetry =
         nextRunAtMs !== undefined &&
-        (job.schedule.kind !== "every" || nextRunAtMs !== forcePreservedNextRunAtMs) &&
-        (naturalNext < nextRunAtMs || earlyRetry)
-      ) {
+        naturalNext !== undefined &&
+        naturalNext < nextRunAtMs &&
+        (job.schedule.kind !== "every" ||
+          priorRunFailed ||
+          (lastRunAtMs !== undefined && nextRunAtMs > lastRunAtMs + job.schedule.everyMs));
+      if (naturalNext !== undefined && (earlyRetry || lateRetry)) {
         const recoveredNext = computeNaturalNext(true);
         job.state.nextRunAtMs =
           recoveredNext !== undefined && job.trigger

@@ -309,7 +309,7 @@ function requestCronRunsInDatabase(
         db,
         query(db)
           .selectFrom("cron_run_receipts")
-          .select("status")
+          .select(["started_at_ms", "status"])
           .where("store_key", "=", input.storeKey)
           .where("job_id", "=", job.id)
           .where("request_run_id", "is", null)
@@ -317,7 +317,10 @@ function requestCronRunsInDatabase(
           .orderBy("started_at_ms", "desc")
           .limit(1),
       );
-      if (scheduled?.status === "error") {
+      if (
+        scheduled?.status === "error" &&
+        job.state.nextRunAtMs < scheduled.started_at_ms + job.schedule.everyMs
+      ) {
         delete job.state.forcePreservedNextRunAtMs;
       }
     } else if (request.preserveSchedule) {
