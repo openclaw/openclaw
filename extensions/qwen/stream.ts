@@ -87,6 +87,7 @@ function resolveQwenThinking(
       mapped,
       disabled: inferredOff,
       clearsEffort,
+      keepsCopiedClear,
       configuredSwitch,
       override,
       declared,
@@ -104,6 +105,7 @@ function resolveQwenThinking(
           allowed,
           disabled,
           acceptsEdit,
+          keepsCopiedClear,
           // Only a declared proxy can use a raw value outside Qwen's tiers.
           override: declared || tiers.some((tier) => tier === override) ? override : undefined,
         };
@@ -226,7 +228,7 @@ function patchQwenEffortPayload(
   enableThinking: boolean,
   modelGeneration: "3.8" | "4",
   allowed: ReturnType<typeof resolveQwenThinking>["allowed"],
-  override?: string,
+  override?: string | null,
 ): void {
   delete payload.thinking;
   if (!enableThinking || payload.thinking_budget !== undefined) {
@@ -236,7 +238,7 @@ function patchQwenEffortPayload(
   // A proxy can accept an exact wire override such as max even though Qwen
   // normally translates that logical choice to xhigh.
   if (
-    override &&
+    (override === null || override) &&
     override === payload.reasoning_effort &&
     override !== "none" &&
     override !== "off"
@@ -547,15 +549,21 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               }
               setThinkingEnabled(payload, selection, enableThinking);
               if (tokenPlanContract?.family === "qwen") {
+                // The native finalizer must still enforce tool and budget limits.
+                // A merge can put null back even after a hook deleted it.
+                const retainedClear =
+                  payload !== originalPayload && selection.keepsCopiedClear?.(payload, options);
                 patchQwenEffortPayload(
                   payload,
                   normalizeQwenThinkingLevel(rawThinkingLevel),
                   enableThinking,
                   tokenPlanContract.modelGeneration,
                   selection.allowed,
-                  payload === originalPayload && selection.acceptsEdit?.(rawThinkingLevel)
-                    ? rawThinkingLevel
-                    : selection.override,
+                  retainedClear
+                    ? null
+                    : payload === originalPayload && selection.acceptsEdit?.(rawThinkingLevel)
+                      ? rawThinkingLevel
+                      : selection.override,
                 );
               } else if (isTokenPlanEffortContract(tokenPlanContract)) {
                 if (

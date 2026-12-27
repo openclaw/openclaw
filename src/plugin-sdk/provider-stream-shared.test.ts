@@ -52,6 +52,7 @@ it("keeps a configured null effort distinct from an omitted or edited scalar", (
       { extra_body: { reasoning_effort: configured } },
     );
     expect(plan.clearsEffort(null)).toBe(configured === null);
+    expect(plan.keepsCopiedClear({ reasoning_effort: null }, undefined)).toBe(false);
     expect(plan.acceptsEdit(null)).toBe(configured === null);
     expect(plan.clearsEffort(undefined)).toBe(false);
     expect(plan.clearsEffort("high")).toBe(false);
@@ -71,6 +72,14 @@ it("recognizes the configured thinking object but not an equal replacement", () 
 });
 
 it("intersects declared aliases with every subset of account efforts", () => {
+  const controls = {
+    acceptsEdit: expect.any(Function),
+    clearsEffort: expect.any(Function),
+    keepsCopiedClear: expect.any(Function),
+    keepsThinking: expect.any(Function),
+    switchDisabled: expect.any(Function),
+    applySwitch: expect.any(Function),
+  };
   const tiers = ["low", "high", "xhigh"] as const;
   for (let mask = 0; mask < 1 << tiers.length; mask++) {
     const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
@@ -81,11 +90,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     const aliased = resolveOpenAICompatibleEffortTiers(row, "max", tiers);
     expect(aliased.acceptsEdit("xhigh")).toBe(supportedReasoningEfforts.includes("xhigh"));
     expect(aliased).toEqual({
-      acceptsEdit: expect.any(Function),
-      clearsEffort: expect.any(Function),
-      keepsThinking: expect.any(Function),
-      switchDisabled: expect.any(Function),
-      applySwitch: expect.any(Function),
+      ...controls,
       declared: true,
       mapped: "xhigh",
       disabled: false,
@@ -95,11 +100,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     const hidden = resolveOpenAICompatibleEffortTiers(excluded, "max", tiers);
     expect(hidden.acceptsEdit("xhigh")).toBe(false);
     expect(hidden).toEqual({
-      acceptsEdit: expect.any(Function),
-      clearsEffort: expect.any(Function),
-      keepsThinking: expect.any(Function),
-      switchDisabled: expect.any(Function),
-      applySwitch: expect.any(Function),
+      ...controls,
       declared: true,
       mapped: undefined,
       disabled: false,
@@ -125,11 +126,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
         "max",
       ),
     ).toEqual({
-      acceptsEdit: expect.any(Function),
-      clearsEffort: expect.any(Function),
-      keepsThinking: expect.any(Function),
-      switchDisabled: expect.any(Function),
-      applySwitch: expect.any(Function),
+      ...controls,
       mapped: undefined,
       disabled: true,
       allowed: ["high"],

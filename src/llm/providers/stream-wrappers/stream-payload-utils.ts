@@ -36,6 +36,19 @@ type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
   };
 };
 
+// Finalizers that own their wire constraints run after the host merge.
+// Only the returned copy can prove the clear survived the caller's edit.
+export function keepsCopiedClear(
+  payload: Record<string, unknown>,
+  options: Parameters<StreamFn>[2],
+) {
+  const patchOptions: PatchOptions | undefined = options;
+  return (
+    payload.reasoning_effort === null &&
+    patchOptions?.[copiedPayloadOverrides]?.copies.has(payload) === true
+  );
+}
+
 // Generation controls belong to the provider. A copied clear may also
 // carry an explicit disable that agrees with the provider's cleanup.
 export function retainReasoningOptions(

@@ -107,6 +107,9 @@ function prepareCopiedClear(
       if (input.enable_thinking !== enabled) {
         return;
       }
+      // The provider can move a top-level switch into its template. An
+      // unrelated template option must not drop the only switch on the wire.
+      const movedSwitch = keepSwitch && !Object.hasOwn(checked, "enable_thinking");
       const output = { ...validated };
       if (
         Object.hasOwn(configured, "reasoning_effort") &&
@@ -116,11 +119,12 @@ function prepareCopiedClear(
       }
       if (hasSwitch) {
         output.enable_thinking = enabled;
-      } else if (bodyTemplate) {
+      } else if (bodyTemplate && !movedSwitch) {
         delete output.enable_thinking;
       }
       if (
         bodyTemplate &&
+        !movedSwitch &&
         !Object.hasOwn(bodyTemplate, "preserve_thinking") &&
         !Object.hasOwn(input, "preserve_thinking")
       ) {

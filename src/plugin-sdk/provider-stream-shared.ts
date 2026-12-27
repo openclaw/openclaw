@@ -33,6 +33,7 @@ import {
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
 import {
   keepsConfiguredThinking,
+  keepsCopiedClear,
   retainReasoningOptions,
   streamWithPayloadPatch,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -547,6 +548,7 @@ export function resolveOpenAICompatibleEffortTiers<
     disabled,
     override,
     clearsEffort,
+    keepsCopiedClear,
     configuredThinking: body?.thinking,
     keepsThinking: (payload: Record<string, unknown>, options: Parameters<StreamFn>[2]) =>
       keepsConfiguredThinking(payload, body?.thinking, options),

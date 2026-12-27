@@ -541,6 +541,93 @@ const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
 it.each([
+  ["qwen", "qwen4-max", "extra_body", "high"],
+  ["qwen-token-plan", "qwen3.8-max", "extraBody", "xhigh"],
+] as const)(
+  "respects a retained native clear on %s/%s with %s",
+  async (providerId, id, key, effort) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: [effort] },
+    });
+    const stream = configuredTransport(model, "high", { [key]: clearEffort });
+    const { send } = captureCompletion(model, "high");
+    const original = await send(stream);
+    assert(original && typeof original === "object");
+    expect(original).toMatchObject({ enable_thinking: true, reasoning_effort: effort });
+    expect(await send(stream, () => undefined)).toEqual(original);
+    for (const deep of [false, true]) {
+      const copy = await send(stream, (source) => {
+        assert(source && typeof source === "object");
+        expect(source).toHaveProperty("reasoning_effort", null);
+        return deep ? Promise.resolve(structuredClone(source)) : { ...source };
+      });
+      expect(copy).toEqual({ ...original, ...clearEffort });
+    }
+    for (const edit of ["delete", "replace", "pin"]) {
+      const sent = await send(stream, (source) => {
+        assert(source && typeof source === "object");
+        const copy = { ...source };
+        if (edit === "delete") {
+          Reflect.deleteProperty(copy, "reasoning_effort");
+        } else if (edit === "replace") {
+          Object.assign(copy, { reasoning_effort: "low" });
+        } else {
+          Object.assign(copy, { tool_choice: { type: "function", function: { name: "read" } } });
+        }
+        return copy;
+      });
+      if (edit === "pin") {
+        expect(sent).toMatchObject({ enable_thinking: false, tool_choice: { type: "function" } });
+        expect(sent).not.toHaveProperty("reasoning_effort");
+      } else {
+        expect(sent).toEqual(original);
+      }
+    }
+    expect(await send(stream)).toEqual(original);
+  },
+);
+
+it.each([
+  ["qwen", "extra_body", "off", false],
+  ["qwen-token-plan", "extraBody", "high", true],
+] as const)(
+  "keeps the provider switch in a partial %s template for %s at %s",
+  async (providerId, key, level, enabled) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: binaryTemplate,
+    });
+    const { send } = captureCompletion(model, level);
+    for (const template of [{ language: "en" }, { language: "en", preserve_thinking: false }]) {
+      const body = { ...clearEffort, enable_thinking: enabled, chat_template_kwargs: template };
+      const stream = configuredTransport(model, level, { [key]: body });
+      expect(await send(stream)).toMatchObject(body);
+      for (const deep of [false, true]) {
+        const sent = await send(stream, (input) => {
+          assert(input && typeof input === "object");
+          return deep ? Promise.resolve(structuredClone(input)) : { ...input };
+        });
+        expect(sent).not.toHaveProperty("enable_thinking");
+        expect(sent).toMatchObject({
+          ...clearEffort,
+          chat_template_kwargs: { ...template, enable_thinking: enabled },
+        });
+      }
+      expect(await send(stream)).toMatchObject(body);
+    }
+  },
+);
+
+it.each([
   ["qwen", "extra_body", "high", false],
   ["qwen", "extraBody", "off", true],
   ["qwen-token-plan", "extraBody", "high", false],
