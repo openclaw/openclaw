@@ -107,7 +107,8 @@ type Case = {
     | "default"
     | "producing-run"
     | "scheduled"
-    | "primary-probe";
+    | "primary-probe"
+    | "locked-turn";
   file?: "note.ogg" | "note.wav";
   audio?: NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"];
 };
@@ -143,6 +144,7 @@ async function atDirectiveEntry({ initial, reply, via, file = "note.ogg", audio 
             modelOverrideFallbackOriginModel: initial.model,
           }
         : {}),
+      ...(via === "locked-turn" ? { modelSelectionLocked: true } : {}),
     };
     mocks.resolveScheduledSessionModelSelection.mockResolvedValue({
       ...reply,
@@ -159,7 +161,9 @@ async function atDirectiveEntry({ initial, reply, via, file = "note.ogg", audio 
           }
         : via === "scheduled"
           ? { scheduledAutomation: {} as never }
-          : undefined;
+          : via === "locked-turn"
+            ? { modelOverride: `${oggRoute.provider}/${oggRoute.model}` }
+            : undefined;
     const parentSessionKey = "agent:main:telegram:parent";
     const storePath = `${state.root}/sessions.json`;
     if (via === "parent") {
@@ -274,6 +278,14 @@ describe("Ogg upload with a model chosen outside channel and session overrides",
     { via: "scheduled" as const, initial: wavRoute, reply: oggRoute, expected: transcribed },
     // The session holds the Ogg fallback, but the non-Ogg primary is about to be retried.
     { via: "primary-probe" as const, initial: wavRoute, reply: oggRoute, expected: transcribed },
+    // A locked session drops the Ogg turn override after this point. `audio: {}` keeps media running.
+    {
+      via: "locked-turn" as const,
+      initial: wavRoute,
+      reply: wavRoute,
+      audio: {},
+      expected: transcribed,
+    },
   ])("$via: $initial.provider to $reply.provider", async ({ expected, ...input }) => {
     expect(await atDirectiveEntry(input)).toEqual(expected);
   });
