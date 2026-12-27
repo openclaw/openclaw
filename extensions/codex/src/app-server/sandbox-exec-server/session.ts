@@ -149,7 +149,8 @@ async function authorizeDirectoryReadPath(
     // Prefer the physical spelling only when the bridge also exposes it as a policy path.
     const required = extra.includes(pinnedPath) ? pinnedPath : policyPath;
     // Carry an explicit trailing slash only across the same admitted path.
-    assertDirectoryReadAccess(policy, filePath === required + "/" ? filePath : required);
+    const requested = normalizeSandboxAbsolutePath(filePath, "directory path");
+    assertDirectoryReadAccess(policy, requested === required + "/" ? requested : required);
     const identities = new Set([policyPath, pinnedPath, ...extra]);
     identities.delete(required);
     for (const alias of identities) {

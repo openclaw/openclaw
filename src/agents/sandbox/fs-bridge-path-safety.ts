@@ -266,7 +266,14 @@ export class SandboxFsPathGuard {
       }
     }
     if (paths.size) {
-      await this.addEquivalentDirectoryPaths(identity, paths, physical, signal);
+      try {
+        await this.addEquivalentDirectoryPaths(identity, paths);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
+        await this.verifyAttachedDirectoryPaths(identity, paths, physical, signal);
+      }
     }
     const policyPath = paths.has(physical) ? physical : paths.values().next().value;
     if (!policyPath) {
@@ -279,12 +286,59 @@ export class SandboxFsPathGuard {
     return policyPath === physical ? policyPath : { policyPath, pinnedPath: physical };
   }
 
-  private async addEquivalentDirectoryPaths(
+  // A live bind can outlast its host pathname. Compare effective guest
+  // projections directly, without using a missing host name as authorization.
+  private async verifyAttachedDirectoryPaths(
     identity: string,
     paths: Set<string>,
     physical: string,
     signal?: AbortSignal,
   ) {
+    const projections = new Set<string>([physical]);
+    for (let cursor = identity; ; cursor = path.dirname(cursor)) {
+      const relative = path.relative(cursor, identity).split(path.sep);
+      for (const mount of this.mountsByContainer) {
+        const candidate = path.posix.join(mount.containerRoot, ...relative);
+        if (this.mapCanonicalEndpoint(candidate, true).mount === mount) {
+          projections.add(candidate);
+        }
+      }
+      if (cursor === path.dirname(cursor)) {
+        break;
+      }
+    }
+    const candidates = [...projections];
+    const result = await this.runCommand(
+      [
+        "set -eu",
+        'target="$1"; shift',
+        '[ -d "$target" ] && [ "$target" -ef "$target" ] || exit 1',
+        'for candidate in "$@"; do',
+        '  if [ "$candidate" -ef "$target" ]; then printf y',
+        '  elif [ -e "$candidate" ]; then printf n',
+        "  else",
+        "    parent=${candidate%/*}",
+        '    while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
+        '    [ -x "${parent:-/}" ] || exit 1',
+        "    printf n",
+        "  fi",
+        "done",
+      ].join("\n"),
+      { args: [physical, ...candidates], signal },
+    );
+    const matches = result.stdout.toString("utf8");
+    if (matches[0] !== "y" || matches.length !== candidates.length || /[^yn]/u.test(matches)) {
+      throw new Error("Cannot verify directory identity");
+    }
+
+    for (const [index, candidate] of candidates.entries()) {
+      if (matches[index] === "y") {
+        paths.add(candidate);
+      }
+    }
+  }
+
+  private async addEquivalentDirectoryPaths(identity: string, paths: Set<string>) {
     const otherRoots = this.mountsByContainer.filter(
       (m) => !isPathInside(m.canonicalHostRoot, identity),
     );
@@ -316,48 +370,7 @@ export class SandboxFsPathGuard {
       throw new Error("Cannot verify directory identity");
     }
     for (const mount of otherRoots) {
-      let key: string | undefined;
-      try {
-        key = await backingDirectoryKey(mount.canonicalHostRoot);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error;
-        }
-        // A container can retain a bind after the original host name disappears.
-        const candidates = [...ancestors.values()]
-          .map((relative) => path.posix.join(mount.containerRoot, ...relative.split(path.sep)))
-          .filter((candidate) => this.mapCanonicalEndpoint(candidate, true).mount === mount);
-        if (candidates.length) {
-          const result = await this.runCommand(
-            [
-              "set -eu",
-              'target="$1"; shift',
-              '[ -d "$target" ] && [ "$target" -ef "$target" ] || exit 1',
-              'for candidate in "$@"; do',
-              '  if [ "$candidate" -ef "$target" ]; then printf y',
-              '  elif [ -e "$candidate" ]; then printf n',
-              "  else",
-              "    parent=${candidate%/*}",
-              '    while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
-              '    [ -x "${parent:-/}" ] || exit 1',
-              "    printf n",
-              "  fi",
-              "done",
-            ].join("\n"),
-            { args: [physical, ...candidates], signal },
-          );
-          const matches = result.stdout.toString("utf8");
-          if (matches.length !== candidates.length || /[^yn]/u.test(matches)) {
-            throw new Error("Cannot verify directory identity", { cause: error });
-          }
-          for (const [index, candidate] of candidates.entries()) {
-            if (matches[index] === "y") {
-              paths.add(candidate);
-            }
-          }
-        }
-        continue;
-      }
+      const key = await backingDirectoryKey(mount.canonicalHostRoot);
       const relative = key && ancestors.get(key);
       if (relative === undefined) {
         continue;

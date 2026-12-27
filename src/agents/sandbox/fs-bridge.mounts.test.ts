@@ -154,6 +154,52 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "requires positive guest evidence when the requested host bind disappears",
+    async () => {
+      await withTempDir("live-guest-", async (root) => {
+        const base = await fs.realpath(root);
+        const guest = path.join(base, "guest");
+        const missing = path.join(base, "missing");
+        const other = path.join(base, "other");
+        await fs.mkdir(path.join(guest, "docs"), { recursive: true });
+        await fs.mkdir(other);
+        await fs.symlink(path.join(guest, "docs"), path.join(other, "docs"));
+        let uncertain = false;
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            { hostRoot: missing, containerRoot: guest, source: "workspace", writable: true },
+            { hostRoot: other, containerRoot: other, source: "bind", writable: false },
+          ],
+          runCommand: async (script, options) => {
+            if (uncertain && script.includes(" -ef ")) {
+              return { stdout: Buffer.from("n".repeat((options?.args?.length ?? 1) - 1)) };
+            }
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...(options?.args ?? [])],
+              { encoding: "buffer" },
+            );
+            return { stdout };
+          },
+        });
+        const resolve = () =>
+          guard.resolveDirectoryReadPolicyPath({
+            containerPath: path.join(guest, "docs"),
+            hostPath: path.join(missing, "docs"),
+            relativePath: "docs",
+            writable: true,
+          });
+        await expect(resolve()).resolves.toMatchObject({
+          policyPath: path.join(guest, "docs"),
+          additionalPolicyPaths: [path.join(other, "docs")],
+        });
+        uncertain = true;
+        await expect(resolve()).rejects.toThrow("Cannot verify directory identity");
+      });
+    },
+  );
+
   it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
     await withTempDir("openclaw-directory-mappings-", async (root) => {
       const workspace = path.join(root, "workspace");

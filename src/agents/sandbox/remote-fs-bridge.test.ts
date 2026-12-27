@@ -155,6 +155,30 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     await expect(resolve("other")).resolves.not.toHaveProperty("additionalPolicyPaths");
   });
 
+  it("preserves the verified workspace projection across nested remote roots", async () => {
+    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
+    const workspace = path.join(root, "workspace-alias");
+    const agent = path.join(root, "agent-alias");
+    await fs.mkdir(at("nested/docs"), { recursive: true });
+    await fs.symlink(remoteDir, workspace);
+    await fs.symlink(at("nested"), agent);
+    const { runtime } = createLocalRemoteRuntime({
+      remoteWorkspaceDir: workspace,
+      remoteAgentWorkspaceDir: agent,
+    });
+    const bridge = createWorkspaceBridge(workspaceDir, runtime, {
+      agentWorkspaceDir: path.join(root, "local-agent"),
+      workspaceAccess: "ro",
+    });
+    const requested = path.join(workspace, "nested/docs");
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: requested }),
+    ).resolves.toMatchObject({
+      policyPath: requested,
+      additionalPolicyPaths: [path.join(agent, "docs")],
+    });
+  });
+
   it("retains the requested agent name when physical mount roots tie", async () => {
     const { root, workspaceDir, remoteDir, at } = await createFixture(true);
     const workspace = path.join(root, "workspace-alias");

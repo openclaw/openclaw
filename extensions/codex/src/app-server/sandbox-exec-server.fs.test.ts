@@ -340,6 +340,30 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     });
   });
 
+  it("preserves a normalized slash grant only for the same resolved directory", async () => {
+    let resolved = "/workspace/reports";
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => resolved,
+    });
+    const sandbox = codexFsSandboxContext({
+      entries: [
+        { path: globPath("/workspace/reports/**"), access: "read" },
+        { path: globPath("/workspace/other/**"), access: "read" },
+      ],
+    });
+    const list = () => fileRpc(socket, "readDirectory", "/reports/", { sandbox });
+    await expect(list()).resolves.toEqual({ entries: [] });
+    resolved = "/workspace/other";
+    await expect(list()).rejects.toThrow("denied read access");
+    expect(runShellCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("honors an explicitly supplied slash without granting its unslashed parent", async () => {
     const runShellCommand = vi.fn(async () => ({
       code: 0,

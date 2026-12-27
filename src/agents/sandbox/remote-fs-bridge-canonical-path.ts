@@ -184,6 +184,11 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   if (offset !== fields.length - 1 || fields[offset] !== "") {
     throw new Error("Permission denied");
   }
+  // Prefer the requested projection over a longer nested root only when
+  // the guest verified the root and endpoint, not merely a matching suffix.
+  if (verifiedBind === requested && !matches.has(pinnedPath)) {
+    policyPath = requested;
+  }
   policyPath ??= verifiedBind;
   if (!policyPath) {
     throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
