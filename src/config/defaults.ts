@@ -428,7 +428,14 @@ export function applyModelDefaults(
             : providerMaxTokens !== undefined
               ? { maxTokens: providerMaxTokens, source: "configured" }
               : limits?.maxTokens !== undefined && (exact || !catalogModel) && catalogRouteMatches
-                ? { maxTokens: limits.maxTokens, source: "discovered" }
+                ? {
+                    maxTokens: limits.maxTokens,
+                    source: "discovered",
+                    route: {
+                      api: limits.api ?? api,
+                      baseUrl: limits.baseUrl ?? raw.baseUrl ?? normalizedProvider.baseUrl,
+                    },
+                  }
                 : {},
         );
       });

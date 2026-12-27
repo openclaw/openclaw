@@ -38,9 +38,17 @@ export type RegistryProviderSources = Record<
 >;
 
 export function captureProviderSource(
-  ...[provider, source]:
-    | [provider: RegistryProviderSources[string], source: "authored"]
-    | [provider: ProviderModelCatalog, source: "static" | "composed"]
+  ...[provider, source, owners]:
+    | [
+        provider: RegistryProviderSources[string],
+        source: "authored",
+        owners?: PluginMetadataSnapshotOwnerMaps,
+      ]
+    | [
+        provider: ProviderModelCatalog,
+        source: "static" | "composed",
+        owners?: PluginMetadataSnapshotOwnerMaps,
+      ]
 ): RegistryProviderSources[string] {
   return {
     ...(source === "authored"
@@ -48,17 +56,18 @@ export function captureProviderSource(
       : { api: provider.api, baseUrl: provider.baseUrl, compat: provider.compat }),
     models: provider.models?.map((model) => {
       const { headers: _headers, ...inventory } = model;
+      const route = { api: model.api ?? provider.api, baseUrl: model.baseUrl ?? provider.baseUrl };
+      const outputLimit = modelOutputLimitSource(model, route, owners);
       const maxTokensSource: typeof model.maxTokensSource =
         source === "composed"
           ? model.maxTokensSource
-          : modelOutputLimitSource(model).maxTokens === undefined
+          : outputLimit.maxTokens === undefined
             ? undefined
             : source === "static"
               ? "discovered"
-              : "configured";
+              : (outputLimit.source ?? "configured");
       return Object.assign(source === "authored" ? model : inventory, {
-        api: model.api ?? provider.api,
-        baseUrl: model.baseUrl ?? provider.baseUrl,
+        ...route,
         maxTokensSource,
         compat: source === "composed" ? model.compat : mergeCompat(provider.compat, model.compat),
       });

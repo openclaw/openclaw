@@ -110,18 +110,19 @@ function getStaticFallbackModel(id: string): ModelDefinitionConfig | undefined {
   return fallback ? buildStaticModelDefinition(fallback) : undefined;
 }
 
-export function resolveVercelAiGatewayDynamicModel(modelId: string): ModelDefinitionConfig {
-  return (
-    getStaticFallbackModel(modelId) ?? {
-      id: modelId,
-      name: modelId,
-      reasoning: false,
-      input: ["text"],
-      contextWindow: VERCEL_AI_GATEWAY_DEFAULT_CONTEXT_WINDOW,
-      maxTokens: VERCEL_AI_GATEWAY_DEFAULT_MAX_TOKENS,
-      cost: VERCEL_AI_GATEWAY_DEFAULT_COST,
-    }
-  );
+export function resolveVercelAiGatewayDynamicModel(modelId: string) {
+  const known = getStaticFallbackModel(modelId);
+  return known
+    ? { ...known, maxTokensSource: "discovered" as const }
+    : {
+        id: modelId,
+        name: modelId,
+        reasoning: false,
+        input: ["text"],
+        contextWindow: VERCEL_AI_GATEWAY_DEFAULT_CONTEXT_WINDOW,
+        maxTokens: VERCEL_AI_GATEWAY_DEFAULT_MAX_TOKENS,
+        cost: VERCEL_AI_GATEWAY_DEFAULT_COST,
+      };
 }
 
 export function getStaticVercelAiGatewayModelCatalog(): ModelDefinitionConfig[] {

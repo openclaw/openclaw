@@ -149,7 +149,11 @@ export function buildInlineProviderModels(
       });
       const { input, ...configuredRow } = projectModelThinkingDefaults(model, trimmed, entry);
       const maxTokens = model.maxTokens ?? entry?.maxTokens;
-      const outputLimit = modelOutputLimitSource(model.maxTokens !== undefined ? model : entry);
+      const outputLimit = modelOutputLimitSource(
+        model.maxTokens !== undefined ? model : entry,
+        { api: requestConfig.api ?? api, baseUrl: requestConfig.baseUrl ?? baseUrl },
+        options.providerMetadataOwners,
+      );
       return attachModelProviderRequestRouteFacts(
         attachModelProviderLocalService(
           attachModelProviderRequestTransport(

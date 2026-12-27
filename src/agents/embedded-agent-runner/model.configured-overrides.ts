@@ -553,7 +553,11 @@ export function applyConfiguredProviderOverrides(params: {
   const configuredMaxTokens = metadataOverrideModel?.maxTokens ?? providerConfig.maxTokens;
   const configuredOutputLimit =
     metadataOverrideModel?.maxTokens !== undefined
-      ? modelOutputLimitSource(metadataOverrideModel)
+      ? modelOutputLimitSource(
+          metadataOverrideModel,
+          resolvedTransport,
+          params.providerMetadataOwners,
+        )
       : modelOutputLimitSource(providerConfig);
   const resolvedMaxTokens =
     configuredMaxTokens ??

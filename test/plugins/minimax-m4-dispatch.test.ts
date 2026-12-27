@@ -7,7 +7,10 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { MINIMAX_OAUTH_MARKER } from "openclaw/plugin-sdk/provider-auth";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import type {
+  ModelDefinitionConfig,
+  ProviderPlugin,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import minimax from "../../extensions/minimax/index.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../packages/ai/src/transports/openai-completions-transport.js";
@@ -30,6 +33,7 @@ import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-mo
 
 let apiProvider: ProviderPlugin;
 let portalProvider: ProviderPlugin;
+let apiStaticModels: ModelDefinitionConfig[];
 beforeAll(async () => {
   const { providers } = await registerProviderPlugin({
     plugin: minimax,
@@ -38,6 +42,14 @@ beforeAll(async () => {
   });
   apiProvider = requireRegisteredProvider(providers, "minimax");
   portalProvider = requireRegisteredProvider(providers, "minimax-portal");
+  const catalog = await apiProvider.staticCatalog?.run({
+    config: {},
+    env: {},
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+  });
+  assert(catalog && "providers" in catalog && catalog.providers.minimax);
+  apiStaticModels = catalog.providers.minimax.models;
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -491,16 +503,7 @@ it.each<{
     });
     expect(resolved.cost).toEqual(returned.cost);
     expect(resolved.maxTokensSource).toBe(expectedSource);
-    const catalog = await apiProvider.staticCatalog?.run({
-      config: cfg,
-      env: {},
-      resolveProviderApiKey: () => ({ apiKey: undefined }),
-      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
-    });
-    const staticRow =
-      catalog && "providers" in catalog
-        ? catalog.providers.minimax?.models.find((row) => row.id === id)
-        : undefined;
+    const staticRow = structuredClone(apiStaticModels.find((row) => row.id === id));
     assert(staticRow);
     expect(staticRow.maxTokens).toBe(131_072);
     const body = await captureM4Request(apiProvider, resolved, "max", requestLimit);

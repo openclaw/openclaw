@@ -379,7 +379,7 @@ export class ModelRegistry {
         : Object.fromEntries(
             Object.entries(this.staticProviderConfigs ?? {}).map(([provider, config]) => [
               provider,
-              captureProviderSource(config, "static"),
+              captureProviderSource(config, "static", this.pluginMetadataSnapshot?.owners),
             ]),
           ),
       capturedPluginResult.providers,
@@ -393,7 +393,8 @@ export class ModelRegistry {
     );
     for (const [providerId, configured] of Object.entries(declarations)) {
       const source = providers[providerId];
-      const inherited = source && captureProviderSource(source, "composed");
+      const inherited =
+        source && captureProviderSource(source, "composed", this.pluginMetadataSnapshot?.owners);
       const accepted = new Map(inherited?.models?.map((model) => [model.id, model]));
       const providerRoute =
         customResult.providers[providerId]?.auth === "none" ? configured : undefined;
@@ -413,11 +414,18 @@ export class ModelRegistry {
             delete saved.contextWindow;
             delete saved.contextTokens;
           }
-          const outputLimit = modelOutputLimitSource(model);
-          return {
-            ...model,
+          const route = {
             api: model.api ?? saved?.api ?? configured.api,
             baseUrl: model.baseUrl ?? saved?.baseUrl ?? configured.baseUrl,
+          };
+          const outputLimit = modelOutputLimitSource(
+            model,
+            route,
+            this.pluginMetadataSnapshot?.owners,
+          );
+          return {
+            ...model,
+            ...route,
             maxTokensSource:
               outputLimit.maxTokens === undefined
                 ? undefined
@@ -572,8 +580,8 @@ export class ModelRegistry {
           this.storeProviderRequestConfig(providerName, providerConfig);
         }
         sourceProviders[providerName] = generated
-          ? captureProviderSource(providerConfig, "static")
-          : captureProviderSource(providerConfig, "authored");
+          ? captureProviderSource(providerConfig, "static", this.pluginMetadataSnapshot?.owners)
+          : captureProviderSource(providerConfig, "authored", this.pluginMetadataSnapshot?.owners);
       }
 
       const pluginCatalogErrors = catalogWarnings.map(

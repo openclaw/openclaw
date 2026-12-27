@@ -4,6 +4,7 @@ import {
   modelTransportRoutesMatch,
   type ModelTransportRoute,
 } from "../agents/model-compat-catalog.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { mergeModelCost } from "./model-cost.js";
 import { copySelectedOmlxDefaults } from "./omlx-model-defaults.js";
 import { projectRuntimeChangesOntoSource } from "./source-value-projection.js";
@@ -20,7 +21,10 @@ type ThinkingSeed = {
 };
 const catalogSeeds = new WeakMap<object, ThinkingSeed>();
 type ModelOutputLimit = { maxTokens?: number };
-type ModelOutputLimitSource = ModelOutputLimit & { source?: "configured" | "discovered" };
+type ModelOutputLimitSource = ModelOutputLimit & {
+  source?: "configured" | "discovered";
+  route?: { api?: string; baseUrl?: string };
+};
 const outputLimitSources = new WeakMap<
   object,
   { source: Readonly<ModelOutputLimitSource>; materialized: ModelOutputLimit }
@@ -31,14 +35,22 @@ function modelOutputLimit(row: object): ModelOutputLimit {
   return { maxTokens: typeof value === "number" ? value : undefined };
 }
 
-export function modelOutputLimitSource(row: object): Readonly<ModelOutputLimitSource> {
+export function modelOutputLimitSource(
+  row: object,
+  route?: ModelTransportRoute,
+  owners?: PluginMetadataSnapshotOwnerMaps,
+): Readonly<ModelOutputLimitSource> {
   const current = modelOutputLimit(row);
   const seed = outputLimitSources.get(row);
   if (!seed) {
     return current;
   }
   if (current.maxTokens === seed.materialized.maxTokens) {
-    return seed.source;
+    return seed.source.route &&
+      route &&
+      !modelTransportRoutesMatch(seed.source.route, route, owners)
+      ? {}
+      : seed.source;
   }
   return current;
 }
@@ -48,7 +60,11 @@ export function recordModelOutputLimit<T extends object>(
   source: ModelOutputLimitSource,
 ): T {
   outputLimitSources.set(row, {
-    source: { maxTokens: source.maxTokens, source: source.source },
+    source: {
+      maxTokens: source.maxTokens,
+      source: source.source,
+      ...(source.route ? { route: { ...source.route } } : {}),
+    },
     materialized: modelOutputLimit(row),
   });
   return row;
