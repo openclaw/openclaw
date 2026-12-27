@@ -50,6 +50,26 @@ export function getSandboxBenchmarkPreparationOutcome(record) {
   );
 }
 
+export function getSandboxBenchmarkEngineFailures(
+  commands,
+  preparationWindows,
+  includeOverlapping = false,
+) {
+  return commands
+    .filter(
+      (command) =>
+        typeof command.code === "number" &&
+        command.code !== 0 &&
+        preparationWindows.some(
+          ({ startedAtMs, settledAtMs }) =>
+            command.startedAtMs < settledAtMs &&
+            (command.startedAtMs >= startedAtMs ||
+              (includeOverlapping && command.finishedAtMs >= startedAtMs)),
+        ),
+    )
+    .map(({ operation, code }) => ({ operation, code }));
+}
+
 export function readSandboxUpgradeBuildInfo(file, run) {
   const info = JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
   assert(
@@ -164,7 +184,7 @@ export function readSandboxEngineCommands(file) {
     ...record,
     finishedAtMs: record.finishedAtMs ?? null,
     ms: record.finishedAtMs === undefined ? 0 : record.finishedAtMs - record.startedAtMs,
-    code: record.code ?? null,
+    code: record.code ?? (record.finishedAtMs === undefined ? null : 1),
   }));
 }
 

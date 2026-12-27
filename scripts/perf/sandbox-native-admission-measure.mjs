@@ -23,6 +23,7 @@ import {
 import {
   assertSandboxUpgradeRegistration,
   getSandboxBenchmarkDistribution as stats,
+  getSandboxBenchmarkEngineFailures,
   getSandboxBenchmarkPreparationOutcome,
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
@@ -1053,9 +1054,22 @@ for line in sys.stdin:
             `Gateway ${arm} waiting for idle-contention sandbox preparations`,
           )
         : undefined;
+      const preparationFinishedAtMs = performance.timeOrigin + performance.now();
       await stop(gateway, true);
       const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
       const allCommands = commands().filter((command) => command.trace === gatewayTrace);
+      const preparationWindows = contention
+        ? [{ startedAtMs: first.startedAtMs, settledAtMs: preparationFinishedAtMs }]
+        : [first, ...warm].filter((chat) => chat.preparationOutcome === "foreground-ended");
+      const engineFailures = getSandboxBenchmarkEngineFailures(
+        allCommands,
+        preparationWindows,
+        contention,
+      );
+      if (!contention && engineFailures.length) {
+        const [{ operation, code }] = engineFailures;
+        throw new Error(`Sandbox engine ${operation} exited with code ${code} during preparation`);
+      }
       if (!contention && backend === "docker") {
         assert.equal(
           dockerOrphanChecks(allCommands),
@@ -1085,6 +1099,7 @@ for line in sys.stdin:
         ...(contention && {
           idleChatOverlaps: getSandboxIdleChatOverlaps(allCommands, idleSettled, [first, ...warm]),
           idlePreparationOutcomes,
+          idleEngineFailures: engineFailures,
         }),
         readyMs,
         measurementReadyMs,

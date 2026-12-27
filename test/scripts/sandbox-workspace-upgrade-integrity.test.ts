@@ -14,6 +14,7 @@ import {
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
   getSandboxBenchmarkDistribution,
+  getSandboxBenchmarkEngineFailures,
   getSandboxBenchmarkPreparationOutcome,
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
@@ -140,6 +141,34 @@ it("rejects a failed managed preparation after a successful text-only reply", ()
   expect(() => getSandboxBenchmarkPreparationOutcome(completion("unknown", {}))).toThrow();
 });
 
+it("reports engine failures hidden by foreground completion", () => {
+  const windows = [
+    { startedAtMs: 10, finishedAtMs: 20, settledAtMs: 30, preparationOutcome: "foreground-ended" },
+    { startedAtMs: 40, finishedAtMs: 58, settledAtMs: 60, preparationOutcome: "returned" },
+  ];
+  const inspect = { operation: "inspect", startedAtMs: 25, finishedAtMs: 29, code: 1 };
+  const handled = { ...inspect, startedAtMs: 45, finishedAtMs: 50 };
+  const commands = [
+    inspect,
+    { ...inspect, startedAtMs: 5, finishedAtMs: 15 },
+    { ...inspect, startedAtMs: 5, finishedAtMs: 9 },
+    { ...inspect, code: 0 },
+    { ...inspect, code: null, finishedAtMs: null },
+    { ...inspect, startedAtMs: 30, finishedAtMs: 31 },
+    handled,
+    { ...inspect, startedAtMs: 60, finishedAtMs: 61 },
+  ];
+  const failure = { operation: "inspect", code: 1 };
+  const early = windows.filter((turn) => turn.preparationOutcome === "foreground-ended");
+  expect(getSandboxBenchmarkEngineFailures(commands, early)).toEqual([failure]);
+  expect(getSandboxBenchmarkEngineFailures(commands, windows)).toEqual([failure, failure]);
+  expect(getSandboxBenchmarkEngineFailures(commands, windows, true)).toEqual([
+    failure,
+    failure,
+    failure,
+  ]);
+});
+
 it("retries transient startup probes and reports a terminal child exit", async () => {
   for (const readyAfterExit of [false, true]) {
     const child = spawn(
@@ -242,6 +271,13 @@ it("counts engine invocations before completion and preserves their start order"
     { operation: "inspect", ms: 80, code: 1 },
     { operation: "ps", ms: 10, code: 0 },
   ]);
+  await write({ id: "signaled", operation: "info", startedAtMs });
+  await write({ id: "signaled", finishedAtMs: startedAtMs + 30, code: null });
+  expect(readSandboxEngineCommands(file).at(-1)).toMatchObject({
+    operation: "info",
+    ms: 30,
+    code: 1,
+  });
 });
 
 it("rejects a changed native registry generation for the same physical runtime", () => {
