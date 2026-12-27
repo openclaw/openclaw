@@ -3709,6 +3709,17 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
       },
     },
+    {
+      name: "a wrapped HTTP 400 that quotes another code",
+      notice:
+        "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Bad request.: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota",
+      error: {
+        status: 400,
+        code: "INVALID_ARGUMENT",
+        message:
+          "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota",
+      },
+    },
   ])(
     "fails the turn on an executor error with $name",
     async ({ notice, error }) => {
@@ -3819,6 +3830,20 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     {
       name: "another reply follows a finished warning",
       chunks: [{ text: `⚠ ${wrappedInvalidArgument}` }, { text: "Try another model." }],
+    },
+    {
+      name: "a lowercase reply follows a finished warning",
+      chunks: [{ text: `⚠ ${wrappedInvalidArgument}` }, { text: "try another model." }],
+    },
+    {
+      name: "a thought comes before text that completes the format",
+      chunks: [
+        {
+          text: "⚠ agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): One example is:",
+        },
+        { text: "Now the code.", stream: "thought" as const },
+        { text: "INVALID_ARGUMENT (code 400): Check the request." },
+      ],
     },
   ])("keeps separate replies when $name", async ({ chunks }) => {
     streamMock.consume.mockImplementation(
