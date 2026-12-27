@@ -453,6 +453,32 @@ describe("diagnostic support redaction", () => {
     });
   });
 
+  it("keeps chat settings and hides values that should have been maps", () => {
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          modelByChannel: { googlechat: "Private Lobby", slack: { lobby: "openai/gpt-5.5" } },
+          slack: { channels: { chat: { requireMention: false } }, users: "Alice" },
+          madeup: { users: { alice: { enabled: true }, bob: { enabled: false } } },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+
+    expect(sanitized).toEqual({
+      channels: {
+        modelByChannel: {
+          googlechat: "<redacted>",
+          slack: { "<identifier#1>": "openai/gpt-5.5" },
+        },
+        slack: { channels: { "<identifier#2>": { requireMention: false } }, users: "<redacted>" },
+        madeup: {
+          users: { "<identifier#3>": { enabled: true }, "<identifier#4>": { enabled: false } },
+        },
+      },
+    });
+  });
+
   it("covers every free-form name in the bundled channel schemas", () => {
     const readable = new Set([
       "personas", // Voice settings chosen by the owner.
@@ -460,6 +486,7 @@ describe("diagnostic support redaction", () => {
       "stickerSets", // Sticker collections, no people or chats.
     ]);
     const uncovered = new Set<string>();
+    const withoutSettings = new Set<string>();
     let covered = 0;
     const visit = (
       schema: Record<string, unknown> | undefined,
@@ -476,12 +503,17 @@ describe("diagnostic support redaction", () => {
       }
       visit(schema.items as Record<string, unknown> | undefined, trail, (value) => wrap([value]));
       for (const [key, child] of Object.entries(schema.properties ?? {})) {
-        visit(child, [...trail, key], (value) => wrap({ [key]: value }));
+        const untyped = Object.keys(child).length === 0;
+        visit(
+          untyped ? { additionalProperties: { type: "unknown" } } : child,
+          [...trail, key],
+          (value) => wrap({ [key]: value }),
+        );
       }
       const free = schema.additionalProperties;
       if (free && typeof free === "object" && Object.keys(free).length > 0) {
         const sanitized = sanitizeSupportConfigValue(
-          { channels: wrap({ Zebra: true }) },
+          { channels: wrap({ Zebra: { enabled: true } }) },
           { env: {}, stateDir: tempDir },
         );
         const name = trail.at(-1) ?? "";
@@ -489,6 +521,9 @@ describe("diagnostic support redaction", () => {
           covered += 1;
           if (JSON.stringify(sanitized).includes("Zebra")) {
             uncovered.add(trail.join("."));
+          }
+          if (!JSON.stringify(sanitized).includes('"enabled":true')) {
+            withoutSettings.add(name);
           }
         }
         visit(free as Record<string, unknown>, [...trail, "*"], (value) => wrap({ "1": value }));
@@ -500,6 +535,7 @@ describe("diagnostic support redaction", () => {
 
     expect(covered).toBeGreaterThan(50);
     expect([...uncovered]).toEqual([]);
+    expect([...withoutSettings].toSorted()).toEqual([]);
   });
 
   it("retains config value sanitization around credential argument pairs", () => {

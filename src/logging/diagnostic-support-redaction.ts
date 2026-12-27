@@ -28,9 +28,9 @@ const IDENTIFIER_SUPPORT_FIELD_RE =
 const PRIVATE_MAP_SUPPORT_FIELD_RE =
   /^(?:accounts|chats|conversations|dms|messages|threads|users)$/iu;
 const CHANNEL_PRIVATE_MAP_RE =
-  /^(?:aliases|channelRules|channels|clubRules|direct|dms|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
+  /^(?:aliases|channelRules|channels|clubRules|direct|dms|friends|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
 const CHANNEL_PRIVATE_FIELD_RE =
-  /^(?:account|accountSid|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botDisplayName|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|deviceId|deviceName|displayName|dmAllowRoles|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|messagingServiceSid|name|nick|ownerShip|profile|reactionAllowlist|realname|replySignature|repo|section|sessionFilter|ship|slug|to|users|workspace)$/u;
+  /^(?:account|accountSid|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botDisplayName|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|deviceId|deviceName|displayName|dmAllowRoles|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|messagingServiceSid|name|nick|ownerShip|profile|reactionAllowlist|realname|replySignature|repo|section|sessionFilter|ship|slug|to|workspace)$/u;
 const CHANNEL_PUBLIC_PARENT_RE = /^(?:failureRoute|slashCommand)$/u;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
@@ -708,7 +708,8 @@ function sanitizeSupportValue(
     (config && CONFIG_PRIVATE_FIELD_RE.test(key)) ||
     (config === "channel" &&
       value !== "" &&
-      (CHANNEL_PRIVATE_FIELD_RE.test(key) || (key === "channels" && Array.isArray(value))));
+      (CHANNEL_PRIVATE_FIELD_RE.test(key) ||
+        (/^(?:channels|users)$/u.test(key) && !asOptionalRecord(value))));
   if (typeof value === "number") {
     const isModelLimit = config && (key === "contextWindow" || isConfigTokenCountField(key));
     return privateField && !isModelLimit ? "<redacted>" : value;
@@ -757,7 +758,9 @@ function sanitizeSupportValue(
   const modelOverrides = config === "channel" && depth === 2 && key === "modelByChannel";
   for (const { key: entryKey, value: entryValue } of entries) {
     const named = mapEntry || (entryConfig !== config && entryKey !== "modelByChannel");
-    const namedEntry = named && !Array.isArray(entryValue) ? `#${entryKey}` : entryKey;
+    const chatSettings = mapEntry && key !== "accounts" && asOptionalRecord(entryValue);
+    const entryName = named && !Array.isArray(entryValue) ? `#${entryKey}` : entryKey;
+    const namedEntry = chatSettings ? "" : entryName;
     const aliasTarget = mapEntry && /aliases$/iu.test(key) ? "to" : namedEntry;
     const publicValue = CHANNEL_PUBLIC_PARENT_RE.test(key) && /^(?:channel|name)$/u.test(entryKey);
     const childKey = modelOverrides ? "channels" : publicValue ? `#${entryKey}` : aliasTarget;
