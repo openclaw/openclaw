@@ -967,7 +967,9 @@ describe("formatAssistantErrorText", () => {
     const prior = { status: 422, details };
     for (const [payload, rejected] of [
       [details, true],
+      [{ message: "Invalid request", ...details }, true],
       [{ attempts: [{ status: 503, details }] }, true],
+      [{ attempts: [{ status: 503, details: { message: "Invalid request", ...details } }] }, true],
       [{ attempts: [prior, { status: 503, details: { error: { [key]: text } } }] }, false],
     ] as const) {
       const errorBody = JSON.stringify(payload);
@@ -987,6 +989,17 @@ describe("formatAssistantErrorText", () => {
         expect(shouldRetryFailoverSignal({ signal, classification })).toBe(!rejected);
       }
     }
+  });
+
+  it("keeps a wrapper headline separate from the field in its nested diagnostic", () => {
+    const message = "Invalid request";
+    const error = { param: "mode", detail: 'Invalid request: "ultra". Supported values are: low.' };
+    const details = { message, error };
+    const errorBody = JSON.stringify({ attempts: [{ status: 503, details }] });
+    const failure = captureApiRejection("503 " + errorBody, { errorBody });
+    expect(failure.rejection?.message).toBe(message);
+    expect(failure.rejection?.param).toBeUndefined();
+    expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBeUndefined();
   });
 
   it("preserves specific validation evidence and independent provider verdicts on a final 503", () => {

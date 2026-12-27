@@ -184,13 +184,7 @@ export function apiErrorInfo(
     message !== undefined ||
     (purpose === "rejection" &&
       field !== undefined &&
-      (error?.code !== undefined ||
-        errorType !== undefined ||
-        // Detail or body can identify a rejected field without a message.
-        // Never pair that field with a wrapper message or infer a retry offer.
-        (payload.message === undefined &&
-          payload.param === undefined &&
-          (typeof error?.detail === "string" || typeof error?.body === "string"))));
+      (error?.code !== undefined || errorType !== undefined));
   const param = nested ? field : readStringField(payload, "param");
   return {
     httpCode,
@@ -206,6 +200,14 @@ export function apiErrorInfo(
         payload.code,
         payload.type,
       ])),
+    // The selected failure can name a field without an associated message.
+    // Use that fact for classification without pairing a nested parameter
+    // with the wrapper's headline when negotiating a retry.
+    ...(purpose === "rejection" && {
+      hasRejectionField: Boolean(
+        field || readStringField(payload, "param") || readStringField(selectedAttempt, "param"),
+      ),
+    }),
     ...(param === undefined ? {} : { param }),
     message: nested
       ? message

@@ -357,7 +357,7 @@ function rejectedInputKind(text: string) {
   // must not inherit a superseded field from the surrounding history.
   const message = selected?.message ?? (status === undefined ? text : "");
   const specific =
-    selected?.param ||
+    selected?.hasRejectionField ||
     classifyFailoverReasonFromCode(selected?.code) === "format" ||
     REJECTED_LABEL.test(message) ||
     /\binvalid parameter:\s*["'`]?\w/iu.test(message);
