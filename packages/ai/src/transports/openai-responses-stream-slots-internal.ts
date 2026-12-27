@@ -131,8 +131,12 @@ export function createResponsesOutputTracker(
     return output;
   };
   return {
-    observeTextSnapshot(item: object, index: number, text: string) {
-      if (snapshotAt !== undefined || typeof text !== "string" || !text) {
+    observeTextSnapshot(item: object, index: number, content: string | string[]) {
+      if (snapshotAt !== undefined) {
+        return;
+      }
+      const text = Array.isArray(content) ? content.join("") : content;
+      if (typeof text !== "string" || !text) {
         return;
       }
       if (options?.projectSnapshotText) {
@@ -146,7 +150,10 @@ export function createResponsesOutputTracker(
           : text;
         if (options.projectSnapshotText(prefix) === "") {
           if (!parts) {
-            (hiddenParts ??= new WeakMap()).set(item, new Map([[index, text]]));
+            const indexed = Array.isArray(content)
+              ? new Map(content.entries())
+              : new Map([[index, text]]);
+            (hiddenParts ??= new WeakMap()).set(item, indexed);
           }
           return;
         }

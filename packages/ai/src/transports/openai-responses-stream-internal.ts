@@ -401,8 +401,8 @@ export async function processResponsesStream<TApi extends Api>(
         materializeDeferredTextSlots();
         const item = event.item;
         if (item.type === "message" && Array.isArray(item.content)) {
-          for (const [index, part] of item.content.entries()) {
-            outputs.observeTextSnapshot(item, index, snapshotText(part));
+          if (item.content.length) {
+            outputs.observeTextSnapshot(item, 0, item.content.map(snapshotText));
           }
         } else if (
           (item.type === "reasoning" &&

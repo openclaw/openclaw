@@ -183,32 +183,37 @@ function completionsResponse(withUsage: boolean) {
   });
 }
 
-function responsesResponse(withUsage: boolean, seed = "", parts = 1) {
+function responsesResponse(withUsage: boolean, seeds = [""], initial = false) {
   const completed = completedResponse("resp_contract");
-  const content = Array.from({ length: parts }, (_, index) => ({
-    type: "output_text",
-    text: seed + (index === parts - 1 ? "hello" : ""),
-    annotations: [],
-  }));
+  const parts = seeds.map((text) => ({ type: "output_text", text, annotations: [] }));
   const output = {
     type: "message",
     id: "msg_contract",
     role: "assistant",
     status: "completed",
-    content,
+    content: parts.map((part, index) => ({
+      ...part,
+      text: part.text + (index === parts.length - 1 ? "hello" : ""),
+    })),
   };
   return sseResponse(
-    { type: "response.output_item.added", output_index: 0, item: { ...output, content: [] } },
-    ...content.map((part, content_index) => ({
-      type: "response.content_part.added",
+    {
+      type: "response.output_item.added",
       output_index: 0,
-      content_index,
-      part: { ...part, text: seed },
-    })),
+      item: { ...output, content: initial ? parts : [] },
+    },
+    ...(initial
+      ? []
+      : parts.map((part, content_index) => ({
+          type: "response.content_part.added",
+          output_index: 0,
+          content_index,
+          part,
+        }))),
     {
       type: "response.output_text.delta",
       output_index: 0,
-      content_index: parts - 1,
+      content_index: parts.length - 1,
       delta: "hello",
     },
     { type: "response.output_item.done", output_index: 0, item: output },
@@ -236,9 +241,10 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       from: string | RegExp,
       to: string,
       recreate?: "chain" | "outer",
-      parts = 1,
+      seeds = ["First."],
+      initial = false,
     ) => {
-      respond(responsesResponse(true, "First.", parts));
+      respond(responsesResponse(true, seeds, initial));
       const invoke = wrapStreamFnTextTransforms({
         streamFn: (_model, _context, request) =>
           provider.streamSimple(target, context, {
@@ -254,16 +260,18 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
           : invoke;
       return wrapped(target, context);
     };
-    for (const { from, to, prefix, recreate, parts } of [
+    for (const { from, to, prefix, recreate, seeds, initial } of [
       { from: "First.", to: "", prefix: "" },
-      { from: "First.", to: "", prefix: "First.", parts: 2 },
+      { from: "First.", to: "", prefix: "First.", seeds: ["First.", "First."] },
+      { from: "First.", to: "", prefix: "", seeds: ["Fir", "st."], initial: true },
+      { from: "First.", to: "", prefix: "First.", seeds: ["First.", "First."], initial: true },
       { from: "First.", to: "Kept.", prefix: "Kept." },
       { from: /^First[.]$/, to: "", prefix: "First." },
       { from: /First[.](?!hello)/, to: "", prefix: "First." },
       { from: "First.", to: "", prefix: "Kept.", recreate: "chain" as const },
       { from: "First.", to: "", prefix: "Kept.", recreate: "outer" as const },
     ]) {
-      const stream = await transform(from, to, recreate, parts);
+      const stream = await transform(from, to, recreate, seeds, initial);
       const deltas = [];
       for await (const event of stream) {
         if (event.type === "text_delta") {
