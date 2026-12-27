@@ -7,11 +7,14 @@ import type { AnyAgentTool } from "./common.js";
 
 // Loaders run during a later tool call, after the model request that offered them has closed.
 type VideoLoader = (signal: AbortSignal) => Promise<Buffer>;
-// The content array and blocks the tool returned are the only result its sound belongs to.
+// Sound belongs only to the result the tool returned: same array, same blocks, same field values.
 type VideoSound = VideoToolClip & {
+  seal: string;
   content: (TextContent | ImageContent)[];
   blocks: (TextContent | ImageContent)[];
 };
+const sealContent = (content: (TextContent | ImageContent)[]) =>
+  createHash("sha256").update(JSON.stringify(content)).digest("hex");
 type VideoTurn = {
   sources: Map<string, VideoLoader>;
   audio: Map<string, VideoSound>;
@@ -63,7 +66,7 @@ export function admitVideoSound(
       message.content === sound.content &&
       sound.content.length === sound.blocks.length &&
       sound.blocks.every((block, at) => sound.content[at] === block) &&
-      sound.marker.text === sound.text;
+      sealContent(sound.content) === sound.seal;
     const bytes = Buffer.byteLength(sound.data, "base64");
     if (unchanged && bytes <= budget.remaining) {
       budget.remaining -= bytes;
@@ -142,6 +145,7 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
             data: page.audio.toString("base64"),
             content,
             blocks: [...content],
+            seal: sealContent(content),
           });
         }
       }

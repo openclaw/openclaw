@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveFfmpegBin, runFfprobe } from "./ffmpeg-exec.js";
 
 const run = promisify(execFile);
+const log = createSubsystemLogger("media/video-view");
 
 // FFmpeg writes a WAV header even when the selected interval is past the audio track.
 function hasSamples(wav: Buffer): boolean {
@@ -32,7 +34,10 @@ const request = z.strictObject({
   cursor: z.number().nonnegative().optional(),
 });
 const probe = z.object({
-  format: z.object({ duration: z.coerce.number().positive() }),
+  format: z.object({
+    duration: z.coerce.number().positive(),
+    start_time: z.coerce.number().catch(0),
+  }),
   streams: z.array(
     z.object({
       codec_type: z.string(),
@@ -66,10 +71,11 @@ export async function readVideoPage(
     }
     throw new Error(message);
   };
-  const dir = await mkdtemp(path.join(tmpdir(), "openclaw-video-view-"));
+  const unprepared = explain("Could not prepare this video for inspection. Try again.");
+  const dir = await mkdtemp(path.join(tmpdir(), "openclaw-video-view-")).catch(unprepared);
   try {
     const file = path.join(dir, "input");
-    await writeFile(file, bytes, { signal, mode: 0o600 });
+    await writeFile(file, bytes, { signal, mode: 0o600 }).catch(unprepared);
     const input = [
       "-v",
       "error",
@@ -82,7 +88,7 @@ export async function readVideoPage(
       [
         ...input,
         "-show_entries",
-        "format=duration:stream=codec_type,width,height",
+        "format=duration,start_time:stream=codec_type,width,height",
         "-of",
         "json",
         file,
@@ -145,16 +151,20 @@ export async function readVideoPage(
     };
     if (modes.includes("frames")) {
       const scale = video.width >= video.height ? `-2:${side}` : `${side}:-2`;
+      // Keep container timestamps so the interval is checked against each picture's own time.
+      // Request times count from the container start when that start is positive.
+      const base = Math.max(0, format.start_time);
+      const from = base + start;
+      const bucket = (time: string) => `floor((${time}-${from}+0.001)*${args.fps})`;
       const data = await decode(
-        ["-ss", String(start), "-i", file],
+        ["-ss", String(start), "-i", file, "-copyts"],
         [
           "-map",
           "0:v:0",
           "-vf",
-          // The PNG pipe drops timestamps, so record each sampled frame's time beside it.
-          // Allow 0.1s for audio priming, which otherwise pushes a first frame one sample late.
-          // Renumber afterwards so a late track is not padded with duplicate pictures.
-          `setpts=PTS-0.1/TB,fps=${args.fps}:round=up,scale=${scale},metadata=mode=add:key=sampled:value=1,metadata=mode=print:file=times,setpts=N/${args.fps}/TB`,
+          // Take the first picture of each sample period, record its time, then renumber so
+          // the PNG pipe neither drops the time nor pads gaps with duplicate pictures.
+          `trim=start=${from - 0.001}:end=${base + end - 0.001},select='eq(selected_n,0)+gt(${bucket("t")},${bucket("prev_selected_t")})',scale=${scale},metadata=mode=add:key=sampled:value=1,metadata=mode=print:file=times,setpts=N/${args.fps}/TB`,
           "-r",
           String(args.fps),
           "-frames:v",
@@ -168,10 +178,15 @@ export async function readVideoPage(
         ],
       );
       const times = Array.from(
-        (await readFile(path.join(dir, "times"), { encoding: "utf8", signal })).matchAll(
-          /^frame:.*pts_time:(\S+)/gm,
-        ),
-        (match) => start + Number(match[1]),
+        (
+          await readFile(path.join(dir, "times"), { encoding: "utf8", signal }).catch(unprepared)
+        ).matchAll(/^frame:.*pts_time:(\S+)/gm),
+        (match) => {
+          const time = Number(match[1]) - base;
+          // Containers jitter by less than a video frame; report such a picture on its sample.
+          const sample = start + Math.floor((time - start) * args.fps + 0.001) / args.fps;
+          return Math.round((time - sample < 0.04 ? sample : time) * 1000) / 1000;
+        },
       );
       let index = 0;
       // PNG chunks carry their own lengths; never split on bytes inside compressed pixels.
@@ -192,10 +207,7 @@ export async function readVideoPage(
         if (time === undefined) {
           throw new Error("Incomplete video frame");
         }
-        // A late video track can push samples past the requested end.
-        if (time < end) {
-          frames.push({ time, data: data.toString("base64", first, offset) });
-        }
+        frames.push({ time, data: data.toString("base64", first, offset) });
       }
     }
     const audio =
@@ -234,6 +246,9 @@ export async function readVideoPage(
       audio: samples,
     };
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    // A cleanup failure must not replace the result or the cancellation.
+    await rm(dir, { recursive: true, force: true }).catch(() =>
+      log.warn("temporary video cleanup failed"),
+    );
   }
 }

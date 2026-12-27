@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +8,10 @@ import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { runFfprobe } from "./ffmpeg-exec.js";
 import { readVideoPage } from "./video-view.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, writeFile: vi.fn(actual.writeFile), rm: vi.fn(actual.rm) };
+});
 vi.mock("./ffmpeg-exec.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ffmpeg-exec.js")>();
   return { ...actual, runFfprobe: vi.fn(actual.runFfprobe) };
@@ -160,3 +164,72 @@ it.skipIf(!ffmpeg || !ffprobe)("explains an unreadable video without host paths"
   expect((error as Error).message).toMatch(/Attach an MP4, MOV, MKV, or WebM/);
   expect((error as Error).message).not.toContain(tmpdir());
 });
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "returns only pictures decoded inside the interval, labelled with their own time",
+  async () => {
+    const clip = await render([
+      ...source(tone, 5),
+      "-itsoffset",
+      "2.05",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=red:s=96x64:r=20:d=2",
+      "-map",
+      "1:v",
+      "-map",
+      "0:a",
+    ]);
+    const read = (end: number) =>
+      readVideoPage(clip, { source_ref, end, modalities: ["frames"] }, true, signal);
+    expect((await read(2.03)).frames).toEqual([]);
+    expect((await read(4)).frames.map((frame) => frame.time)).toEqual([2.05, 3]);
+  },
+  30000,
+);
+
+const hostFailure = () =>
+  Object.assign(new Error(`ENOSPC: no space left on device, open '${tmpdir()}/private/input'`), {
+    code: "ENOSPC",
+  });
+
+it("reports a temporary file failure without host paths", async () => {
+  vi.mocked(writeFile).mockRejectedValueOnce(hostFailure());
+  await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
+    /^Could not prepare this video/,
+  );
+  onTestFinished(() => void vi.unstubAllEnvs());
+  vi.stubEnv("TMPDIR", "/nonexistent-video-view");
+  await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
+    /^Could not prepare this video/,
+  );
+});
+
+it.skipIf(!ffmpeg || !ffprobe)("keeps the outcome when cleanup fails", async () => {
+  vi.mocked(rm).mockRejectedValueOnce(hostFailure());
+  await expect(readVideoPage(Buffer.from("broken"), { source_ref }, true, signal)).rejects.toThrow(
+    /Attach an MP4/,
+  );
+});
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "counts request times from a container that does not start at zero",
+  async () => {
+    const clip = await render([
+      "-f",
+      "lavfi",
+      "-i",
+      "color=red:s=96x64:r=10:d=5",
+      "-output_ts_offset",
+      "10",
+    ]);
+    const times = async (start: number, end: number) =>
+      (
+        await readVideoPage(clip, { source_ref, start, end, modalities: ["frames"] }, true, signal)
+      ).frames.map((frame) => frame.time);
+    expect(await times(0, 2)).toEqual([0, 1]);
+    expect(await times(0.5, 2.5)).toEqual([0.5, 1.5]);
+  },
+  30000,
+);

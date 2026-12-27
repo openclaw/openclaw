@@ -987,15 +987,19 @@ export async function materializeProviderContext(
       });
     }
   }
+  // Only this request's admission may carry sound, never a map inherited with the input.
+  const input: ProviderContext = (params.context as ProviderContext)[VIDEO_TOOL_AUDIO]
+    ? { ...(params.context as ProviderContext), [VIDEO_TOOL_AUDIO]: undefined }
+    : (params.context as ProviderContext);
   const context: ProviderContext = video?.audio.size
     ? {
-        ...params.context,
+        ...input,
         messages: messages as ProviderContext["messages"],
         [VIDEO_TOOL_AUDIO]: video.audio,
       }
     : messages === params.context.messages
-      ? params.context
-      : ({ ...params.context, messages } as ProviderContext);
+      ? input
+      : ({ ...input, messages } as ProviderContext);
   if (!insertions) {
     return context;
   }

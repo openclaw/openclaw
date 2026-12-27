@@ -84,6 +84,20 @@ it.each([
     modalities: ["audio"],
     finalize: (content: Block[]) => [...content],
   },
+  {
+    name: "metadata text rewritten in place",
+    finalize: (content: Block[]) => {
+      content[0]!.text = "hidden by policy";
+      return content;
+    },
+  },
+  {
+    name: "a frame blanked in place",
+    finalize: (content: Block[]) => {
+      (content.find((block) => block.type === "image") as { data?: string }).data = "AA==";
+      return content;
+    },
+  },
 ])("withholds sound after $name", async ({ finalize, modalities }) => {
   const wire = await send([{ id: "call_a", modalities, finalize }]);
   expect(wire).not.toContain(sound.bytes.toString("base64"));
@@ -101,4 +115,51 @@ it("charges video sound to the request audio budget, newest first", async () => 
   } finally {
     sound.bytes = small;
   }
+});
+
+it("does not carry sound over from an earlier projected context", async () => {
+  const owner = new AbortController().signal;
+  const tool = createVideoViewTool(owner);
+  const source_ref = prepareVideoView(owner, true)
+    .offer("movie", async () => Buffer.alloc(1))
+    .text.split("source_ref=")[1]
+    ?.split(".")[0];
+  const { content } = await tool.execute("call_a", { source_ref });
+  const messages = [
+    createAssistant(
+      model as never,
+      [{ type: "toolCall" as const, id: "call_a", name: "video_view", arguments: {} }],
+      "toolUse",
+    ),
+    {
+      role: "toolResult" as const,
+      toolCallId: "call_a",
+      toolName: "video_view",
+      isError: false,
+      timestamp: 2,
+      content,
+    },
+  ];
+  const project = (context: unknown, videoViewOwner: AbortSignal) =>
+    materializeProviderContext({
+      context: context as never,
+      workspaceDir: process.cwd(),
+      supportsNativeAudio: true,
+      videoViewOwner,
+    });
+  const wire = (context: unknown) =>
+    JSON.stringify(
+      convertProviderResponsesMessages(
+        model as never,
+        context as never,
+        new Set([model.provider]),
+        {
+          providerInput: ["text", "image", "audio"],
+        },
+      ),
+    );
+  const current = await project({ messages, tools: [tool] }, owner);
+  expect(wire(current)).toContain(sound.bytes.toString("base64"));
+  const later = await project(current, new AbortController().signal);
+  expect(wire(later)).not.toContain(sound.bytes.toString("base64"));
 });
