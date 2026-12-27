@@ -146,14 +146,18 @@ it.each([false, true])("joins interrupted preparation (blocked init: %s)", async
     holdInit ? event.kind === "init" : event.kind === "prepare-embeddings",
   );
   if (holdInit) {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   }
   try {
+    const stopStart = Date.now();
     const stopped = model.stop();
     if (holdInit) {
       vi.runOnlyPendingTimers();
     }
     await stopped;
+    if (holdInit) {
+      expect(Date.now() - stopStart).toBeLessThan(5_000);
+    }
   } finally {
     vi.useRealTimers();
   }

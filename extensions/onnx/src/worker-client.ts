@@ -291,7 +291,7 @@ export class InferenceWorkerClient {
     worker.failure = failure;
     if (this.active?.request.kind === "prepare-embeddings" && worker.child.connected) {
       worker.child.disconnect();
-      const forceStop = setTimeout(() => worker.child.kill("SIGKILL"), 5_000);
+      const forceStop = setTimeout(() => worker.child.kill("SIGKILL"), 4_000);
       forceStop.unref();
       void worker.closed.then(() => clearTimeout(forceStop));
     } else {
