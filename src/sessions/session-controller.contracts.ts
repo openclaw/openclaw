@@ -301,8 +301,18 @@ export type SessionControllerOperation = ReplyOperation & {
 };
 
 export type LiveSessionControllerOperation = SessionControllerOperation & {
-  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+  readonly [sessionControllerOperationState]: {
+    readonly sourceReplyProgress: ProgressPost[];
+    defersImplicitReset(sessionId: string): boolean;
+  };
 };
+
+export function operationDefersImplicitReset(
+  operation: Partial<LiveSessionControllerOperation>,
+  sessionId: string,
+): boolean {
+  return operation[sessionControllerOperationState]?.defersImplicitReset(sessionId) ?? false;
+}
 
 export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
   return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
@@ -529,6 +539,7 @@ export type SessionControllerInput = {
     submit(): void;
   };
   injectionAttempted?: true;
+  injectionWithdrawn?: true;
   injection?: {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;

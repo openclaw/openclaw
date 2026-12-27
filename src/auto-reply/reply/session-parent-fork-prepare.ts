@@ -1,5 +1,7 @@
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions.js";
+import { findSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { buildSessionForkSource } from "../../config/sessions/session-entry-lineage.js";
+import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { forkSessionFromParent, resolveParentForkDecision } from "./session-fork.js";
 
@@ -23,6 +25,19 @@ export async function prepareReplySessionParentFork(params: {
   }
   const parentEntry = params.readEntry(params.parentSessionKey);
   if (!parentEntry?.sessionId) {
+    return params.sessionEntry;
+  }
+  const own = await readSessionTranscriptAnchorsAsync(
+    {
+      agentId: params.agentId,
+      storePath: params.storePath,
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionEntry.sessionId,
+    },
+    { entryIds: [], includeHeader: true },
+  );
+  const header = findSessionTranscriptHeader([own.header]);
+  if (header && header.parentSession === undefined) {
     return params.sessionEntry;
   }
   const forkParams = {
