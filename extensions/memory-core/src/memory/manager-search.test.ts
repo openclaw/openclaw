@@ -114,6 +114,7 @@ itWithTrigramFts("keeps notes with only short stop words behind indexed matches"
   ]);
   expect((await search("how do I fix it", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
   expect((await search("how do I fix it UK", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
+  expect((await search("HOW DO I FIX IT", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
 });
 
 itWithTrigramFts.each([

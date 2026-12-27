@@ -470,9 +470,16 @@ export async function searchKeyword(
     params.boostFallbackRanking === true &&
     plan.matchQuery !== null &&
     plan.substringTerms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
+  const typedWords = tokenizeFtsQuery(params.query.normalize("NFC"));
+  const typedStopWords = typedWords.filter((word) => isQueryStopWordToken(word.toLowerCase()));
+  const capitalsMarkAcronyms =
+    /\p{Ll}/u.test(params.query) || typedStopWords.length * 2 <= typedWords.length;
   const isStopTerm = (term: string) => {
     const word = term.normalize("NFC");
-    return !/^\p{Lu}{2,}$/u.test(word) && isQueryStopWordToken(word.toLowerCase());
+    return (
+      !(capitalsMarkAcronyms && /^\p{Lu}{2,}$/u.test(word)) &&
+      isQueryStopWordToken(word.toLowerCase())
+    );
   };
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
   const matchesOneShortWord =
