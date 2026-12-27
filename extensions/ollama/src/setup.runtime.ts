@@ -45,6 +45,7 @@ import {
   selectAppGuidedOllamaModelFromDiscovery,
 } from "./setup-model-selection.js";
 import { pullOllamaModel, pullOllamaModelNonInteractive } from "./setup-pull.js";
+import { resolveOllamaConfiguredNumCtx } from "./stream-compat.js";
 
 export { buildOllamaProvider, resolveOllamaSetupDefaultBaseUrl };
 
@@ -409,8 +410,13 @@ function isUsableOllamaFallback(
   ).models?.providers?.ollama?.models[0];
   return (
     typeof configured?.contextWindow === "number" &&
-    Math.min(configured.contextWindow, configured.contextTokens ?? configured.contextWindow) >=
-      CONTEXT_WINDOW_HARD_MIN_TOKENS
+    Math.min(
+      configured.contextWindow,
+      configured.contextTokens ?? configured.contextWindow,
+      ((configured.api ?? "ollama") === "ollama"
+        ? resolveOllamaConfiguredNumCtx(configured)
+        : undefined) ?? configured.contextWindow,
+    ) >= CONTEXT_WINDOW_HARD_MIN_TOKENS
   );
 }
 

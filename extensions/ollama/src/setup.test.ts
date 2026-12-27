@@ -1125,19 +1125,45 @@ describe("Ollama non-interactive onboarding", () => {
 
   it.each([
     {
+      name: "undersized model beyond the scan limit",
       contextWindow: 2_048,
       contextTokens: undefined,
       embeddings: 201,
       primary: "ollama/qwen2.5-coder:7b",
     },
-    { contextWindow: 4_000, contextTokens: undefined, embeddings: 0, primary: "ollama/small-chat" },
     {
+      name: "plain chat at the minimum",
+      contextWindow: 4_000,
+      contextTokens: undefined,
+      embeddings: 0,
+      primary: "ollama/small-chat",
+    },
+    {
+      name: "configured allocation",
       contextWindow: 32_768,
       contextTokens: 2_048,
       embeddings: 0,
       primary: "ollama/qwen2.5-coder:7b",
     },
     {
+      name: "native context override",
+      contextWindow: 32_768,
+      contextTokens: undefined,
+      embeddings: 0,
+      primary: "ollama/qwen2.5-coder:7b",
+      numCtx: 2_048,
+    },
+    {
+      name: "non-native context override",
+      contextWindow: 32_768,
+      contextTokens: undefined,
+      embeddings: 0,
+      primary: "ollama/small-chat",
+      numCtx: 2_048,
+      api: "openai-completions" as const,
+    },
+    {
+      name: "undersized installed preferred alias",
       contextWindow: 2_048,
       contextTokens: undefined,
       embeddings: 0,
@@ -1145,6 +1171,7 @@ describe("Ollama non-interactive onboarding", () => {
       automatic: true,
     },
     {
+      name: "embedding-only installed preferred alias",
       contextWindow: 32_768,
       contextTokens: undefined,
       embeddings: 0,
@@ -1153,7 +1180,7 @@ describe("Ollama non-interactive onboarding", () => {
       capabilities: ["embedding"],
     },
   ])(
-    "skips unusable defaults with context $contextWindow, allocation $contextTokens and automatic $automatic",
+    "uses an eligible model for $name",
     async ({
       contextWindow,
       contextTokens,
@@ -1161,6 +1188,8 @@ describe("Ollama non-interactive onboarding", () => {
       primary,
       automatic = false,
       capabilities = ["completion"],
+      numCtx,
+      api,
     }) => {
       const modelId = automatic ? "gemma4:latest" : "small-chat";
       const embeddingNames = Array.from({ length: embeddings }, (_, index) => `embedding-${index}`);
@@ -1181,7 +1210,14 @@ describe("Ollama non-interactive onboarding", () => {
             providers: {
               ollama: {
                 baseUrl: "http://127.0.0.1:11434",
-                models: [{ ...buildOllamaModelDefinition(modelId, 32_768), contextTokens }],
+                models: [
+                  {
+                    ...buildOllamaModelDefinition(modelId, 32_768),
+                    contextTokens,
+                    api,
+                    params: numCtx === undefined ? undefined : { num_ctx: numCtx },
+                  },
+                ],
               },
             },
           },
