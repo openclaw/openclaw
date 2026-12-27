@@ -258,7 +258,7 @@ entry overrides those defaults for one group. Group settings:
 
 Older configs use `tools` and `toolsBySender` for groups. Run `openclaw doctor --fix` to migrate them to `toolPolicy`. Policies it can't map exactly become `none`, which turns off tools for messages in that group. Automations created in that group then fail, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set `toolPolicy: "full"` under its own ID, and under the lowercase ID too if it has uppercase letters. Under `"*"`, `full` would apply to every group without its own policy.
 
-`toolPolicy: "restricted"`, also the default, doesn't block any tools with plugin versions 2.0.3 and 2.0.5. Set `none` for groups that shouldn't use tools.
+`toolPolicy: "restricted"`, also the default, doesn't block any tools with plugin versions 2.0.1 to 2.0.5. Set `none` for groups that shouldn't use tools.
 
 Plugin versions 2.0.3 and 2.0.5 look up a group's `toolPolicy` by its lowercase ID. If the ID has uppercase letters, put the policy under the lowercase ID too, and keep the group's other settings under the original ID:
 

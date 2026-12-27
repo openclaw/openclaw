@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { chunkText, chunkTextRanges } from "./chunk-text.js";
+import { scanParenAwareBreakpoints } from "./text-breakpoints.js";
 
 it("keeps grapheme boundaries and progress for fractional and NaN limits in each mode", () => {
   const common = [
@@ -46,4 +47,24 @@ it("keeps later whole flags and joins aligned to the source after a partial cut"
   ] as const) {
     expect(chunkTextRanges(text, { limit: 5 }).map(({ end }) => end)).toEqual(ends);
   }
+});
+
+it("bounds the whitespace search without losing later breaks or source offsets", () => {
+  const suffix = " " + "b".repeat(12) + "\t\nx";
+  const text = "zz" + "a".repeat(1024) + suffix + " ";
+  const end = text.length - 1;
+  const search = vi.spyOn(RegExp.prototype, Symbol.search);
+  try {
+    const breaks = scanParenAwareBreakpoints(text, 2, end);
+    expect(search.mock.calls).toEqual([[suffix]]);
+    expect(breaks).toEqual({ lastNewline: end - 2, lastWhitespace: end - 3 });
+  } finally {
+    search.mockRestore();
+  }
+
+  const gap = "zz\t" + "x".repeat(32);
+  expect(scanParenAwareBreakpoints(gap, 2, gap.length)).toEqual({
+    lastNewline: -1,
+    lastWhitespace: 2,
+  });
 });
