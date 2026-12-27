@@ -576,6 +576,7 @@ export const streamGoogleInteractions: StreamFunction<
             type: type === "text" ? "text_delta" : "thinking_delta",
             contentIndex: currentBlockIndex,
             delta: text,
+            buffered: true,
             partial: output,
           });
         }

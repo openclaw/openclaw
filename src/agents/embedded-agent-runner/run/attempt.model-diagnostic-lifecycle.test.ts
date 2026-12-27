@@ -469,23 +469,24 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it.each([
-    { buffered: true, transform: "none" },
-    { buffered: false, transform: "none" },
-    { buffered: false, transform: "replace" },
-    { buffered: false, transform: "opencode" },
+    { buffered: true, transform: "none", expected: "firstlast", bound: 30 },
+    { buffered: false, transform: "none", expected: "firstlast" },
+    { buffered: false, transform: "replace", expected: "changedlast" },
+    { buffered: false, transform: "remove", expected: "last", bound: 60 },
+    { buffered: false, transform: "opencode", expected: "firstlast" },
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
-    async ({ buffered, transform }) => {
+    async ({ buffered, transform, expected, bound }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const partial = makeAssistantMessageFixture({ stopReason: "stop" });
       const producer = createAssistantMessageEventStream();
       const events = await collect(async () => {
         let source: StreamFn = () => producer;
-        if (transform === "replace") {
+        if (transform === "replace" || transform === "remove") {
           source = wrapStreamFnTextTransforms({
             streamFn: source,
-            output: [{ from: "first", to: "changed" }],
+            output: [{ from: "first", to: transform === "remove" ? "" : "changed" }],
           });
         } else if (transform === "opencode") {
           source = createOpenCodeResponsesStreamWrapper({
@@ -506,26 +507,27 @@ describe("model diagnostic lifecycle", () => {
           delta: "first",
           ...(buffered ? { buffered: true } : {}),
         });
-        now += 30;
+        now += 10;
+        producer.push({ type: "text_delta", contentIndex: 0, delta: "la" });
+        now += 20;
         producer.push({
           type: "text_delta",
           contentIndex: 0,
-          delta: "last",
-          ...(!buffered ? { buffered: true } : {}),
+          delta: "st",
+          ...(!buffered && transform !== "remove" ? { buffered: true } : {}),
         });
         now += 10;
         producer.push({ type: "done", reason: "stop", message: partial });
         now += 1000;
-        expect((await reader.next()).value).toMatchObject({
-          delta: transform === "replace" ? "changedlast" : "firstlast",
-        });
+        expect((await reader.next()).value).toMatchObject({ delta: expected });
         now += 1000;
         await reader.next();
         await stream.result();
       });
       expect(events[1]).toMatchObject({ durationMs: 2070, timeToFirstByteMs: 10 });
-      if (buffered) {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+      if (bound !== undefined) {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", bound);
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
         expect(events[1]).not.toHaveProperty("generationDurationMs");
       } else {
         expect(events[1]).toMatchObject({ timeToFirstTokenMs: 30, generationDurationMs: 40 });

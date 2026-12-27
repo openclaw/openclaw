@@ -52,8 +52,12 @@ A non-streaming response does not expose its first-token time. Buffered JSON
 responses, result-only providers and first output replayed from a complete
 response (including tool arguments and recovered text) instead get
 `openclaw.model_call.time_to_first_token_upper_bound_ms`, with no generation-duration
-estimate. When the provider reports processing time, including compatible local
-servers, `openclaw.model_call.provider_processing_ms` and
+estimate. The same bound applies when a provider starts with a text or reasoning
+snapshot, or when an output rewrite removes the first of several queued fragments
+and the surviving text has no exact start time.
+
+When the provider reports processing time, including compatible local servers,
+`openclaw.model_call.provider_processing_ms` and
 `openclaw.model_call.provider_wait_estimate_ms` expose that report and the remaining
 client-call time. The remainder is not a pure server-queue measurement.
 

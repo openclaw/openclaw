@@ -1,4 +1,8 @@
-import { copyAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import {
+  copyAssistantEventTimes,
+  getAssistantEventTimes,
+  updateAssistantTextPrefix,
+} from "@openclaw/llm-core/event-stream";
 import {
   getRuntimeContextDataRanges,
   getRuntimeContextDataText,
@@ -122,7 +126,12 @@ function transformAssistantEventText(
   const next = { ...event };
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
-    next.delta = applyPluginTextReplacements(next.delta, replacements);
+    const length = getAssistantEventTimes(next)?.firstTextLength;
+    const prefix = length ? [{ start: 0, end: length }] : undefined;
+    next.delta = applyPluginTextReplacements(next.delta, replacements, prefix);
+    if (prefix) {
+      updateAssistantTextPrefix(next, prefix[0]?.end ?? 0);
+    }
   }
   if (next.type === "text_end" && typeof next.content === "string") {
     next.content = applyPluginTextReplacements(next.content, replacements);
