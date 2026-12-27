@@ -606,6 +606,9 @@ describe("Barnacle maintainer handoffs", () => {
     const result = await scan();
     assert.deepEqual(result.maintainerQueue, []);
     assert.equal(result.decisions[0].reason, "unknown-maintainer-handoff");
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(DECISION, RECENT, "unlabeled"));
+    assert.equal((await scan()).decisions[0].reason, "unknown-maintainer-handoff");
     assert.deepEqual(h.writes, []);
   });
 
@@ -623,6 +626,13 @@ describe("Barnacle maintainer handoffs", () => {
       "hold=review_failed",
     );
     assert.equal((await scan()).action, "close");
+    h.state.edits.push({
+      nodeId: marker.node_id,
+      editedAt: marker.created_at,
+      editor: marker.user,
+    });
+    assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+    h.state.edits = [];
     marker.body = original.replaceAll(HEAD, "b".repeat(40));
     assert.equal((await scan()).reason, "unknown-maintainer-handoff");
     marker.body = original.replace(

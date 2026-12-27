@@ -223,6 +223,7 @@ function reviewMarker(snapshot) {
   }
   return {
     ownership,
+    originalAt: warningWasEdited(snapshot, latest) ? 0 : time(latest.created_at),
     state: state[1],
     head: state[3],
     decision: Boolean(state[4]),
@@ -389,7 +390,9 @@ function clearedPrHandoff(snapshot, removed) {
   }
   if (
     marker.ownership === "unassigned" &&
-    marker.at <= removed &&
+    marker.originalAt &&
+    marker.originalAt <= applied &&
+    marker.at <= applied &&
     !marker.body.includes("<!-- clawsweeper-review-history ")
   ) {
     return {};
