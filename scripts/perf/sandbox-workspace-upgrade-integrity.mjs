@@ -24,9 +24,9 @@ export function getSandboxBenchmarkDistribution(measurements) {
 export function getSandboxPreparedEngineRegressions(before, after, sample, phase) {
   assert.equal(after.length, before.length, `Unmatched ${phase} requests in sample ${sample}`);
   const regressions = [];
-  for (const [request, counts] of after.entries()) {
-    for (const [operation, count] of Object.entries(counts)) {
-      const baseline = before[request][operation] ?? 0;
+  for (const [request, { requestCounts }] of after.entries()) {
+    for (const [operation, count] of Object.entries(requestCounts)) {
+      const baseline = before[request].requestCounts[operation] ?? 0;
       if (count > baseline) {
         regressions.push({ sample, phase, request, operation, before: baseline, after: count });
       }
@@ -197,15 +197,19 @@ export function withSandboxChatEngineActivity(chat, commands) {
   const counts = {};
   const requestCounts = chat.settledAtMs === undefined ? undefined : {};
   let engineMs = 0;
+  let requestEngineMs = 0;
   for (const command of commands) {
+    const pending = command.finishedAtMs === null;
     if (
       requestCounts &&
       command.startedAtMs >= chat.startedAtMs &&
       command.startedAtMs < chat.settledAtMs
     ) {
       requestCounts[command.operation] = (requestCounts[command.operation] ?? 0) + 1;
+      if (!pending) {
+        requestEngineMs += command.finishedAtMs - command.startedAtMs;
+      }
     }
-    const pending = command.finishedAtMs === null;
     const overlapMs = pending ? 0 : chatOverlapMs(command, chat);
     if (
       !overlapMs &&
@@ -220,7 +224,7 @@ export function withSandboxChatEngineActivity(chat, commands) {
     counts[command.operation] = (counts[command.operation] ?? 0) + 1;
     engineMs += overlapMs;
   }
-  return { ...chat, counts, engineMs, ...(requestCounts && { requestCounts }) };
+  return { ...chat, counts, engineMs, ...(requestCounts && { requestCounts, requestEngineMs }) };
 }
 
 export function getSandboxIdleChatOverlaps(commands, settled, chats) {

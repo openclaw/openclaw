@@ -41,14 +41,21 @@ it("uses the midpoint median for even benchmark samples", () => {
 });
 
 it("flags an isolated prepared engine call in its matched request", () => {
-  const before = Array.from({ length: 21 }, () => ({ inspect: 1, exec: 2 }));
-  const after = before.with(0, { inspect: 0, exec: 2 }).with(20, { inspect: 2, exec: 2 });
+  const before = Array.from({ length: 21 }, () => ({ requestCounts: { inspect: 1, exec: 2 } }));
+  const after = before
+    .with(0, { requestCounts: { inspect: 0, exec: 2 } })
+    .with(20, { requestCounts: { inspect: 2, exec: 2 } });
   expect(getSandboxPreparedEngineRegressions(before, after, 6, "warm")).toEqual([
     { sample: 6, phase: "warm", request: 20, operation: "inspect", before: 1, after: 2 },
   ]);
-  expect(getSandboxPreparedEngineRegressions([{}], [{ ps: 1 }], 0, "prepared")).toEqual([
-    { sample: 0, phase: "prepared", request: 0, operation: "ps", before: 0, after: 1 },
-  ]);
+  expect(
+    getSandboxPreparedEngineRegressions(
+      [{ requestCounts: {} }],
+      [{ requestCounts: { ps: 1 } }],
+      0,
+      "prepared",
+    ),
+  ).toEqual([{ sample: 0, phase: "prepared", request: 0, operation: "ps", before: 0, after: 1 }]);
 });
 
 it("charges engine launches through preparation settlement to their request", () => {
@@ -64,14 +71,42 @@ it("charges engine launches through preparation settlement to their request", ()
   const measured = requests.map((request) => withSandboxChatEngineActivity(request, commands));
   expect(measured.map((request) => request.counts)).toEqual([{ inspect: 1 }, { exec: 1 }]);
   expect(measured.map((request) => request.requestCounts)).toEqual([{ exec: 1 }, { ps: 1 }]);
+  expect(measured.map((request) => request.requestEngineMs)).toEqual([15, 0]);
   expect(
     getSandboxPreparedEngineRegressions(
-      [{ exec: 1 }, {}],
-      measured.map((request) => request.requestCounts),
+      [{ requestCounts: { exec: 1 } }, { requestCounts: {} }],
+      measured,
       0,
       "warm",
     ),
   ).toEqual([{ sample: 0, phase: "warm", request: 1, operation: "ps", before: 0, after: 1 }]);
+});
+
+it("charges a completed engine call once when its overlap moves between Files requests", () => {
+  const requests = [
+    { startedAtMs: 10, finishedAtMs: 20, settledAtMs: 20 },
+    { startedAtMs: 22, finishedAtMs: 32, settledAtMs: 32 },
+  ];
+  const measure = (startedAtMs: number) =>
+    requests.map((request) =>
+      withSandboxChatEngineActivity(request, [
+        { operation: "inspect", startedAtMs, finishedAtMs: startedAtMs + 10 },
+      ]),
+    );
+  const early = measure(10);
+  const late = measure(16);
+  const shifted = measure(14);
+  expect([late, shifted].map((rows) => rows.map((row) => row.engineMs))).toEqual([
+    [4, 4],
+    [6, 2],
+  ]);
+  for (const rows of [early, late, shifted]) {
+    expect(rows.map((row) => row.requestEngineMs)).toEqual([10, 0]);
+    expect(rows.map((row) => row.requestCounts)).toEqual([{ inspect: 1 }, {}]);
+  }
+  expect(early[1]?.counts).toEqual({});
+  expect(late[1]?.counts).toEqual({ inspect: 1 });
+  expect(getSandboxPreparedEngineRegressions(early, late, 0, "preparedFiles")).toEqual([]);
 });
 
 it("retries transient startup probes and reports a terminal child exit", async () => {

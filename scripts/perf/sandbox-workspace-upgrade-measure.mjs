@@ -1101,7 +1101,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     for (let index = 0; index < 5; index++) {
       const { ms, startedAtMs, finishedAtMs } = await measuredFiles(expectedFilesRoot);
       preparedFilesMs.push(ms);
-      preparedFilesIntervals.push({ startedAtMs, finishedAtMs });
+      preparedFilesIntervals.push({ startedAtMs, finishedAtMs, settledAtMs: finishedAtMs });
     }
   } finally {
     preparedHealthRecords = await preparedSampler.stop();
@@ -1119,14 +1119,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     "Prepared Files access interrupted unrelated health requests",
   );
   const preparedFinishedAtMs = performance.timeOrigin + performance.now();
-  const preparedRecords = servingRecords().filter(
-    (command) =>
-      command.startedAtMs >= preparedStartedAtMs && command.startedAtMs <= preparedFinishedAtMs,
-  );
-  const preparedCommands = commandCounts(preparedRecords);
-  if (values["after-only"]) {
-    assert.deepEqual(preparedCommands, {}, "Prepared Files access triggered Docker calls");
-  }
   await stopGateway("SIGTERM", true);
   const restartMs = await launchGateway(`${arm} restart`, trace);
   await filesCall("connect");
@@ -1136,6 +1128,14 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   const observed = commandRecords();
   const allRecords = observed.filter((command) => command.trace === trace);
   const allCommands = commandCounts(allRecords);
+  const preparedRecords = allRecords.filter(
+    (command) =>
+      command.startedAtMs >= preparedStartedAtMs && command.startedAtMs < preparedFinishedAtMs,
+  );
+  const preparedCommands = commandCounts(preparedRecords);
+  if (values["after-only"]) {
+    assert.deepEqual(preparedCommands, {}, "Prepared Files access triggered Docker calls");
+  }
   assert.equal(commandCounts(observed).export ?? 0, 0, "Restart exported a whole container");
   const row = {
     arm,
@@ -1160,7 +1160,9 @@ async function runSample(arm, sampleIndex, interrupt = false) {
         (command) => command.migration && ["update", "stop", "rename"].includes(command.operation),
       )
       .map(({ operation, ms }) => ({ operation, ms })),
-    coldEngineMs: coldRecords.reduce((total, command) => total + command.ms, 0),
+    coldEngineMs: allRecords
+      .slice(0, coldRecords.length)
+      .reduce((total, command) => total + command.ms, 0),
     preparedEngineMs: preparedRecords.reduce((total, command) => total + command.ms, 0),
     allEngineMs: allRecords.reduce((total, command) => total + command.ms, 0),
     fileIdentity,
@@ -1172,7 +1174,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     preparedHealthMs: preparedHealthOverlap.map((request) => request.ms),
     preparedFiles: {
       intervals: preparedFilesIntervals.map((interval) =>
-        withSandboxChatEngineActivity(interval, preparedRecords),
+        withSandboxChatEngineActivity(interval, allRecords),
       ),
       healthRecords: preparedHealthOverlap,
     },
@@ -1288,14 +1290,14 @@ try {
     const after = samples.find((row) => row.arm === "after" && row.index === before.index);
     regressions.push(
       ...getSandboxPreparedEngineRegressions(
-        [before.preparedCommands],
-        [after.preparedCommands],
+        [{ requestCounts: before.preparedCommands }],
+        [{ requestCounts: after.preparedCommands }],
         before.index,
         "prepared",
       ),
       ...getSandboxPreparedEngineRegressions(
-        before.preparedFiles.intervals.map((request) => request.counts),
-        after.preparedFiles.intervals.map((request) => request.counts),
+        before.preparedFiles.intervals,
+        after.preparedFiles.intervals,
         before.index,
         "preparedFiles",
       ),

@@ -1385,8 +1385,8 @@ for line in sys.stdin:
       measurementReadyMs: stats(a.map((x) => x.measurementReadyMs)),
       firstFilesMs: stats(a.map((x) => x.firstFiles.ms)),
       warmFilesMs: stats(a.flatMap((x) => x.warmFiles.map((y) => y.ms))),
-      firstFilesEngineMs: stats(a.map((x) => x.firstFiles.engineMs)),
-      warmFilesEngineMs: stats(a.flatMap((x) => x.warmFiles.map((y) => y.engineMs))),
+      firstFilesEngineMs: stats(a.map((x) => x.firstFiles.requestEngineMs)),
+      warmFilesEngineMs: stats(a.flatMap((x) => x.warmFiles.map((y) => y.requestEngineMs))),
       firstMs: stats(a.map((x) => x.first.ms)),
       warmMs: stats(a.flatMap((x) => x.warm.map((y) => y.ms))),
       readyProcessCpuMs: stats(a.map((x) => x.readyResources.processCpuMs)),
@@ -1400,8 +1400,8 @@ for line in sys.stdin:
       warmRssMiB: stats(a.flatMap((x) => x.warm.map((y) => y.rssMiB))),
       peakRssMiB: stats(a.map((x) => x.warm.at(-1).peakRssMiB)),
       allEngineMs: stats(a.map((x) => x.allEngineMs)),
-      firstEngineMs: stats(a.map((x) => x.first.engineMs)),
-      warmEngineMs: stats(a.flatMap((x) => x.warm.map((y) => y.engineMs))),
+      firstEngineMs: stats(a.map((x) => x.first.requestEngineMs)),
+      warmEngineMs: stats(a.flatMap((x) => x.warm.map((y) => y.requestEngineMs))),
       firstInspects: stats(a.map((x) => x.first.requestCounts.inspect ?? 0)),
       warmInspects: stats(a.flatMap((x) => x.warm.map((y) => y.requestCounts.inspect ?? 0))),
       firstHealthMs: stats(a.flatMap((x) => x.first.health.map((y) => y.ms))),
@@ -1433,12 +1433,7 @@ for line in sys.stdin:
     const after = samples.find((row) => row.arm === "after" && row.sample === before.sample);
     for (const phase of ["warmFiles", "warm"]) {
       regressions.push(
-        ...getSandboxPreparedEngineRegressions(
-          before[phase].map((request) => request.requestCounts),
-          after[phase].map((request) => request.requestCounts),
-          before.sample,
-          phase,
-        ),
+        ...getSandboxPreparedEngineRegressions(before[phase], after[phase], before.sample, phase),
       );
     }
   }
