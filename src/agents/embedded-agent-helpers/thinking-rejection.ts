@@ -428,6 +428,7 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
     namesField: boolean,
     clientStatus: number | undefined,
     attempts: readonly unknown[] | undefined,
+    retryRoot: Record<string, unknown> | undefined,
     depth = 0,
   ): boolean {
     // An attempt owns its diagnostic even when it has no quoted value or
@@ -435,9 +436,9 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
     if (attempts) {
       superseded ||=
         text === raw && clientStatus === undefined && supersedesParameterError(attempts);
-      // Explicit details own field selection, but a retry hint can also
-      // sit beside them on the very same attempt.
-      attempt = asOptionalRecord(attempts.at(-1));
+      // Encoded details can reopen selection. Keep the original pacing
+      // root across those hops, independent of the selected field.
+      attempt ??= retryRoot;
       selectedDepth = depth;
       prose.length = 0;
       innerStatus = undefined;
@@ -481,6 +482,7 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
             field || (!selection.attempts && namesField),
             clientStatus ?? prefixStatus ?? selection.clientStatus,
             selection.attempts,
+            selection.retryRoot,
             depth + 1,
           );
         });
@@ -506,7 +508,7 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
   }
 
   const selected = parseApiErrorInfo(raw, "rejection", (record, field, selection) =>
-    rejectsField(record, field, selection.clientStatus, selection.attempts),
+    rejectsField(record, field, selection.clientStatus, selection.attempts, selection.retryRoot),
   );
   if (!selected) {
     prose.push(text);

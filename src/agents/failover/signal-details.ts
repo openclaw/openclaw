@@ -5,6 +5,7 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
 import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
 import { FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
 
@@ -63,7 +64,17 @@ export function selectedRetryText(attempt: Record<string, unknown>): string {
   while (pending.length) {
     const value = pending.pop();
     if (typeof value === "string") {
-      parts.push(withoutRejectedInput(value.trim(), "selected"));
+      const text = value.trim();
+      // A nested proxy response may be serialized with its HTTP status.
+      // Read its selected attempts just as we would for an object.
+      const nested =
+        text.includes('"attempts"') &&
+        safeParseJsonRecord(extractErrorHttpStatus(text, "rejection")?.rest ?? text);
+      if (nested) {
+        pending.push(nested);
+      } else {
+        parts.push(withoutRejectedInput(text, "selected"));
+      }
       continue;
     }
     const record = Array.isArray(value) ? value : asOptionalRecord(value);
@@ -78,8 +89,9 @@ export function selectedRetryText(attempt: Record<string, unknown>): string {
       }
       continue;
     }
-    if (Array.isArray(record.attempts)) {
-      pending.push(record.attempts.at(-1));
+    const attempts = asOptionalRecord(record.error)?.attempts ?? record.attempts;
+    if (Array.isArray(attempts)) {
+      pending.push(attempts.at(-1));
       continue;
     }
     for (const key of ATTEMPT_DETAIL_KEYS) {

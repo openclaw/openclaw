@@ -112,7 +112,11 @@ type ErrorDetailPurpose = "display" | "rejection";
 type RejectedAttempt = (
   diagnostic: ErrorPayload,
   namesField: boolean,
-  selection: { attempts: readonly unknown[] | undefined; clientStatus: number | undefined },
+  selection: {
+    attempts: readonly unknown[] | undefined;
+    retryRoot: ErrorPayload | undefined;
+    clientStatus: number | undefined;
+  },
 ) => boolean;
 
 export function parseApiErrorInfo(
@@ -148,6 +152,7 @@ export function apiErrorInfo(
 ) {
   let payload = initialPayload;
   let selectedAttempts: readonly unknown[] | undefined;
+  let retryRoot: ErrorPayload | undefined;
   const statuses: unknown[] = [];
   const httpCode = status === undefined ? undefined : String(status);
   const maxDepth = 4;
@@ -174,6 +179,9 @@ export function apiErrorInfo(
     if (purpose === "display" && !isErrorPayloadObject(details)) {
       break;
     }
+    // The deepest attempt owns the rejected field. An enclosing selected
+    // attempt can still set a quota or wait beside its nested details.
+    retryRoot ??= finalAttempt;
     selectedAttempts = records;
     payload =
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
@@ -251,6 +259,7 @@ export function apiErrorInfo(
       hasRejectionField: rejectedAttempt
         ? rejectedAttempt(diagnostic, namesField(diagnostic), {
             attempts: selectedAttempts,
+            retryRoot,
             // Keep the first explicit client failure on this path. A proxy 5xx
             // can wrap a 429, but a later 429 cannot supersede an earlier 403.
             clientStatus: [status, ...statuses].find(isNonValidationClientStatus),

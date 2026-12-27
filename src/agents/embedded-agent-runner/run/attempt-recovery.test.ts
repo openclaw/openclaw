@@ -959,7 +959,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
     },
   );
-  for (const placement of ["adjacent", "deep", "array"]) {
+  for (const placement of ["adjacent", "deep", "array", "enclosing", "encoded"]) {
     it.each([daily, "Retry in 75 seconds.", quotedWait])(
       `keeps the selected quota and wait (${placement}, %s)`,
       async (message) => {
@@ -970,6 +970,17 @@ describe("recoverEmbeddedRunAttempt", () => {
         };
         if (placement === "array") {
           attempt = { status: 429, details: [{ message }] };
+        } else if (placement === "enclosing" || placement === "encoded") {
+          // Only selected attempts can set the delay. A proxy headline or
+          // a superseded attempt must not turn a quoted wait into a stop.
+          const proxy = {
+            message: daily,
+            attempts: [
+              { status: 429, details: "Retry in 90 seconds." },
+              { status: 429, details: "Too many requests." },
+            ],
+          };
+          attempt.details = placement === "encoded" ? JSON.stringify(proxy) : proxy;
         } else if (placement === "deep") {
           // Five proxy attempts exceed the field reader's four-hop limit.
           attempt = { status: 429, details: message };
