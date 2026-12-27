@@ -901,6 +901,45 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "keeps a tier-only setter in sync with a serializer installed during a switch (%s)",
+  async (late) => {
+    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", "high", {});
+    const writes: unknown[] = [];
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      let effort: string | null = null;
+      const serializer = {
+        get() {
+          const snapshot = effort;
+          return () => ({ reasoning_effort: snapshot });
+        },
+        configurable: true,
+      };
+      const copy = {
+        ...input,
+        get reasoning_effort() {
+          return effort;
+        },
+        set reasoning_effort(value: unknown) {
+          assert(typeof value === "string");
+          writes.push(value);
+          effort = value;
+        },
+        set thinking(_value: unknown) {
+          effort = "max";
+          if (late) {
+            Object.defineProperty(this, "toJSON", serializer);
+          }
+        },
+      };
+      return late ? copy : Object.defineProperty(copy, "toJSON", serializer);
+    });
+    expect(writes).toEqual(["high"]);
+    expect(sent).toHaveProperty("reasoning_effort", "high");
+  },
+);
+
 it.each(["method", "accessor", "lazy"])(
   "uses the validated instance for a custom %s serializer",
   async (style) => {

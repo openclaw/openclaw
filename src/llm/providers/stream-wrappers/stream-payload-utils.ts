@@ -130,12 +130,13 @@ export function copyWithClearedEffort(
   serializer?: PropertyDescriptor,
 ) {
   const effort = "reasoning_effort";
+  const initial = Object.getOwnPropertyDescriptor(target, effort);
   const scalar: Record<string, unknown> = Object.create(null, {
     [effort]: {
       value: null,
       writable: true,
       configurable: true,
-      enumerable: Object.getOwnPropertyDescriptor(target, effort)?.enumerable,
+      enumerable: initial?.enumerable,
     },
   });
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
@@ -147,13 +148,16 @@ export function copyWithClearedEffort(
       if (!current || Reflect.deleteProperty(request, effort)) {
         return;
       }
-    } else if (current?.set && (serializer?.get || !current.configurable)) {
-      // An existing serializer can read the setter's backing storage.
-      // Replacing the accessor would leave that value at the switch default.
+    } else if (current?.set && !current.configurable) {
       if (Reflect.set(request, effort, field.value) && request[effort] === field.value) {
         return;
       }
     } else {
+      // Preserve the provider write in a serializer's private storage before
+      // exposing the clear as data. The original setter may only accept tiers.
+      if (current?.set && current.set === initial?.set && validated && payloadSerializer(request)) {
+        Reflect.set(request, effort, validated.value);
+      }
       const update = current
         ? {
             value: field.value,
