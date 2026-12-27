@@ -256,18 +256,66 @@ it("keeps an acknowledged manual run ahead of a later timer tick", async ({ sign
   }
 });
 
-it.each(["interval", "condition"])("cancels the %s retry after Run Now recovers", async (kind) => {
-  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
-  const retry = anchorMs + 2 * 60 * 60_000;
-  const everyMs = 24 * 60 * 60_000;
-  let now = anchorMs;
-  const job = recurringJob("retry-after-skip", anchorMs, {
-    schedule:
-      kind === "interval"
+it.each(["interval", "condition", "quiet-interval", "quiet-condition"])(
+  "cancels the %s retry after Run Now recovers",
+  async (kind) => {
+    const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+    const retry = anchorMs + 2 * 60 * 60_000;
+    const everyMs = 24 * 60 * 60_000;
+    let now = anchorMs;
+    const quiet = kind.startsWith("quiet-");
+    const job = recurringJob("retry-after-skip", anchorMs, {
+      schedule: kind.endsWith("interval")
         ? { kind: "every", everyMs, anchorMs }
         : { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
-    trigger: kind === "condition" ? { script: "return { fire: true }" } : undefined,
-    delivery: { mode: "none" },
+      trigger: kind !== "interval" ? { script: "return { fire: true }" } : undefined,
+      delivery: { mode: "none" },
+    });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: async () => ({
+        kind: "evaluated",
+        fire: !quiet || now !== retry - 10_000,
+      }),
+      runIsolatedAgentJob: vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "error",
+          error: "429 rate limited",
+          provider: "openai",
+          rateLimitResetAt: retry,
+        })
+        .mockResolvedValueOnce(
+          quiet ? { status: "ok" } : { status: "skipped", error: "Local model offline" },
+        )
+        .mockResolvedValue({ status: "ok" }),
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    await onTimer(state);
+    now = retry - 10_000;
+    await run(state, job.id, "force");
+    expect(await saved()).toMatchObject({
+      lastRunStatus: quiet ? "error" : "skipped",
+      nextRunAtMs: retry,
+    });
+    now += 5_000;
+    await run(state, job.id, "force");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
+    now = retry;
+    await onTimer(state);
+    expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledTimes(quiet ? 2 : 3);
+  },
+);
+
+it("restores a parked interval after required manual delivery recovers", async () => {
+  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+  const everyMs = 24 * 60 * 60_000;
+  const retry = anchorMs + 3 * everyMs;
+  let now = anchorMs;
+  const job = recurringJob("delivery-recovery", anchorMs, {
+    schedule: { kind: "every", everyMs, anchorMs },
+    trigger: { script: "return { fire: true }" },
+    delivery: { mode: "announce", channel: "telegram", to: "synthetic-recipient" },
   });
   const state = await prepareJob(job, {
     nowMs: () => now,
@@ -280,20 +328,25 @@ it.each(["interval", "condition"])("cancels the %s retry after Run Now recovers"
         provider: "openai",
         rateLimitResetAt: retry,
       })
-      .mockResolvedValueOnce({ status: "skipped", error: "Local model offline" })
-      .mockResolvedValueOnce({ status: "ok" }),
+      .mockResolvedValueOnce({
+        status: "ok",
+        delivered: false,
+        deliveryAttempted: true,
+        deliveryError: "HTTP 500",
+      })
+      .mockResolvedValue({ status: "ok", delivered: true }),
   });
   const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
   await onTimer(state);
-  now = retry - 10_000;
+  now += 30 * 60_000;
   await run(state, job.id, "force");
-  expect(await saved()).toMatchObject({ lastRunStatus: "skipped", nextRunAtMs: retry });
-  now += 5_000;
+  expect(await saved()).toMatchObject({ lastDeliveryStatus: "not-delivered", nextRunAtMs: retry });
+  now += 30 * 60_000;
   await run(state, job.id, "force");
-  expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
-  now = retry;
-  await onTimer(state);
-  expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledTimes(3);
+  expect(await saved()).toMatchObject({
+    lastDeliveryStatus: "delivered",
+    nextRunAtMs: anchorMs + everyMs,
+  });
 });
 
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {

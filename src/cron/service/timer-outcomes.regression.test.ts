@@ -808,7 +808,7 @@ it.each([
 
   const forcedAt = startedAt + 65 * 60_000;
   apply(
-    { status: "ok", startedAt: forcedAt, endedAt: forcedAt + 10 },
+    { status: "ok", delivered: true, startedAt: forcedAt, endedAt: forcedAt + 10 },
     { scheduleMode: "preserve" },
   );
   const nextRunAtMs = computeJobNextRunAtMs(job, forcedAt + 10, { preserveEveryAnchor: true });
@@ -817,6 +817,45 @@ it.each([
   expect(job.state.forcePreservedNextRunAtMs).toBeUndefined();
   expect(needsCronTimerMaintenance(job, forcedAt + 20)).toBe(false);
   expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
+});
+
+it("keeps provider backoff when a forced report fails required delivery", () => {
+  const resetAt = startedAt + 3 * 24 * 60 * 60_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "cron", expr: "0 0 * * *", tz: "UTC", staggerMs: 0 },
+    trigger: { script: "return { fire: true }" },
+    delivery: { mode: "webhook", to: "https://example.test/reports" },
+  });
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetAt,
+  });
+  expect(job.state.nextRunAtMs).toBe(resetAt);
+  apply(
+    {
+      status: "ok",
+      delivered: false,
+      deliveryAttempted: true,
+      deliveryError: "HTTP 500",
+      startedAt: startedAt + 30 * 60_000,
+      endedAt: startedAt + 31 * 60_000,
+    },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.lastDeliveryStatus).toBe("not-delivered");
+  expect(job.state.nextRunAtMs).toBe(resetAt);
+  apply(
+    {
+      status: "ok",
+      delivered: true,
+      startedAt: startedAt + 60 * 60_000,
+      endedAt: startedAt + 61 * 60_000,
+    },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.nextRunAtMs).toBe(startedAt + 24 * 60 * 60_000);
 });
 
 it.each([
@@ -888,6 +927,7 @@ it.each([
   ],
   [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6 * 60 * 60_000, false],
   [{ kind: "every", everyMs: 60_000, anchorMs: startedAt }, -5_000, 70_000, true],
+  [{ kind: "cron", expr: "* * * * *", tz: "UTC", staggerMs: 0 }, 20_000, 120_000, true],
 ] as const)(
   "a forced success cancels the retry for %j",
   (jobSchedule, endOffsetMs, nextMs, triggered) => {

@@ -121,6 +121,7 @@ export function applyJobResult(
   const previousScheduleState = {
     enabled: job.enabled,
     lastRunAtMs: job.state.lastRunAtMs,
+    lastRunFailed: job.state.lastRunStatus === "error",
     lastRunIncomplete:
       job.state.lastRunStatus === "skipped" ||
       job.state.lastDeliveryStatus === "not-delivered" ||
@@ -534,12 +535,14 @@ export function applyJobResult(
     } else if (opts.scheduleMode === "preserve") {
       const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;
+      const priorRunFailed = previousConsecutiveErrors > 0 || previousScheduleState.lastRunFailed;
       const naturalNext =
         nextRunAtMs !== undefined &&
         nextRunAtMs > result.startedAt &&
         nextRunAtMs !== job.state.startupCatchupAtMs &&
         result.status === "ok" &&
-        (previousConsecutiveErrors > 0 || lastRunIncomplete) &&
+        completionStatus === "succeeded" &&
+        (priorRunFailed || lastRunIncomplete) &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined
@@ -549,18 +552,19 @@ export function applyJobResult(
         nextRunAtMs !== undefined &&
         naturalNext !== undefined &&
         nextRunAtMs < naturalNext &&
-        nextRunAtMs !== forcePreservedNextRunAtMs &&
         (job.schedule.kind !== "every" ||
           (lastRunAtMs !== undefined && nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
       if (
         naturalNext !== undefined &&
         nextRunAtMs !== undefined &&
-        ((previousConsecutiveErrors > 0 && naturalNext < nextRunAtMs) ||
-          (earlyRetry && completionStatus === "succeeded"))
+        (job.schedule.kind !== "every" || nextRunAtMs !== forcePreservedNextRunAtMs) &&
+        (naturalNext < nextRunAtMs || earlyRetry)
       ) {
-        job.state.nextRunAtMs = job.trigger
-          ? Math.max(naturalNext, result.endedAt + resolveCronTriggerMinIntervalMs())
-          : naturalNext;
+        const recoveredNext = computeNaturalNext(true);
+        job.state.nextRunAtMs =
+          recoveredNext !== undefined && job.trigger
+            ? Math.max(recoveredNext, result.endedAt + resolveCronTriggerMinIntervalMs())
+            : recoveredNext;
       } else {
         job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
