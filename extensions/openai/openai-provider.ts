@@ -347,10 +347,11 @@ export function buildOpenAIProvider(): ProviderPlugin {
     },
     resolveUsageAuth: codexHooks.resolveUsageAuth,
     fetchUsageSnapshot: codexHooks.fetchUsageSnapshot,
-    refreshOAuth: async (credential) =>
+    refreshOAuth: async (credential, config) =>
       isSIWCAuthFlow(credential.authFlow)
         ? (await import("./token-sharing-oauth.runtime.js")).refreshTokenSharingCredential(
             credential,
+            config,
           )
         : codexHooks.refreshOAuth(credential),
     buildUnknownModelHint: ({ modelId }) => buildOpenAIUnknownModelHint(modelId),

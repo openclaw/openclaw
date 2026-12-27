@@ -628,7 +628,6 @@
 ["extensions/openai/realtime-voice-provider-routing.test.ts","./realtime-quicksilver-socket.js","2a2bc6c1df86982ac0699376a6ffcfdc31bcdb451ce1ea4196d23dde3e9e80f1",1]
 ["extensions/openai/realtime-voice-provider-routing.test.ts","openclaw/plugin-sdk/ssrf-runtime","8903c63f80556814ad6714077accba20b840a6a99b328044ea5708db9bf55d69",1]
 ["extensions/openai/realtime-voice-response-control.test.ts","openclaw/plugin-sdk/ssrf-runtime","8903c63f80556814ad6714077accba20b840a6a99b328044ea5708db9bf55d69",1]
-["extensions/openai/token-sharing-oauth.runtime.test.ts","openclaw/plugin-sdk/ssrf-runtime","fe42af0e03c37aa726ec8ddf80678482f7b709a329a710a0f68205d3bf1770dd",1]
 ["extensions/openrouter/music-generation-provider.transport.test.ts","openclaw/plugin-sdk/provider-auth-runtime","eb5c37bf125f5fa367efe98a452d35bf05f27f507d2580cdc66ca9fab4f8a891",1]
 ["extensions/openrouter/music-generation-provider.transport.test.ts","openclaw/plugin-sdk/provider-auth-runtime","eb5c37bf125f5fa367efe98a452d35bf05f27f507d2580cdc66ca9fab4f8a891",2]
 ["extensions/plugin-entry.cli-laziness.test.ts","./memory-wiki/src/cli.js","94057cda2107de4f6acfbd6b3c676d38a85b635d879f4be66324872d7930c54b",1]

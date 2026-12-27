@@ -335,6 +335,29 @@ calls. Your account and workspace must support token sharing. On ChatGPT Busines
 admin controls this. See
 [SIWC usage limits](/providers/openai/authentication#sign-in-with-chatgpt-usage-limits).
 
+OpenShell assigns synthetic IP addresses from the RFC 2544 benchmarking
+range (`198.18.0.0/15`) to sandbox DNS queries. If OpenShell or another
+trusted network resolves `auth.openai.com` to an address in this range,
+OpenClaw can block sign-in before sending a request.
+
+Enable the setting below only if you trust the network to route token and
+signing key requests for `auth.openai.com` to OpenAI. Leave it off if
+addresses in this range can reach real hosts.
+
+| Key                                                             | Type    | Default | Effect                                                         |
+| --------------------------------------------------------------- | ------- | ------- | -------------------------------------------------------------- |
+| `plugins.entries.openai.config.siwc.allowRfc2544BenchmarkRange` | boolean | `false` | Allow `198.18.0.0/15` for SIWC token and signing key requests. |
+
+- `openclaw models auth login` and administrator sign-in through
+  **Settings → Models** in the Control UI use this setting.
+- Personal sign-in through **Settings → Profile → Saved accounts** or
+  `openclaw models accounts login` uses the default DNS checks.
+- Token refresh uses the current plugin configuration when available,
+  including for existing personal accounts. If the DNS policy blocks the
+  token request before OpenClaw sends it, OpenClaw keeps the refresh token.
+  Ask your operator to check the route to `auth.openai.com`, then retry
+  with your saved account.
+
 Run this on the computer running OpenClaw:
 
 ```bash

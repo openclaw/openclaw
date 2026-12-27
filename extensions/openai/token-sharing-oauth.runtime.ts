@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import type { ProviderAuthContext, ProviderAuthResult } from "openclaw/plugin-sdk/plugin-entry";
+import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
+import type {
+  OpenClawConfig,
+  ProviderAuthContext,
+  ProviderAuthResult,
+} from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import { buildOauthProviderAuthResult } from "openclaw/plugin-sdk/provider-auth-result";
 import {
@@ -20,6 +25,7 @@ import {
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { SsrFBlockedError } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
   isRecord,
@@ -45,22 +51,37 @@ import {
 const TOKEN_ENDPOINT = `${TOKEN_SHARING_ISSUER}/api/accounts/oauth/token`;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
-type LoginOwner = Pick<ProviderAuthContext, "signal" | "assertCurrent">;
+type SiwcRequestContext = Pick<ProviderAuthContext, "signal" | "assertCurrent"> & {
+  allowRfc2544BenchmarkRange: boolean;
+};
 
-async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParams) {
-  owner.signal?.throwIfAborted();
-  owner.assertCurrent?.();
+function resolveSiwcNetworkPolicy(config: OpenClawConfig | undefined) {
+  const siwc = asOptionalRecord(resolvePluginConfigObject(config, "openai")?.siwc);
+  return { allowRfc2544BenchmarkRange: siwc?.allowRfc2544BenchmarkRange === true };
+}
+
+async function requestJson(url: string, request: SiwcRequestContext, body?: URLSearchParams) {
+  request.signal?.throwIfAborted();
+  request.assertCurrent?.();
+  const refreshing = body?.get("grant_type") === "refresh_token";
+  let dispatchStarted = false;
   return await withOpenAIOAuthResponse(
     {
       url,
-      policy: { hostnameAllowlist: ["auth.openai.com"] },
+      policy: {
+        hostnameAllowlist: ["auth.openai.com"],
+        allowRfc2544BenchmarkRange: request.allowRfc2544BenchmarkRange,
+      },
       mode: "trusted_env_proxy",
       requireHttps: true,
       maxRedirects: 0,
       capture: false,
       timeoutMs: 30_000,
-      signal: owner.signal,
-      beforeRequest: owner.assertCurrent,
+      signal: request.signal,
+      beforeRequest: () => {
+        dispatchStarted = true;
+        return request.assertCurrent?.();
+      },
       auditContext: "openai-token-sharing-oauth",
       ...(body
         ? {
@@ -74,18 +95,15 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
     },
     async (response) => {
       const bytes = await readResponseWithLimit(response, MAX_RESPONSE_BYTES);
-      owner.signal?.throwIfAborted();
-      owner.assertCurrent?.();
+      request.signal?.throwIfAborted();
+      request.assertCurrent?.();
       let json: Record<string, unknown> | undefined;
       try {
         json = asOptionalRecord(
           JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
         );
       } catch {}
-      if (
-        body?.get("grant_type") === "refresh_token" &&
-        (!response.ok || json?.error !== undefined)
-      ) {
+      if (refreshing && (!response.ok || json?.error !== undefined)) {
         const failure = createOAuthRefreshResponseError(
           "ChatGPT token-sharing refresh",
           response.status,
@@ -118,16 +136,30 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
       }
       return json;
     },
-  );
+  ).catch((cause: unknown) => {
+    if (!refreshing || dispatchStarted || !(cause instanceof SsrFBlockedError)) {
+      throw cause;
+    }
+    throw createOAuthRefreshError(
+      "Network policy blocked the ChatGPT token refresh before the request was sent. Ask your OpenClaw operator to check the route to auth.openai.com, then retry with your saved account.",
+      {
+        version: 1,
+        phase: "before-dispatch",
+        outcome: "not-attempted",
+        recovery: { kind: "later", evidence: "dispatch-not-started" },
+      },
+      { cause },
+    );
+  });
 }
 
 async function verifyIdentity(
   idToken: string,
   clientId: string,
-  owner: LoginOwner,
+  request: SiwcRequestContext,
   nonce?: string,
 ) {
-  const keys = await requestJson(`${TOKEN_SHARING_ISSUER}/.well-known/jwks.json`, owner);
+  const keys = await requestJson(`${TOKEN_SHARING_ISSUER}/.well-known/jwks.json`, request);
   if (!Array.isArray(keys.keys) || !keys.keys.every(isRecord)) {
     throw new Error("ChatGPT returned an invalid signing key set. Start sign-in again.");
   }
@@ -145,19 +177,19 @@ async function verifyIdentity(
   ) {
     throw new Error("ChatGPT sign-in identity could not be verified. Start sign-in again.");
   }
-  owner.assertCurrent?.();
-  owner.signal?.throwIfAborted();
+  request.assertCurrent?.();
+  request.signal?.throwIfAborted();
   return payload;
 }
 
 async function readCredential(params: {
   json: Record<string, unknown>;
   clientId: string;
-  owner: LoginOwner;
+  request: SiwcRequestContext;
   nonce?: string;
   previous?: OAuthCredential;
 }): Promise<{ credential: OAuthCredential & { accountId: string }; subject: string }> {
-  const { json, previous, clientId, owner } = params;
+  const { json, previous, clientId, request } = params;
   const access = normalizeOptionalString(json.access_token);
   const refresh =
     json.refresh_token === undefined
@@ -189,7 +221,7 @@ async function readCredential(params: {
   } catch {}
   const identity =
     json.id_token !== undefined || !previous
-      ? await verifyIdentity(idToken, clientId, owner, params.nonce)
+      ? await verifyIdentity(idToken, clientId, request, params.nonce)
       : decodeJwt(idToken);
   const subject = identity.sub;
   if (!subject || (previous?.idToken && decodeJwt(previous.idToken).sub !== subject)) {
@@ -238,6 +270,7 @@ async function readCredential(params: {
 
 export async function refreshTokenSharingCredential(
   credential: OAuthCredential,
+  config?: OpenClawConfig,
 ): Promise<OAuthCredential> {
   if (
     !credential.accountId ||
@@ -248,9 +281,10 @@ export async function refreshTokenSharingCredential(
   ) {
     throw new Error("ChatGPT token-sharing registration is missing. Sign in again to reconnect.");
   }
+  const request = resolveSiwcNetworkPolicy(config);
   const json = await requestJson(
     TOKEN_ENDPOINT,
-    {},
+    request,
     new URLSearchParams({
       grant_type: "refresh_token",
       client_id: credential.clientId,
@@ -260,7 +294,7 @@ export async function refreshTokenSharingCredential(
   );
   try {
     return (
-      await readCredential({ json, clientId: credential.clientId, owner: {}, previous: credential })
+      await readCredential({ json, clientId: credential.clientId, request, previous: credential })
     ).credential;
   } catch (cause) {
     throw createOAuthRefreshError(
@@ -273,13 +307,14 @@ export async function refreshTokenSharingCredential(
 
 export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const owner = {
-    ...ctx,
+    assertCurrent: ctx.assertCurrent,
     signal: AbortSignal.any([
       AbortSignal.timeout(LOGIN_TIMEOUT_MS),
       ...(ctx.signal ? [ctx.signal] : []),
     ]),
   };
   owner.assertCurrent?.();
+  const request = { ...owner, ...resolveSiwcNetworkPolicy(ctx.config) };
   const existingProfiles = (ctx.existingProfiles ?? []).filter(
     (profile): profile is typeof profile & { credential: OAuthCredential } =>
       profile.credential.type === "oauth" &&
@@ -421,7 +456,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
     const authorizedClientId = returnedId ?? clientId;
     const json = await requestJson(
       TOKEN_ENDPOINT,
-      owner,
+      request,
       createOpenAIAuthorizationCodeForm({
         clientId: authorizedClientId,
         code: authorization.code,
@@ -434,7 +469,7 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
       json,
       clientId: authorizedClientId,
       nonce,
-      owner,
+      request,
     });
     credential.authorizationScope = authorizationScope;
     if (existingProfile) {
