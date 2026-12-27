@@ -25,7 +25,7 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 ## Control UI Labs
 
-**Settings → Labs** saves changes to Gateway config without a restart.
+**Settings → Labs** saves changes to the Gateway configuration. Most changes take effect without a restart when automatic reload is on.
 
 Labs includes Audio recordings, Speech bubbles, Decision assistance, [Local embeddings](/plugins/onnx#local-embeddings), Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 

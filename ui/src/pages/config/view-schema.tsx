@@ -5,8 +5,8 @@ import {
   type ConfigSchemaAnalysis,
 } from "../../components/config-form.analyze.ts";
 import { schemaType, type JsonSchema } from "../../components/config-form.shared.ts";
+import { omitCuratedOwnedConfigLeaves } from "../../lib/config-form-utils.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { omitCuratedOwnedConfigLeaves } from "./config-sections.ts";
 
 export function asConfigSchema(value: unknown): JsonSchema | null {
   if (!isRecord(value)) {

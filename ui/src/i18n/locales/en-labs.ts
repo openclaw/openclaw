@@ -3,6 +3,8 @@ import { en } from "./en.ts";
 
 const enLabs = {
   labsPage: {
+    saveErrorTitle: "Couldn’t save this setting. Try again.",
+    saveFailed: "The feature setting could not be saved.",
     audioRecordings: {
       title: "Audio recordings",
       description:

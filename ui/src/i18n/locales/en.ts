@@ -1101,14 +1101,6 @@ const startupEnglish = {
   },
   labsPage: {
     restartRequired: "Gateway restart required.",
-    saveErrorTitle: "Couldn’t save this setting. Try again.",
-    saveFailed: "The feature setting could not be saved.",
-    decisionAssistance: {},
-    usageRankedToolIndex: {},
-
-    hostDesktop: {},
-    openclawId: {},
-    workerDesktop: {},
   },
   aboutPage: {
     artifactDetails: "Web app build details",
