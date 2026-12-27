@@ -124,7 +124,7 @@ export function SessionGlyph(props: {
             aria-label={label()}
           >
             <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} />
+            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} pathLength="100" />
           </svg>
         </Show>
       </Show>
