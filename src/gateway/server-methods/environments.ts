@@ -752,11 +752,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
                   params.source,
                 );
                 const current = await resolveTarget(opener);
-                return (
-                  requester.isCurrent() &&
-                  opener.identity.sessionId === caller.identity.sessionId &&
-                  isDeepStrictEqual(current, target)
-                );
+                return requester.isCurrent() && isDeepStrictEqual(current, target);
               } catch (error) {
                 warnSandboxBrowserLookupFailed(context, error);
                 return false;
