@@ -2529,6 +2529,13 @@ describe("killSubagentRunAdmin", () => {
     const unrecorded = await addRun(
       runFixture("force-kill-nested-unrecorded", runOwner(child.childSessionKey)),
     );
+    const conflicting = await addRun(
+      runFixture("force-kill-nested-conflicting", {
+        ...runOwner(child.childSessionKey),
+        requesterTurnRunId: child.runId,
+        completionRequesterSessionId: "another-session",
+      }),
+    );
 
     const tree = collectSessionSubagentTree({
       key: owner.controllerSessionKey,
@@ -2540,6 +2547,7 @@ describe("killSubagentRunAdmin", () => {
       expect.arrayContaining([child.runId, recorded.runId]),
     );
     expect(tree.live.map((entry) => entry.runId)).not.toContain(unrecorded.runId);
+    expect(tree.live.map((entry) => entry.runId)).not.toContain(conflicting.runId);
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {

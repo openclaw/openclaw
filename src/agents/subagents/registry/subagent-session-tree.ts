@@ -60,9 +60,11 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
       ? subagentRuns.get(entry.requesterTurnRunId)
       : undefined;
     const spawnedByParent = spawner !== undefined && isSameSubagentRunOwner(spawner, parent);
-    const recordedForParent =
+    const recordsBoth =
       Boolean(entry.completionRequesterSessionId) &&
-      Boolean(parent.childSessionIdentity?.sessionId) &&
+      Boolean(parent.childSessionIdentity?.sessionId);
+    const recordedForParent =
+      recordsBoth &&
       matchesSubagentChildSessionIdentity(parent, {
         sessionId: entry.completionRequesterSessionId,
         lifecycleRevision: entry.completionRequesterLifecycleRevision,
@@ -70,6 +72,7 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
     return (
       inAdmittedStore(entry, owner.storePaths) &&
       (spawner === undefined || spawnedByParent) &&
+      (!recordsBoth || recordedForParent) &&
       (spawnedByParent || recordedForParent)
     );
   };
