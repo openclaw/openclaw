@@ -262,6 +262,9 @@ is removed.
 and returns ordered per-target results; successful targets stay committed when
 others fail.
 
+Model refusals leave sessions unchanged. Retry temporary outages (`UNAVAILABLE`) later.
+For unsupported models (`INVALID_REQUEST`), choose another.
+
 | Fields                                                                                                                                                                     | Requirement                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Organization fields, `model`, `thinkingLevel`, `fastMode`, and clearing them with `null`                                                                                   | `operator.write`, or `operator.sessions.write` on own sessions                            |
