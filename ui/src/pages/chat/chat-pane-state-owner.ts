@@ -16,6 +16,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { createQuestionPromptState } from "../../app/question-prompt.ts";
 import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import type { SessionPanelToggleSlot } from "../../components/session-panel-toggle-buffer.ts";
+import { subscribeBoardCommands } from "../../lib/board/plugin-page.ts";
 import type {
   BoardCommandEvent,
   BoardProvider,
@@ -754,6 +755,7 @@ export abstract class ChatPaneStateOwner {
   readonly boardPresentation: { provider: BoardProvider | undefined } = {
     provider: undefined,
   };
+  protected boardSelectionRevision = 0;
   private stopBoardSubscriptions: (() => void) | undefined;
 
   refreshBoardSubscriptions(): void {
@@ -766,8 +768,20 @@ export abstract class ChatPaneStateOwner {
     }
     this.stopBoardSubscriptions?.();
     this.boardPresentation.provider = provider;
-    this.stopBoardSubscriptions = provider.events.subscribe((event) =>
-      this.handleBoardCommand(event),
+    this.stopBoardSubscriptions = subscribeBoardCommands(
+      provider,
+      this.context.plugins,
+      () => {
+        const presentation = this.headerPresentationGeneration;
+        const selection = this.boardSelectionRevision;
+        const layout = this.state?.sidebarLayout;
+        return () =>
+          this.presented &&
+          presentation === this.headerPresentationGeneration &&
+          selection === this.boardSelectionRevision &&
+          layout === this.state?.sidebarLayout;
+      },
+      (event) => this.handleBoardCommand(event),
     );
   }
 

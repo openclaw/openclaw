@@ -35,6 +35,7 @@ const documentClient = (request: GatewayRequestHandler) =>
   ({ request, addEventListener: vi.fn(() => vi.fn()) }) as unknown as GatewayBrowserClient;
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const element of mounted.splice(0)) {
     element.remove();
   }
@@ -219,6 +220,73 @@ it("leaves the page layout while a plugin's board has company", async () => {
     expect(view.querySelector(".board-widget")).toBe(cell);
   }
 });
+
+it.each([
+  { nativeMobileOnly: true, selectAfter: false, expected: "ops" },
+  { nativeMobileOnly: false, selectAfter: false, expected: "phone" },
+  { nativeMobileOnly: false, selectAfter: true, expected: "ops" },
+])(
+  "resolves pending widget focus (nativeMobileOnly=$nativeMobileOnly, selectAfter=$selectAfter)",
+  async ({ nativeMobileOnly, selectAfter, expected }) => {
+    const saved = snapshot();
+    saved.tabs.push({ tabId: "phone", title: "Phone", position: 2, chatDock: "right" });
+    saved.widgets.push(
+      boardWidget({
+        name: "phone",
+        tabId: "phone",
+        contentKind: "plugin",
+        pluginKind: "example:board",
+      }),
+    );
+    const client = createTestGatewayClient(async () => saved);
+    const listen = vi.spyOn(client, "addEventListener");
+    const gatewaySnapshot = connected(client, gatewayHelloForMethods(["board.get"]));
+    const context = {
+      gateway: createApplicationGateway(gatewaySnapshot).gateway,
+    } as ApplicationContext;
+    let registered = false;
+    const listeners = new Set<() => void>();
+    const provider = createApplicationContextProvider(
+      Object.assign(context, {
+        plugins: {
+          errors: [],
+          get registryStatus() {
+            return registered ? "complete" : "pending";
+          },
+          isLoading: () => !registered,
+          subscribe(listener: () => void) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          registrations: () =>
+            registered ? [{ pluginId: "example", value: { id: "board", nativeMobileOnly } }] : [],
+        },
+      }),
+    );
+    const element = mountDocument({ preparedSession, gatewaySnapshot }, provider);
+    const view = await waitForView(element);
+    await selectOps(view);
+    const [listener] = listen.mock.calls[0]!;
+    listener({
+      type: "event",
+      event: "board.command",
+      payload: { ...preparedSession, command: { kind: "focus_tab", tabId: "phone" } },
+    });
+    listener({
+      type: "event",
+      event: "board.command",
+      payload: { ...preparedSession, command: { kind: "set_chat_dock", dock: "hidden" } },
+    });
+    if (selectAfter) {
+      view.callbacks!.selectTab("main");
+      view.callbacks!.selectTab("ops");
+    }
+    registered = true;
+    listeners.forEach((notify) => notify());
+    await settleCells(view);
+    expect(view.activeTabId).toBe(expected);
+  },
+);
 
 it("retains the board and selected tab across transport loss but retires them for another client", async () => {
   const initial = snapshot();

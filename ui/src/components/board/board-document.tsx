@@ -9,6 +9,7 @@ import {
   hasOperatorSelfReadAccess,
   hasOperatorWriteAccess,
 } from "../../app/operator-access.ts";
+import { subscribeBoardCommands, visibleBoardSnapshot } from "../../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
   type BoardProvider,
@@ -30,6 +31,7 @@ import type {
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import type { ControlUiPluginCapability } from "../../plugins/control-ui-capability.ts";
 import { Icon } from "../solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import "../../styles/board-document.css";
@@ -63,10 +65,12 @@ function createBoardDocument(
   props: BoardDocumentProps,
   readPresentationScope: () => object | undefined,
   notify: () => void,
+  plugins?: ControlUiPluginCapability,
 ) {
   let documentState: DashboardDocumentState = "loading";
   let ownedSnapshot: BoardSnapshot | undefined;
   let activeTabId = "";
+  let selectionRevision = 0;
   let errorText = "";
   let ownedProvider: BoardProvider | null = null;
   let providerLease: BoardProviderLease | null = null;
@@ -265,16 +269,27 @@ function createBoardDocument(
       providerSubscriptions.push(
         provider.snapshot$.subscribe(() => reconcileProvider(provider)),
         provider.loadError$.subscribe(() => reconcileProvider(provider)),
-        provider.events.subscribe(({ command }) => {
-          if (
-            command.kind === "focus_tab" &&
-            provider.snapshot$.value.tabs.some((tab) => tab.tabId === command.tabId)
-          ) {
-            activeTabId = command.tabId;
-            notify();
-          }
-        }),
+        subscribeBoardCommands(
+          provider,
+          plugins,
+          () => {
+            const revision = selectionRevision;
+            return () => revision === selectionRevision;
+          },
+          ({ command }) => {
+            if (
+              command.kind === "focus_tab" &&
+              ownedSnapshot?.tabs.some((tab) => tab.tabId === command.tabId)
+            ) {
+              activeTabId = command.tabId;
+              notify();
+            }
+          },
+        ),
       );
+      if (plugins) {
+        providerSubscriptions.push(plugins.subscribe(() => reconcileProvider(provider)));
+      }
       reconcileProvider(provider);
     } catch (error) {
       if (generation === bindingGeneration) {
@@ -290,7 +305,7 @@ function createBoardDocument(
       return;
     }
     if (provider.hasLoadedSnapshot) {
-      const snapshot = provider.snapshot$.value;
+      const snapshot = visibleBoardSnapshot(provider.snapshot$.value, plugins);
       ownedSnapshot = snapshot;
       if (!snapshot.tabs.some((tab) => tab.tabId === activeTabId)) {
         activeTabId = snapshot.tabs[0]?.tabId ?? snapshot.widgets[0]?.tabId ?? "";
@@ -338,6 +353,7 @@ function createBoardDocument(
       applyOps: (ops) => provider.applyOps(ops),
       grant: (name, decision) => provider.grant(name, decision),
       selectTab: (tabId) => {
+        selectionRevision += 1;
         activeTabId = tabId;
         notify();
       },
@@ -390,7 +406,7 @@ function BoardDocumentContent(
   const readPresentationScope = () =>
     context ? gatewayPresentationScope(context.gateway) : undefined;
   const { owner: document, view: projection } = projectCallbackOwner(
-    (notify) => createBoardDocument(host, readPresentationScope, notify),
+    (notify) => createBoardDocument(host, readPresentationScope, notify, context?.plugins),
     (current) => current,
   );
   onSettled(() => {

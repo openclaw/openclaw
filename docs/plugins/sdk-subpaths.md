@@ -54,9 +54,9 @@ dock?: {
 
 - Check `host.dock` before presenting a dock action. `label` is the dock tab title.
 - `openSession` replaces Home, Ask OpenClaw, or a previously docked conversation. `close()` does not restore it.
-- Switching pages or chats closes the iPad sheet. Desktop navigation keeps the dock open. Chat and Dashboard temporarily hide it for the same session and agent. Full-screen Home also hides it in desktop chat windows wider than 640 px and narrower than 840 px.
-- `openSessionKey` is the session key your plugin opened, or `null`, including while hidden. `host.subscribe(...)` listeners fire when it changes.
-- Docking grants no additional session access. Read-only viewers get the read-only composer, and a session the viewer cannot open shows an error.
+- Navigation closes the iPad sheet but keeps desktop docks open. Chat and Dashboard hide the dock for the same session and agent. Standalone mobile Dashboards use it as their composer. Full-screen Home hides it in desktop chats wider than 640 px and narrower than 840 px.
+- `openSessionKey` identifies the docked session or returns `null` when closed or hidden. Observe changes with `host.subscribe(...)`.
+- Docking preserves session permissions. Read-only viewers get a read-only composer. Inaccessible sessions show an error.
 
 Attaching `context` leaves the cursor in place. For actions like **Answer in chat**,
 pass `focusComposer: true` alongside `context`. If you're editing another field

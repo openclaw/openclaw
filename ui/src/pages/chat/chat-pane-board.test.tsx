@@ -34,6 +34,7 @@ import {
   getPaneTestRuntime,
 } from "./chat-pane-runtime.test-support.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
+import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import { mountBoardPanel, type TestChatPane as Pane } from "./chat-pane.test-support.ts";
 import { createInitialChatRealtimeState } from "./chat-realtime.ts";
@@ -176,6 +177,26 @@ function configureGatewayMainSession(pane: TestChatPane, defaultAgentId: string,
   } as ApplicationContext["gateway"]["snapshot"]["hello"];
 }
 
+function pinMobileBoard(pane: TestChatPane, provider = pane.boardProvider!) {
+  Object.assign(pane.context, {
+    plugins: {
+      registrations: () => [
+        { pluginId: "example", value: { id: "board", nativeMobileOnly: true } },
+      ],
+    },
+  });
+  const saved = provider.snapshot$.value;
+  const otherTabs = saved.tabs.splice(1);
+  const app = createBoardWidget({
+    contentKind: "plugin",
+    pluginKind: "example:board",
+    presentation: "full-bleed",
+    sizeW: 12,
+  });
+  saved.widgets = [app];
+  return { saved, otherTabs, app };
+}
+
 function resetPane() {
   const reset = vi.fn(async () => "completed" as const);
   const sessions = {
@@ -290,6 +311,37 @@ describe("chat pane board shell", () => {
       }
     },
   );
+
+  it("keeps a mobile-only board off the web without losing the panel or other widgets", () => {
+    const pane = createTestPane();
+    pane.boardProvider = createMockBoardProvider(pane.sessionKey);
+    const { saved, otherTabs, app } = pinMobileBoard(pane);
+    const panel = "plugin:example/inbox";
+    const layout = openSlot(openSlot({ columns: [] }, panel), "dashboard");
+    const visible = resolveSidebarLayoutForBoard({
+      board: pane.resolveBoardView(),
+      layout,
+      paneWidth: () => 390,
+    });
+    expect(sidebarActivePanel(visible)?.slot).toBe(panel);
+    pane.onFaceChange = vi.fn();
+    pane.handleBoardCommand({
+      sessionKey: pane.sessionKey,
+      command: { kind: "focus_tab", tabId: "main" },
+    });
+    expect(pane.onFaceChange).not.toHaveBeenCalled();
+    const chart = createBoardWidget({ name: "chart", tabId: "research" });
+    saved.tabs.push(...otherTabs);
+    saved.widgets.push(chart);
+    const mixed = pane.resolveBoardView();
+    expect(mixed).toMatchObject({
+      activeTabId: "research",
+      snapshot: { tabs: otherTabs, widgets: [chart] },
+    });
+    expect(pane.resolveBoardView().snapshot).toBe(mixed.snapshot);
+    Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+    expect(pane.resolveBoardView().snapshot.widgets).toEqual([app, chart]);
+  });
 
   it.each([
     ["opens for the next pinned widget", true, true, true],
@@ -504,8 +556,11 @@ describe("chat pane board shell", () => {
     }
   });
 
-  it("resets a board-bearing session in place so its dashboard stays", async () => {
+  it.each(["visible", "mobile-only"])("resets a %s board in place", async (visibility) => {
     const { pane, sessions, reset } = resetPane();
+    if (visibility === "mobile-only") {
+      pinMobileBoard(pane);
+    }
     const request = vi.fn(async (method: string) => {
       if (method === "chat.history") {
         return { messages: [] };
@@ -660,6 +715,91 @@ describe("chat pane board shell", () => {
 
     await expect(pane.confirmConversationReset()).resolves.toBe(true);
   });
+
+  function loadingBoard(nativeMobileOnly = true) {
+    const pane = createTestPane();
+    const provider = createMockBoardProvider(pane.sessionKey);
+    const { saved, app, otherTabs } = pinMobileBoard(pane, provider);
+    let ready = false;
+    let notify = () => {};
+    const plugins = pane.context.plugins;
+    const registrations = plugins.registrations;
+    Object.assign(plugins, {
+      registryStatus: "pending",
+      registrations: () => (ready && nativeMobileOnly ? registrations("widgets") : []),
+      isLoading: () => !ready,
+      subscribe(listener: () => void) {
+        notify = listener;
+        return () => {};
+      },
+    });
+    pane.boardProvider = provider;
+    getPaneTestRuntime(pane).refreshBoardSubscriptions();
+    pane.onFaceChange = vi.fn();
+    return {
+      pane,
+      provider,
+      saved,
+      app,
+      otherTabs,
+      register() {
+        ready = true;
+        notify();
+        pane.syncRetainedBoardSession(pane.resolveBoardView());
+      },
+    };
+  }
+
+  it.each([true, false])(
+    "waits for the first card's visibility before opening (mobile-only=%s)",
+    (mobileOnly) => {
+      const { pane, saved, app, register } = loadingBoard(mobileOnly);
+      const [tab] = saved.tabs.splice(0);
+      saved.widgets = [];
+      pane.syncRetainedBoardSession(pane.resolveBoardView());
+      saved.tabs.push(tab!);
+      saved.widgets = [{ ...app, sizeW: 6, presentation: undefined }];
+      pane.syncRetainedBoardSession(pane.resolveBoardView());
+      expect(pane.onFaceChange).not.toHaveBeenCalled();
+      register();
+      expect(slots(pane).includes("dashboard")).toBe(!mobileOnly);
+    },
+  );
+
+  it("expands the visible chart between pending focus requests for two mobile tabs", () => {
+    const { pane, provider, saved, app, otherTabs, register } = loadingBoard();
+    saved.tabs.push(...otherTabs, {
+      tabId: "phone",
+      title: "Phone",
+      position: 2,
+      chatDock: "right",
+    });
+    saved.widgets.push(createBoardWidget({ name: "chart", tabId: "research" }), {
+      ...app,
+      name: "phone",
+      tabId: "phone",
+    });
+    provider.emitCommand({ kind: "focus_tab", tabId: "main" });
+    provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
+    provider.emitCommand({ kind: "focus_tab", tabId: "phone" });
+    register();
+    expect(pane.state.sidebarLayout.expanded).toBe(true);
+    expect(pane.resolveBoardView().activeTabId).toBe("research");
+  });
+
+  it.each(["native-only", "another panel"])(
+    "keeps pending focus from opening Dashboard for %s",
+    (scenario) => {
+      const { pane, provider, register } = loadingBoard(scenario === "native-only");
+      provider.emitCommand({ kind: "focus_tab", tabId: "main" });
+      provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
+      if (scenario === "another panel") {
+        pane.state.updateSidebarLayout(openSlot(pane.state.sidebarLayout, "workspace"));
+      }
+      register();
+      expect(pane.onFaceChange).not.toHaveBeenCalled();
+    },
+  );
 
   it("maps transient Board presentation commands onto the dashboard panel", () => {
     const pane = createTestPane();
