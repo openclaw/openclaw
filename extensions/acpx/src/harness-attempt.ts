@@ -142,7 +142,7 @@ const AGY_TWO_LINE_NOTICE =
 const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
 // A wrapped error's code repeats its HTTP status; any other code is quoted in a message.
 const AGY_BACKEND_ERROR =
-  /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): .*?: (?=[A-Z][A-Z_]* \(code \1\)))?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+  /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.*?): (?=[A-Z][A-Z_]* \(code \1\)))?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_GENERATION_EXHAUSTED =
   /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
 const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
@@ -162,14 +162,27 @@ const continuesAgyError = (segment: string, next: string) => {
   if (before === undefined || (next.trim() && mayBecomeAcpSilentText(next))) {
     return false;
   }
-  if (AGY_GENERATION_EXHAUSTED.test(before)) {
+  // No error contains a blank line, and only the exhausted one has a second line.
+  if (AGY_GENERATION_EXHAUSTED.test(before) || /^\s*\n\s*\n/.test(next)) {
     return false;
   }
-  if (AGY_BACKEND_ERROR.test(before)) {
-    // The message has no fixed end, so only text that carries on an open sentence belongs to it.
-    return !/[.!?]$/.test(before) && (segment.endsWith(" ") || /^[ .,:;)'"]/.test(next));
-  }
   const body = matchAgyNotice(segment + next)?.[1];
+  const backend = AGY_BACKEND_ERROR.exec(before);
+  if (backend) {
+    if (/^\s*\n/.test(next)) {
+      return false;
+    }
+    // A wrapped error prints its message twice, so the first copy shows where the second ends.
+    const [, , fullMessage, , , message = ""] = backend;
+    if (fullMessage?.startsWith(message)) {
+      const joined = AGY_BACKEND_ERROR.exec(body ?? "")?.[5];
+      return message !== fullMessage && joined !== undefined && fullMessage.startsWith(joined);
+    }
+    // Otherwise only text that carries on an open sentence belongs to it.
+    return (
+      !/[.!?]$/.test(message) && (segment.endsWith(" ") || /^[\p{Ll}\p{N} .,:;)'"]/u.test(next))
+    );
+  }
   return (
     body !== undefined &&
     !body.includes("⚠") &&
@@ -2021,7 +2034,7 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      const [, , code, httpStatus, message] = backend;
+      const [, , , code, httpStatus, message] = backend;
       const status = Number(httpStatus);
       const summary = `${params.label} backend error: ${code} (code ${httpStatus})`;
       // Fallback reads the error text too, so another error quoted there must not set the reason.
