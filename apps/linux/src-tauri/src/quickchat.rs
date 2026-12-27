@@ -446,62 +446,56 @@ impl QuickChatState {
             let mut older = page.messages;
             older.append(&mut messages);
             messages = older;
+            let run_active = || {
+                !result.completed_run()
+                    && page
+                        .session_info
+                        .as_ref()
+                        .and_then(|row| row.active_run_ids.as_ref())
+                        .is_some_and(|ids| ids.iter().any(|id| id == run_id))
+            };
             match reply_recovery_candidate(&messages, run_id)? {
-                Some(HistoryRecovery::Complete(recovered)) => {
-                    let source_reply = recovered
-                        .last()
-                        .is_some_and(|message| is_source_reply_history_message(message, run_id));
-                    if source_reply && result.aborted_run() {
-                        if run_receipt.is_none() {
-                            run_receipt = Some(
-                                tokio::time::timeout_at(
-                                    deadline.into(),
-                                    gateway.chat_run_result(
-                                        run_id.to_owned(),
-                                        result.gateway_generation,
-                                        0,
-                                    ),
-                                )
-                                .await
-                                .map_err(|_| "Reply recovery timed out.")??,
-                            );
-                        }
-                        if !run_receipt
-                            .as_ref()
-                            .is_some_and(|receipt| receipt["status"] == "error")
-                        {
-                            break;
-                        }
-                    }
-                    return Ok(if source_reply {
-                        source_reply_with_outcome(recovered, run_receipt.as_ref())
-                    } else {
-                        recovered
+                Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
+                Some(HistoryRecovery::SourceReply(recovered)) => {
+                    let history_confirms_delivery = recovered.last().is_some_and(|message| {
+                        message["openclawDeliveryMirror"]["final"] == true
+                            && message["openclawDeliveryMirror"]["sourceTurnId"] == run_id
                     });
-                }
-                Some(HistoryRecovery::CheckSourceReplyReceipt(recovered)) => {
                     let receipt = match run_receipt.take() {
                         Some(receipt)
                             if matches!(receipt["status"].as_str(), Some("ok" | "error")) =>
                         {
                             receipt
                         }
-                        _ => tokio::time::timeout_at(
-                            deadline.into(),
-                            gateway.chat_run_result(
-                                run_id.to_owned(),
-                                result.gateway_generation,
-                                0,
-                            ),
-                        )
-                        .await
-                        .map_err(|_| "Reply recovery timed out.")??,
+                        _ if history_confirms_delivery
+                            && result.completed_run()
+                            && !result.aborted_run() =>
+                        {
+                            return Ok(recovered);
+                        }
+                        _ => {
+                            if run_active() {
+                                break;
+                            }
+                            tokio::time::timeout_at(
+                                deadline.into(),
+                                gateway.chat_run_result(
+                                    run_id.to_owned(),
+                                    result.gateway_generation,
+                                    0,
+                                ),
+                            )
+                            .await
+                            .map_err(|_| "Reply recovery timed out.")??
+                        }
                     };
                     let terminal = &receipt["terminalReceipt"];
                     if !matches!(receipt["status"].as_str(), Some("ok" | "error"))
-                        || terminal["runId"] != run_id
-                        || terminal["sessionId"] != page.session_id
-                        || terminal["sourceReplyDelivered"] != true
+                        || (result.aborted_run() && receipt["status"] != "error")
+                        || (!history_confirms_delivery
+                            && (terminal["runId"] != run_id
+                                || terminal["sessionId"] != page.session_id
+                                || terminal["sourceReplyDelivered"] != true))
                     {
                         break;
                     }
@@ -510,10 +504,7 @@ impl QuickChatState {
                 Some(HistoryRecovery::CheckTerminalReceipt) => {
                     // Other runs can be active in the same session. Only this run's
                     // presence in the history snapshot should defer its receipt check.
-                    let active_ids = page.session_info.and_then(|row| row.active_run_ids);
-                    if !result.completed_run()
-                        && active_ids.is_some_and(|ids| ids.iter().any(|id| id == run_id))
-                    {
+                    if run_active() {
                         break;
                     }
                     match tokio::time::timeout_at(
@@ -1012,7 +1003,7 @@ fn allows_terminal_receipt_check(message: &Value, key: &str) -> bool {
 #[derive(Debug)]
 enum HistoryRecovery {
     Complete(Vec<Value>),
-    CheckSourceReplyReceipt(Vec<Value>),
+    SourceReply(Vec<Value>),
     CheckTerminalReceipt,
 }
 
@@ -1125,19 +1116,14 @@ fn reply_recovery_candidate(
     }) {
         return Ok(Some(HistoryRecovery::Complete(recovered)));
     }
-    if let Some(message) = recovered.last().filter(|message| {
+    if recovered.last().is_some_and(|message| {
         is_source_reply_history_message(message, key)
             && message["openclawDeliveryMirror"]["final"] != false
             && message["stopReason"] == "stop"
             && message.get("openclawStreamFallback").is_none()
             && history_reply_content(message) == HistoryReplyContent::Displayable
     }) {
-        if message["openclawDeliveryMirror"]["final"] == true
-            && message["openclawDeliveryMirror"]["sourceTurnId"] == key
-        {
-            return Ok(Some(HistoryRecovery::Complete(recovered)));
-        }
-        return Ok(Some(HistoryRecovery::CheckSourceReplyReceipt(recovered)));
+        return Ok(Some(HistoryRecovery::SourceReply(recovered)));
     }
     if has_displayable {
         return Ok(None);
@@ -2347,6 +2333,8 @@ mod tests {
                 "source-stopped",
                 json!({"status":"error","stopReason":"rpc"}),
             ),
+            ("source-active", json!({"status":"timeout"})),
+            ("source-other-active", json!({"status":"timeout"})),
             ("interrupted", json!({"status":"ok","stopReason":"rpc"})),
             ("interrupted", json!({"status":"ok","stopReason":"stop"})),
             (
@@ -2391,13 +2379,20 @@ mod tests {
             let ack = send.await.unwrap().unwrap().send;
             fixture.reconnect().await;
             let gateway = fixture.client.clone();
-            let recover =
-                state.recover_reply(&gateway, &ack, None, Instant::now() + RECOVERY_TIMEOUT);
+            let mut recover = Box::pin(state.recover_reply(
+                &gateway,
+                &ack,
+                None,
+                Instant::now() + RECOVERY_TIMEOUT,
+            ));
             if receipt.get("runId").is_none() {
                 receipt["runId"] = json!(run);
             }
             let serve = async {
-                let delivered = matches!(expected, "source-error" | "source-stopped");
+                let delivered = matches!(
+                    expected,
+                    "source-error" | "source-stopped" | "source-active" | "source-other-active"
+                );
                 fixture
                     .request("agent.wait")
                     .await
@@ -2419,23 +2414,41 @@ mod tests {
                     }), 2));
                 }
                 let mut page = history_page(json!(history), "physical", false, None);
-                page["sessionInfo"] =
-                    json!({"hasActiveRun": true, "activeRunIds": ["another-run"]});
+                page["sessionInfo"] = json!({
+                    "hasActiveRun": true,
+                    "activeRunIds": [if matches!(expected, "source-active" | "source-error" | "source-stopped") { run } else { "another-run" }],
+                });
                 fixture
                     .request("chat.history")
                     .await
                     .1
                     .send(Ok(page))
                     .unwrap();
-                if !delivered {
+                if !delivered || expected == "source-other-active" {
                     let (wait, reply) = fixture.request("agent.wait").await;
                     assert_eq!(wait["params"]["runId"], run);
-                    reply.send(Ok(receipt)).unwrap();
+                    reply
+                        .send(Ok(if expected == "source-other-active" {
+                            json!({"runId": run, "status": "ok"})
+                        } else {
+                            receipt
+                        }))
+                        .unwrap();
                 }
             };
-            let (messages, ()) = tokio::join!(recover, serve);
+            let messages = tokio::select! {
+                result = &mut recover => panic!("{expected}: recovery skipped expected settlement evidence: {result:?}"),
+                () = serve => recover.await,
+            };
             match expected {
                 "silent" => assert!(messages.unwrap().is_empty()),
+                "source-other-active" => {
+                    let messages = messages.unwrap();
+                    assert_eq!(messages.len(), 1);
+                    assert_eq!(messages[0]["content"], "Saved source answer");
+                    assert!(messages[0].get("openclawAbort").is_none());
+                    assert!(messages[0].get("openclawRunError").is_none());
+                }
                 "source-stopped" => {
                     let messages = messages.unwrap();
                     assert_eq!(messages.len(), 1);
@@ -2464,7 +2477,10 @@ mod tests {
                     );
                     assert_eq!(messages[0]["content"], json!([]));
                 }
-                _ => assert!(messages.is_err()),
+                _ => assert!(
+                    messages.is_err(),
+                    "{expected}: recovery completed without terminal evidence"
+                ),
             }
         }
     }
