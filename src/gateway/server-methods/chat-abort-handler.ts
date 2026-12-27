@@ -35,7 +35,6 @@ import { captureSessionTarget } from "../../sessions/session-controller.target.j
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
-import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
@@ -508,17 +507,6 @@ export async function handleChatAbortRequestWithLifecycle(
           sessionId: activeIdentity.sessionId,
         },
         afterParent: cancelWorker,
-        beforeInputAbort: () =>
-          notifySessionRunStopped({
-            source: "client-run",
-            sessions: [
-              {
-                agentId: activeIdentity.agentId ?? abortAgentId,
-                sessionKey: activeIdentity.sessionKey,
-              },
-            ],
-            runIds: [runId],
-          }),
         onCancelled: (target) => {
           if (target === reserved) {
             aborted = true;
