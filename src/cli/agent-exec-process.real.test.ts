@@ -137,6 +137,17 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
           if (mode === "natural-status") process.exitCode = 2;
           process.send({type:"openclaw.agent-exec.terminal", token: start.token,
             code: mode === "held-terminal" ? 2 : 0, drained: mode !== "undelivered"});
+        } else if (mode.startsWith("no-terminal-")) {
+          const disposition = mode.slice("no-terminal-".length);
+          await new Promise((resolve, reject) => process.send({
+            type:"openclaw.agent-exec.state", token:start.token,
+            disposition: disposition === "removed" ? "temporary" : disposition, directory:dirname(process.argv[6]),
+          }, error => error ? reject(error) : resolve()));
+          if (disposition === "removed") {
+            await new Promise((resolve, reject) => process.send({
+              type:"openclaw.agent-exec.state", token:start.token, disposition:"removed",
+            }, error => error ? reject(error) : resolve()));
+          }
         } else if (mode !== "no-terminal") {
           process.exitCode = Number(mode);
           process.send({type:"openclaw.agent-exec.terminal", token:start.token, code:process.exitCode, drained:true});
@@ -175,21 +186,26 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
-    expect(
-      await runStandaloneAgentExec([
-        process.execPath,
-        script,
-        "agent",
-        "exec",
-        "no-terminal",
-        receipt,
-        "--json",
-      ]),
-    ).toBe(1);
-    expect(stdout).not.toHaveBeenCalled();
-    expect(stderr.mock.calls.map(([line]) => String(line)).join("")).toContain(
-      "before confirming completion",
-    );
+    for (const mode of ["no-terminal", "temporary", "durable", "retained", "removed"]) {
+      const scenario = mode === "no-terminal" ? mode : `no-terminal-${mode}`;
+      expect(
+        await runStandaloneAgentExec([
+          process.execPath,
+          script,
+          "agent",
+          "exec",
+          scenario,
+          receipt,
+          "--json",
+        ]),
+      ).toBe(1);
+      expect(stdout).not.toHaveBeenCalled();
+      const diagnostic = stderr.mock.calls.map(([line]) => String(line)).join("");
+      expect(diagnostic).toContain("before confirming completion");
+      const known = mode === "temporary" || mode === "durable" || mode === "retained";
+      expect(diagnostic.split(root)).toHaveLength(known ? 2 : 1);
+      stderr.mockClear();
+    }
     expect(await run("worker-interrupted")).toBe(143);
     expect(stderr.mock.calls.filter(([line]) => line === `Retained state: ${root}\n`)).toHaveLength(
       1,
