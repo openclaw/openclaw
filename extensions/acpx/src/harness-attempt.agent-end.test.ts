@@ -5532,7 +5532,6 @@ describe("runAcpHarnessAttempt execution phases", () => {
   });
 });
 
-
 describe("runAcpHarnessAttempt Antigravity wrapped executor notices", () => {
   async function runNotice(notice: string) {
     const prompts: string[] = [];
