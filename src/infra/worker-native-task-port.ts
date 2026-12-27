@@ -7,11 +7,15 @@ import { nativePortIsOpen } from "./worker-native-port.js";
 
 type TaskPortMessage = { type: "message"; value: unknown } | { type: "messageerror"; error: Error };
 
+const TASK_PORT_DRAIN_BUDGET_MS = 50;
+
 export class NativeWorkerTaskPort {
   private readonly pending: TaskPortMessage[] = [];
   private readonly readMessage = () => receiveMessageOnPort(this.port);
   private started = false;
   private disposed = false;
+  private draining = false;
+  private continuation?: NodeJS.Immediate;
   private portClosed = false;
   failure?: Error;
 
@@ -42,6 +46,8 @@ export class NativeWorkerTaskPort {
 
   private readonly closed = () => {
     this.portClosed = true;
+    clearImmediate(this.continuation);
+    this.continuation = undefined;
     this.drain();
     this.fail(new Error("Native worker task channel closed"));
   };
@@ -59,38 +65,58 @@ export class NativeWorkerTaskPort {
     this.started = true;
   }
 
-  drain(): void {
-    if (this.disposed || !this.started) {
+  private scheduleDrain(): void {
+    if (this.disposed || this.continuation) {
       return;
     }
-    for (;;) {
-      const buffered = this.pending.shift();
-      if (buffered) {
-        if (buffered.type === "message") {
-          this.callbacks.message(buffered.value);
+    this.continuation = setImmediate(() => {
+      this.continuation = undefined;
+      this.drain();
+    });
+  }
+
+  drain(): void {
+    if (this.disposed || !this.started || this.draining || this.continuation) {
+      return;
+    }
+    this.draining = true;
+    const deadline = performance.now() + TASK_PORT_DRAIN_BUDGET_MS;
+    try {
+      for (;;) {
+        const buffered = this.pending.shift();
+        if (buffered) {
+          if (buffered.type === "message") {
+            this.callbacks.message(buffered.value);
+          } else {
+            this.callbacks.messageerror(buffered.error);
+          }
         } else {
-          this.callbacks.messageerror(buffered.error);
+          if (this.portClosed || this.failure) {
+            return;
+          }
+          let next: ReturnType<typeof receiveMessageOnPort>;
+          try {
+            next = runWithMainThreadTask("worker:message-decode", this.readMessage);
+          } catch (error) {
+            this.fail(toErrorObject(error, "Native worker task channel observation failed"));
+            return;
+          }
+          if (!next) {
+            return;
+          }
+          observeWorkerMessage(next.message, "from_worker");
+          this.callbacks.message(next.message);
         }
-      } else {
-        if (this.portClosed || this.failure) {
+        if (this.disposed) {
           return;
         }
-        let next: ReturnType<typeof receiveMessageOnPort>;
-        try {
-          next = runWithMainThreadTask("worker:message-decode", this.readMessage);
-        } catch (error) {
-          this.fail(toErrorObject(error, "Native worker task channel observation failed"));
+        if (!this.portClosed && performance.now() >= deadline) {
+          this.scheduleDrain();
           return;
         }
-        if (!next) {
-          return;
-        }
-        observeWorkerMessage(next.message, "from_worker");
-        this.callbacks.message(next.message);
       }
-      if (this.disposed) {
-        return;
-      }
+    } finally {
+      this.draining = false;
     }
   }
 
@@ -137,6 +163,8 @@ export class NativeWorkerTaskPort {
       return;
     }
     this.disposed = true;
+    clearImmediate(this.continuation);
+    this.continuation = undefined;
     this.pending.length = 0;
     this.port.off("message", this.receive);
     this.port.off("messageerror", this.receiveError);
