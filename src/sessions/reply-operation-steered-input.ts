@@ -82,17 +82,17 @@ export function isSteeredInputForRun(
   message: PersistedUserTurnMessage,
   run: { runId: string; replyOperation?: object },
 ): boolean {
-  const target = message.__openclaw?.steerTargetRunId;
+  const target = message["__openclaw"]?.steerTargetRunId;
   if (target !== undefined) {
     return target === run.runId;
   }
   return Boolean(
     message.idempotencyKey &&
-      readCommittedSteeredInputs(run.replyOperation).some(
-        (input) =>
-          input.idempotencyKey === message.idempotencyKey &&
-          input.__openclaw?.steerTargetRunId === run.runId,
-      ),
+    readCommittedSteeredInputs(run.replyOperation).some(
+      (input) =>
+        input.idempotencyKey === message.idempotencyKey &&
+        input["__openclaw"]?.steerTargetRunId === run.runId,
+    ),
   );
 }
 
