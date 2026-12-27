@@ -4,14 +4,19 @@ import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { adminStateOwnerFixtureEntrypoint } from "../cli/cli-entrypoint.test-support.js";
+import {
+  adminStateOwnerFixtureEntrypoint,
+  localStateOwnerFixtureEntrypoint,
+} from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import {
   commitNativeExecLocal,
   loadSnapshotLocal,
+  NATIVE_EXEC_OWNER_WAIT,
   saveSnapshotLocal,
 } from "../cli/exec-approvals-local.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -26,7 +31,7 @@ import {
   commitNativeExecAuthorization,
   type NativeExecAuthorization,
 } from "./exec-approvals-native.js";
-import { acquireGatewayLock } from "./gateway-lock.js";
+import * as gatewayLock from "./gateway-lock.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
@@ -268,8 +273,54 @@ describe.each(["sqlite", ...(connection ? ["postgres"] : [])])(
       ).rejects.toThrow(/agent deletion/u);
     });
 
+    it.each([
+      { operation: "get", run: () => loadSnapshotLocal(NATIVE_EXEC_OWNER_WAIT) },
+      { operation: "commit", run: () => commitNativeExecLocal(input()) },
+    ])("waits for another helper to release ownership before $operation", async ({ run }) => {
+      const held = createDeferredCore();
+      const contended = createDeferredCore();
+      const holder = runCliProcessChild({
+        nodeArgs: [
+          ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(localStateOwnerFixtureEntrypoint)),
+          "hold",
+        ],
+        env: { ...process.env, OPENCLAW_HOME: root },
+        onStdout: (stdout) => stdout.includes("held") && held.resolve(),
+        interact: async (child) => {
+          await contended.promise;
+          child.stdin.end("release\n");
+        },
+        timeoutMs: 15_000,
+      });
+      const acquire = gatewayLock.acquireGatewayLock;
+      const acquisition = vi
+        .spyOn(gatewayLock, "acquireGatewayLock")
+        .mockImplementationOnce((options) =>
+          acquire({
+            ...options,
+            sleep: async () => {
+              contended.resolve();
+              await holder;
+            },
+          }),
+        );
+      try {
+        await Promise.race([held.promise, holder]);
+        await expect(run()).resolves.toBeDefined();
+        await expect(holder).resolves.toMatchObject({ code: 0 });
+      } finally {
+        acquisition.mockRestore();
+        contended.resolve();
+        await holder;
+      }
+    });
+
     it("denies when another owner is unavailable instead of opening its database", async () => {
-      const owner = await acquireGatewayLock({ env: process.env, port: 1, allowInTests: true });
+      const owner = await gatewayLock.acquireGatewayLock({
+        env: process.env,
+        port: 1,
+        allowInTests: true,
+      });
       expect(owner).not.toBeNull();
       try {
         const result = await runCliProcessChild({

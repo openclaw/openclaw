@@ -569,6 +569,13 @@ export async function acquireGatewayLock(
               error.transientSchemaRetry(schemaDeadline - now(), pollIntervalMs)
             );
           }
+          if (
+            role === "agent-embedded" &&
+            error.holder &&
+            (error.holder.role ?? "gateway") === "gateway"
+          ) {
+            return false;
+          }
           if (!waited && deadlineMs > startedAt && role === "gateway") {
             onWait(
               `waiting for Gateway state ownership held by another OpenClaw process, up to ${Math.ceil((deadlineMs - startedAt) / 1000)} s`,

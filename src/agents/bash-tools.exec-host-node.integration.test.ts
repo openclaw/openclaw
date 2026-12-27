@@ -821,8 +821,8 @@ it("lets a companion finish approval without extending the five-second command",
   const run = rpc.mock.calls.find(
     ([method, , invoke]) => method === "node.invoke" && invoke.command === "system.run",
   );
-  expect(run?.[2].timeoutMs).toBe(30_000);
-  expect(run?.[1].timeoutMs).toBe(35_000);
+  expect(run?.[2].timeoutMs).toBe(44_000);
+  expect(run?.[1].timeoutMs).toBe(49_000);
 });
 
 it("keeps ordinary node timeouts when background is requested", async () => {
