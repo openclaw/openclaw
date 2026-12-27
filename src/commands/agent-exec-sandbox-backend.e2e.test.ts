@@ -91,7 +91,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
             return new Promise((resolve) => setTimeout(() => {
               record("slow disposal complete " + process.pid);
               resolve();
-            }, 3_000));
+            }, 20_000));
           }
         },
       });
@@ -361,7 +361,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
                 ...pluginConfig(parked ? { parkedDisposal: true } : { slowDisposal: true }),
               ),
               undefined,
-              parked ? 30_000 : 5_000,
+              parked ? 5_000 : 30_000,
             );
             const result = running.then(
               () => undefined,
@@ -388,11 +388,9 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
               );
               expect(remains).toHaveLength(1);
               const stderr = (outcome as { stderr: string }).stderr;
-              expect(
-                stderr.split(
-                  `Inspect this state directory if present: ${path.join(temp, remains[0]!)}`,
-                ),
-              ).toHaveLength(2);
+              expect(stderr.split(`Retained state: ${path.join(temp, remains[0]!)}`)).toHaveLength(
+                2,
+              );
             }
           }
         }

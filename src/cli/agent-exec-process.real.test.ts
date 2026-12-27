@@ -1,14 +1,100 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
-import { runSupervisedAgentExec } from "./agent-exec-process.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { runStandaloneAgentExec, runSupervisedAgentExec } from "./agent-exec-process.js";
 import { AGENT_EXEC_WORKER_ARG } from "./argv-invocation.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.runIf(process.platform !== "win32")(
+  "retires the admitted worker's private group after its supervisor is lost",
+  async () => {
+    const entry = path.join(dirs.make("agent-exec-owner-loss-"), "command.mjs");
+    const agentExec = JSON.stringify(new URL("./agent-exec-process.ts", import.meta.url).href);
+    await fs.writeFile(
+      entry,
+      `
+    import { spawn } from "node:child_process";
+    import { once } from "node:events";
+    import { admitAgentExecWorker, runSupervisedAgentExec } from ${agentExec};
+    if (process.argv[2] === ${JSON.stringify(AGENT_EXEC_WORKER_ARG)}) {
+      await admitAgentExecWorker(process.argv);
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 18000)"], {stdio: "ignore"});
+      await once(child, "spawn");
+      process.stdout.write(JSON.stringify([process.pid, child.pid]) + "\\n");
+      child.unref();
+      setTimeout(() => {}, 18000);
+    } else {
+      process.exitCode = await runSupervisedAgentExec(process.argv);
+    }
+  `,
+    );
+    const owner = spawn(
+      resolveTestNodeExecPath(),
+      ["--import", import.meta.resolve("tsx"), entry, "agent", "exec"],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const closed = once(owner, "exit");
+    try {
+      const [bytes] = await Promise.race([
+        once(owner.stdout!, "data", { signal: AbortSignal.timeout(10000) }),
+        closed.then(() => {
+          throw new Error("Supervisor closed before worker readiness");
+        }),
+      ]);
+      const [workerPid, helperPid] = JSON.parse(String(bytes)) as number[];
+      expect(workerPid).toBeGreaterThan(1);
+      expect(helperPid).toBeGreaterThan(1);
+      owner.kill("SIGKILL");
+      await closed;
+      await vi.waitFor(
+        () =>
+          expect([workerPid, helperPid].map((pid) => isPidDefinitelyDead(pid!))).toEqual([
+            true,
+            true,
+          ]),
+        { timeout: 12000, interval: 75 },
+      );
+    } finally {
+      if (owner.exitCode === null && owner.signalCode === null) {
+        owner.kill("SIGKILL");
+      }
+      await closed;
+    }
+  },
+  26000,
+);
+
+it("renders one machine failure when a real child closes before accepting the command", async () => {
+  const entry = path.join(dirs.make("agent-exec-entry-"), "closed.mjs");
+  await fs.writeFile(entry, "process.exitCode = 1;");
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const argv = [process.execPath, entry, "agent", "exec"];
+    expect(await runStandaloneAgentExec([...argv, "--json"])).toBe(1);
+    expect(stdout).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("before accepting") },
+    });
+    stdout.mockClear();
+    expect(await runStandaloneAgentExec(argv)).toBe(1);
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr.mock.calls.some(([line]) => String(line).includes("before accepting"))).toBe(
+      true,
+    );
+  } finally {
+    stderr.mockRestore();
+    stdout.mockRestore();
+  }
+});
 
 it("settles a naturally exited command's unref'd child and preserves ordinary exit codes", async () => {
   const root = dirs.make("agent-exec-process-");

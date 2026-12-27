@@ -8,6 +8,7 @@ import { resolveOpenClawCliRespawn } from "./cli-invocation.mjs";
 import {
   bindAgentExecParentSignals,
   forwardAgentExecSignal,
+  createAgentExecLauncherBackstop,
   isAgentExecParentSignal,
 } from "./cli-parent-lifetime.mjs";
 import {
@@ -134,6 +135,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
   };
   const detach = () => {
     clearEscalation();
+    backstop?.dispose();
     unbindParent?.();
     process.off("message", sendToChild).off("disconnect", answerForLostParent);
     for (const [signal, listener] of listeners) {
@@ -161,14 +163,20 @@ export const runRespawnedChild = ({ command, args, env }) => {
     }, respawnSignalForceKillGraceMs);
     signalForceKillTimer.unref?.();
   };
+  // This launcher already forwards child IPC to its own parent.
+  const backstop = agentExec
+    ? createAgentExecLauncherBackstop(child, signalExitGraceMs, requestChildTermination)
+    : undefined;
   const scheduleParentExit = (signal) => {
     firstForwardedSignal ??= signal;
+    if (backstop) {
+      backstop.start();
+      return;
+    }
     if (signalExitTimer) {
       return;
     }
-    signalExitTimer = setTimeout(() => {
-      requestChildTermination();
-    }, signalExitGraceMs);
+    signalExitTimer = setTimeout(requestChildTermination, signalExitGraceMs);
     signalExitTimer.unref?.();
   };
   for (const signal of respawnSignals) {
@@ -211,6 +219,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
       // launcher alive and signal handlers installed until close, without
       // escalating against an exited child or changing its recorded outcome.
       clearEscalation();
+      backstop?.dispose();
     });
     child.once("close", (code, signal) => {
       detach();

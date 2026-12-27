@@ -12,10 +12,15 @@ export type AgentExecState =
   | { disposition: "temporary" | "durable" | "retained"; directory: string }
   | { disposition: "removed" };
 export type AgentExecSupervisor = {
+  cleanupDeadline?: (deadline: number) => void;
   state: (state: AgentExecState) => Promise<void>;
   terminal: (code: number, drained: boolean) => Promise<void>;
 };
 const agentExecOwner = new AsyncLocalStorage<AgentExecSupervisor>();
+
+export function reportAgentExecCleanupDeadline(deadline: number): void {
+  agentExecOwner.getStore()?.cleanupDeadline?.(deadline);
+}
 
 export function reportAgentExecState(state: AgentExecState): Promise<void> | undefined {
   return agentExecOwner.getStore()?.state(state);

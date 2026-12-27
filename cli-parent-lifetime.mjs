@@ -29,6 +29,61 @@ export function isAgentExecParentSignal(message) {
   );
 }
 
+// The supervised command owns its cleanup allowance. Wrapping runtime launchers
+// relay the same absolute deadline, so extra wrappers never add another interval.
+export function publishAgentExecCleanupDeadline(deadline) {
+  if (getCliParentPid() === process.ppid && process.connected) {
+    process.send?.({ type: "openclaw.cli.agent-exec.cleanup-deadline", deadline }, () => {});
+  }
+}
+
+export function createAgentExecLauncherBackstop(child, graceMs, expire, forward = false) {
+  let timer;
+  let started = false;
+  let deadline = 0;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => {
+        child.off("message", observe);
+        expire();
+      },
+      Math.min(2 ** 31 - 1, Math.max(1, deadline - Date.now())),
+    );
+    timer.unref();
+  };
+  const observe = (message) => {
+    if (
+      message?.type === "openclaw.cli.agent-exec.cleanup-deadline" &&
+      Number.isSafeInteger(message.deadline) &&
+      message.deadline > Math.max(Date.now(), deadline)
+    ) {
+      deadline = message.deadline;
+      if (forward) {
+        publishAgentExecCleanupDeadline(deadline);
+      }
+      if (started) {
+        arm();
+      }
+    }
+  };
+  child.on("message", observe);
+  return {
+    start() {
+      if (started) {
+        return;
+      }
+      started = true;
+      deadline = Math.max(deadline, Date.now() + graceMs);
+      arm();
+    },
+    dispose() {
+      clearTimeout(timer);
+      child.off("message", observe);
+    },
+  };
+}
+
 export function forwardAgentExecSignal(child, signal) {
   // Win32 child.kill terminates immediately. Give the verified CLI replacement
   // its ordinary cancellation and recovery interval before the launcher's backstop.

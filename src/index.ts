@@ -173,8 +173,8 @@ if (compileCacheRespawnEnv) {
   );
 }
 if (shouldRunCli && !compileCacheRespawnEnv && !supervisor && isStandaloneAgentExec(process.argv)) {
-  const { runSupervisedAgentExec } = await import("./cli/agent-exec-process.js");
-  process.exitCode = await runSupervisedAgentExec(process.argv);
+  const { runStandaloneAgentExec } = await import("./cli/agent-exec-process.js");
+  process.exitCode = await runStandaloneAgentExec(process.argv);
 } else if (shouldRunCli && !compileCacheRespawnEnv) {
   enableOpenClawCompileCache({
     directory: compileCacheDirectory,
