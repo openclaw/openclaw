@@ -11,7 +11,7 @@ type PodmanStoreInfo = {
  * the whole host disk when it stops. `--storage-opt` replaces every configured storage option.
  */
 export function readPodmanVolatileStorageConfigFile(storeJson: string): string | undefined {
-  const store = JSON.parse(storeJson) as PodmanStoreInfo;
+  const store: PodmanStoreInfo = JSON.parse(storeJson);
   return Object.keys(store?.graphOptions ?? {}).length === 0 &&
     store?.graphStatus?.["Supports volatile"] === "true" &&
     typeof store.configFile === "string"
@@ -30,7 +30,7 @@ export async function resolvePodmanUnsyncedRootArgs(
   for (const file of ["/etc/containers/storage.conf", storageConfigFile]) {
     const exists = await fs.access(file).then(
       () => true,
-      (error: unknown) => (error as NodeJS.ErrnoException).code !== "ENOENT",
+      (error: unknown) => !(error instanceof Error && "code" in error && error.code === "ENOENT"),
     );
     if (exists) {
       return [];
