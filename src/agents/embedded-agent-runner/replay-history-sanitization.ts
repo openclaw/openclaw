@@ -23,7 +23,7 @@ import {
 import { stripStaleAssistantUsageBeforeLatestCompaction } from "../compaction-usage.js";
 import type { sanitizeSessionMessagesImages } from "../embedded-agent-helpers/images.js";
 import {
-  dropStaleOpenAIReasoning,
+  dropOpenAIReasoning,
   normalizeOpenAIResponsesToolCallIds,
 } from "../embedded-agent-helpers/openai.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -642,7 +642,7 @@ export async function sanitizeGenericReplayHistory(
       sanitizeToolUseResultPairingForModel(messages, params.isOpenAIResponsesApi),
     openAI: (messages) =>
       normalizeOpenAIResponsesToolCallIds(
-        dropStaleOpenAIReasoning(messages, params.latestModelSwitchTimestamp ?? undefined),
+        dropOpenAIReasoning(messages, params.route),
       ),
     ids: (messages) =>
       sanitizeToolCallIdsForCloudCodeAssist(messages, policy.toolCallIdMode, {

@@ -522,26 +522,41 @@ describe("sanitizeSessionHistory", () => {
     expect(out).toStrictEqual([]);
   });
 
-  it("keeps reasoning newer than the latest actual model switch", async () => {
-    const reasoningTurn = (id: string, timestamp: number) =>
+  it("keeps the current model's reasoning and drops another's, however much history was loaded", async () => {
+    const reasoningTurn = (id: string, model: string, timestamp: number) =>
       assistant(
         [
           thinking(`reasoning ${id}`, JSON.stringify({ id: `rs_${id}`, type: "reasoning" })),
-          text(id),
+          signedText(id, { id: `msg_${id}` }),
         ],
-        { timestamp },
+        { provider: "openai", api: "openai-responses", model, timestamp },
       );
-    const newer = reasoningTurn("new", 250);
-    const out = await sanitize([reasoningTurn("old", 150), user("after switch", 225), newer], {
-      modelId: "gpt-5.4",
-      sessionManager: makeInMemorySessionManager([
-        previousModel(),
-        currentModel(200),
-        currentModel(300),
-      ]),
+    const first = reasoningTurn("first", "gpt-5.4", 150);
+    const last = reasoningTurn("last", "gpt-5.4", 350);
+    const messages = [
+      first,
+      user("rate limited", 160),
+      reasoningTurn("fallback", "gpt-5.4-mini", 250),
+      user("back again", 260),
+      last,
+    ];
+    const fallback = makeModelSnapshotEntry({
+      timestamp: 200,
+      provider: "openai",
+      modelApi: "openai-responses",
+      modelId: "gpt-5.4-mini",
     });
-    expect(assistantContent(out, 0)).toEqual([text("old")]);
-    expect(assistantContent(out, 2)).toEqual(newer.content);
+    const run = (snapshots: Parameters<typeof makeInMemorySessionManager>[0]) =>
+      sanitize(messages, {
+        modelId: "gpt-5.4",
+        sessionManager: makeInMemorySessionManager(snapshots),
+      });
+    const whole = await run([currentModel(100), fallback, currentModel(300)]);
+    const afterCompaction = await run([currentModel(300)]);
+    expect(assistantContent(whole, 0)).toEqual(first.content);
+    expect(assistantContent(whole, 2)).toEqual([text("fallback")]);
+    expect(assistantContent(whole, 4)).toEqual(last.content);
+    expect(afterCompaction).toEqual(whole);
   });
 
   it("preserves phase metadata while dropping paired message ids after a model switch", async () => {

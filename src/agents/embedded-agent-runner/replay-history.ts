@@ -31,7 +31,7 @@ import {
 } from "./replay-model-snapshot.js";
 import {
   createProviderReplaySessionState,
-  readModelSnapshotState,
+  readLastModelSnapshot,
 } from "./replay-session-state.js";
 import {
   dropReasoningFromHistory,
@@ -85,8 +85,8 @@ function createProviderReplayPluginParams(params: ProviderReplayHookParams & { p
 
 /**
  * The replay projection every route applies before provider hooks, without side effects:
- * background results as user turns, then the generic sanitizer for the route's policy. The
- * latest model switch is read only for a Responses request, which drops reasoning before it.
+ * background results as user turns, then the generic sanitizer for the route's policy, which
+ * for a Responses request drops other models' reasoning.
  * Returns whether the route is one, which the after-hook pass also needs.
  */
 export async function projectGenericReplayHistory(params: {
@@ -94,13 +94,11 @@ export async function projectGenericReplayHistory(params: {
   currentTurn?: AgentMessage;
   provider?: string;
   modelApi?: string | null;
+  modelId?: string;
   policy: TranscriptPolicy;
   config?: OpenClawConfig;
   allowedToolNames?: Iterable<string>;
   preserveLatestAssistantThinking?: boolean;
-  latestModelSwitchTimestamp: (
-    messages: AgentMessage[],
-  ) => Promise<number | null | undefined> | number | null | undefined;
 }): Promise<{ messages: AgentMessage[]; responsesApi: boolean }> {
   const { policy } = params;
   // Notice eligibility reads stored roles; background results become user rows only afterwards.
@@ -122,9 +120,7 @@ export async function projectGenericReplayHistory(params: {
         policy,
       }),
       isOpenAIResponsesApi: responsesApi,
-      latestModelSwitchTimestamp: responsesApi
-        ? await params.latestModelSwitchTimestamp(messages)
-        : undefined,
+      route: { provider: params.provider, modelApi: params.modelApi, modelId: params.modelId },
       preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
     },
     {
@@ -151,10 +147,7 @@ export async function sanitizeSessionHistory(
 ): Promise<AgentMessage[]> {
   const policy = resolveReplayPolicy(params);
   const hasSnapshot = Boolean(params.provider || params.modelApi || params.modelId);
-  const snapshotState = hasSnapshot
-    ? readModelSnapshotState(params.sessionManager)
-    : { lastSnapshot: null, latestSwitchTimestamp: null };
-  const priorSnapshot = snapshotState.lastSnapshot;
+  const priorSnapshot = hasSnapshot ? readLastModelSnapshot(params.sessionManager) : null;
   const currentSnapshot: ModelSnapshotEntry | null = hasSnapshot
     ? {
         timestamp: Date.now(),
@@ -165,19 +158,16 @@ export async function sanitizeSessionHistory(
     : null;
   const modelChanged =
     priorSnapshot && currentSnapshot ? !isSameModelSnapshot(priorSnapshot, currentSnapshot) : false;
-  const latestModelSwitchTimestamp = modelChanged
-    ? currentSnapshot?.timestamp
-    : snapshotState.latestSwitchTimestamp;
   const projected = await projectGenericReplayHistory({
     messages: params.messages,
     currentTurn: params.currentTurn,
     provider: params.provider,
     modelApi: params.modelApi,
+    modelId: params.modelId,
     policy,
     config: params.config,
     allowedToolNames: params.allowedToolNames,
     preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
-    latestModelSwitchTimestamp: () => latestModelSwitchTimestamp,
   });
   const { responsesApi } = projected;
   let { messages } = projected;
