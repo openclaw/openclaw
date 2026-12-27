@@ -15,7 +15,7 @@ jobs:
   report:
     if: github.event.label.name == 'copilot-ready' && github.event.sender.type == 'User' && !github.event.issue.pull_request
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
@@ -47,7 +47,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           token: ${{ github.token }}
-          fetch-depth: 0
+          fetch-depth: 1
+          sparse-checkout: |
+            reports
       - name: Resolve dispatch run
         if: steps.verify.outputs.confirmed == 'true'
         id: dispatch
@@ -95,11 +97,15 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            git checkout -B "$branch" "origin/$branch"
+          git fetch --no-tags --depth=1 origin main
+          remote_sha="$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)"
+          if [[ -n "$remote_sha" ]]; then
+            git fetch --no-tags --depth=1 origin "refs/heads/$branch"
+            git checkout -B "$branch" FETCH_HEAD
+            lease="--force-with-lease=refs/heads/$branch:$remote_sha"
           else
             git checkout -B "$branch" origin/main
+            lease=""
           fi
 
           mkdir -p reports
@@ -118,7 +124,7 @@ jobs:
             exit 0
           fi
           git commit -m "docs: report Copilot dispatch for issue #$ISSUE_NUMBER"
-          git push --force-with-lease origin "$branch"
+          git push ${lease} origin "$branch"
           gh pr create --repo "$REPOSITORY" --base main --head "$branch" --draft \
             --title "Report Copilot dispatch for issue #$ISSUE_NUMBER" \
             --body "Automated dispatch receipt. Confirms Copilot assignment only; implementation remains subject to human review. Source issue: https://github.com/$REPOSITORY/issues/$ISSUE_NUMBER. Actions run: $RUN_URL."
