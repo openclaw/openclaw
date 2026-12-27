@@ -412,13 +412,23 @@ private fun StringBuilder.appendContentVersion(content: ChatMessageContent) {
   append(content.toolActivity?.arguments?.hashCode() ?: 0)
 }
 
-internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean =
-  items.any { item ->
-    val message = (item as? ChatTimelineItem.Message)?.message ?: return@any false
+internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean = indexOfUserMessageVersion(version) >= 0
+
+internal fun ChatTimeline.indexOfUserMessageVersion(version: String): Int =
+  items.indexOfFirst { item ->
+    val message = (item as? ChatTimelineItem.Message)?.message ?: return@indexOfFirst false
     message.role.trim().equals("user", ignoreCase = true) && stableMessageVersion(message) == version
   }
 
 internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = (item as? ChatTimelineItem.Message)?.message?.let { stableMessageVersion(it.copy(entryId = null)) }
+
+internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? {
+  val message = (item as? ChatTimelineItem.Message)?.message ?: return null
+  if (message.content.none { it.type == "image" }) return null
+  val cached = message.content.filterNot { it.type == "image" && it.url.isNullOrBlank() && !it.base64.isNullOrEmpty() }
+  if (cached.size == message.content.size || cached.none { !it.text.isNullOrBlank() }) return null
+  return stableMessageVersion(message.copy(entryId = null, content = cached))
+}
 
 internal fun chatTimelineItemCanonicalVersion(item: ChatTimelineItem): String? = (item as? ChatTimelineItem.Message)?.message?.takeIf { it.entryId != null }?.let(::stableMessageVersion)
 

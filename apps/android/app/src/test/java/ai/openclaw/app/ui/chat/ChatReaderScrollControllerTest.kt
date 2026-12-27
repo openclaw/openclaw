@@ -255,8 +255,14 @@ class ChatReaderScrollControllerTest {
     val original = listOf(true, "session", true, "", false, false, "", false, "", false, "", "message:old", 40)
     val expected = ChatReaderState(ownerSessionKey = "session", initialized = true, readingItemKey = "message:old", readingOffset = 40)
 
-    assertEquals(expected, saver.restore(original))
-    assertEquals(expected.copy(readingItemVersion = "content"), saver.restore(original + "content"))
+    val legacy = requireNotNull(saver.restore(original))
+    val loaded = timeline(user("regenerated", text = "restored"))
+    assertEquals(expected, legacy)
+    assertEquals(-1, loaded.readingIndex(legacy))
+    assertNull(legacy.onMissingReadingItem(loaded).scrollIndex)
+    val withVersion = requireNotNull(saver.restore(original + "content"))
+    assertEquals(expected.copy(readingItemVersion = "content"), withVersion)
+    assertEquals(loaded.latestContentIndex, withVersion.onMissingReadingItem(loaded).scrollIndex)
   }
 
   private fun ChatTimeline.recreateReader(state: ChatReaderState): ChatReaderState {
@@ -355,6 +361,17 @@ class ChatReaderScrollControllerTest {
     val recreated = cached.recreateReader(restored)
     assertEquals(40, recreated.readingOffset)
     assertEquals(0, loaded.readingIndex(recreated))
+
+    val savedOffline = cached.restoreAt("cached")
+    assertEquals(0, loaded.readingIndex(savedOffline))
+    val ambiguous =
+      timeline(
+        user("prompt-1"),
+        assistant("plain", text = "answer").copy(entryId = "plain"),
+        user("prompt-2"),
+        assistant("image", text = "answer").copy(entryId = "entry", content = liveContent),
+      )
+    assertEquals(-1, ambiguous.readingIndex(savedOffline))
   }
 
   @Test

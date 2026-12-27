@@ -94,7 +94,7 @@ internal fun createChatReaderStateSaver(
         readingOffset = saved.getOrNull(12) as? Int ?: 0,
         readingItemVersion = (saved.getOrNull(13) as? String)?.takeIf(String::isNotEmpty),
         readingItemCanonicalVersion = (saved.getOrNull(14) as? String)?.takeIf(String::isNotEmpty),
-        readingWindowSize = saved.getOrNull(15) as? Int ?: 0,
+        readingWindowSize = (saved.getOrNull(15) as? Int)?.coerceAtLeast(0) ?: 0,
       )
     restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
       ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
@@ -238,6 +238,7 @@ internal fun rememberChatReaderScrollController(
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
+  val savedUserVersion = remember(sessionKey) { readerState.latestUserMessageVersion }
   var lastRestorePageSize by remember(sessionKey) { mutableStateOf(0) }
 
   val navigation =
@@ -319,15 +320,17 @@ internal fun rememberChatReaderScrollController(
         }.join()
       if (!historyFromCache) restoring = false
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
+      val savedWindow = readerState.readingWindowSize
+      val newerRows = savedUserVersion?.let { timeline.indexOfUserMessageVersion(it).coerceIn(0, savedWindow) } ?: 0
       if (
         onRestoreOlderHistory != null && readerState.readingItemVersion != null &&
-        lastRestorePageSize < readerState.readingWindowSize && lastRestorePageSize < timeline.items.size
+        lastRestorePageSize < savedWindow + newerRows && lastRestorePageSize < timeline.items.size
       ) {
         lastRestorePageSize = timeline.items.size
         onRestoreOlderHistory()
         return@LaunchedEffect
       }
-      applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = sessionKey))
+      applyTransition(readerState.onMissingReadingItem(timeline))
       restoring = false
     }
   }
@@ -427,13 +430,20 @@ internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int {
     if (canonicalIndex >= 0) return canonicalIndex
   }
   val version = state.readingItemVersion ?: return -1
-  val matches =
-    items.indices.filter {
-      chatTimelineItemVersion(items[it]) == version &&
-        (state.readingItemCanonicalVersion == null || chatTimelineItemCanonicalVersion(items[it]) == null)
-    }
-  return matches.singleOrNull() ?: -1
+  return items.indices.singleOrNull { index ->
+    val item = items[index]
+    if (state.readingItemCanonicalVersion != null && chatTimelineItemCanonicalVersion(item) != null) return@singleOrNull false
+    chatTimelineItemVersion(item) == version ||
+      (state.readingItemCanonicalVersion == null && chatTimelineItemWithoutInlineImagesVersion(item) == version)
+  } ?: -1
 }
+
+internal fun ChatReaderState.onMissingReadingItem(timeline: ChatTimeline): ChatReaderTransition =
+  if (readingItemVersion == null && readingItemCanonicalVersion == null && readingItemKey?.startsWith("message:") == true) {
+    ChatReaderTransition(this)
+  } else {
+    initialChatReaderTransition(timeline, ownerSessionKey)
+  }
 
 internal fun shouldAbandonReadingRestore(
   historyLoading: Boolean,

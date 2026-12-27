@@ -98,25 +98,55 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun restoreLoadsTheOlderPagesContainingTheSavedMessage() = checkOlderPageRestore(firstAvailable = 26, expectedLoads = 2, expectedRow = 20)
+  fun explicitReadingWhileOfflineRetiresTheEarlierRestore() {
+    val messages = (1..30).map { row(it) }
+    var restarted = false
+    var live by mutableStateOf(false)
+    val restoration =
+      pausedReader(fromCache = { restarted && !live }) {
+        when {
+          !restarted -> messages
+          live -> messages + row(31)
+          else -> messages.map { it.copy(entryId = null) }
+        }
+      }
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(5) } }
+    composeRule.waitForIdle()
+    val before = composeRule.onNodeWithText("Message 25").assertIsDisplayed().getUnclippedBoundsInRoot()
+    composeRule.runOnIdle { live = true }
+    composeRule.waitForIdle()
+    val after = composeRule.onNodeWithText("Message 25").assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertEquals(before.top.value, after.top.value, 1f)
+  }
 
   @Test
-  fun restoreOfAMissingEntryDoesNotWalkTheEntireTranscript() = checkOlderPageRestore(firstAvailable = 60, expectedLoads = 1, expectedRow = 89)
+  fun restoreLoadsTheOlderPagesContainingTheSavedMessage() = checkOlderPageRestore(firstAvailable = 26, newest = 33, expectedLoads = 2, expectedRow = 20)
+
+  @Test
+  fun newerRowsCanPushTheSavedEntryPastAFullPage() = checkOlderPageRestore(firstAvailable = 26, newest = 55, expectedLoads = 2, expectedRow = 20)
+
+  @Test
+  fun restoreOfAMissingEntryDoesNotWalkTheEntireTranscript() = checkOlderPageRestore(firstAvailable = 60, newest = 89, expectedLoads = 1, expectedRow = 89)
 
   private fun checkOlderPageRestore(
     firstAvailable: Int,
+    newest: Int,
     expectedLoads: Int,
     expectedRow: Int,
   ) {
     var restarted = false
     var loads by mutableStateOf(0)
-    val newest = if (firstAvailable == 26) 33 else 89
+
+    fun message(index: Int) = row(index, if (index == 30) "user" else "assistant")
+
     val restoration =
       pausedReader(loadOlder = { loads++ }) {
         if (restarted) {
-          (firstAvailable - loads * 5..newest).map { row(it).copy(id = "loaded-$it") }
+          (firstAvailable - loads * 5..newest).map { message(it).copy(id = "loaded-$it") }
         } else {
-          (1..30).map { row(it) }
+          (1..30).map(::message)
         }
       }
     restarted = true
