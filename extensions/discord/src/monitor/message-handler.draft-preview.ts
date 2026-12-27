@@ -341,10 +341,12 @@ export function createDiscordDraftPreviewController(params: {
           fail: (failureText) =>
             enqueue(async () => {
               retainedCompositor.markFinalReplyStarted();
-              stream.update(failureText, {
-                complete: true,
-                assertCurrent: assertRetainedCurrent,
-              });
+              if (failureText !== undefined) {
+                stream.update(failureText, {
+                  complete: true,
+                  assertCurrent: assertRetainedCurrent,
+                });
+              }
               await stream.flush();
               await stream.stop();
               retired = true;

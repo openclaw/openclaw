@@ -133,6 +133,14 @@ export function createSlackRetainedProgress(params: {
         }
       }),
     fail: (text) =>
-      end(() => (params.compact ? message.edit({ text }) : editCard(latest, "error", text))),
+      end(async () => {
+        if (!params.compact) {
+          await editCard(latest, "error", text ?? ENDED_WAIT_TEXT);
+        } else if (text === undefined) {
+          await render(latest);
+        } else {
+          await message.edit({ text });
+        }
+      }),
   };
 }

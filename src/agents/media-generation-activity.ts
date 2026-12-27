@@ -32,7 +32,7 @@ export type MediaGenerationOperation = {
 type MediaProgressDraft = {
   draft: ProgressContinuationDraft;
   runs: Map<string, string>;
-  failure?: string;
+  undelivered: boolean;
 };
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.mediaGenerationOperations"), () => ({
@@ -100,14 +100,9 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
   state.drafts.delete(runId);
   live.runs.delete(runId);
   const operation = state.operations.get(runId);
-  const generated = operation?.status === "succeeded";
-  const delivered = generated && operation.terminalOutcome !== "blocked";
-  if (!delivered) {
-    live.failure = generated
-      ? `${title}: the result may not have reached you. Send a message to ask for it again.`
-      : `${title} failed. Send a message to try again.`;
-  }
-  if (live.runs.size === 0 && live.failure === undefined) {
+  const delivered = operation?.status === "succeeded" && operation.terminalOutcome !== "blocked";
+  live.undelivered ||= !delivered;
+  if (live.runs.size === 0 && !live.undelivered) {
     live.draft.retire();
     return;
   }
@@ -118,8 +113,8 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
     phase: "end",
     status: delivered ? "completed" : "failed",
   });
-  if (live.runs.size === 0 && live.failure !== undefined) {
-    live.draft.fail?.(live.failure);
+  if (live.runs.size === 0) {
+    live.draft.fail?.();
   }
 }
 
@@ -143,7 +138,7 @@ export function adoptMediaGenerationProgressDraft(
   if (runs.size === 0) {
     return false;
   }
-  const live: MediaProgressDraft = { draft, runs };
+  const live = { draft, runs, undelivered: false };
   for (const [runId, title] of runs) {
     state.drafts.set(runId, live);
     draft.push({ itemId: runId, kind: "subagent", title, phase: "update", status: "running" });
