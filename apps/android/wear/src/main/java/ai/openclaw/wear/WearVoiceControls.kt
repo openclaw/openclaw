@@ -101,10 +101,8 @@ internal data class WearVoiceState(
   val inputEnabled: Boolean,
   val microphonePermissionRequired: Boolean,
   val microphoneSettingsRequired: Boolean,
-) {
-  val hasStartFailure: Boolean
-    get() = realtimeTalk.status == WearRealtimeTalkStatus.ERROR && realtimeTalk.attemptId != null
-}
+  val hasStartFailure: Boolean,
+)
 
 @Composable
 internal fun WearVoiceState.liveErrorLabel(): String {

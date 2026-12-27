@@ -150,6 +150,57 @@ class WearTalkStartLifecycleTest {
 
   @Test
   @Config(qualifiers = "de-rDE")
+  fun anUnansweredStartAfterChannelOpenShowsPhoneRecovery() = assertRefusedStart("timeout", "Paired phone did not respond", RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable))
+
+  @Test
+  fun lostPhoneDuringStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(duringCleanup = true)
+
+  @Test
+  fun lostPhoneAfterStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(duringCleanup = false)
+
+  @Test
+  fun aGatewayTimeoutReplyDoesNotSayThePhoneIsMissing() =
+    withPendingStart { vm, fixture, _, reply ->
+      fixture.rpcReply.complete(Unit)
+      reply.resumeWith(Result.failure(WearProxyException("timeout", "Gateway timeout", fromPhone = true)))
+      idle()
+      assertEquals(WearConversationFailure.INTERNAL_ERROR, vm.state.value.failure)
+      assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+      assertEquals("", vm.state.value.realtimeTalk.statusText)
+      assertEquals(0, CountingTalkStartAudioRecord.starts)
+    }
+
+  private fun assertTalkRediscovery(duringCleanup: Boolean) =
+    withPendingStart { vm, fixture, id, reply ->
+      val selected = checkNotNull(vm.state.value.selectedSession)
+      reply.resumeWith(Result.failure(WearProxyException("timeout", "Paired phone did not respond")))
+      idle()
+      assertTrue(fixture.rpcEntered.isCompleted)
+      if (!duringCleanup) {
+        fixture.rpcReply.complete(Unit)
+        idle()
+      }
+      vm.callTalkTestMethod("reloadForPreferredPhone", null, id)
+      (vm.talkTestField("loadJob") as? Job)?.cancel()
+      fixture.rpcReply.complete(Unit)
+      idle()
+      val rediscovery = vm.state.value
+      assertEquals(null, rediscovery.selectedSession)
+      assertEquals(selected, rediscovery.sessionToRestore)
+      val same = rediscovery.retainTalkStartFor(selected, selected.phoneNodeId)
+      assertTrue(same.talkStartFailed)
+      assertEquals(RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable), same.realtimeTalk.statusText)
+      assertEquals(WearRealtimeTalkStatus.ERROR, same.realtimeTalk.status)
+      assertFalse(same.talkBusy)
+      assertFalse(rediscovery.retainTalkStartFor(selected.copy(key = "other"), selected.phoneNodeId).talkStartFailed)
+      assertFalse(rediscovery.retainTalkStartFor(selected.copy(gatewayRoute = "other"), selected.phoneNodeId).talkStartFailed)
+      assertFalse(rediscovery.retainTalkStartFor(selected, "phone-b").talkStartFailed)
+      assertEquals(0, CountingTalkStartAudioRecord.starts)
+      assertEquals(1, fixture.channelCloses.get())
+    }
+
+  @Test
+  @Config(qualifiers = "de-rDE")
   fun unreachablePhoneShowsLocalizedRecoveryAndOnlyRetryStartsCapture() =
     withActivity { controller, vm ->
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
@@ -381,7 +432,8 @@ class WearTalkStartLifecycleTest {
           loading = false,
           connected = true,
           phoneNodeId = "phone-a",
-          selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a"),
+          gatewayRoute = "gateway-a",
+          selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a", gatewayRoute = "gateway-a"),
           realtimeTalk = initial,
         )
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient

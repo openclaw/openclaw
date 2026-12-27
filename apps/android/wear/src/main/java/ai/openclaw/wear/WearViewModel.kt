@@ -181,6 +181,7 @@ internal data class WearUiState(
   val replyCompletion: WearReplyTerminal? = null,
   val replyAbort: WearReplyAbort? = null,
   val realtimeTalk: WearRealtimeTalkSnapshot = WearRealtimeTalkSnapshot(),
+  val talkStartFailed: Boolean = false,
   val realtimeCapturing: Boolean = false,
   val realtimePlaying: Boolean = false,
   val realtimeMouthLevel: Float = 0f,
@@ -221,15 +222,32 @@ internal data class WearUiState(
     get() = controlBusy || talkBusy || realtimeTalk.active || realtimeCapturing || realtimePlaying
 }
 
-internal fun WearUiState.resetForPhoneChange(nodeId: String?): WearUiState =
-  WearUiState(
+internal fun WearUiState.resetForPhoneChange(
+  nodeId: String?,
+  unansweredStart: WearRealtimeTalkSnapshot? = null,
+): WearUiState {
+  val restore =
+    (selectedSession ?: sessionToRestore)?.takeIf { session ->
+      session.gatewayRoute != null && (nodeId == null || session.phoneNodeId == nodeId)
+    }
+  val recovery = (unansweredStart ?: realtimeTalk.takeIf { phoneNodeId == null && talkStartFailed })?.takeIf { restore != null }
+  return WearUiState(
     draftNotice = draftNotice,
-    // Session keys can repeat on another Gateway behind the same phone.
-    sessionToRestore =
-      (selectedSession ?: sessionToRestore)?.takeIf { session ->
-        session.gatewayRoute != null && (nodeId == null || session.phoneNodeId == nodeId)
-      },
+    sessionToRestore = restore,
+    realtimeTalk = recovery ?: WearRealtimeTalkSnapshot(),
+    talkStartFailed = recovery != null,
   )
+}
+
+internal fun WearUiState.retainTalkStartFor(
+  session: WearSession?,
+  phoneNodeId: String,
+): WearUiState {
+  if (!talkStartFailed) return this
+  val target = selectedSession ?: sessionToRestore
+  if (target != null && wearTranscriptRequestIsCurrent(target, session, phoneNodeId)) return this
+  return copy(realtimeTalk = WearRealtimeTalkSnapshot(), talkStartFailed = false)
+}
 
 private fun WearUiState.clearReplyState(): WearUiState =
   copy(
@@ -260,6 +278,8 @@ private fun WearUiState.withoutSessionRoster(): WearUiState =
 
 private fun WearUiState.clearConversationContext(): WearUiState =
   clearReplyState().clearSessionSearch().copy(
+    realtimeTalk = WearRealtimeTalkSnapshot(),
+    talkStartFailed = false,
     modelSearchQuery = null,
     modelSearchResults = emptyList(),
     messages = emptyList(),
@@ -284,7 +304,6 @@ internal fun WearUiState.switchSessionContext(session: WearSession): WearUiState
   clearConversationContext().copy(
     selectedSession = session,
     selectedModelRef = session.modelRef,
-    realtimeTalk = WearRealtimeTalkSnapshot(),
     realtimeMouthLevel = 0f,
     talkBusy = false,
     talkStopping = false,
@@ -533,18 +552,26 @@ internal class WearViewModel(
       app.proxyClient.events.collect(::handleEvent)
     }
     viewModelScope.launch {
-      app.proxyClient.preferredPhoneChanges.collect(::reloadForPreferredPhone)
+      app.proxyClient.preferredPhoneChanges.collect { reloadForPreferredPhone(it.nodeId, it.unansweredTalkStart) }
     }
     viewModelScope.launch {
       realtimeTalkClient.channelFailure.collect { failure ->
         if (failure == null) {
           mutableState.update { it.copy(realtimePlaybackFailure = null) }
         } else {
+          val starting = talkStartJob?.isActive == true
+          val attemptId = talkAttemptId
           talkAttemptId = null
           mutableState.update {
             it.copy(
               realtimePlaybackFailure = failure,
-              realtimeTalk = WearRealtimeTalkSnapshot(),
+              realtimeTalk =
+                when {
+                  it.talkStartFailed -> it.realtimeTalk
+                  starting -> it.realtimeTalk.startFailure(attemptId)
+                  else -> WearRealtimeTalkSnapshot()
+                },
+              talkStartFailed = starting || it.talkStartFailed,
               realtimeCapturing = false,
               realtimePlaying = false,
               realtimeMouthLevel = 0f,
@@ -699,7 +726,7 @@ internal class WearViewModel(
     // The canceled start still owns ambiguous phone-side Stop cleanup.
     disconnectRealtimeTalk()
     mutableState.update {
-      it.copy(talkBusy = false, talkStopping = false, realtimeTalk = WearRealtimeTalkSnapshot())
+      it.copy(talkBusy = false, talkStopping = false, talkStartFailed = false, realtimeTalk = WearRealtimeTalkSnapshot())
     }
   }
 
@@ -725,6 +752,8 @@ internal class WearViewModel(
           it.copy(
             talkBusy = true,
             talkStopping = false,
+            talkStartFailed = false,
+            realtimePlaybackFailure = null,
             failure = null,
             realtimeTalk =
               it.realtimeTalk.takeUnless { snapshot -> snapshot.status == WearRealtimeTalkStatus.ERROR }
@@ -746,9 +775,10 @@ internal class WearViewModel(
           if (talkStartJob !== coroutineContext[Job]) return@launch
           talkAttemptId = null
           val proxy = err as? WearProxyException
+          val failure = err.toWearConversationFailure()
           val recovery =
             when (proxy?.code) {
-              "phone_unavailable" -> app.getString(R.string.phone_unavailable)
+              "phone_unavailable", "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
               "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
               else -> null
             }
@@ -756,7 +786,8 @@ internal class WearViewModel(
             it.copy(
               talkBusy = false,
               talkStopping = false,
-              failure = err.toWearConversationFailure(),
+              talkStartFailed = true,
+              failure = if (proxy?.fromPhone == true && failure == WearConversationFailure.PHONE_UNAVAILABLE) WearConversationFailure.INTERNAL_ERROR else failure,
               realtimeTalk = it.realtimeTalk.startFailure(attemptId, recovery),
             )
           }
@@ -1444,7 +1475,8 @@ internal class WearViewModel(
             )
           loadJob = null
           mutableState.update {
-            (if (selectionChanged || !status.connected) it.clearReplyState() else it).clearSessionSearch().copy(
+            val scoped = it.retainTalkStartFor(selectedSession, sessionList.phoneNodeId)
+            (if (selectionChanged || !status.connected) scoped.clearReplyState() else scoped).clearSessionSearch().copy(
               loading = false,
               connected = status.connected,
               failure = status.failure,
@@ -1787,6 +1819,7 @@ internal class WearViewModel(
                     else -> snapshot
                   },
                 talkBusy = starting && snapshot.active,
+                talkStartFailed = starting && !snapshot.active,
                 talkStopping = false,
               )
             }
@@ -1829,13 +1862,21 @@ internal class WearViewModel(
     }
   }
 
-  private fun reloadForPreferredPhone(nodeId: String?) {
+  private fun reloadForPreferredPhone(
+    nodeId: String?,
+    unansweredTalkStart: String? = null,
+  ) {
+    val current = mutableState.value
+    val missed =
+      unansweredTalkStart?.takeIf {
+        (talkStartJob?.isActive == true && it == talkAttemptId) || (current.talkStartFailed && it == current.realtimeTalk.attemptId)
+      }
     disconnectRealtimeTalk()
     cancelLoad()
     eventSequenceTracker.requireSnapshot()
     resyncEventBuffer.begin()
     eventSourceTracker.adopt(nodeId)
-    resetForPhoneRouteChange(nodeId)
+    resetForPhoneRouteChange(nodeId, missed)
     loadSessions(nodeId)
   }
 
@@ -1845,11 +1886,15 @@ internal class WearViewModel(
     sendAttemptTracker.markDisconnected(nodeId)
   }
 
-  private fun resetForPhoneRouteChange(nodeId: String?) {
+  private fun resetForPhoneRouteChange(
+    nodeId: String?,
+    unansweredTalkStart: String? = null,
+  ) {
     invalidateAgentPulse(clearSnapshot = true)
     markDisconnectedContext(nodeId)
     controlBusyOwner.reset()
-    mutableState.update { it.resetForPhoneChange(nodeId) }
+    val recovery = unansweredTalkStart?.let { WearRealtimeTalkSnapshot().startFailure(it, app.getString(R.string.phone_unavailable)) }
+    mutableState.update { it.resetForPhoneChange(nodeId, recovery) }
   }
 
   private fun finishSequenceSnapshot(
@@ -1878,6 +1923,7 @@ internal class WearViewModel(
   private fun WearUiState.disconnected(): WearUiState =
     withoutSessionRoster().clearReplyState().copy(
       realtimeTalk = WearRealtimeTalkSnapshot(),
+      talkStartFailed = false,
       talkBusy = false,
       talkStopping = false,
     )
@@ -2363,6 +2409,7 @@ internal fun applyWearGatewayControlStatus(
       ),
     proxyCapabilities = status.capabilities,
     realtimeTalk = if (enabled) state.realtimeTalk else WearRealtimeTalkSnapshot(),
+    talkStartFailed = enabled && state.talkStartFailed,
     talkStopping = enabled && state.talkStopping,
   )
 

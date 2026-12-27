@@ -187,6 +187,7 @@ internal fun OpenClawWearScreens(
   val agentPulseSupported = snapshot?.agentPulseSupported == true
   val homePages = remember(agentPulseSupported) { wearHomePages(agentPulseSupported) }
   val initialPageIndex = homePages.indexOf(initialPage).takeIf { it >= 0 } ?: 0
+  val voicePagerState = rememberPagerState(pageCount = { VOICE_MODE_COUNT })
   var pageCount by rememberSaveable { mutableIntStateOf(homePages.size) }
   val pagerState =
     rememberPagerState(
@@ -263,7 +264,6 @@ internal fun OpenClawWearScreens(
   val openTalk: (WearRealtimeTalkEntry) -> Unit = { entry ->
     openReply = WearOpenReply(talkEntry = entry, target = snapshot.realtimeTalk.attemptId?.let { target(entry.id, it) }, localText = entry.text.takeIf { !entry.textTruncated && entry.fullTextAvailable }, supported = snapshot.replyTextSupported)
   }
-  val voicePagerState = rememberPagerState(pageCount = { VOICE_MODE_COUNT })
   val pagerScope = rememberCoroutineScope()
   val realtimeActive = snapshot.realtimeTalk.active || realtimeCapturing
   var showVoiceSwipeHint by remember { mutableStateOf(voiceSwipeHintEnabled) }
@@ -360,6 +360,7 @@ internal fun OpenClawWearScreens(
               state =
                 WearVoiceState(
                   realtimeTalk = snapshot.realtimeTalk,
+                  hasStartFailure = snapshot.talkStartFailed && snapshot.realtimeTalk.status == WearRealtimeTalkStatus.ERROR,
                   realtimeStopping = realtimeStopping,
                   speaking = speaking,
                   realtimeCapturing = realtimeCapturing,

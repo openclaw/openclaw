@@ -194,11 +194,13 @@ internal class WearRealtimeTalkController(
               val requiresProvider =
                 rejection?.code == "UNAVAILABLE" &&
                   (reason == "No realtime voice provider registered" || MISSING_PROVIDER.matches(reason))
+              val recovery = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.", language = watchLanguage) else null
               fail(
                 err.message ?: "Unable to start Real-Time Talk",
                 expectedOwner = owner,
-                statusText = if (requiresProvider) nativeString("Set up a Talk provider on the Gateway.", language = watchLanguage) else "",
+                statusText = recovery.orEmpty(),
               )
+              if (recovery != null) throw WearProxyGatewayException("action_rejected", recovery)
             }
           }
           return@withLock false

@@ -6,6 +6,7 @@ import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearProxyCapability
+import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -229,7 +230,7 @@ class WearProxyClientTest {
           )
         }.exceptionOrNull()
 
-      assertEquals("phone-2", changed.await())
+      assertEquals(WearPhoneChange("phone-2"), changed.await())
       assertEquals("phone-2", status.sourceNodeId)
       assertEquals("phone_changed", (stale as WearProxyException).code)
       assertEquals(0, discoveries)
@@ -401,6 +402,39 @@ class WearProxyClientTest {
       assertEquals("timeout", (first as WearProxyException).code)
       assertEquals("phone-new", second.sourceNodeId)
       assertEquals(2, discoveries)
+    }
+
+  @Test
+  fun onlyAnUnansweredTalkStartInvalidatesThePhoneWithItsAttempt() =
+    runTest {
+      lateinit var client: WearProxyClient
+      var respond = true
+      client =
+        testProxyClient(
+          nodeResolver = { "phone-a" },
+          transport = { nodeId, _, data ->
+            if (respond) {
+              val request = (WearProtocolCodec.decode(data) as WearDecodeResult.Success).message as WearMessage.Request
+              val failure = WearMessage.Response(requestId = request.requestId, ok = false, error = WearRpcError("timeout", "Gateway timeout"))
+              client.handleMessage(nodeId, WearProtocol.RESPONSE_PATH, WearProtocolCodec.encode(failure))
+            }
+          },
+        )
+      val changed = async { client.preferredPhoneChanges.first() }
+      runCurrent()
+
+      suspend fun start(id: String) =
+        runCatching {
+          client.request(WearRpcMethod.TalkStart, buildJsonObject { put("attemptId", JsonPrimitive(id)) }, "phone-a", requirePreferredNode = true)
+        }.exceptionOrNull() as WearProxyException
+
+      assertTrue(start("refused").fromPhone)
+      assertFalse(changed.isCompleted)
+      respond = false
+      val timeout = start("unanswered")
+      assertEquals("timeout", timeout.code)
+      assertFalse(timeout.fromPhone)
+      assertEquals(WearPhoneChange(null, "unanswered"), changed.await())
     }
 
   @Test

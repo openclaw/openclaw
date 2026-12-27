@@ -4,6 +4,7 @@ import ai.openclaw.wear.shared.WearRealtimeTalkEntry
 import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRealtimeTalkStatus
+import android.app.Application
 import android.graphics.Bitmap
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -109,17 +110,8 @@ class WearVoiceLayoutTest {
 
   @Test
   @Config(qualifiers = "en-rUS-w192dp-h192dp-round-mdpi")
-  fun threadShowsLiveStartRecoveryAboveTheMicrophone() {
-    val app = RuntimeEnvironment.getApplication()
-    val originalScale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-    Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
-    try {
-      render()
-      centerVoiceTarget(hasText(app.getString(R.string.thread)))
-      val thread = threadTarget().fetchSemanticsNode().boundsInRoot
-      compose.onRoot().performTouchInput { doubleClick(thread.center) }
-      compose.mainClock.advanceTimeBy(600)
-      threadTarget().assertDoesNotExist()
+  fun threadShowsLiveStartRecoveryAboveTheMicrophone() =
+    withVoiceThread { app ->
       val mic = compose.onNodeWithContentDescription(app.getString(R.string.talk))
       for (failure in startFailures()) {
         val idle = Scenario("idle", conversation = failure.conversation)
@@ -140,6 +132,49 @@ class WearVoiceLayoutTest {
         compose.runOnIdle { scenario.value = idle }
         compose.onNodeWithText(label).assertDoesNotExist()
       }
+    }
+
+  @Test
+  @Config(qualifiers = "en-rUS-w192dp-h192dp-round-mdpi")
+  fun activeRelayFailureKeepsTheEarlierReplyInView() =
+    withVoiceThread { app ->
+      val entries = List(8) { WearRealtimeTalkEntry("reply-$it", WearRealtimeTalkRole.ASSISTANT, "Earlier reply $it") }
+      val active = Scenario("live", status = WearRealtimeTalkStatus.LISTENING, active = true, conversation = entries)
+      compose.runOnIdle { scenario.value = active }
+      compose.onNodeWithText(entries.last().text, useUnmergedTree = true).assertIsDisplayed()
+      val text = entries[2].text
+      assertTrue(centerVoiceTarget(hasText(text)))
+      val anchor = compose.onNodeWithText(text, useUnmergedTree = true)
+      val top =
+        anchor
+          .assertIsDisplayed()
+          .fetchSemanticsNode()
+          .boundsInRoot.top
+      compose.runOnIdle { scenario.value = active.copy(active = false, status = WearRealtimeTalkStatus.ERROR) }
+      capture("en-192-1.0-thread-active-failure")
+      assertEquals(
+        top,
+        anchor
+          .assertIsDisplayed()
+          .fetchSemanticsNode()
+          .boundsInRoot.top,
+        1f,
+      )
+      compose.onNodeWithText(app.getString(R.string.real_time_audio_failed)).assertDoesNotExist()
+    }
+
+  private fun withVoiceThread(test: (Application) -> Unit) {
+    val app = RuntimeEnvironment.getApplication()
+    val originalScale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+    try {
+      render()
+      centerVoiceTarget(hasText(app.getString(R.string.thread)))
+      val thread = threadTarget().fetchSemanticsNode().boundsInRoot
+      compose.onRoot().performTouchInput { doubleClick(thread.center) }
+      compose.mainClock.advanceTimeBy(600)
+      threadTarget().assertDoesNotExist()
+      test(app)
     } finally {
       Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalScale)
     }
@@ -553,11 +588,12 @@ class WearVoiceLayoutTest {
                 WearConversationSnapshot(
                   gatewayState = WearGatewayState.CONNECTED,
                   activeSessionId = "agent:fixture:chat",
+                  talkStartFailed = value.remoteError != null,
                   realtimeTalk =
                     WearRealtimeTalkSnapshot(
                       status = value.status,
                       active = value.active,
-                      attemptId = value.remoteError?.let { "attempt-1" },
+                      attemptId = if (value.active || value.status == WearRealtimeTalkStatus.ERROR) "attempt-1" else null,
                       statusText = value.remoteError.orEmpty(),
                       conversation = value.conversation,
                     ),

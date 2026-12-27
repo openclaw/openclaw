@@ -1,6 +1,9 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.WearRealtimeTalkEntry
+import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import android.media.AudioRecord
 import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
@@ -97,7 +100,15 @@ class WearAudioFailureTest {
     withViewModel { vm, fixture, _ ->
       @Suppress("UNCHECKED_CAST")
       val state = vm.talkTestField("mutableState") as MutableStateFlow<WearUiState>
-      state.value = WearUiState(loading = false, connected = true, phoneNodeId = "phone-a", selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a"))
+      val earlier = listOf(WearRealtimeTalkEntry("earlier", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+      state.value =
+        WearUiState(
+          loading = false,
+          connected = true,
+          phoneNodeId = "phone-a",
+          selectedSession = WearSession("agent:main:proof", "Proof", null, false, "phone-a"),
+          realtimeTalk = WearRealtimeTalkSnapshot(conversation = earlier),
+        )
       FailingRestartAudioRecord.stayStopped = true
       vm.startRealtimeTalk()
       // Completed Play services Tasks post callbacks to the Android main looper.
@@ -109,6 +120,8 @@ class WearAudioFailureTest {
       assertFalse(fixture.client.isCapturing.value)
       assertFalse(state.value.realtimeTalk.active)
       assertFalse(state.value.talkBusy)
+      assertEquals(earlier, state.value.realtimeTalk.conversation)
+      assertEquals(WearRealtimeTalkStatus.ERROR, state.value.realtimeTalk.status)
       assertEquals(WearTalkAudioFailure.AUDIO, fixture.client.channelFailure.value)
       assertEquals(WearTalkAudioFailure.AUDIO, state.value.realtimePlaybackFailure)
       assertEquals(WearConversationFailure.INTERNAL_ERROR, state.value.failure)

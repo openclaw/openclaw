@@ -278,7 +278,14 @@ class WearRealtimeTalkControllerTest {
             onSnapshot = { published = it },
           )
 
-        assertFalse(message, controller.start("watch-a", "session-a", "attempt-a", null))
+        val result = runCatching { controller.start("watch-a", "session-a", "attempt-a", null) }
+        if (expected.isEmpty()) {
+          assertFalse(message, result.getOrThrow())
+        } else {
+          val refusal = result.exceptionOrNull() as? WearProxyGatewayException
+          assertEquals(message, "action_rejected", refusal?.code)
+          assertEquals(message, expected, refusal?.message)
+        }
         assertEquals("attempt-a", controller.snapshot.value.attemptId)
         assertEquals(WearRealtimeTalkStatus.ERROR, controller.snapshot.value.status)
         assertEquals(message, expected, controller.snapshot.value.statusText)

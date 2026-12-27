@@ -23,7 +23,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
@@ -68,7 +70,13 @@ internal data class WearInboundEvent(
 internal class WearProxyException(
   val code: String,
   override val message: String,
+  val fromPhone: Boolean = false,
 ) : IllegalStateException(message)
+
+internal data class WearPhoneChange(
+  val nodeId: String?,
+  val unansweredTalkStart: String? = null,
+)
 
 internal class WearProxyClient(
   private val nodeResolver: WearNodeResolver,
@@ -87,8 +95,8 @@ internal class WearProxyClient(
 
   val events: SharedFlow<WearInboundEvent> = mutableEvents
   private val mutablePreferredPhoneChanges =
-    MutableSharedFlow<String?>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-  val preferredPhoneChanges: SharedFlow<String?> = mutablePreferredPhoneChanges
+    MutableSharedFlow<WearPhoneChange>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  val preferredPhoneChanges: SharedFlow<WearPhoneChange> = mutablePreferredPhoneChanges
 
   override suspend fun request(
     method: WearRpcMethod,
@@ -97,6 +105,7 @@ internal class WearProxyClient(
     requirePreferredNode: Boolean,
   ): WearRpcResult {
     var attemptedPreferredPhone: PreferredPhoneRegistration? = null
+    val talkStart = if (method == WearRpcMethod.TalkStart) (params["attemptId"] as? JsonPrimitive)?.contentOrNull else null
     val result =
       withTimeoutOrNull(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS) {
         // Stateful RPCs stay on the phone that supplied their session/transcript.
@@ -133,7 +142,7 @@ internal class WearProxyClient(
             )
           } catch (error: Throwable) {
             if (error is CancellationException) currentCoroutineContext().ensureActive()
-            invalidatePreferredPhone(attemptedPhone)
+            invalidatePreferredPhone(attemptedPhone, talkStart)
             throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
           }
           val envelope = response.await()
@@ -145,7 +154,7 @@ internal class WearProxyClient(
           }
           if (!envelope.ok) {
             val error = envelope.error
-            throw WearProxyException(error?.code ?: "unavailable", error?.message ?: "Phone proxy request failed")
+            throw WearProxyException(error?.code ?: "unavailable", error?.message ?: "Phone proxy request failed", fromPhone = true)
           }
           WearRpcResult(
             payload = envelope.result ?: buildJsonObject {},
@@ -163,7 +172,7 @@ internal class WearProxyClient(
 
     // MessageClient success only proves the request was queued. A silent phone
     // must be rediscovered just like a node that rejected the send outright.
-    invalidatePreferredPhone(attemptedPreferredPhone)
+    invalidatePreferredPhone(attemptedPreferredPhone, talkStart)
     throw WearProxyException("timeout", "Paired phone did not respond")
   }
 
@@ -235,7 +244,7 @@ internal class WearProxyClient(
         registeredPhone = nodeId?.let { PreferredPhoneRegistration(it, preferredPhoneGeneration) }
         changed
       }
-    if (changed) mutablePreferredPhoneChanges.tryEmit(nodeId)
+    if (changed) mutablePreferredPhoneChanges.tryEmit(WearPhoneChange(nodeId))
   }
 
   private suspend fun resolvePreferredPhone(): PreferredPhoneRegistration {
@@ -262,7 +271,10 @@ internal class WearProxyClient(
       registeredPhone
     }
 
-  private fun invalidatePreferredPhone(registration: PreferredPhoneRegistration?) {
+  private fun invalidatePreferredPhone(
+    registration: PreferredPhoneRegistration?,
+    unansweredTalkStart: String?,
+  ) {
     if (registration == null) return
     val invalidated =
       synchronized(preferredPhoneLock) {
@@ -276,7 +288,7 @@ internal class WearProxyClient(
           false
         }
       }
-    if (invalidated) mutablePreferredPhoneChanges.tryEmit(null)
+    if (invalidated) mutablePreferredPhoneChanges.tryEmit(WearPhoneChange(null, unansweredTalkStart))
   }
 
   private fun confirmPreferredPhoneResponse(registration: PreferredPhoneRegistration?) {

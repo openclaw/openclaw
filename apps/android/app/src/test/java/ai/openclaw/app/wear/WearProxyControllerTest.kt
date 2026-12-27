@@ -820,30 +820,31 @@ class WearProxyControllerTest {
   fun talkStartReturnsTheAttemptFailureInsteadOfAnAudioSession() =
     runTest {
       val reason = "Set up a Talk provider on the Gateway."
-      val response = rejectedTalkStart(reason)
+      val response = rejectedTalkStart { throw WearProxyGatewayException("action_rejected", reason) }
       assertEquals("action_rejected", response.error?.code)
       assertEquals(reason, response.error?.message)
     }
 
   @Test
-  fun talkStartKeepsAnUnexplainedFailureGeneric() =
+  fun talkStartNeverPromotesRelayDiagnosticsToRecovery() =
     runTest {
-      for (reason in listOf(null, "")) {
-        val response = rejectedTalkStart(reason)
+      for (reason in listOf(null, "", "Relay failed: internal diagnostic")) {
+        val response =
+          rejectedTalkStart { attemptId ->
+            reason?.let { WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = it) }
+          }
         assertEquals("rejected", response.error?.code)
         assertEquals("Real-Time Talk is unavailable", response.error?.message)
       }
     }
 
-  private suspend fun rejectedTalkStart(reason: String?): WearMessage.Response {
+  private suspend fun rejectedTalkStart(start: (attemptId: String) -> WearRealtimeTalkSnapshot?): WearMessage.Response {
     val controller =
       WearProxyController(
         requestGateway = { _, _, _ -> error("Talk startup owns the Gateway request") },
         isGatewayConnected = { true },
         gatewayStatusText = { "Connected" },
-        startRealtimeTalk = { _, _, attemptId, _, _ ->
-          reason?.let { WearRealtimeTalkSnapshot(attemptId = attemptId, status = WearRealtimeTalkStatus.ERROR, statusText = it) }
-        },
+        startRealtimeTalk = { _, _, attemptId, _, _ -> start(attemptId) },
       )
     val response =
       controller.handle(

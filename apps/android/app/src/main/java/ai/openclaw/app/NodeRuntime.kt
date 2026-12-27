@@ -139,7 +139,6 @@ import ai.openclaw.wear.shared.WearConnectionFailure
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
-import ai.openclaw.wear.shared.WearRealtimeTalkStatus
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
@@ -2378,9 +2377,8 @@ class NodeRuntime internal constructor(
               wearRealtimeTalkController.stop(staleOwner)
             },
           )
-        wearRealtimeTalkSnapshot.value.takeIf { snapshot ->
-          snapshot.attemptId == attemptId && (if (started) snapshot.active else snapshot.status == WearRealtimeTalkStatus.ERROR)
-        }
+        if (!started) return@withLock null
+        wearRealtimeTalkSnapshot.value.takeIf { it.attemptId == attemptId && it.active }
       }
     } finally {
       if (!started && claim.newlyAcquired) app.wearRealtimeChannels.release(owner)
