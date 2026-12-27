@@ -309,7 +309,8 @@ export function renderChatPrimaryActionsSolid(
   props: ChatRunControlsProps & ComposerRecordingProps,
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
-  const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
+  const hasComposedContent = () =>
+    Boolean(props.draft.trim() || props.hasAttachments || props.preparingAttachments);
   const sending = () =>
     props.sending &&
     (Boolean(props.suggestionComposer) || props.recalling || !hasComposedContent());

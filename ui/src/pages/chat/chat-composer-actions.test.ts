@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
 import {
@@ -16,6 +16,8 @@ import {
   resetComposerFixture,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { createAttachmentDraft } from "./components/chat-attachment-preparation.test-support.ts";
+import { appendChatAttachmentFiles } from "./components/chat-attachments.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import { placeComposerDictation } from "./composer-dictation-session.ts";
@@ -146,36 +148,63 @@ describe("renderChatComposer controls", () => {
     },
   );
 
-  it("keeps a draft intact while an attachment is pending and restores Stop when cleared", () => {
-    const onAbort = vi.fn();
-    const onTypingChange = vi.fn();
-    const { container, props, onSend, onDraftChange } = renderComposer({
-      canAbort: true,
-      canCompose: true,
-      draft: "Keep this draft",
-      onAbort,
-      onTypingChange,
-      pendingAttachmentReads: 1,
-    });
-    const send = primaryButton(container);
-    expect(send.disabled).toBe(true);
-    send.click();
-    expect(onAbort).not.toHaveBeenCalled();
-    expect(textarea(container).value).toBe(props.draft);
+  it.each([
+    { draft: "", sending: false },
+    { draft: "", sending: true },
+    { draft: "Keep this draft", sending: false },
+  ])(
+    "keeps Send disabled while the first photo loads (draft=$draft, sending=$sending)",
+    async ({ draft, sending }) => {
+      vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(() => {});
+      const photo = createAttachmentDraft({
+        maxBytes: 1024,
+        maxImageBytes: 1024,
+        maxBatchBytes: 1024,
+      });
+      onTestFinished(photo.dispose);
+      appendChatAttachmentFiles(
+        [new File(["image"], "photo.png", { type: "image/png" })],
+        photo.props,
+      );
+      const onTypingChange = vi.fn();
+      const { container, props, onSend, onDraftChange } = renderComposer(
+        activeRun({
+          ...photo.props,
+          draft,
+          sending,
+          onTypingChange,
+          getPendingAttachmentReads: () => photo.reads.pendingReads,
+        }),
+      );
+      await waitForSolid(() =>
+        expect(container.querySelector('[data-state="reading"]')).not.toBeNull(),
+      );
+      expect(photo.attachments()).toHaveLength(0);
+      const send = primaryButton(container);
+      send.click();
+      expect(props.onAbort).not.toHaveBeenCalled();
+      expect(send).toBe(query(container, ".chat-send-btn--send"));
+      expect(send.disabled).toBe(true);
+      expect(send.getAttribute("aria-busy")).toBe("true");
+      expect(textarea(container).value).toBe(draft);
 
-    renderComposerInto(container, { ...props, draft: "" });
-    const stop = primaryButton(container);
-    expect(stop.disabled).toBe(false);
-    expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
-    expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
-    expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
-    stop.click();
-    expect(onAbort).toHaveBeenCalledOnce();
-    for (const callback of [onSend, onDraftChange, onTypingChange]) {
-      expect(callback).not.toHaveBeenCalled();
-    }
-    expect(textarea(container).value).toBe("");
-  });
+      button(container, "Remove photo.png").click();
+      expect(photo.reads.pendingReads).toBe(0);
+      renderComposerInto(container, { ...props, draft: "" });
+      expect(container.querySelector('[data-state="reading"]')).toBeNull();
+      const stop = primaryButton(container);
+      expect(stop.disabled).toBe(false);
+      expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
+      expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
+      expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
+      stop.click();
+      expect(props.onAbort).toHaveBeenCalledOnce();
+      for (const callback of [onSend, onDraftChange, onTypingChange]) {
+        expect(callback).not.toHaveBeenCalled();
+      }
+      expect(textarea(container).value).toBe("");
+    },
+  );
 
   function renderDictatingComposer({
     submitDisabledReason,
