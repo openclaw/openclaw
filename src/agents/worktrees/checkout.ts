@@ -420,6 +420,27 @@ async function hasCopiedTemplateMarker(destination: string, source: string) {
 
 const CONFIG_LOCK_CONTENTION = /^error: could not lock config file .*: File exists$/mu;
 
+function keptBranchRefusal(input: CheckoutOptions, branch: string, reason: string) {
+  const config = path.join(input.commonDir, "config");
+  return `Managed worktree branch ${branch} was created and kept, but not attached because ${reason}. Retry with a different worktree name, or omit the name to generate one; ${config}.lock was left in place.`;
+}
+
+async function savedBranchSettings(
+  cwd: string,
+  branch: string,
+  options: Parameters<typeof runGit>[2],
+): Promise<string | undefined> {
+  const keys = await runGit(cwd, ["config", "--name-only", "--get-regexp", "^branch\\."], options);
+  if (keys.code !== 0 && keys.code !== 1) {
+    return "its saved branch settings could not be read";
+  }
+  const prefix = `branch.${branch}.`;
+  const saved = keys.stdout
+    .split("\n")
+    .filter((key) => key.startsWith(prefix) && !key.slice(prefix.length).includes("."));
+  return saved.length > 0 ? `it has saved settings (${[...new Set(saved)].join(", ")})` : undefined;
+}
+
 async function attachConfigLockedBranch(
   input: CheckoutOptions,
   branch: string,
@@ -440,27 +461,12 @@ async function attachConfigLockedBranch(
   if (tip.code !== 0 || base.code !== 0) {
     return undefined;
   }
-  const config = path.join(input.commonDir, "config");
-  const refuse = (reason: string) => ({
-    refusal: `Managed worktree branch ${branch} was created and kept, but not attached because ${reason}. Retry with a different worktree name, or omit the name to generate one; ${config}.lock was left in place.`,
-  });
-  if (commit !== base.stdout.trim()) {
-    return refuse("it no longer points at the requested base");
-  }
-  const prefix = `branch.${branch}.`;
-  const keys = await runGit(
-    input.repoRoot,
-    ["config", "--name-only", "--get-regexp", "^branch\\."],
-    options,
-  );
-  const saved = keys.stdout
-    .split("\n")
-    .filter((key) => key.startsWith(prefix) && !key.slice(prefix.length).includes("."));
-  if (keys.code !== 0 && keys.code !== 1) {
-    return refuse("its saved branch settings could not be read");
-  }
-  if (saved.length > 0) {
-    return refuse(`it has saved settings (${[...new Set(saved)].join(", ")})`);
+  const reason =
+    commit !== base.stdout.trim()
+      ? "it no longer points at the requested base"
+      : await savedBranchSettings(input.repoRoot, branch, options);
+  if (reason) {
+    return { refusal: keptBranchRefusal(input, branch, reason) };
   }
   const result = await timeWorktreePreparationPhase("registration", () =>
     runGit(
@@ -472,9 +478,6 @@ async function attachConfigLockedBranch(
   if (result.code !== 0) {
     return undefined;
   }
-  log.warn(
-    `Managed worktree branch ${branch} was created while ${config} was locked, so it has no upstream; ${config}.lock was left in place.`,
-  );
   return { result, commit };
 }
 
@@ -545,6 +548,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     ),
   );
   let attachedCommit: string | undefined;
+  const lockFailure = added;
   if (added.code !== 0 && createdBranch && CONFIG_LOCK_CONTENTION.test(added.stderr)) {
     const attached = await attachConfigLockedBranch(input, createdBranch);
     if (attached && "refusal" in attached) {
@@ -582,6 +586,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const options = { ...input, base: commit };
   let preserve = false;
+  let keepBranch = false;
   let materializationStarted = false;
   const assertRegistration = async (
     commandOptions: Parameters<typeof requireGit>[2] = gitOptions(options),
@@ -620,6 +625,22 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   };
   let retainedTemplate: Awaited<ReturnType<typeof prepareManagedWorktreeTemplate>>;
   const prepare = async (): Promise<CheckoutResult> => {
+    if (attachedCommit && createdBranch) {
+      const reason = await savedBranchSettings(
+        options.destination,
+        createdBranch,
+        gitOptions(options),
+      );
+      const config = path.join(options.commonDir, "config");
+      if (reason) {
+        keepBranch = true;
+        const refusal = keptBranchRefusal(options, createdBranch, reason);
+        return { ...lockFailure, stderr: `${lockFailure.stderr.trimEnd()}\n${refusal}\n` };
+      }
+      log.warn(
+        `Managed worktree branch ${createdBranch} was created while ${config} was locked, so it has no upstream; ${config}.lock was left in place.`,
+      );
+    }
     if (profile && commit !== profile.commit) {
       preserve = true;
       throw new Error(
@@ -961,7 +982,12 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       if (!materializationStarted) {
         await assertUnprepared(rollbackOptions);
       }
-      await removeFailedCheckout({ ...options, signal: undefined, commitGuard: rollbackGuard });
+      await removeFailedCheckout({
+        ...options,
+        ...(keepBranch ? { branch: undefined } : {}),
+        signal: undefined,
+        commitGuard: rollbackGuard,
+      });
     } catch (error) {
       failures.push(error);
     }

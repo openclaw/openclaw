@@ -510,6 +510,92 @@ exec git-upload-pack "$1"
       }
     });
 
+    it("detaches and keeps a branch whose checkout loads onbranch settings", async () => {
+      await addRemote(root, repo);
+      await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
+      const include = path.join(root, "onbranch.gitconfig");
+      await fs.writeFile(
+        include,
+        '[branch "openclaw/config-onbranch"]\n\tremote = origin\n\tmerge = refs/heads/release\n',
+      );
+      await git(repo, "config", "includeIf.onbranch:openclaw/config-onbranch.path", include);
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-onbranch", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          "openclaw/config-onbranch was created and kept, but not attached because it has saved settings (branch.openclaw/config-onbranch.remote, branch.openclaw/config-onbranch.merge)",
+        );
+        expect(registrations(command)).toEqual(["create", "attach"]);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-onbranch");
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-onbranch")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        const renamed = await service.create({
+          repoRoot: repo,
+          name: "config-onbranch-2",
+          baseRef: "origin/main",
+        });
+        expect(await upstreamOf(renamed.path)).toBeUndefined();
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("detaches a checkout whose own gitdir loads branch settings", async () => {
+      await addRemote(root, repo);
+      const include = path.join(root, "gitdir.gitconfig");
+      await fs.writeFile(include, '[branch "openclaw/config-gitdir"]\n\tpushRemote = origin\n');
+      await git(repo, "config", "includeIf.gitdir:**/worktrees/config-gitdir.path", include);
+      expect(await git(repo, "config", "--get-regexp", "^branch\\.openclaw/").catch(() => "")).toBe(
+        "",
+      );
+      const lock = await holdLock();
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-gitdir", baseRef: "origin/main" }),
+        ).rejects.toThrow("it has saved settings (branch.openclaw/config-gitdir.pushremote)");
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-gitdir");
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-gitdir")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("rolls back when the caller aborts during the checkout settings read", async () => {
+      await addRemote(root, repo);
+      const lock = await holdLock();
+      const controller = new AbortController();
+      const run = commandRunner.runCommandWithTimeout;
+      let reads = 0;
+      vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
+        if (args[0].includes("^branch\\.") && ++reads === 2) {
+          controller.abort(new Error("cancelled during the checkout settings read"));
+        }
+        return await run(...args);
+      });
+      try {
+        await expect(
+          service.create({
+            repoRoot: repo,
+            name: "config-read-cancelled",
+            baseRef: "origin/main",
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow();
+        expect(reads).toBe(2);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain(
+          "config-read-cancelled",
+        );
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
     it("keeps a branch moved by another writer and names the next step", async () => {
       await addRemote(root, repo);
       await git(repo, "config", "core.logAllRefUpdates", "false");
