@@ -99,7 +99,17 @@ it.each([
     expectVisibleSkeleton();
     const refreshLoading = bounds();
     view.container.dataset.cachedSession = String(cached);
-    setProps(threadProps("loading-width", undefined, undefined, { selectedSession }));
+    setProps(
+      threadProps(
+        "loading-width",
+        undefined,
+        [
+          { role: "user", content: "Hi" },
+          { role: "assistant", content: "Hello" },
+        ],
+        { selectedSession },
+      ),
+    );
     flush();
     transcript.update();
     const column = requireElement(view.container, ".chat-thread-inner--virtual");
@@ -108,7 +118,12 @@ it.each([
     expect(skeleton.checkVisibility({ visibilityProperty: true, opacityProperty: true })).toBe(
       true,
     );
-    const viewport = requireElement(view.container, ".chat-thread").getBoundingClientRect();
+    const thread = requireElement(view.container, ".chat-thread");
+    const viewport = thread.getBoundingClientRect();
+    const lastLine = Array.from(column.querySelectorAll(".skeleton")).at(-1)!;
+    const clip = requireElement(column, ".chat-transcript-positioning").getBoundingClientRect();
+    expect(clip.bottom).toBeGreaterThanOrEqual(lastLine.getBoundingClientRect().bottom);
+    expect(thread.scrollHeight).toBe(thread.clientHeight);
     const rect = skeleton.getBoundingClientRect();
     expect(rect.bottom).toBeGreaterThan(viewport.top);
     expect(rect.top).toBeLessThan(viewport.bottom);
@@ -139,21 +154,36 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "keeps the desktop reveal delay without a cold placeholder (route %s)",
-  (routeLoadingSkeleton) => {
+it.each([
+  { restoring: true, routeLoadingSkeleton: true },
+  { restoring: true, routeLoadingSkeleton: false },
+  { restoring: false, routeLoadingSkeleton: true },
+  { restoring: false, routeLoadingSkeleton: false },
+])(
+  "keeps the desktop reveal delay without a cold placeholder (restoring $restoring, route $routeLoadingSkeleton)",
+  async ({ restoring, routeLoadingSkeleton }) => {
     const transcript = createChatTranscript(() => "loading-width");
     onTestFinished(() => transcript.dispose());
-    const props = threadProps("loading-width", undefined, [], {
-      restoring: true,
-      loading: true,
-      routeLoadingSkeleton,
-      selectedSession: { key: "agent:main:main", kind: "direct", hasMessages: true },
-    });
-    const view = mountSolid(() => <ChatThread props={props} transcript={transcript} />);
+    const [populated, setPopulated] = createSignal(restoring);
+    const props = () =>
+      threadProps("loading-width", undefined, [], {
+        restoring,
+        loading: true,
+        routeLoadingSkeleton,
+        selectedSession: populated()
+          ? { key: "agent:main:main", kind: "direct", hasMessages: true }
+          : undefined,
+      });
+    const view = mountSolid(() => <ChatThread props={props()} transcript={transcript} />);
     flush();
     transcript.start();
     transcript.update();
+    if (!restoring) {
+      await waitForSolid(() => expect(view.container.querySelector('[role="log"]')).not.toBeNull());
+      expect(view.container.querySelector(".skeleton")).toBeNull();
+      setPopulated(true);
+      flush();
+    }
     const loader = requireElement(
       view.container,
       routeLoadingSkeleton ? ".lazy-view-state--loading" : "openclaw-panel-loading-skeleton",

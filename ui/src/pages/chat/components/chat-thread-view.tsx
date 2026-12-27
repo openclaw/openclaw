@@ -155,7 +155,9 @@ export function ChatThread(input: ChatThreadInput) {
     document.documentElement.getAttribute("data-openclaw-warm-frame") === "holding";
   const initialReady =
     (initialRestoring && !heldWarmBoot) || Boolean(input.props.initialSubmission);
-  const [ready, setReady] = createSignal(initialReady);
+  const [handoff, setHandoff] = createSignal<"pending" | "neutral" | "placeholder">(
+    initialReady ? "neutral" : "pending",
+  );
   const needsAutomation = createMemo(
     () =>
       input.props.messages.some(hasAutomationActivity) ||
@@ -167,20 +169,20 @@ export function ChatThread(input: ChatThreadInput) {
   );
   const isPresented = usePanePresentation(() => input.props.transcriptVisible ?? true);
   const reveal = createTimeout(() => {
-    if (isPresented()) {
-      setReady(true);
+    if (handoff() === "pending" && isPresented()) {
+      setHandoff(input.props.selectedSession?.hasMessages === true ? "placeholder" : "neutral");
     }
   });
   return (
     <div class="chat-thread-viewport" ref={[elementRef(input.props.onScrollPortRef)]}>
-      <Show when={ready() || isPresented()}>
+      <Show when={handoff() !== "pending" || isPresented()}>
         {(_presented) => {
           onSettled(() => {
             let active = true;
             if (heldWarmBoot) {
               void yieldChatTask().then(() => {
                 if (active && isPresented()) {
-                  setReady(true);
+                  setHandoff("neutral");
                 }
               });
             } else {
@@ -194,11 +196,11 @@ export function ChatThread(input: ChatThreadInput) {
           });
           return (
             <>
-              {ready() ? (
+              {handoff() !== "pending" ? (
                 <ChatErrorBoundary>
                   <ChatThreadContent
                     {...input}
-                    coldSkeleton={!initialReady && !heldWarmBoot}
+                    coldSkeleton={handoff() === "placeholder"}
                     presented={isPresented()}
                     projectAutomations={projectAutomations()}
                   />

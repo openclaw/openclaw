@@ -627,6 +627,7 @@ openclaw-pending-session-create {
 }
 
 .chat-transcript-positioning {
+  min-height: 100cqh;
   position: absolute;
   inset: 0;
   overflow: clip;
