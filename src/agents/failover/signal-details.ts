@@ -1,15 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-
-export const FAILOVER_DETAIL_KEYS: readonly string[] = [
-  "message",
-  "param",
-  "code",
-  "type",
-  "error",
-  "detail",
-  "body",
-];
+import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
+import { FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
 const MAX_FAILOVER_DETAIL_CHARS = 1_000;
@@ -23,17 +15,20 @@ function collectFailoverDetailCandidates(
     return;
   }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    const normalized = truncateUtf16Safe(String(value).trim(), MAX_FAILOVER_DETAIL_CHARS);
+    const trimmed = String(value).trim();
+    // Clipping can remove the closing quote and make a confirmed rejected
+    // value look like a separate service failure in the detail copy.
+    const normalized = truncateUtf16Safe(
+      trimmed.length > MAX_FAILOVER_DETAIL_CHARS ? withoutRejectedInput(trimmed) : trimmed,
+      MAX_FAILOVER_DETAIL_CHARS,
+    );
     if (normalized && !candidates.includes(normalized)) {
       candidates.push(normalized);
     }
-    if (typeof value === "string") {
-      const trimmed = value.trim();
-      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-        try {
-          collectFailoverDetailCandidates(JSON.parse(trimmed) as unknown, candidates, seen);
-        } catch {}
-      }
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        collectFailoverDetailCandidates(JSON.parse(trimmed) as unknown, candidates, seen);
+      } catch {}
     }
     return;
   }

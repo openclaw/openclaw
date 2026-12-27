@@ -16,7 +16,10 @@ import {
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
 import { readStoredRequestFailureId } from "../../shared/provider-run-failure-shape.js";
-import { classifyFailoverReasonFromCode } from "../failover/classification-rules.js";
+import {
+  classifyFailoverReasonFromCode,
+  FAILOVER_DETAIL_KEYS,
+} from "../failover/classification-rules.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import {
   isAuthErrorMessage,
@@ -28,7 +31,6 @@ import {
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
-import { FAILOVER_DETAIL_KEYS } from "../failover/signal-details.js";
 import type { FailoverSignal } from "../failover/signal.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 
@@ -332,16 +334,34 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
 
 function rejectedInputKind(text: string) {
   const selected = parseApiErrorInfo(text, "rejection");
-  const status = selected?.upstreamStatus;
+  // The final attempt can carry its HTTP status only in its diagnostic.
+  const status =
+    nonValidationStatus(selected?.upstreamStatus, selected?.message) ?? selected?.upstreamStatus;
   // Detail and body can hold the only diagnostic. A status-only attempt
   // must not inherit a superseded field from the surrounding history.
   const message = selected?.message ?? (status === undefined ? text : "");
   const specific =
     selected?.param ||
     classifyFailoverReasonFromCode(selected?.code) === "format" ||
-    REJECTED_LABEL.test(message);
+    REJECTED_LABEL.test(message) ||
+    /\binvalid parameter:\s*["'`]?\w/iu.test(message);
   const generic = REQUEST_LABEL.test(message) || (status !== undefined && status >= 500);
   return { kind: !specific && generic ? "request" : "value", status } as const;
+}
+
+// The SDK stores a shorter body preview beside the full diagnostic. A
+// matching prefix can end inside the rejected value. Keep unrelated clips.
+function repeatsClippedMessage(detail: string, raw: string) {
+  const marker = "... [truncated]";
+  if (!detail.endsWith(marker)) {
+    return false;
+  }
+  const prefix = detail.slice(0, -marker.length);
+  const message = stripRetryTiming(extractErrorHttpStatus(raw)?.rest ?? raw);
+  return (
+    prefix.length > 0 &&
+    (message.startsWith(prefix) || JSON.stringify({ message }).startsWith(prefix))
+  );
 }
 
 export function resolveFailoverEvidence(input: FailoverSignal) {
@@ -356,8 +376,13 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
     }
     return filtered;
   }
-  const message = input.message && clean(input.message);
-  const details = input.details?.map(clean);
+  const raw = input.message;
+  const message = raw && clean(raw);
+  const candidates =
+    raw && message !== raw
+      ? input.details?.filter((detail) => !repeatsClippedMessage(detail, raw))
+      : input.details;
+  const details = candidates?.map(clean);
   if (!rejection) {
     return { signal: input, rejectedInput: undefined };
   }

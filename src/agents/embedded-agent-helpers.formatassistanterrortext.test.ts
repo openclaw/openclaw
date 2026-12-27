@@ -756,6 +756,52 @@ describe("formatAssistantErrorText", () => {
     expect(assistant.errorMessage).toContain("too many requests");
   });
 
+  it("filters confirmed echoes before the detail limit can remove the closing quote", () => {
+    const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(1_000)}"`;
+    for (const errorBody of [message, JSON.stringify({ detail: message })]) {
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture({
+          errorMessage: "400 " + errorBody,
+          errorBody,
+          stopReason: "error",
+        }),
+      );
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      expect(signal.message).toContain("too many concurrent requests");
+    }
+  });
+
+  it("ignores only a matching clipped SDK copy of a confirmed rejected value", () => {
+    const message = `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(800)}"`;
+    for (const body of [{ message }, { detail: message }]) {
+      const error = new APIError(400, body, undefined, new Headers({ "retry-after": "2" }));
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(error)),
+      );
+      expect(signal.details?.[0]).toContain("... [truncated]");
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      const independent = { ...signal, details: ["too many concurrent requests... [truncated]"] };
+      expect(classifyFailoverSignal(independent, { providerPlugin: null })).toMatchObject({
+        reason: "rate_limit",
+      });
+    }
+  });
+
+  it("retains a named invalid parameter outside a generic rejected value", () => {
+    const signal = {
+      status: 503,
+      message: 'Invalid request: "ultra". Supported values are: low. Invalid parameter: mode.',
+      errorType: "invalid_request_error",
+    };
+    const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+    expect(classification).toMatchObject({ reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
+
   it("keeps independent provider failures beside a JSON validation detail", () => {
     const body = { detail: `Invalid value for 'mode': "HTTP 503"`, code: "rate_limit_exceeded" };
     const signal = { message: JSON.stringify(body), status: 429 };
@@ -796,9 +842,12 @@ describe("formatAssistantErrorText", () => {
       },
     };
     const outage = { status: 503 };
+    const text = { details: "503 upstream returned an empty response" };
     for (const [first, last, expected] of [
       [invalid, outage, "server_error"],
       [outage, invalid, "format"],
+      [invalid, text, "server_error"],
+      [text, invalid, "format"],
     ] as const) {
       const error = { type: errorType, message: "Invalid request", attempts: [first, last] };
       const body = JSON.stringify({ error });

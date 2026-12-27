@@ -734,6 +734,14 @@ describe("recoverEmbeddedRunAttempt", () => {
   it.each([
     [400, { detail: `Invalid value for 'mode': "too many requests"` }],
     [
+      400,
+      { detail: `Invalid value for 'mode': "too many concurrent requests ${"x".repeat(1_000)}"` },
+    ],
+    [
+      503,
+      { message: 'Invalid request: "ultra". Supported values are: low. Invalid parameter: mode.' },
+    ],
+    [
       503,
       {
         error: {
@@ -778,6 +786,13 @@ describe("recoverEmbeddedRunAttempt", () => {
     [503, { detail: 'Invalid request: "HTTP 429". Supported values are: low.' }],
     [503, finalOutage],
     [422, finalOutage],
+    [
+      422,
+      {
+        ...finalOutage,
+        attempts: [finalOutage.attempts[0], { details: "503 upstream returned an empty response" }],
+      },
+    ],
   ] as const)(
     "honors a final 503 and retry floor behind HTTP %i with %j",
     async (status, response) => {
