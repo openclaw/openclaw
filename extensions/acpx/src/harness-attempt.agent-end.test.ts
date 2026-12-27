@@ -3826,10 +3826,18 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
   });
 
-  function startUnavailableTurn() {
+  function startUnavailableTurn(read = false) {
     streamMock.consume.mockImplementationOnce(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
+        if (read) {
+          await params.onOutputEvent?.({
+            type: "tool_call",
+            toolCallId: "read",
+            status: "completed",
+            text: "Read complete",
+          });
+        }
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
@@ -3853,6 +3861,36 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(result.replayMetadata?.replaySafe).toBe(true);
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it.each(["ACP", "host"])("preserves an unanswered 503 after %s tool activity", async (tool) => {
+    if (tool === "host") {
+      toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
+    }
+    startUnavailableTurn(tool === "ACP");
+    const { result } = await streamNotice("NO_REPLY");
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: {
+        status: 503,
+        code: "UNAVAILABLE",
+        userMessage: expect.stringContaining("Check earlier actions"),
+      },
+    });
+    expect(result.replayMetadata?.replaySafe).toBe(false);
+    expect(result.assistantTexts).toEqual([]);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it("keeps a delivered reply when a 503 continuation is silent", async () => {
+    toolsMock.close.mockResolvedValue({
+      toolCallCount: 1,
+      didDeliverSourceReplyViaMessageTool: true,
+    });
+    startUnavailableTurn();
+    const { result } = await streamNotice("NO_REPLY");
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.replayMetadata?.replaySafe).toBe(false);
   });
 
   it("accepts a visible answer when a wrapped 503 recovers", async () => {
@@ -3881,15 +3919,19 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(result.replayMetadata?.replaySafe).toBe(false);
   });
 
-  it.each([invalid, exhausted])(
-    "delivers a new reply after a complete notice: %s",
-    async (notice) => {
-      const { result, onPartialReply } = await streamNotice([notice, "All checks passed."]);
-      expect(result.terminal.kind).toBe("ok");
-      expect(result.assistantTexts).toEqual(["All checks passed."]);
-      expect(onPartialReply).toHaveBeenCalledWith({ text: "All checks passed." });
-    },
-  );
+  it.each([
+    invalid,
+    exhausted,
+    invalid.replace(
+      /Request contains an invalid argument\.$/,
+      "Example: RESOURCE_EXHAUSTED (code 429): quota",
+    ),
+  ])("delivers a new reply after a complete notice: %s", async (notice) => {
+    const { result, onPartialReply } = await streamNotice([notice, "All checks passed."]);
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["All checks passed."]);
+    expect(onPartialReply).toHaveBeenCalledWith({ text: "All checks passed." });
+  });
 
   it("keeps the executor notice out of the tool handoff preamble", async () => {
     const progress: unknown[] = [];

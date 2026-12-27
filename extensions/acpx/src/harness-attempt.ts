@@ -158,12 +158,13 @@ type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branc
 function parseAgyBackendError(body: string) {
   const wrapped = AGY_WRAPPED_ERROR.exec(body);
   if (wrapped) {
-    const [, status, outer, code, detail] = wrapped;
+    const [, status, outer = "", code, detail = ""] = wrapped;
+    const partialQuote = /:(?: [A-Z][A-Z_]*(?: \([^)]*\)?)?)?$/.test(detail);
     return {
       code,
       status: Number(status),
       wrapped: true,
-      complete: outer === detail,
+      complete: outer === detail || (!outer.startsWith(detail) && !partialQuote),
     };
   }
   const bare = AGY_BACKEND_ERROR.exec(body);
@@ -2099,10 +2100,7 @@ export async function runAcpHarnessAttempt(params: {
       missingContinuation &&
       !cancelled &&
       !delivered?.aborted &&
-      !toolUpdates.size &&
-      !toolFacts?.toolCallCount &&
-      !toolFacts?.didDeliverSourceReplyViaMessageTool &&
-      !toolFacts?.didSendViaMessagingTool
+      !toolFacts?.didDeliverSourceReplyViaMessageTool
     ) {
       backendFailed = true;
       if (text === SILENT_REPLY_TOKEN) {
