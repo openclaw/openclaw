@@ -40,7 +40,7 @@ import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessi
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
-import { isAgentRunRestartAbortReason } from "./run-termination.js";
+import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -237,7 +237,11 @@ export async function followMcpTask(
           await finish(failure(describeUnconfirmedMcpStop(cancelError)));
           return;
         }
-        if (result && !operatorAuthority?.signal?.aborted) {
+        if (
+          result &&
+          !operatorAuthority?.signal?.aborted &&
+          readAgentRunAbortCause(requestSignal?.reason) !== "authority-revoked"
+        ) {
           session.notifyOnExit = false;
           await complete(result);
         } else {

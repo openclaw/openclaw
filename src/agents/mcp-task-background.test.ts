@@ -24,7 +24,11 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { captureExecRequestCancellation, drainAgentExecProcesses } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
-import { getFinishedSession, listRunningSessions } from "./bash-process-registry.js";
+import {
+  getFinishedSession,
+  listRunningSessions,
+  waitForExecSession,
+} from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import {
@@ -38,7 +42,10 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { toLegacyMcpCallToolResult } from "./mcp-sdk-compatibility.js";
 import { followMcpTask } from "./mcp-task-background.js";
 import { createFollowedMcpTask, describeUnconfirmedMcpStop } from "./mcp-task.js";
-import { createAgentRunRestartAbortError } from "./run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "./run-termination.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 
@@ -367,10 +374,10 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
   },
 );
 
-it.each(["completed", "cancelled"] as const)(
+it.each(["completed", "cancelled", "completed after access loss"] as const)(
   "keeps how a stopped background job ended when the server reports it %s",
   async (end) => {
-    await withOpenClawTestState({ label: `mcp-task-stop-${end}` }, async () => {
+    await withOpenClawTestState({ label: "mcp-task-stop" }, async () => {
       const sessionKey = "agent:main:mcp-stop";
       setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
       await replaceSessionEntry(
@@ -383,7 +390,7 @@ it.each(["completed", "cancelled"] as const)(
         handle: { taskId: "job", status: "working", pollIntervalMs: 500 },
         get: async () =>
           stopping
-            ? end === "completed"
+            ? end !== "cancelled"
               ? {
                   taskId: "job",
                   status: "completed",
@@ -397,8 +404,12 @@ it.each(["completed", "cancelled"] as const)(
         },
         retired: new AbortController().signal,
       });
+      const request = { runId: "run", sessionId: "mcp-stop", sessionKey, agentId: "main" };
+      const requestOwners = await withExecRequestTurn({ identity: request }, async () =>
+        captureExecRequestOwners(request),
+      );
       await followMcpTask(
-        { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1 },
+        { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1, requestOwners },
         {
           settle: async (options) => toLegacyMcpCallToolResult(await task.settle(options)),
           cancel: async () => {
@@ -415,10 +426,17 @@ it.each(["completed", "cancelled"] as const)(
         },
       );
       const job = expectDefined(listRunningSessions()[0], "background job");
-      await createProcessTool({ agentId: "main", scopeKey: sessionKey }).execute("kill", {
-        action: "kill",
-        sessionId: job.id,
-      });
+      if (end === "completed after access loss") {
+        cancelExecRequestOwners(
+          requestOwners ?? [],
+          createAgentRunDirectAbortError("authority-revoked"),
+        );
+      } else {
+        await createProcessTool({ agentId: "main", scopeKey: sessionKey }).execute("kill", {
+          action: "kill",
+          sessionId: job.id,
+        });
+      }
       await expect.poll(() => getFinishedSession(job.id)).toBeDefined();
       const panel = readBackgroundProcesses({ scopeKeys: [sessionKey], agentId: "main" });
       const log = await createProcessTool({ agentId: "main", scopeKey: sessionKey }).execute(
@@ -433,7 +451,10 @@ it.each(["completed", "cancelled"] as const)(
           ? "export saved as report-123.csv"
           : "confirmed that the job is no longer running",
       );
-      await expect(drainAgentExecProcesses("main", () => {})).resolves.toBeUndefined();
+      if (end !== "completed") {
+        expect(JSON.stringify(log)).not.toContain("report-123.csv");
+      }
+      await waitForExecSession(job);
       expect(enqueue).not.toHaveBeenCalled();
     });
   },
