@@ -721,7 +721,10 @@ export function createClientRecoveryOperations(owner: {
               scopeDigest: request.scopeDigest,
               operationId,
               enrolledAtMs: Date.now(),
-              approvedBy: approval?.approvedBy ?? (request.method === "kit" ? "kit" : "owner"),
+              // Removing the device that approved this browser must still remove it.
+              approvedBy: isIrohEndpointKey(replaced?.approvedBy)
+                ? replaced.approvedBy
+                : (approval?.approvedBy ?? (request.method === "kit" ? "kit" : "owner")),
             };
             const subjects = trust.subjects.map((s) =>
               s === subject

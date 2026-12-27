@@ -3016,9 +3016,11 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(live.status()?.revision).toBe(2);
     const capture = vi.fn(() => ["browser"]);
     const close = vi.fn();
+    const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
     service.bindEffects(async () => ({
       captureConnections: capture,
       closeConnections: close,
+      cancelRuns,
       revokeDeviceTokens: async () => [],
       removeNodePairings: async () => {},
     }));
@@ -3142,6 +3144,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     const replacedSession = await open19.gateway.finish(open19.frame);
     capture.mockClear();
     close.mockClear();
+    cancelRuns.mockClear();
     const { signer: fresh } = await createBrowserDevice(nativeMlDsa87);
     const again = (await live.prepareDevice(connection, fresh.keys, {
       method: "kit",
@@ -3158,6 +3161,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(replacedSession.isCurrent()).toBe(false);
     expect(capture).toHaveBeenCalledWith([peer(19)]);
     expect(close).toHaveBeenCalledWith(["browser"]);
+    await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["browser"]));
     await vi.waitFor(async () => {
       await service.publish();
       expect(live.browserMembership()?.seq).toBe(3);
@@ -3683,15 +3687,21 @@ it("replaces a browser's own entry only when its recovery kit proof commits", as
   expect((await open()).current()?.client_trust?.subjects[1]?.devices).toEqual(after);
 });
 
-it("keeps the label of the browser that a recovery kit replaces", async ({ state }) => {
+it("keeps a replaced browser's label and approver, and records the kit use", async ({ state }) => {
   state.applyEnv();
-  const { connection, recovery, request, open, owner, authority } = await setup();
+  const { connection, asMember, recovery, request, open, member } = await setup();
+  asMember();
+  expect(await recovery.register("member")).toBe(true);
   const { pending, proof } = await request();
   expect(await recovery.complete(connection, pending.operationId, proof)).toBe(true);
-  const stored = (await readStoredClaw())!;
-  const labelled = structuredClone(stored);
-  labelled.client_trust!.subjects[0]!.devices[0]!.label = "Kitchen tablet";
-  await writeStoredClaw(labelled);
+  const stored = structuredClone((await readStoredClaw())!);
+  const subject = stored.client_trust!.subjects[1]!;
+  subject.member = { role: "viewer", scopeDigest: pending.scopeDigest };
+  const device = subject.devices[0]!;
+  device.label = "Kitchen tablet";
+  device.approvedBy = peer(75);
+  await writeStoredClaw(stored);
+  const uses = stored.member_recovery_uses ?? [];
   const reopened = await open();
   const { signer } = await createBrowserDevice(nativeMlDsa87);
   const again = (await reopened.clientRecovery.prepare(connection, signer.keys, {
@@ -3699,7 +3709,7 @@ it("keeps the label of the browser that a recovery kit replaces", async ({ state
     peerKey: pending.peerKey,
   }))!;
   const replacement = await proveClientRecoveryEnrollment(
-    owner.kit,
+    member.kit,
     await clientRecoveryEnrollmentForRequest(again),
     signer,
     nativeRecoveryMlDsa87,
@@ -3707,14 +3717,22 @@ it("keeps the label of the browser that a recovery kit replaces", async ({ state
   expect(await reopened.clientRecovery.complete(connection, again.operationId, replacement)).toBe(
     true,
   );
-  expect(reopened.current()!.client_trust!.subjects[0]!.devices).toEqual([
+  expect(reopened.current()!.client_trust!.subjects[1]!.devices).toEqual([
     expect.objectContaining({
       peerKey: pending.peerKey,
       keys: signer.keys,
       label: "Kitchen tablet",
+      approvedBy: peer(75),
     }),
   ]);
-  expect(authority.current()!.client_trust!.subjects[0]!.devices[0]!.label).toBeUndefined();
+  expect(reopened.current()!.member_recovery_uses).toEqual([
+    ...uses,
+    expect.objectContaining({
+      accountId: "member",
+      peerKey: pending.peerKey,
+      deviceLabel: "Kitchen tablet",
+    }),
+  ]);
 });
 
 it("refuses a new browser whose connection key another account took first", async ({ state }) => {

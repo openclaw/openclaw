@@ -411,7 +411,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       category: "account-security",
       title: "Recovery kit used",
       identifiedBody:
-        "A recovery kit was used to add a device to this claw or to replace a device’s keys. If you don’t recognize this, review the device and its recovery kit in Remote access.",
+        "A recovery kit was used to add a device to this claw or to replace a device’s keys. If you don’t recognize this, check the devices in Remote access. If someone else used your own kit, reset remote access.",
       path: ACCESS_PAGE_PATH,
     };
   }

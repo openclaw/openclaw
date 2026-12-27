@@ -2,13 +2,18 @@ import { expect } from "vitest";
 import vector from "../../../packages/openclaw-id-protocol/fixtures/v2/grant-publication.json" with { type: "json" };
 import {
   bytesToBase64url,
+  clientRecoveryEnrollmentForRequest,
+  clientRecoveryPublicKey,
   createBrowserDevice,
   formatIrohEndpointKey,
+  issueClientRecoveryKit,
   nativeMlDsa87,
+  nativeRecoveryMlDsa87,
   nodeKeyId,
   nodeScopeDigest,
   prepareClawBinding,
   prepareGrantSnapshot,
+  proveClientRecoveryEnrollment,
   proveDeviceEnrollment,
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
@@ -32,6 +37,8 @@ async function fixture() {
   const { accountId, role, clawId, generation, rootPin } = initial;
   const scopeDigest = await ownerScopeDigest();
   const grant = { role, accountId, grantId: "owner-grant", scopeDigest };
+  const identity = { role, accountId, clawId, generation, rootPin };
+  const kit = await issueClientRecoveryKit(identity);
   const registration = {
     role,
     accountId,
@@ -39,7 +46,7 @@ async function fixture() {
     clawId,
     generation,
     rootPin,
-    recoveryKey: bytesToBase64url(randomBytes(2592)),
+    recoveryKey: await clientRecoveryPublicKey(kit, identity, nativeRecoveryMlDsa87),
     bindingDigest: null,
   };
   const { grantDigest } = await prepareGrantSnapshot(
@@ -167,6 +174,7 @@ async function fixture() {
     b,
     c,
     d,
+    kit,
     list,
     remove,
     authority,
@@ -262,4 +270,39 @@ it("records the approving owner peer on a new device and revokes it with that pe
   expect(enrolled.subjects[0]?.devices.at(-1)).toMatchObject({ peerKey, approvedBy: a.peerKey });
   await remove({ kind: "owner", peerKey: d.peerKey }, a.peerKey, enrolled);
   expect((await read()).subjects[0]?.devices).toEqual([d]);
+});
+
+it("still removes a browser with its approver after a recovery kit replaced its keys", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { authority, a, b, c, d, kit, read, remove } = await fixture();
+  await authority.load();
+  const { signer } = await createBrowserDevice(nativeMlDsa87);
+  const connection = {};
+  const request = (await authority.clientRecovery.prepare(connection, signer.keys, {
+    method: "kit",
+    peerKey: b.peerKey,
+  }))!;
+  const proof = await proveClientRecoveryEnrollment(
+    kit,
+    await clientRecoveryEnrollmentForRequest(request),
+    signer,
+    nativeRecoveryMlDsa87,
+  );
+  expect(await authority.clientRecovery.complete(connection, request.operationId, proof)).toBe(
+    true,
+  );
+  const replaced = await read();
+  expect(replaced.subjects[0]?.devices).toEqual([
+    a,
+    c,
+    expect.objectContaining({ peerKey: b.peerKey, keys: signer.keys, approvedBy: a.peerKey }),
+    d,
+  ]);
+  expect(replaced.nodes).toHaveLength(4);
+  await remove({ kind: "owner", peerKey: d.peerKey }, a.peerKey, replaced);
+  const next = await read();
+  expect(next.subjects[0]?.devices).toEqual([d]);
+  expect(next.nodes?.map((n) => n.nodeId)).toEqual(["other", "standalone"]);
 });
