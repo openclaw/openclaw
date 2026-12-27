@@ -657,6 +657,7 @@ describe("node host invoke", () => {
 
   it.runIf(process.platform !== "win32").each([
     { env: { PATH: "/tmp/mismatch" }, blocked: "PATH" },
+    { env: { PYTHONPLATLIBDIR: "lib64" }, blocked: "PYTHONPLATLIBDIR" },
     { env: { GIT_PAGER: "cat; id" }, blocked: "GIT_PAGER" },
   ])("validates forwarded env overrides in system.run.prepare: $env", async ({ env, blocked }) => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-prepare-env-"));
@@ -686,6 +687,40 @@ describe("node host invoke", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects blocked layout assignments before approval",
+    async () => {
+      const { result } = await invokeCommand("system.run.prepare", {
+        command: ["env", "PYTHONPLATLIBDIR=lib64", "echo", "ready"],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining(
+            "blocked env assignment keys: PYTHONPLATLIBDIR) Remove the assignment and retry",
+          ),
+        },
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "explains how to retry a blocked PATH assignment before approval",
+    async () => {
+      const { result } = await invokeCommand("system.run.prepare", {
+        command: ["env", "PATH=/usr/bin", "echo", "ready"],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining(
+            "blocked env assignment keys: PATH) Remove the listed assignments and retry.",
+          ),
+        },
+      });
+    },
+  );
 
   it("wraps malformed paramsJSON for built-in commands", async () => {
     const { result } = await invokeCommand("system.run", undefined, { paramsJSON: "{not json" });

@@ -1,3 +1,4 @@
+import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -18,7 +19,12 @@ import {
   type SessionEventAgentScope,
 } from "../session-request-agent.js";
 import type { SessionRowReadView } from "../session-row-prepared-read.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
+import {
+  captureIncognitoEventOwner,
+  getSessionRowProjection,
+  type IncognitoEventOwner,
+  isCurrentIncognitoEvent,
+} from "../session-row-projection-access.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
 import {
   resolveSessionSubscriptionKey,
@@ -51,6 +57,7 @@ type SessionChangeContext = Pick<
 type SessionChange = {
   payload: SessionChangedPayload;
   scope: SessionEventAgentScope | null;
+  incognito: IncognitoEventOwner;
 };
 
 type SessionChangeOwner = {
@@ -116,6 +123,10 @@ function sessionChangeKey(
         })
       : (payload.sessionKey ?? "");
   return `${routingAgentId ?? payload.agentId ?? ""}\0${key}`;
+}
+
+function matchesChangedSession(payload: SessionChangedPayload, sessionId: string | undefined) {
+  return !payload.sessionId || payload.sessionId === sessionId;
 }
 
 function snapshotTarget(payload: SessionChangedPayload, scope: SessionEventAgentScope | null) {
@@ -265,8 +276,7 @@ function broadcastSessionsChanged(
     broadcastInvalidation();
     return;
   }
-  const sessionRow =
-    payload.sessionId && payload.sessionId !== currentRow?.sessionId ? null : currentRow;
+  const sessionRow = matchesChangedSession(payload, currentRow?.sessionId) ? currentRow : null;
   const activeRunState =
     sessionRow && preparedRow && (sessionRow.key !== "global" || routingAgentId !== undefined)
       ? resolveVisibleActiveSessionRunState({
@@ -320,12 +330,34 @@ function releasePendingSessionChange(pending: PendingSessionChange): void {
 }
 
 async function publishSessionChange(context: SessionChangeContext, change: SessionChange) {
-  const { payload, scope } = change;
+  const { payload, scope, incognito } = change;
   const projection = getSessionRowProjection(context);
-  const query = snapshotTarget(payload, scope);
+  const query = incognito?.query ?? snapshotTarget(payload, scope);
+  const invalidate = (currentOwner = false) =>
+    broadcastSessionsChanged(
+      context,
+      incognito && !currentOwner
+        ? { reason: "update", catalogChanged: payload.catalogChanged }
+        : payload,
+      scope,
+      "invalidate",
+    );
+  if (
+    incognito &&
+    (!incognito.record ||
+      incognito.projection !== projection ||
+      !matchesChangedSession(payload, incognito.record.entry?.sessionId))
+  ) {
+    invalidate();
+    return;
+  }
   let publicationStarted = false;
   const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
+    if (incognito && !isCurrentIncognitoEvent(incognito, getSessionRowProjection(context), read)) {
+      invalidate();
+      return;
+    }
     broadcastSessionsChanged(context, payload, scope, "snapshot-or-invalidate", read);
   };
   try {
@@ -343,7 +375,22 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
       throw error;
     }
     log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
-    broadcastSessionsChanged(context, payload, scope, "invalidate");
+    // A live plugin still needs the keyed notice. Subscribers only get a refresh.
+    let currentOwner = false;
+    if (incognito) {
+      try {
+        currentOwner = isCurrentIncognitoEvent(
+          incognito,
+          getSessionRowProjection(context),
+          "unprepared",
+        );
+      } catch (ownerError) {
+        log.warn("Session change owner check failed", {
+          error: formatErrorMessageWithCode(ownerError),
+        });
+      }
+    }
+    invalidate(currentOwner);
   }
 }
 
@@ -351,7 +398,7 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
   if (pending.work) {
     return;
   }
-  pending.work = runOutsideAsyncWorkScope(async () => {
+  const drain = async () => {
     await Promise.resolve();
     if (leading) {
       await publishSessionChange(pending.context, leading);
@@ -365,7 +412,8 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
         break;
       }
     }
-  })
+  };
+  pending.work = runWithoutSessionActorStorage(() => runOutsideAsyncWorkScope(drain))
     .catch((error: unknown) => {
       log.warn("Session change publication failed", { error: formatErrorMessageWithCode(error) });
     })
@@ -464,6 +512,10 @@ export function emitSessionsChanged(
       options.sessionRows,
     );
   }
+  const query = snapshotTarget(payload, scope);
+  const incognito = query
+    ? captureIncognitoEventOwner(cfg, getSessionRowProjection(context), query)
+    : undefined;
   const publicationKey = sessionChangeKey(cfg, payload, scope);
   const owner = ownerFor(context);
   const pending = owner.pending.get(publicationKey);
@@ -473,7 +525,7 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
-    pending.latest = { payload: latestPayload, scope };
+    pending.latest = { payload: latestPayload, scope, incognito };
     if (pending.due) {
       startPendingSessionChange(pending);
       return;
@@ -509,7 +561,7 @@ export function emitSessionsChanged(
     () => finishPendingSessionChange(next),
     SESSIONS_CHANGED_DEBOUNCE_MS,
   ).unref();
-  startPendingSessionChange(next, { payload, scope });
+  startPendingSessionChange(next, { payload, scope, incognito });
 }
 
 export function emitSessionTitleChanged(

@@ -189,14 +189,15 @@ If you used a profile, delete the matching task name and the `gateway.cmd` /
 
 Remove the Gateway service **before** deleting a checkout, launcher, or prefix. Check what the `openclaw` command points to first; if you are not sure it belongs to this install, leave it. See [Installer internals](/install/installer) for custom checkout and prefix options.
 
-| Installation method                               | How to remove it                                                                                                                                                            |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Global npm (`install.sh` / `install.ps1` default) | Run `npm rm -g openclaw` with the npm that owns this install.                                                                                                               |
-| Global pnpm or Bun                                | Run `pnpm remove -g openclaw` or `bun remove -g openclaw`. Bun can leave a launcher at `$(bun pm bin -g)/openclaw`; delete it if it has the `OpenClaw Bun launcher` header. |
-| `install.sh --install-method git`                 | Remove `~/.local/bin/openclaw` if it points to this checkout, then remove the checkout.                                                                                     |
-| `install.ps1 -InstallMethod git`                  | Remove `%USERPROFILE%\.local\bin\openclaw.cmd` if it points to this checkout, then remove the checkout.                                                                     |
-| `install-cli.sh` (npm or Git)                     | Remove its dedicated prefix (`~/.openclaw` by default; `--prefix` / `OPENCLAW_PREFIX` changes it) after moving data out. Git mode also has a separate checkout to remove.   |
-| Direct source checkout                            | Remove your own wrapper or symlink, then the checkout.                                                                                                                      |
+| Installation method                               | How to remove it                                                                                                                                                                                          |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Global npm (`install.sh` / `install.ps1` default) | Run `npm rm -g openclaw` with the npm that owns this install.                                                                                                                                             |
+| Global pnpm or Bun                                | Run `pnpm remove -g openclaw` or `bun remove -g openclaw`. Bun can leave a launcher at `$(bun pm bin -g)/openclaw`; delete it if it has the `OpenClaw Bun launcher` header.                               |
+| Windows npx background setup                      | After removing the service and local data, remove that profile’s `terminal-cli` command and its dedicated `npm`/`git-install` runtime. Remove a default forwarder only if it points to that same profile. |
+| `install.sh --install-method git`                 | Remove `~/.local/bin/openclaw` if it points to this checkout, then remove the checkout.                                                                                                                   |
+| `install.ps1 -InstallMethod git`                  | Remove `%USERPROFILE%\.local\bin\openclaw.cmd` if it points to this checkout, then remove the checkout.                                                                                                   |
+| `install-cli.sh` (npm or Git)                     | Remove its dedicated prefix (`~/.openclaw` by default; `--prefix` / `OPENCLAW_PREFIX` changes it) after moving data out. Git mode also has a separate checkout to remove.                                 |
+| Direct source checkout                            | Remove your own wrapper or symlink, then the checkout.                                                                                                                                                    |
 
 Git checkouts default to `~/openclaw` (`%USERPROFILE%\openclaw` on Windows). `--git-dir` / `-GitDir`, `OPENCLAW_GIT_DIR`, and `OPENCLAW_HOME` can change this, so follow the launcher's actual target.
 

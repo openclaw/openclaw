@@ -259,7 +259,10 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.fileEntries = partitioned.fileEntries;
     this.opaqueFileEntries = partitioned.opaqueEntries;
     this.pendingWritableTranscriptEntries = partitioned.pendingWritableTranscriptEntries;
-    this.sessionId = header?.id ?? target?.sessionId ?? createManagedSessionId();
+    // The persistence target is the canonical identity. A legacy header id that drifted from its
+    // session row must not leak into reply operations, or settlement sees a phantom rotation.
+    const targetSessionId = target?.sessionId.trim() ? target.sessionId : undefined;
+    this.sessionId = targetSessionId ?? header?.id ?? createManagedSessionId();
     this.migrated = migrateToCurrentVersion(
       this.fileEntries,
       partitioned.fileEntriesByOriginalIndex,
@@ -702,14 +705,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
       boundaryCandidate?.type === "compaction" || boundaryCandidate?.type === "reset"
         ? boundaryCandidate
         : undefined;
-    const storedBoundary = boundary && this.byId.get(boundary.id);
     const truncated =
       this.boundedHistoryTruncated &&
       (this.historyGuardDropped ||
         !boundary ||
-        ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
-          storedBoundary.firstKeptEntryId !== undefined &&
-          storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));
+        this.boundedFirstKeptById.get(boundary.id)?.truncated === true);
     const historyDropped = truncated || this.historyGuardDropped;
     const snapshot = this.historyGuardSnapshot;
     const previousLeaf = snapshot?.leafId;

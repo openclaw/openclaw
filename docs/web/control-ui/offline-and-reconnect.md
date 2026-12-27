@@ -18,6 +18,10 @@ What survives a dropped connection, and how the Control UI recovers when it retu
 A dropped Gateway connection does not sign you out. The dashboard stays visible
 and retries automatically.
 
+On a slow link, the dashboard can wait up to 65 seconds each for the WebSocket
+to open, for the Gateway challenge, and for sign-in to finish. The Gateway
+also has its own [handshake deadline](/gateway/protocol/handshake#hello-response).
+
 - The sidebar avatar has a connection dot: green when healthy, amber during
   recovery or suspension, red when disconnected or a refresh is required.
 - The sidebar footer explains the interruption and briefly shows **Connected**
@@ -34,14 +38,18 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 
 ### Retry timing
 
-| Behavior                            | Timing                                                |
-| ----------------------------------- | ----------------------------------------------------- |
-| First automatic retry               | About 1 second                                        |
-| Later retries                       | Up to 15 seconds apart, or longer if the Gateway asks |
-| Retries while the Gateway starts    | Up to 8 seconds apart, or longer if the Gateway asks  |
-| Silent connection, nothing pending  | Checked after about 60 seconds                        |
-| Silent connection, request pending  | Checked after about 5 seconds                         |
-| Request with no reply or acceptance | Connection treated as failed after 60 seconds         |
+| Behavior                                                     | Timing                                                |
+| ------------------------------------------------------------ | ----------------------------------------------------- |
+| First automatic retry                                        | About 1 second                                        |
+| Later retries                                                | Up to 15 seconds apart, or longer if the Gateway asks |
+| Retries while the Gateway starts                             | Up to 8 seconds apart, or longer if the Gateway asks  |
+| Silent connection, nothing pending                           | Checked after about 60 seconds                        |
+| Silent connection, request pending                           | Checked after about 5 seconds                         |
+| Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
+| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+
+A missing reply to a presence or viewer update does not disconnect an otherwise
+responsive tab. The browser still checks for a silent connection.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.

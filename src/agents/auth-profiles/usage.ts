@@ -581,6 +581,7 @@ export async function markAuthProfileFailure(params: {
   store: AuthProfileStore;
   profileId: string;
   reason: AuthProfileFailureReason;
+  observedAt?: number;
   rejectedOAuthAccessHash?: string;
   cfg?: OpenClawConfig;
   agentDir?: string;
@@ -614,7 +615,7 @@ export async function markAuthProfileFailure(params: {
         reduction: import("./usage-reduction.js").PersonalAuthProfileUsageReduction,
       ) => Promise<ProfileUsageStats | null | undefined>,
     ) => {
-      const observedAt = Date.now();
+      const observedAt = params.observedAt ?? Date.now();
       const whamResult = shouldProbeWham ? await probeWhamForCooldown(profile, profileId) : null;
       return persist({
         kind: "failure",

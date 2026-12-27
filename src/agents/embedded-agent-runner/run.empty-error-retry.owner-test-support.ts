@@ -77,6 +77,7 @@ function makeInput(
     failover: {
       resolveAuthProfileFailureReason: () => null,
       overloadProfileRotationLimit: 1,
+      rateLimitProfileRotations: 0,
       maybeMarkAuthProfileFailure: vi.fn(async () => {}),
       transientRetryCount: 0,
       advanceAuthProfile: vi.fn(async () => false),

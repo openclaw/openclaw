@@ -243,7 +243,8 @@ class WearChatEventFlowTest {
           status.complete(Unit)
           flow.idle()
         } else {
-          flow.observeMainActivity(WearLaunchTarget.Chat, launch, coldPhone = true)
+          flow.observeMainActivity(WearLaunchTarget.Chat, launch.putExtra(REPLY_RESULT_KEY, "Outside text"), coldPhone = true)
+          assertNull(flow.vm.drafts.value[flow.state.draftTarget])
         }
         assertEquals(chatB, flow.state.selectedSession?.key)
         assertFalse(flow.state.loading)
@@ -1111,45 +1112,89 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun offlineNotificationKeepsBothTextsUntilTheyFitInOneDraft() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      val earlier = "🌙".repeat(2_500)
+      flow.vm.editDraft(target, earlier)
+      val reply = "a".repeat(1_600)
+      flow.sendFails = true
+      flow.sendErrorCode = "gateway_changed"
+      val manager = flow.replyToNotification(reply)
+      flow.sendFails = false
+      val card = manager.activeNotifications.single().notification
+      flow.openReply(card)
+      val retained = flow.vm.drafts.value[target]
+      assertEquals(earlier, retained?.text)
+
+      val shortened = "🌙".repeat(2_398)
+      flow.vm.editDraft(target, shortened)
+      flow.openReply(manager.activeNotifications.single().notification)
+      val restored = checkNotNull(flow.vm.drafts.value[target])
+      assertEquals("$shortened\n\n$reply", restored.text)
+      assertEquals(0, card.flags and Notification.FLAG_AUTO_CANCEL)
+      assertTrue(flow.vm.sendReply(target, restored.text, restored))
+      flow.finishReply()
+      assertTrue(manager.activeNotifications.isEmpty())
+      assertEquals(listOf(reply, restored.text), flow.sentMessages)
+    }
+
+  @Test
+  fun offlineNotificationStaysSeparateUntilTheEarlierSendIsConfirmed() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.sendFails = true
+      flow.sendErrorCode = "unavailable"
+      flow.send()
+      val original = flow.runId
+      flow.connection(true)
+      flow.sendErrorCode = "gateway_changed"
+      val manager = flow.replyToNotification()
+      flow.sendFails = false
+      flow.historyRun = inFlightHistory(original, "Working")
+      flow.openReply(manager.activeNotifications.single().notification)
+      flow.historyRun = null
+      flow.emit("final", eventRunId = original)
+      assertNull(flow.vm.drafts.value[target])
+
+      flow.openReply(manager.activeNotifications.single().notification)
+      val restored = checkNotNull(flow.vm.drafts.value[target])
+      assertEquals("My reply", restored.text)
+    }
+
+  @Test
+  fun offlineRetryWithoutAnAcknowledgmentRecordCannotBecomeANewDraft() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.sendFails = true
+      flow.sendErrorCode = "unavailable"
+      val manager = flow.replyToNotification()
+      val original = flow.sentRunIds.single()
+      val app = RuntimeEnvironment.getApplication() as WearApplication
+      assertNotNull(app.notificationReplies.resolve(original, target.phoneNodeId, target.sessionKey, target.gatewayRoute))
+      flow.sendErrorCode = "gateway_changed"
+      val failure = manager.activeNotifications.single().notification
+      val retry = failure.actions.single { it.title.toString() == "Send again" }
+      retry.actionIntent.send()
+      flow.finishReply()
+      flow.openReply(manager.activeNotifications.single().notification)
+      assertNull(flow.vm.drafts.value[target])
+      assertEquals(listOf(original, original), flow.sentRunIds)
+    }
+
+  @Test
   fun missedNotificationReplyFailureCanBeRetriedAfterReconnect() {
     for (missedAck in listOf(false, true)) {
       withFlow { flow ->
-        val app = RuntimeEnvironment.getApplication() as WearApplication
-        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        val manager = app.getSystemService(NotificationManager::class.java)
         val session = checkNotNull(flow.state.selectedSession).key
         if (missedAck) {
           flow.stopObserving()
           flow.dropSendAck = true
         }
-        WearReplyNotifier(app).show(
-          WearInboundEvent(
-            sourceNodeId = "phone-a",
-            sequence = 1,
-            event = WearEventType.Chat,
-            payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"$session","gatewayRoute":"gateway-a","message":{"role":"assistant","content":"Question"}}"""),
-          ),
-        )
-
-        fun finishReply() {
-          flow.idle()
-          runBlocking {
-            app.processScope.coroutineContext[Job]!!
-              .children
-              .toList()
-              .joinAll()
-          }
-        }
-
-        val input = Intent()
-        RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, "My reply") })
-        manager.activeNotifications
-          .single()
-          .notification.actions
-          .single()
-          .actionIntent
-          .send(app, 0, input)
-        finishReply()
+        val manager = flow.replyToNotification()
         val original = flow.sentRunIds.single()
         if (!missedAck) assertTrue(manager.activeNotifications.isEmpty())
 
@@ -1163,7 +1208,7 @@ class WearChatEventFlowTest {
         if (missedAck) flow.restartProxyClient()
         if (!missedAck) {
           flow.vm.refresh()
-          finishReply()
+          flow.finishReply()
           assertEquals(listOf("My reply"), flow.state.messages.map { it.text })
         }
 
@@ -1175,7 +1220,7 @@ class WearChatEventFlowTest {
             .single { it.title.toString() == "Send again" }
             .actionIntent
             .send()
-          finishReply()
+          flow.finishReply()
         }
 
         if (missedAck) {
@@ -1183,9 +1228,17 @@ class WearChatEventFlowTest {
           retryNotification()
           assertEquals(listOf(original, original), flow.sentRunIds)
           flow.sendErrorCode = "chat-input-failed"
+        } else {
+          flow.sendFails = true
+          flow.sendErrorCode = "gateway_changed"
+          retryNotification()
+          val app = RuntimeEnvironment.getApplication() as WearApplication
+          val pending = app.notificationReplies.pendingRunIds("phone-a", session)
+          assertTrue(pending.isEmpty())
+          flow.sendFails = false
         }
         retryNotification()
-        val expectedSends = if (missedAck) 4 else 2
+        val expectedSends = if (missedAck) 4 else 3
         assertEquals(List(expectedSends) { "My reply" }, flow.sentMessages)
         assertEquals(List(expectedSends) { session }, flow.sentSessionKeys)
         assertEquals("gateway-a", flow.sentGatewayRoute)
@@ -4318,6 +4371,48 @@ class WearChatEventFlowTest {
       if (replyObserver == null) activity.setup() else activity.setup(saved)
       replyObserver = activity
       vm = ViewModelProvider(activity.get())[WearViewModel::class.java]
+      idle()
+    }
+
+    fun replyToNotification(text: String = "My reply"): NotificationManager {
+      shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      val manager = app.getSystemService(NotificationManager::class.java)
+      val session = checkNotNull(state.selectedSession).key
+      WearReplyNotifier(app).show(
+        WearInboundEvent(
+          sourceNodeId = "phone-a",
+          sequence = 1,
+          event = WearEventType.Chat,
+          payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"$session","gatewayRoute":"gateway-a","message":{"role":"assistant","content":"Question"}}"""),
+        ),
+      )
+
+      val input = Intent()
+      RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) })
+      manager.activeNotifications
+        .single()
+        .notification.actions
+        .single()
+        .actionIntent
+        .send(app, 0, input)
+      finishReply()
+      return manager
+    }
+
+    fun openReply(card: Notification) {
+      card.contentIntent.send()
+      warmLaunch(WearLaunchTarget.Chat, Intent(checkNotNull(shadowOf(app).nextStartedActivity)))
+      finishReply()
+    }
+
+    fun finishReply() {
+      idle()
+      runBlocking {
+        app.processScope.coroutineContext[Job]!!
+          .children
+          .toList()
+          .joinAll()
+      }
       idle()
     }
 

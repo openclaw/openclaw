@@ -6,10 +6,34 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeTargetForProvider } from "./target-normalization.js";
 
 type ResolveAutoThreadId = NonNullable<ChannelThreadingAdapter["resolveAutoThreadId"]>;
 type ResolveReplyTransport = NonNullable<ChannelThreadingAdapter["resolveReplyTransport"]>;
 type MatchesToolContextTarget = NonNullable<ChannelThreadingAdapter["matchesToolContextTarget"]>;
+
+export function normalizeTarget(channel: ChannelId, raw: string): string | undefined {
+  return normalizeTargetForProvider(channel, raw) ?? raw.trim();
+}
+
+export function matchesCurrentTarget(params: {
+  channel: ChannelId;
+  target: string;
+  toolContext?: ChannelThreadingToolContext;
+  matchesToolContextTarget?: ChannelThreadingAdapter["matchesToolContextTarget"];
+}): boolean {
+  const { channel, target, toolContext } = params;
+  if (!toolContext) {
+    return false;
+  }
+  if (params.matchesToolContextTarget?.({ target, toolContext })) {
+    return true;
+  }
+  const normalizedTarget = normalizeTarget(channel, target);
+  return [toolContext.currentMessagingTarget, toolContext.currentChannelId].some(
+    (current) => current?.trim() && normalizeTarget(channel, current) === normalizedTarget,
+  );
+}
 
 function suppressesImplicitThreading(actionParams: Record<string, unknown>): boolean {
   return actionParams.topLevel === true || actionParams.threadId === null;
@@ -60,52 +84,53 @@ export function resolveAndApplyOutboundThreadId(
   return resolvedThreadId ?? undefined;
 }
 
+type OutboundReplyContext = {
+  channel: ChannelId;
+  toolContext?: ChannelThreadingToolContext;
+  matchesToolContextTarget?: MatchesToolContextTarget;
+};
+
+function targetsCurrentChat(
+  actionParams: Record<string, unknown>,
+  context: OutboundReplyContext,
+): boolean {
+  const { channel, toolContext, matchesToolContextTarget } = context;
+  const currentChannelId = toolContext?.currentChannelId?.trim();
+  const currentMessagingTarget = toolContext?.currentMessagingTarget?.trim();
+  if (!currentChannelId && !currentMessagingTarget) {
+    return false;
+  }
+  const currentChannelProvider = toolContext?.currentChannelProvider?.trim();
+  if (currentChannelProvider && currentChannelProvider !== channel) {
+    return false;
+  }
+  const targets = ["target", "to", "channelId"].flatMap(
+    (key) => readToolStringParam(actionParams, key)?.trim() || [],
+  );
+  return (
+    targets.length === 0 ||
+    targets.some((target) =>
+      matchesCurrentTarget({ channel, target, toolContext, matchesToolContextTarget }),
+    )
+  );
+}
+
 export function resolveAndApplyOutboundReplyToId(
   actionParams: Record<string, unknown>,
-  context: {
-    channel: ChannelId;
-    toolContext?: ChannelThreadingToolContext;
-    matchesToolContextTarget?: MatchesToolContextTarget;
-  },
+  context: OutboundReplyContext,
 ): OutboundReplyFacts | undefined {
   const explicitReplyToId = readToolStringParam(actionParams, "replyTo");
   const configuredMode = context.toolContext?.replyToMode ?? "off";
   const mode = configuredMode === "batched" ? "first" : configuredMode;
   if (explicitReplyToId) {
-    if (mode === "first") {
-      const hasRepliedRef = context.toolContext?.hasRepliedRef;
-      if (hasRepliedRef) {
-        hasRepliedRef.value = true;
-      }
+    const hasRepliedRef = context.toolContext?.hasRepliedRef;
+    if (mode === "first" && hasRepliedRef && targetsCurrentChat(actionParams, context)) {
+      hasRepliedRef.value = true;
     }
     return { replyToId: explicitReplyToId, source: "explicit" };
   }
-  if (suppressesImplicitThreading(actionParams)) {
+  if (suppressesImplicitThreading(actionParams) || !targetsCurrentChat(actionParams, context)) {
     return undefined;
-  }
-  const { channel, toolContext, matchesToolContextTarget } = context;
-  const currentChannelId = toolContext?.currentChannelId?.trim();
-  const currentMessagingTarget = toolContext?.currentMessagingTarget?.trim();
-  if (!currentChannelId && !currentMessagingTarget) {
-    return undefined;
-  }
-  const currentChannelProvider = toolContext?.currentChannelProvider?.trim();
-  if (currentChannelProvider && currentChannelProvider !== channel) {
-    return undefined;
-  }
-  const explicitTarget =
-    readToolStringParam(actionParams, "target") ??
-    readToolStringParam(actionParams, "to") ??
-    readToolStringParam(actionParams, "channelId");
-  if (explicitTarget) {
-    const target = explicitTarget.trim();
-    if (
-      !(toolContext && matchesToolContextTarget?.({ target, toolContext })) &&
-      target !== currentMessagingTarget &&
-      target !== currentChannelId
-    ) {
-      return undefined;
-    }
   }
   const currentMessageId = context.toolContext?.currentMessageId;
   if (currentMessageId == null || mode === "off") {

@@ -65,8 +65,9 @@ Channel messages that OpenClaw has received survive a restart. IRC does not rese
 
 Named accounts inherit the channel-wide reply mode; override it with `channels.irc.accounts.<id>.replyToMode`.
 
-Adding or editing a named account reconnects only that account. Changing shared IRC
-settings or `accounts.default`, or removing an account, reconnects all IRC accounts.
+Adding or editing a named account reconnects only that account. Removing a named
+account disconnects it and leaves the others connected. Changing shared IRC
+settings or `accounts.default` reconnects all IRC accounts.
 
 If the server is silent for four minutes, OpenClaw reconnects.
 

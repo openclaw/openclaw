@@ -184,6 +184,11 @@ on your computer first. Then:
 
 ## If setup does not work
 
+If `npx` reports a missing macOS helper after you upgrade Node, run the
+`npm cache npx rm` command shown in the error with npm 11.2 or newer.
+It removes only that cached copy of OpenClaw. Rerun your original `npx`
+command with optional packages enabled.
+
 Run:
 
 ```bash

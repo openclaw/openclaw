@@ -282,6 +282,20 @@ struct ChatCompletedWorkTests {
         #expect(unanchored.map(\.id) == [question.id, spoken.id, typed.id, reply.id])
     }
 
+    @MainActor
+    @Test func `a new message stays below an earlier one that history places after the stopped reply`() {
+        let first = Self.message("user", "Plan a day in Rome", at: 1)
+        let second = Self.message("user", "Add a walk", at: 2)
+        let stopped = Self.message("assistant", "Start at the Forum", at: 3)
+        let third = Self.message("user", "Add a museum", at: 4)
+        let answer = Self.message("assistant", "Try the Capitoline.", at: 5)
+        let merged = OpenClawChatViewModel.insertingRetainedMessages(
+            [third.id, answer.id],
+            from: [first, second, stopped, third, answer],
+            into: [first, stopped, second])
+        #expect(merged.map(\.id) == [first.id, stopped.id, second.id, third.id, answer.id])
+    }
+
     @Test @MainActor func `gateway split projections keep work and stable display IDs`() async throws {
         // Real history projects text and tools with the same canonical ID, then
         // delivers the parent's final answer on a requester-settle run.
@@ -496,18 +510,23 @@ struct ChatCompletedWorkTests {
         let merged = ChatTranscriptRow.mergeToolResults(in: source)
         let rows = ChatTranscriptRow.collapseCompletedWork(ChatTranscriptRow.build(from: merged), runWorking: false)
         let logs = Self.work(in: rows)
-        #expect(logs.map(\.isActivityRun) == [true, true])
         #if os(iOS)
+        // Narration stays in place, and its own command joins the log after it.
+        #expect(logs.map(\.isActivityRun) == [true, true, true])
         #expect(logs.map { ChatCompletedWorkSummary.label(work: $0) } == [
             "Ran 2 commands",
-            "Read 1 file, ran 1 command",
+            "Read 1 file, ran 2 commands",
+            "Ran 2 commands",
         ])
+        #expect(Self.visibleIDs(rows) == [user.id, merged[3].id, merged[6].id])
+        #expect(logs[1].messages.flatMap { ChatToolActivity.items(message: $0).map(\.isError) } == [false, true, false])
         #else
+        #expect(logs.map(\.isActivityRun) == [true, true])
         #expect(logs.map { ChatCompletedWorkSummary.label(work: $0) } == ["Ran commands", "Read files, ran commands"])
-        #endif
         // Narration and a lone command between it stay in place; a failure stays inside its log.
         #expect(Self.visibleIDs(rows) == [user.id, merged[3].id, merged[6].id, merged[7].id])
         #expect(logs.last.map { ChatToolActivity.items(message: $0.messages[0]).map(\.isError) } == [true])
+        #endif
     }
 
     @Test func `a subagent launch stays a visible row while the tools around it collapse`() throws {

@@ -1,6 +1,11 @@
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
+import type { ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, it, vi } from "vitest";
-import { createDraftStreamStub, toolStart } from "./dispatch.compact-progress.test-support.js";
+import {
+  createDraftStreamStub,
+  toolStart,
+  type RetainedSlackMessage,
+} from "./dispatch.compact-progress.test-support.js";
 import {
   appendSlackStreamMock,
   carriesText,
@@ -431,4 +436,171 @@ it("posts a visible Failed card when the failed turn's closeout cannot reach its
   expect(stopSlackStreamMock).not.toHaveBeenCalled();
   expect(draft.update).toHaveBeenCalledOnce();
   expect(JSON.stringify(draft.update.mock.calls[0]?.[0])).toContain('"text":"Failed"');
+});
+
+type ProgressDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["adoptProgressDraft"]>>[0];
+
+async function dispatchWait(params: {
+  native: boolean;
+  progress: Record<string, unknown>;
+  removeRejected?: boolean;
+  accept?: boolean;
+}) {
+  const stream = createDraftStreamStub();
+  const message = {
+    edit: vi.fn<RetainedSlackMessage["edit"]>(async () => {}),
+    remove: vi.fn<RetainedSlackMessage["remove"]>(async () => {
+      if (params.removeRejected) {
+        throw new Error("message_not_found");
+      }
+      return true;
+    }),
+    release: vi.fn<RetainedSlackMessage["release"]>(),
+  };
+  stream.retainMessage.mockReturnValue(message);
+  harness.nativeStreaming = params.native;
+  harness.createDraftStream = () => stream;
+  let draft: ProgressDraft | undefined;
+  await dispatchNativeProgressScenario({
+    progress: params.progress,
+    events: [toolStart({ command: "pnpm test" }, { itemId: "tool-1" })],
+    finalPayload: setReplyPayloadMetadata(
+      { text: "Waiting for the test run." },
+      {
+        progressContinuation: {
+          adopt: (candidate: ProgressDraft) => {
+            draft = candidate;
+            return params.accept ?? true;
+          },
+          close: () => {},
+        },
+      },
+    ),
+  });
+  return { draft, message, stream };
+}
+
+const waitRow = (status: "running" | "failed", title = "Run the suite") => ({
+  itemId: "wait",
+  kind: "subagent",
+  title,
+  phase: status === "running" ? ("update" as const) : ("end" as const),
+  status,
+});
+
+it.each([
+  { style: "native", native: true, progress: { nativeTaskCards: true, style: "card" } },
+  { style: "card", native: false, progress: { style: "card" } },
+  { style: "compact", native: false, progress: { style: "compact" } },
+])("keeps one $style message live through a wait", async ({ style, native, progress }) => {
+  vi.useFakeTimers();
+  const { draft, message, stream } = await dispatchWait({ native, progress });
+  expect(draft).toBeDefined();
+  expect(deliverRepliesMock).not.toHaveBeenCalled();
+  expect(stream.retainMessage.mock.calls).toEqual([
+    [native ? { channelId: "C123", messageId: "171234.567" } : undefined],
+  ]);
+  expect(startSlackStreamMock).toHaveBeenCalledTimes(native ? 1 : 0);
+  expect(stopSlackStreamMock).toHaveBeenCalledTimes(native ? 1 : 0);
+
+  draft?.push(waitRow("running"));
+  draft?.push(waitRow("running", "Run the whole suite"));
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(JSON.stringify(message.edit.mock.calls.at(-1))).toContain("Run the whole suite");
+  expect(message.edit.mock.calls.length).toBeLessThanOrEqual(2);
+  const settled = message.edit.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(message.edit).toHaveBeenCalledTimes(settled);
+  await harness.capturedReplyOptions?.onVisibleWorkSessions?.([
+    { sessionKey: "agent:main:next", url: "https://openclaw.example/next-turn" },
+  ]);
+
+  (style === "compact" ? message.remove : message.edit).mockRejectedValueOnce(
+    new Error("message_not_found"),
+  );
+  draft?.push(waitRow("running", "Last update"));
+  draft?.retire();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(message.remove).toHaveBeenCalledTimes(style === "compact" ? 1 : 0);
+  expect(message.release).toHaveBeenCalledOnce();
+  const edits = message.edit.mock.calls.length;
+  expect(edits).toBe(style === "compact" ? settled : settled + 1);
+  expect(JSON.stringify(message.edit.mock.calls)).not.toContain("next-turn");
+  draft?.push(waitRow("running", "Too late"));
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(message.edit).toHaveBeenCalledTimes(edits);
+});
+
+it.each([
+  { native: true, progress: { nativeTaskCards: true, style: "card" } },
+  { native: false, progress: { style: "compact" } },
+])("leaves a failed wait visible (native: $native)", async (params) => {
+  vi.useFakeTimers();
+  const { draft, message } = await dispatchWait(params);
+  draft?.fail?.("The result could not be delivered");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(message.remove).not.toHaveBeenCalled();
+  expect(JSON.stringify(message.edit.mock.calls.at(-1))).toContain(
+    "The result could not be delivered",
+  );
+});
+
+it.each([
+  { native: true, progress: { nativeTaskCards: true, style: "card" }, keeps: "Image generation" },
+  { native: false, progress: { style: "compact" }, keeps: "No longer waiting" },
+])("closes a failed wait without failure text (native: $native)", async ({ keeps, ...params }) => {
+  vi.useFakeTimers();
+  const { draft, message } = await dispatchWait(params);
+  draft?.push(waitRow("failed", "Image generation"));
+  draft?.fail?.();
+  await vi.advanceTimersByTimeAsync(3_000);
+  const last = JSON.stringify(message.edit.mock.calls.at(-1));
+  expect(last).toContain(keeps);
+  expect(last).not.toContain("Waiting for results");
+  expect(message.remove).not.toHaveBeenCalled();
+  expect(message.release).toHaveBeenCalledOnce();
+});
+
+it("finishes a compact card that a reply turned into a thread", async () => {
+  const { draft, message } = await dispatchWait({
+    native: false,
+    progress: { style: "compact" },
+  });
+  message.remove.mockResolvedValueOnce(false);
+  draft?.retire();
+  await vi.waitFor(() => expect(message.release).toHaveBeenCalledOnce());
+  expect(message.edit.mock.calls).toEqual([[{ text: "No longer waiting" }]]);
+});
+
+it.each([
+  { reason: "no wait takes the card", native: true, progress: { nativeTaskCards: true } },
+  { reason: "no wait takes the compact draft", native: false, progress: { style: "compact" } },
+  {
+    reason: "Slack cannot delete the declined card",
+    native: false,
+    progress: { style: "compact" },
+    removeRejected: true,
+  },
+  {
+    reason: "Slack rejects the native close",
+    native: true,
+    progress: { nativeTaskCards: true },
+    closeRejected: true,
+  },
+])("sends the acknowledgment when $reason", async ({ closeRejected, ...params }) => {
+  if (closeRejected) {
+    stopSlackStreamMock.mockResolvedValueOnce({ rejected: "message_not_in_streaming_state" });
+  }
+  const { draft, message } = await dispatchWait({ ...params, accept: false });
+  await vi.waitFor(() => expect(message.release).toHaveBeenCalledOnce());
+  expect(draft === undefined).toBe(closeRejected === true);
+  const answers = [
+    ...deliverRepliesMock.mock.calls.flatMap(([input]) => input.replies.map(({ text }) => text)),
+    ...[startSlackStreamMock, appendSlackStreamMock, stopSlackStreamMock].flatMap((mock) =>
+      mock.mock.calls.map(([input]) => (input as { text?: string }).text),
+    ),
+  ];
+  expect(answers.filter((text) => text?.includes("Waiting for the test run."))).toHaveLength(1);
+  expect(message.edit).not.toHaveBeenCalled();
+  expect(message.remove).toHaveBeenCalledTimes(closeRejected ? 0 : 1);
 });

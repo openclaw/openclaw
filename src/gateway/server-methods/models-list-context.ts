@@ -57,6 +57,7 @@ export type BuildModelsListResultParams = {
 export type PreparedModelsListRequest = {
   agentId: string;
   params: ModelsListParams;
+  waitForCatalogRefresh?: true;
   includeManualSelection?: boolean;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;

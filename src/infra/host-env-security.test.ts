@@ -103,6 +103,19 @@ describe("sanitizeHostExecEnv", () => {
   });
 });
 
+it("keeps the node service Python layout and rejects host overrides", () => {
+  const baseEnv = { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" };
+  expectEnv(baseEnv, baseEnv);
+  const serviceEnv = { ...baseEnv, OPENCLAW_SERVICE_KIND: "node" };
+  expect(sanitizeHostExecEnv({ baseEnv: serviceEnv }).PYTHONPLATLIBDIR).toBe("lib64");
+  const result = sanitizeHostExecEnvWithDiagnostics({
+    baseEnv: serviceEnv,
+    overrides: { pythonplatlibdir: "lib" },
+  });
+  expect(result.env.PYTHONPLATLIBDIR).toBe("lib64");
+  expect(result.rejectedOverrideBlockedKeys).toEqual(["PYTHONPLATLIBDIR"]);
+});
+
 it("reports blocked and invalid requested overrides", () => {
   const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH"];
   const result = sanitizeHostExecEnvWithDiagnostics({

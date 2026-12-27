@@ -23,8 +23,11 @@ import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
-import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
-import { normalizeTargetForProvider } from "./target-normalization.js";
+import {
+  matchesCurrentTarget,
+  normalizeTarget,
+  resolveAndApplyOutboundThreadId,
+} from "./message-action-threading.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
 export type CrossContextDecoration = {
@@ -33,37 +36,21 @@ export type CrossContextDecoration = {
   presentationBuilder?: (message: string) => MessagePresentation;
 };
 
-function normalizeTarget(channel: ChannelId, raw: string): string | undefined {
-  return normalizeTargetForProvider(channel, raw) ?? raw.trim();
-}
-
 function isCrossContextTarget(params: {
   channel: ChannelId;
   target: string;
   toolContext?: ChannelThreadingToolContext;
 }): boolean {
-  if (
-    params.toolContext &&
-    getChannelPlugin(params.channel)?.threading?.matchesToolContextTarget?.({
-      target: params.target,
-      toolContext: params.toolContext,
-    })
-  ) {
-    return false;
-  }
-  const currentTargets = [
-    params.toolContext?.currentMessagingTarget?.trim(),
-    params.toolContext?.currentChannelId?.trim(),
-  ].filter((target): target is string => Boolean(target));
-  if (currentTargets.length === 0) {
-    return false;
-  }
-  const normalizedTarget = normalizeTarget(params.channel, params.target);
-  if (!normalizedTarget) {
-    return false;
-  }
-  return !currentTargets.some(
-    (currentTarget) => normalizeTarget(params.channel, currentTarget) === normalizedTarget,
+  const { channel, target, toolContext } = params;
+  const hasCurrentTarget =
+    toolContext?.currentMessagingTarget?.trim() || toolContext?.currentChannelId?.trim();
+  return Boolean(
+    hasCurrentTarget &&
+    normalizeTarget(channel, target) &&
+    !matchesCurrentTarget({
+      ...params,
+      matchesToolContextTarget: getChannelPlugin(channel)?.threading?.matchesToolContextTarget,
+    }),
   );
 }
 

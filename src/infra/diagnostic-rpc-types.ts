@@ -1,4 +1,5 @@
 import type { GatewayClientId } from "../../packages/gateway-protocol/src/client-info.js";
+import type { ErrorCode } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
 
 export type SessionEventRowsResetCause =
@@ -56,6 +57,7 @@ type DiagnosticGatewayRpcFields = {
       phase: "response";
       outcome: "ok" | "error" | "unavailable" | "suppressed";
       durationMs: number;
+      errorCode?: ErrorCode | "other";
       firstResponse?: boolean;
       responseBytes?: number;
       sessionsList?: SessionsListAttribution & {
