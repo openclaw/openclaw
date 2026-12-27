@@ -10,24 +10,18 @@ import { FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
 const MAX_FAILOVER_DETAIL_CHARS = 1_000;
+const ATTEMPT_DETAIL_KEYS = ["details", ...FAILOVER_DETAIL_KEYS].toReversed();
 
 function collectFailoverDetailCandidates(
   value: unknown,
   candidates: string[],
   seen: Set<object>,
-  purpose: "classification" | "selected" = "classification",
 ): void {
-  if (purpose === "classification" && candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
+  if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
     return;
   }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     const trimmed = String(value).trim();
-    // This diagnostic came from the selected attempt in an already retained
-    // message. Read its hints once, before the classifier clips or deduplicates.
-    if (purpose === "selected") {
-      candidates.push(withoutRejectedInput(trimmed, "selected"));
-      return;
-    }
     // Clipping can remove the closing quote and make a confirmed rejected
     // value look like a separate service failure in the detail copy.
     const normalized = truncateUtf16Safe(
@@ -52,16 +46,41 @@ function collectFailoverDetailCandidates(
   }
   seen.add(record);
   for (const key of FAILOVER_DETAIL_KEYS) {
-    collectFailoverDetailCandidates(record[key], candidates, seen, purpose);
-    if (purpose === "classification" && candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
+    collectFailoverDetailCandidates(record[key], candidates, seen);
+    if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
       return;
     }
   }
 }
 
 export function selectedRetryText(attempt: Record<string, unknown>): string {
+  // Read only the retained JSON. Field selection stops at a depth limit,
+  // but a quota or wait below it still applies. Walk the last attempt at
+  // each hop without recursion or reopening status and effort selection.
   const parts: string[] = [];
-  collectFailoverDetailCandidates(attempt, parts, new Set(), "selected");
+  const pending: unknown[] = [attempt];
+  const seen = new Set<object>();
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      parts.push(withoutRejectedInput(value.trim(), "selected"));
+      continue;
+    }
+    const record = asOptionalRecord(value);
+    if (!record || seen.has(record)) {
+      continue;
+    }
+    seen.add(record);
+    if (Array.isArray(record.attempts)) {
+      pending.push(record.attempts.at(-1));
+      continue;
+    }
+    for (const key of ATTEMPT_DETAIL_KEYS) {
+      if (record[key] != null) {
+        pending.push(record[key]);
+      }
+    }
+  }
   return parts.join("\n");
 }
 
@@ -89,7 +108,7 @@ function completeAttempts(source: object, preview: unknown): boolean {
       return false;
     }
   }
-  for (const key of ["details", ...FAILOVER_DETAIL_KEYS]) {
+  for (const key of ATTEMPT_DETAIL_KEYS) {
     const child = asOptionalRecord(ownValue(source, key));
     if (child && !completeAttempts(child, record[key])) {
       return false;

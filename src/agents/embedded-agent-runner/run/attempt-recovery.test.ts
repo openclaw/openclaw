@@ -915,6 +915,47 @@ describe("recoverEmbeddedRunAttempt", () => {
   const daily = "Daily limit reached.";
   const mode = `Invalid value for 'mode': "ultra"`;
   const quotedWait = `Invalid value for 'mode': "retry in 75 seconds"`;
+  for (const placement of ["adjacent", "deep"]) {
+    it.each([daily, "Retry in 75 seconds.", quotedWait])(
+      `keeps the selected quota and wait (${placement}, %s)`,
+      async (message) => {
+        let attempt: Record<string, unknown> = {
+          status: 429,
+          message,
+          details: { message: "Too many requests." },
+        };
+        if (placement === "deep") {
+          // Five proxy attempts exceed the field reader's four-hop limit.
+          attempt = { status: 429, details: message };
+          for (let i = 0; i < 4; i++) {
+            attempt = { status: 429, details: { attempts: [attempt] } };
+          }
+        }
+        const error = new APIError(
+          429,
+          { attempts: [attempt] },
+          undefined,
+          new Headers({ "retry-after": "2" }),
+        );
+        const fixture = await recoverAfterTransportDrop({
+          ...projectProviderError(error),
+          noTools: true,
+          replaySafe: true,
+          providerRetryMaxDelayMs:
+            SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+          content: [],
+          diagnostics: [],
+        });
+        if (message === quotedWait) {
+          expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+          expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+        } else {
+          expectNoContinuation(fixture);
+          expect(sleepWithAbort).not.toHaveBeenCalled();
+        }
+      },
+    );
+  }
   for (const source of ["assistant", "prompt"]) {
     it.each([
       [undefined, `Invalid value for 'mode': "daily"`, true],

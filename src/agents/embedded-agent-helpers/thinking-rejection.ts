@@ -435,7 +435,9 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
     if (attempts) {
       superseded ||=
         text === raw && clientStatus === undefined && supersedesParameterError(attempts);
-      attempt = diagnostic;
+      // Explicit details own field selection, but a retry hint can also
+      // sit beside them on the very same attempt.
+      attempt = asOptionalRecord(attempts.at(-1));
       selectedDepth = depth;
       prose.length = 0;
       innerStatus = undefined;
