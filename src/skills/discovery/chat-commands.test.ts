@@ -518,6 +518,70 @@ describe("skill commands", () => {
     },
   );
 
+  it.each([
+    ["four-space indented name after a blank line", "/skill\n\n    demo-skill"],
+    ["tab indented name after a blank line", "/skill\n\n\tdemo-skill"],
+    ["CRLF indented name after a blank line", "/skill\r\n\r\n    demo-skill"],
+    ["uppercase /SKILL with indented name", "/SKILL\n\n    demo-skill"],
+    ["inline code name", "/skill `demo-skill`"],
+    ["backtick fence name", "/skill\n\n```\ndemo-skill\n```"],
+    ["tilde fence name", "/skill\n\n~~~\ndemo-skill\n~~~"],
+    ["unclosed fence name", "/skill\n\n```\ndemo-skill"],
+  ])("detached: keeps a /skill name literal in Markdown code: %s", (_name, text) => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const hiddenText = text.replace("demo-skill", "hidden-skill");
+    expect(expand(text, [demo], [demo, hidden], true)).toEqual({ body: text, skills: [] });
+    expect(expand(hiddenText, [], [hidden], true)).toEqual({ body: hiddenText, skills: [] });
+  });
+
+  it.each([
+    ["name on the next line", "/skill\ndemo-skill"],
+    ["name after a blank line and one space", "/skill\n\n demo-skill"],
+    ["name after a blank line and three spaces", "/skill\n\n   demo-skill"],
+    ["name with indented args", "/skill demo-skill\n\n    hidden-skill"],
+  ])("detached: still resolves a /skill name outside code: %s", (_name, text) => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    expect(expand(text, [demo], [demo, hidden], true).skills).toEqual([demo]);
+    const hiddenText = text.replace("demo-skill", "hidden-skill");
+    expect(expand(hiddenText, [], [hidden], true).error).toContain(
+      'Skill "hidden-skill" is not available',
+    );
+  });
+
+  it("interactive /skill name in indented code keeps the established syntax", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    expect(expand("/skill\n\n    demo-skill", [demo]).skills).toEqual([demo]);
+    expect(expand("/skill\n\n    hidden-skill", [], [hidden]).error).toContain(
+      'Skill "hidden-skill" is not available',
+    );
+  });
+
+  it("detached: expands a bare dollar reference after a code-literal /skill name", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    for (const text of [
+      "/skill\n\n    hidden-skill\n\nRun $demo-skill",
+      "/skill `hidden-skill` run $demo-skill",
+    ]) {
+      const result = expand(text, [demo], [demo, hidden], true);
+      expect(result.error).toBeUndefined();
+      expect(result.skills).toEqual([demo]);
+    }
+  });
+
+  it("detached: does not render a bundle template for a code-literal /skill name", () => {
+    const bundle = {
+      ...makeCommand("demo_skill", "demo-skill"),
+      promptTemplate: "Template $ARGUMENTS",
+    };
+    const text = "/skill\n\n    demo-skill retries";
+    expect(expand(text, [bundle], undefined, true)).toEqual({ body: text, skills: [] });
+    expect(expand(text, [bundle]).body).toBe("Template retries");
+  });
+
   it("expands a bare dollar reference after an indented slash example", () => {
     const demo = makeCommand("demo_skill", "demo-skill");
     const hidden = makeCommand("hidden_skill", "hidden-skill");

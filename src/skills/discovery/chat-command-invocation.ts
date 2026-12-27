@@ -117,15 +117,24 @@ export function hasLeadingSlashInvocation(
   if (index < 0 || text[index] !== "/") {
     return false;
   }
+  if (options?.markdownCodeLiteral !== true) {
+    return true;
+  }
+  const codeRanges = findCodeRegions(text, {
+    includeImageDescriptionCode: true,
+    includeLinkResourceRegions: true,
+  });
+  if (isInsideCode(index, codeRanges)) {
+    return false;
+  }
+  const skillCommand = /^\/skill(?=\s|$)/iu.exec(text.slice(index));
+  if (!skillCommand) {
+    return true;
+  }
+  const nameOffset = text.slice(index + skillCommand[0].length).search(/\S/u);
   return (
-    options?.markdownCodeLiteral !== true ||
-    !isInsideCode(
-      index,
-      findCodeRegions(text, {
-        includeImageDescriptionCode: true,
-        includeLinkResourceRegions: true,
-      }),
-    )
+    nameOffset < 0 ||
+    !isInsideCode(index + skillCommand[0].length + nameOffset, codeRanges)
   );
 }
 
