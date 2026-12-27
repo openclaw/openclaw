@@ -132,7 +132,7 @@ When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-rem
 | --------------------------------------------------------------------------------------------- | ---------------------- | -------------------------------------------- |
 | A member's browser asks to sign in                                                            | **Approval requested** | The browser approval dialog                  |
 | A member or node asks to join                                                                 | **Approval requested** | **Access → People**                          |
-| A member used a recovery kit to set up a browser or replace its keys                          | **Account security**   | That member in **Access → People**           |
+| A member used a recovery kit to set up a browser                                              | **Account security**   | That member in **Access → People**           |
 | v2: anyone's recovery kit was used to add a device or replace its keys                        | **Account security**   | **Access**                                   |
 | Remote access is off because a key file is missing or doesn't match, or newer keys are in use | **Account security**   | **Move to new keys**, on the claw's computer |
 
