@@ -1956,9 +1956,28 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-1-96000", "First answer."]);
   });
 
+  it("reuses a warm connection that spoke in the same recording", async () => {
+    const f = await fixture("bidi");
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const failed = lastRealtimeBridgeParams();
+    failed.onClose?.("error");
+    await vi.waitFor(() => expect(lastRealtimeBridgeParams()).not.toBe(failed));
+    const warm = harness.lastRealtimeBridge();
+    await vi.waitFor(() =>
+      expect(
+        harness.sentUserMessages(warm.session).some((text) => text.includes("lost a speaker")),
+      ).toBe(true),
+    );
+    await f.audio(OWNER, 2);
+    expect(lastRealtimeBridgeParams()).toBe(warm.bridgeParams);
+    await f.manager.leave({ guildId: "g1" });
+  });
+
   it.each([
     "exact",
     "missing final",
+    "replayed without final",
     "paraphrased",
     "after response done",
     "recording replaced",
@@ -1982,6 +2001,15 @@ defineDiscordVoiceTests((harness) => {
         true,
       ),
     );
+    if (mode === "replayed without final") {
+      warm.bridgeParams.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+      warm.bridgeParams.onEvent?.({ direction: "client", type: "session.reconnect.ready" });
+      await vi.waitFor(() =>
+        expect(
+          harness.sentUserMessages(warm.session).filter((text) => text.includes(notice)),
+        ).toHaveLength(2),
+      );
+    }
     if (mode !== "paraphrased without start") {
       warm.bridgeParams.onEvent?.({
         direction: "server",
@@ -2001,7 +2029,7 @@ defineDiscordVoiceTests((harness) => {
     if (doneFirst) {
       warm.bridgeParams.onResponseDone?.({ status: "completed", responseId: "notice" });
     }
-    if (mode !== "missing final") {
+    if (mode !== "missing final" && mode !== "replayed without final") {
       warm.bridgeParams.onTranscript?.(
         "assistant",
         mode.startsWith("paraphrased") ? "I lost the speaker connection." : notice,

@@ -68,6 +68,7 @@ export class DiscordRealtimeSpeakerSession {
   private readonly turns: DiscordRealtimeTurns;
   private readonly consults: DiscordRealtimeConsults;
   private recordingOrigin: DiscordVoiceTranscriptCapture | null | undefined;
+  private noticeCapture: DiscordVoiceTranscriptCapture | null | undefined;
   private readonly pendingQuestions: DiscordRealtimeRecordingInput[] = [];
   private readonly questionReady = new WeakMap<
     DiscordRealtimeRecordingInput,
@@ -558,12 +559,18 @@ export class DiscordRealtimeSpeakerSession {
 
   notify(text: string): void {
     const source = this.speechSource();
-    this.noteRecordingOrigin(source.capture);
+    this.noticeCapture =
+      this.noticeCapture === undefined || this.noticeCapture === source.capture
+        ? source.capture
+        : null;
     this.playback.enqueueExactSpeechMessage(text, source);
   }
 
   canReuseForCapture(capture: DiscordVoiceTranscriptCapture | undefined): boolean {
-    return this.recordingOrigin === undefined || this.recordingOrigin === (capture ?? null);
+    return (
+      (this.noticeCapture === undefined || this.noticeCapture === (capture ?? null)) &&
+      (this.recordingOrigin === undefined || this.recordingOrigin === (capture ?? null))
+    );
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
