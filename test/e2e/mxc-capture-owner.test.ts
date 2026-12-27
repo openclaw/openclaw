@@ -1,12 +1,36 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { createPluginSourceCaptureRoot } from "../../src/plugins/plugin-source-capture-directory.js";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import {
   inspectFixtureCaptureRoots,
   matchesFixtureRemovalFailure,
 } from "./mxc-capture-owner.test-support.js";
+
+describe("sandbox state removal after runtime owner retirement", () => {
+  let capture: ReturnType<typeof createPluginSourceCaptureRoot> | undefined;
+  let journal: string | undefined;
+  // Registered before the file fixture, like the installed runtime's outer afterEach.
+  afterEach(async () => {
+    expect(journal).toBeDefined();
+    expect((await fs.lstat(journal!)).isFile()).toBe(true);
+    await capture?.release();
+  });
+  const state = useSandboxRegistryState("mxc-owner-order-", undefined, {
+    async afterRuntimeTeardown() {
+      expect((await fs.stat(state.root)).isDirectory()).toBe(true);
+      await expect(fs.lstat(journal!)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  });
+  it("keeps a real SQLite capture token intact until its case owner releases it", async () => {
+    capture = createPluginSourceCaptureRoot(state.root, "fixture-source-", "state");
+    const observation = await inspectFixtureCaptureRoots(state.root);
+    expect(observation.pairs).toHaveLength(1);
+    journal = observation.pairs[0]?.[1];
+  });
+});
 
 it("requires the original rm EPERM from the exact case root", () => {
   const error = Object.assign(new Error("fixture"), {

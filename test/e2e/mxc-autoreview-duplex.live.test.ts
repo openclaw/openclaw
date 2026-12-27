@@ -12,7 +12,7 @@ import { createConfig } from "../../src/agents/sandbox/context-custody.test-supp
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { readConfigFileSnapshot } from "../../src/config/io.js";
-import { isMissingPathError } from "../../src/infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import {
   createPluginCache,
   retirePluginCache,
@@ -50,8 +50,36 @@ import {
 } from "./mxc-capture-owner.test-support.js";
 
 let stateRemovalRefused = false;
-const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, (error) => {
-  stateRemovalRefused = matchesFixtureRemovalFailure(error, state.root);
+const witnessedJournals = new Set<string>();
+const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, {
+  observeError(error) {
+    stateRemovalRefused = matchesFixtureRemovalFailure(error, state.root);
+  },
+  async afterRuntimeTeardown() {
+    // The runtime's outer afterEach closes prepared model snapshots and waits for
+    // plugin cache retirement. Verify the witnessed journals before removing state.
+    const states = await Promise.all(
+      [...witnessedJournals].map((journal) =>
+        fs.lstat(journal).then(
+          () => "present",
+          (error: unknown) => (hasErrnoCode(error, "ENOENT") ? "absent" : "unreadable"),
+        ),
+      ),
+    );
+    const { counts } = await inspectFixtureCaptureRoots(state.root);
+    console.info(
+      "[mxc-autoreview] capture ownership after runtime teardown",
+      JSON.stringify({
+        witnessedJournals: states.length,
+        absentJournals: states.filter((status) => status === "absent").length,
+        unreadableJournals: states.filter((status) => status === "unreadable").length,
+        ...counts,
+      }),
+    );
+    expect(counts.capped).toBe(false);
+    expect(counts.ordinary.journals + counts.compact.journals).toBe(0);
+    expect(states.every((status) => status === "absent")).toBe(true);
+  },
 });
 const api = "openai-completions";
 const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
@@ -61,7 +89,7 @@ const installBudgetMs = 420_000;
 let identities: Awaited<ReturnType<typeof identifyFixtureOwners>> = [];
 let observedBrokers: () => ReturnType<typeof brokerHost.createAttachmentBrokerHost>[] = () => [];
 
-// The registry fixture owns removal in afterEach. A Windows recursive rm error reports
+// The registry fixture owns removal after the runtime retires. A Windows recursive rm error reports
 // only its top directory, so classify survivors after that failure and keep the original error.
 afterAll(async () => {
   if (!enabled || !state.root) {
@@ -235,7 +263,12 @@ beforeEach(async () => {
 
 async function logCaptureRoots(stage: string) {
   const counts = await inspectFixtureCaptureRoots(state.root).then(
-    (observation) => observation.counts,
+    (observation) => {
+      for (const [, journal] of observation.pairs) {
+        witnessedJournals.add(journal);
+      }
+      return observation.counts;
+    },
     () => ({ status: "unavailable" }),
   );
   console.info(`[mxc-autoreview] capture generations ${stage}`, JSON.stringify(counts));
@@ -366,6 +399,8 @@ it.runIf(enabled)(
     resources.defer(
       await ensurePluginRegistryLoaded({ scope: "local-agent", config, workspaceDir: workspace }),
     );
+    await logCaptureRoots("after plugin activation");
+    expect(witnessedJournals.size).toBeGreaterThan(0);
     await fs.writeFile(path.join(workspace, "AGENTS.md"), marker);
     const sessionKey = "agent:main:mxc-autoreview";
     const snapshot = await buildSkillSnapshot(workspace, { config, skillFilter: ["autoreview"] });

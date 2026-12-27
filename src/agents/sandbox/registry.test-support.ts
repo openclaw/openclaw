@@ -28,9 +28,28 @@ export function acquireSandboxGatewayOwner(configRoot: string) {
 export function useSandboxRegistryState(
   prefix: string,
   dispose = () => {},
-  observeRemovalError?: (error: unknown) => void,
+  removal?: {
+    afterRuntimeTeardown: () => Promise<void>;
+    observeError?: (error: unknown) => void;
+  },
 ) {
-  const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  const dirs = useAutoCleanupTempDirTracker((cleanup) => {
+    const remove = () => {
+      try {
+        cleanup();
+      } catch (error) {
+        removal?.observeError?.(error);
+        throw error;
+      }
+    };
+    if (removal) {
+      beforeEach(({ onTestFinished }) => {
+        onTestFinished(async () => {
+          await removal.afterRuntimeTeardown();
+          remove();
+        });
+      });
+    }
     afterEach(async () => {
       dispose();
       vi.restoreAllMocks();
@@ -39,14 +58,11 @@ export function useSandboxRegistryState(
       await closeStateDatabaseForTest();
       clearRuntimeConfigSnapshot();
       vi.unstubAllEnvs();
-      try {
-        cleanup();
-      } catch (error) {
-        observeRemovalError?.(error);
-        throw error;
+      if (!removal) {
+        remove();
       }
-    }),
-  );
+    });
+  });
   const state = { root: "", make: (...args: Parameters<typeof dirs.make>) => dirs.make(...args) };
   beforeEach(() => {
     state.root = dirs.make(prefix);

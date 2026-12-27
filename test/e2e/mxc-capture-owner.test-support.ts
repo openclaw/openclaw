@@ -55,7 +55,7 @@ function layoutCounts() {
 
 export async function inspectFixtureCaptureRoots(root: string) {
   const counts = { ordinary: layoutCounts(), compact: layoutCounts(), capped: false };
-  const pairs: string[][] = [];
+  const pairs: Array<[string, string]> = [];
   const tmp = path.join(root, "tmp");
   if (!(await physical(root, true)) || !(await physical(tmp, true))) {
     return { counts, pairs };
