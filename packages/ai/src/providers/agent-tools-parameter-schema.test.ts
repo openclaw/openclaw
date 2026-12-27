@@ -230,16 +230,30 @@ it.each(["anyOf", "oneOf"])("ignores false when counting required %s fields", (k
   expect(() => validate(parameters, {})).toThrow(/city/);
 });
 
-it("keeps the root requirements when a union has an empty alternative", () => {
-  const parameters = normalize({
-    ...reference("place"),
-    $defs: { place: required({ city: { type: "string" } }) },
-    anyOf: [required({ unit: { type: "string" } }), {}],
-  });
-  expect(validate(parameters, { city: "Paris" })).toEqual({ city: "Paris" });
-  expect(Compile(parameters).Check({ city: "Paris", unit: 1 })).toBe(true);
-  expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
-});
+it.each([{}, true, required({})])(
+  "advertises optional fields beside %j without requiring their values",
+  (empty) => {
+    const parameters = normalize({
+      ...reference("place"),
+      $defs: { place: required({ city: { type: "string" } }) },
+      anyOf: [
+        required({ unit: { type: "string", enum: ["C", "F"], description: "Temperature scale" } }),
+        empty,
+      ],
+    });
+    const city = { city: "Paris" };
+    expect(validate(parameters, city)).toEqual(city);
+    expect(Compile(parameters).Check({ ...city, unit: 1 })).toBe(true);
+    expect(() => validate(parameters, { unit: "C" })).toThrow(/city/);
+    const [tool] = convertTools([{ name: "forecast", description: "", parameters }], {
+      strict: false,
+    });
+    expect(tool).toHaveProperty("parameters.properties.unit", {
+      description: "Temperature scale",
+      examples: ["C", "F"],
+    });
+  },
+);
 
 describe("filtered Responses parameter constraints", () => {
   const text = { type: "string" };
@@ -272,6 +286,18 @@ describe("filtered Responses parameter constraints", () => {
     expect(validator.Check({ id: "1", "x-city": "Oslo" })).toBe(true);
     expect(validator.Check({ id: "1", "x-city": 1 })).toBe(false);
     expect(validator.Check({ id: "1", city: "Oslo" })).toBe(false);
+  });
+
+  it("intersects numeric choices before a Responses filter drops allOf", () => {
+    const parameters = project({
+      ...required({ level: { ...reference("level"), enum: [2, 3] } }),
+      $defs: { level: { type: "integer", enum: [1, 2] } },
+    });
+    expect(parameters).toHaveProperty("properties.level.enum", [2]);
+    expect(validate(parameters, { level: 2 })).toEqual({ level: 2 });
+    for (const level of [1, 3]) {
+      expect(() => validate(parameters, { level })).toThrow(/level/);
+    }
   });
 
   it("accepts a name evaluated by a pattern even when a different branch narrows it", () => {

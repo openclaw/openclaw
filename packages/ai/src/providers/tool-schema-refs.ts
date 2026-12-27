@@ -267,6 +267,20 @@ function intersectProperty(base: unknown, other: unknown): unknown {
     : undefined;
 }
 
+function isScalarEnum(value: unknown): value is (string | number | boolean | null)[] {
+  // Structured enum values require structural equality rather than Set membership.
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        item === null ||
+        typeof item === "string" ||
+        typeof item === "number" ||
+        typeof item === "boolean",
+    )
+  );
+}
+
 function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<string, unknown>) {
   if (
     needsSeparateScope(target, siblings) ||
@@ -285,7 +299,7 @@ function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<st
       merged.required = uniqueValues([...original, ...value]);
     } else if (key === "allOf" && Array.isArray(original) && Array.isArray(value)) {
       merged.allOf = [...original, ...value];
-    } else if (key === "enum" && isStringArray(original) && isStringArray(value)) {
+    } else if (key === "enum" && isScalarEnum(original) && isScalarEnum(value)) {
       const allowed = new Set(value);
       const common = original.filter((item) => allowed.has(item));
       if (common.length === 0) {

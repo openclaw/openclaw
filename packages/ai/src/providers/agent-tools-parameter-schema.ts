@@ -432,19 +432,23 @@ function normalizeToolParameterSchemaForPolicy(
     base.additionalProperties === undefined &&
     (base.unevaluatedProperties === false || isSchemaRecord(base.unevaluatedProperties));
 
+  let acceptsAnyObject = false;
   for (const entry of variants) {
-    if (
-      !evaluatesNames &&
-      flattenableVariantKey === "anyOf" &&
-      (entry === true || (isSchemaRecord(entry) && Object.keys(entry).length === 0))
-    ) {
-      return applyProviderCleaning(root);
-    }
     if (!isSchemaRecord(entry)) {
+      acceptsAnyObject ||= entry === true;
       continue;
     }
-    const props = isSchemaRecord(entry.properties) ? entry.properties : {};
-    for (const [key, value] of Object.entries(props)) {
+    const fields = isSchemaRecord(entry.properties) ? Object.entries(entry.properties) : [];
+    const requiredFields = filterStringEntries(entry.required);
+    if (
+      fields.length === 0 &&
+      requiredFields.length === 0 &&
+      (entry.type === undefined || entry.type === "object") &&
+      hasOnlyFieldDeclarations(entry)
+    ) {
+      acceptsAnyObject = true;
+    }
+    for (const [key, value] of fields) {
       const alternatives = propertyAlternatives.get(key);
       if (alternatives) {
         alternatives.push(value);
@@ -452,7 +456,7 @@ function normalizeToolParameterSchemaForPolicy(
         propertyAlternatives.set(key, [value]);
       }
     }
-    for (const key of filterStringEntries(entry.required)) {
+    for (const key of requiredFields) {
       requiredCounts.set(key, (requiredCounts.get(key) ?? 0) + 1);
     }
   }
@@ -504,6 +508,20 @@ function normalizeToolParameterSchemaForPolicy(
     const declared = Object.hasOwn(rootProperties, key);
     if (alternatives.length !== variants.length) {
       if (declared) {
+        continue;
+      }
+      if (acceptsAnyObject && flattenableVariantKey === "anyOf" && !evaluatesNames) {
+        // An empty branch accepts any value. Advertise the field and its
+        // suggested choices without making the other branch mandatory.
+        const hint = alternatives.find(isSchemaRecord);
+        const examples = uniqueValues(
+          alternatives.flatMap((option) => extractEnumValues(option) ?? []),
+        );
+        setOwnSchemaProperty(mergedProperties, key, {
+          ...(typeof hint?.title === "string" ? { title: hint.title } : {}),
+          ...(typeof hint?.description === "string" ? { description: hint.description } : {}),
+          ...(examples.length ? { examples } : {}),
+        });
         continue;
       }
       if (dynamic) {

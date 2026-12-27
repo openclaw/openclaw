@@ -19,6 +19,7 @@ import {
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
 import type { BundleMcpToolRuntime, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
@@ -591,6 +592,38 @@ describe("createBundleMcpToolRuntime", () => {
     expect(validate("en-US", "en")).toMatchObject({ billing: { language: "en-US" } });
     expect(() => validate("en", "en-US")).toThrow(/shipping/);
     expect(() => validate("xx", "en")).toThrow(/billing/);
+  });
+
+  it("checks MCP arguments before applying Responses keyword exclusions", () => {
+    const inputSchema = {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+      unevaluatedProperties: false,
+      anyOf: [{}, { patternProperties: { "^x-": { type: "string" } } }],
+    };
+    const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
+    const tools = buildBundleMcpToolsFromCatalog({ catalog });
+    for (const unsupportedToolSchemaKeywords of [["not"], ["not", "if", "then", "allOf"]]) {
+      const tool = firstTool({
+        tools: finalizeAgentTools({
+          tools,
+          modelApi: "openai-responses",
+          modelCompat: { unsupportedToolSchemaKeywords },
+          hookContext: {},
+          wrapBeforeToolCallHook: false,
+        }),
+      });
+      const validate = (name: string) =>
+        validateToolArguments(tool, {
+          type: "toolCall",
+          id: "call",
+          name: tool.name,
+          arguments: { id: "1", [name]: "Oslo" },
+        });
+      expect(validate("x-city")).toEqual({ id: "1", "x-city": "Oslo" });
+      expect(() => validate("other")).toThrow(/validation/i);
+    }
   });
 
   it("keeps root fields callable when an MCP input schema uses a root union (#128743)", async () => {
