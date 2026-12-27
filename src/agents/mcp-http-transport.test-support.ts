@@ -13,7 +13,7 @@ export function initializedFetch(params: {
   onGet: () => Promise<Response> | Response;
   onInitialize?: () => Response | undefined;
   sessionId?: string | null;
-  onDelete?: (init: RequestInit) => Response | void;
+  onDelete?: (init: RequestInit) => Response | Promise<Response> | void;
   onPost?: (message: { id?: string | number; method?: string }) => Promise<Response> | Response;
 }) {
   return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
