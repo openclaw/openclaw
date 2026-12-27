@@ -225,14 +225,12 @@ describe("chat transcript full-message recovery", () => {
     pane.props.displayFacts = { forRow: (id) => (id === "prompt" ? fact : undefined) };
     const user = { role: "user", content: "Preview" };
     const oversized = { truncated: true, reason: "oversized" };
+    const bounded = { ...oversized, boundedTail: true };
     pane.props.messages = [
-      { ...user, __openclaw: { id: "prompt", ...oversized, boundedTail: true } },
+      { ...user, __openclaw: { id: "prompt", ...bounded } },
       previewMessage,
       { ...user, __openclaw: { id: "ordinary", ...oversized } },
-      {
-        ...user,
-        __openclaw: { id: "draft", ...oversized, boundedTail: true, kind: "pending-send" },
-      },
+      { ...user, __openclaw: { id: "draft", ...bounded, kind: "pending-send" } },
       { ...user, __openclaw: { id: "legacy", truncated: true } },
     ];
     await shows(pane, "Recovered reply");
@@ -263,11 +261,9 @@ describe("chat transcript full-message recovery", () => {
         { entry: undefined, maxHistoryBytes: cap * 1024, messageId: undefined },
       );
       expect(messages).toHaveLength(cap === 8 ? 1 : 2);
-      if (scenario === "final") {
-        messages.unshift(parts[0]);
-      }
-      if (scenario === "commentary") {
-        messages.push(parts[1]);
+      if (scenario === "final" || scenario === "commentary") {
+        const intact = scenario === "final" ? 0 : 1;
+        messages.splice(intact, 0, parts[intact]);
       }
       const sessionId = "physical-session";
       const target = { sessionKey: "agent:work:main", agentId: "work" };
@@ -321,9 +317,12 @@ describe("chat transcript full-message recovery", () => {
         expect(await read()).toBeNull();
         const block = (text: string) => ({ type: "text", text });
         const message = { ...base, content: [block(commentary), block(final)] };
-        request.mockReturnValueOnce({ sessionId, messages: [parts[0], messages[0]] });
-        request.mockReturnValueOnce({ ok: true, message });
-        expect((await read())?.message).toEqual([parts[0], { ...base, content: [block(final)] }]);
+        for (const first of [parts[0], messages[0]]) {
+          request.mockReturnValueOnce({ sessionId, messages: [first, messages[0]] });
+          request.mockReturnValueOnce({ ok: true, message });
+          const restored = first === parts[0] ? first : { ...base, content: [block(commentary)] };
+          expect((await read())?.message).toEqual([restored, { ...base, content: [block(final)] }]);
+        }
       }
     },
   );

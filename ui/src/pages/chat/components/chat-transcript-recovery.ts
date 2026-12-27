@@ -1,6 +1,6 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   savedReplyIdentity,
+  isOversized,
   messageRecoveryKey,
   resolveFullMessageRecovery,
   type AssistantMessageExpansionState,
@@ -80,15 +80,7 @@ export function projectTranscriptRecovery(
   };
   const revision = getExpansionStateVersion(expandedAssistantMessages);
   const get = (messageId: string) => expandedAssistantMessages.get(recoveryKey(messageId));
-  const markers = oversizedReplies(props.messages, [], () =>
-    props.messages.filter((source) => {
-      const record = asNullableRecord(source);
-      return (
-        record?.role === "assistant" &&
-        asNullableRecord(record["__openclaw"])?.reason === "oversized"
-      );
-    }),
-  );
+  const markers = oversizedReplies(props.messages, [], () => props.messages.filter(isOversized));
   const parts = markers.map((source) => {
     const state = resolveFullMessageRecovery(source, "assistant", {
       displayFacts: props.displayFacts,
@@ -105,11 +97,10 @@ export function projectTranscriptRecovery(
         return props.messages.flatMap((row) => {
           const id = savedReplyIdentity(row);
           const group = groups.get(id);
-          if (!group) {
-            return [row];
+          if (group) {
+            groups.set(id, []);
           }
-          groups.set(id, []);
-          return group;
+          return group ?? [row];
         });
       });
   return {

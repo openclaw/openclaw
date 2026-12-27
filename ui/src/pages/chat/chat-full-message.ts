@@ -10,6 +10,7 @@ import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   savedReplyIdentity,
+  isOversized,
   resolveSourceMessageId,
   resolveCappedMessageId,
 } from "./chat-message-recovery.ts";
@@ -20,9 +21,6 @@ import type { SidebarFullMessageLoader } from "./components/chat-sidebar-content
 import type { projectTranscriptRecovery } from "./components/chat-transcript-recovery.ts";
 
 const isCapped = (row: unknown) => Boolean(resolveCappedMessageId(row, "assistant"));
-function blockCount(rows: unknown[]) {
-  return rows.flatMap((row) => asOptionalRecord(row)?.content ?? []).length;
-}
 
 export async function loadFullMessage(
   state: ChatPageHost,
@@ -49,6 +47,7 @@ export async function loadFullMessage(
     request.sessionId ??
     (owned && (source || !sameTranscript) ? scope.displayedSessionId : undefined);
   const key =
+    !source &&
     owned &&
     sameTranscript &&
     scope.sessionId !== undefined &&
@@ -56,7 +55,7 @@ export async function loadFullMessage(
     scope.lifecycleRevision !== undefined
       ? JSON.stringify([messageId, maxChars])
       : null;
-  const cached = !source && key && scope.messages.get(key);
+  const cached = key && scope.messages.get(key);
   if (cached) {
     return cached;
   }
@@ -91,22 +90,35 @@ export async function loadFullMessage(
     return null;
   }
   const message = result?.ok ? asOptionalRecord(result.message) : undefined;
-  if (partial && partial.length > 1 && Array.isArray(message?.content)) {
-    const before = partial.slice(0, partial.findIndex(isCapped));
-    const after = partial.slice(partial.findLastIndex(isCapped) + 1);
-    const content = message.content.slice(
-      blockCount(before),
-      message.content.length - blockCount(after),
-    );
-    if (!content.length || message.role !== "assistant" || isCapped(message)) {
+  if (partial && partial.length > 1 && message) {
+    const blocks = message.content;
+    if (!Array.isArray(blocks) || message.role !== "assistant" || isCapped(message)) {
       return null;
     }
-    const first = asOptionalRecord(partial.find(isCapped));
-    const meta = { ...asOptionalRecord(first?.["__openclaw"]) };
-    delete meta.truncated;
-    delete meta.reason;
-    const restored = { ...(after.length ? first : message), content, __openclaw: meta };
-    return { ok: true, message: [...before, restored, ...after] };
+    const widths = partial.map((row) =>
+      isCapped(row) ? null : [asOptionalRecord(row)?.content ?? []].flat().length,
+    );
+    const count = widths.filter((width) => width === null).length;
+    const missing =
+      (blocks.length - widths.reduce<number>((sum, width) => sum + (width ?? 0), 0)) / count;
+    if (missing < 1 || (count > 1 && missing !== 1)) {
+      return null;
+    }
+    let offset = 0;
+    for (const [i, row] of partial.entries()) {
+      const start = offset;
+      offset += widths[i] ?? missing;
+      if (widths[i] !== null) {
+        continue;
+      }
+      const entry = asOptionalRecord(row);
+      const meta = { ...asOptionalRecord(entry?.["__openclaw"]) };
+      delete meta.truncated;
+      delete meta.reason;
+      const original = i === partial.length - 1 ? message : entry;
+      partial[i] = { ...original, content: blocks.slice(start, offset), __openclaw: meta };
+    }
+    return { ok: true, message: partial };
   }
   if (
     key &&
@@ -138,13 +150,11 @@ export async function recoverTranscriptMessage(
     return;
   }
   const candidates = props.messages.filter((entry) => resolveSourceMessageId(entry) === messageId);
-  const oversized = candidates.find(
-    (entry) => asOptionalRecord(asOptionalRecord(entry)?.["__openclaw"])?.reason === "oversized",
-  );
+  const oversized = candidates.find(isOversized);
   const source = oversized ?? candidates.find(isCapped);
   const record = asOptionalRecord(source);
-  const anchored =
-    oversized && persistedMessageEntryId(source) === messageId && savedReplyIdentity(source);
+  const persisted = persistedMessageEntryId(source) === messageId;
+  const anchored = oversized && persisted && savedReplyIdentity(source);
   const result = await loader({
     sessionKey: props.sessionKey,
     ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
@@ -161,7 +171,7 @@ export async function recoverTranscriptMessage(
   if (
     record?.role === message.role &&
     (message.role === "assistant" || message.role === "user") &&
-    persistedMessageEntryId(source) === messageId &&
+    persisted &&
     resolveCappedMessageId(source, message.role) === messageId
   ) {
     props.displayFacts?.forRow(messageId)?.write({

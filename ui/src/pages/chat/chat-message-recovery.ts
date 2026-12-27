@@ -6,6 +6,9 @@ import type { ChatDisplayFacts } from "../../lib/chat/row-display-facts.ts";
 import { nativeHistoryMessagePosition } from "./chat-history-pagination.ts";
 import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 
+export const isOversized = (row: unknown) =>
+  asNullableRecord(asNullableRecord(row)?.["__openclaw"])?.reason === "oversized";
+
 export function savedReplyIdentity(message: unknown) {
   const row = asNullableRecord(message);
   const meta = asNullableRecord(row?.["__openclaw"]);
@@ -56,15 +59,12 @@ export function resolveFullMessageRecovery(
         }
       : undefined;
   const live = messageId ? options.getAssistantMessageExpansion?.(messageId) : undefined;
-  const state = live?.status === "loaded" ? live : (retained ?? live);
-  if (state?.status === "loaded" && Array.isArray(state.message)) {
-    const identity = savedReplyIdentity(message);
-    if (
-      !identity ||
-      state.message.length < 2 ||
-      !state.message.every((row) => savedReplyIdentity(row) === identity)
-    ) {
-      return messageId && options.canFetchFullMessage ? { messageId, state: undefined } : undefined;
+  let state = live?.status === "loaded" ? live : (retained ?? live);
+  const rows = state?.status === "loaded" && state.message;
+  if (Array.isArray(rows)) {
+    const id = savedReplyIdentity(message);
+    if (!id || rows.length < 2 || rows.some((row) => savedReplyIdentity(row) !== id)) {
+      state = undefined;
     }
   }
   return messageId && (options.canFetchFullMessage || retained) ? { messageId, state } : undefined;
