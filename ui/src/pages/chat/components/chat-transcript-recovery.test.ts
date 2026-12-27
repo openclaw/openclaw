@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { prepareChatHistoryResponsePage } from "../../../../../src/gateway/chat-history-response-page.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { sessionListResult } from "../../../test-helpers/chat-model.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { createRefreshChatPane } from "../chat-pane-history.test-support.ts";
@@ -275,6 +276,9 @@ describe("chat transcript full-message recovery", () => {
       const { state, context } = createRefreshChatPane(client);
       state.sessionKey = target.sessionKey;
       state.currentSessionId = sessionId;
+      state.sessionsResult = sessionListResult(1, [
+        { key: state.sessionKey, sessionId, kind: "direct", updatedAt: 1, lifecycleRevision: "v1" },
+      ]);
       state.chatMessages = [previewMessage, ...messages];
       const cache = state.chatMessagesBySession;
       const snapshot = { messages, pagination: { hasMore: false } as const, sessionId };
@@ -282,11 +286,12 @@ describe("chat transcript full-message recovery", () => {
       const load = createSidebarFullMessageLoader(state, context.gateway);
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
-      for (const online of [true, false]) {
-        const pane = mountTranscript("saved-parts", online ? load : null);
+      const facts = () => createChatDisplayFacts(cache, state, target);
+      for (const mode of ["load", "remount", "offline"]) {
+        const pane = mountTranscript("saved-parts", mode === "offline" ? null : load);
         Object.assign(pane.props, {
           messages,
-          displayFacts: createChatDisplayFacts(cache, state, target),
+          displayFacts: mode === "remount" ? undefined : facts(),
           runActive: true,
           runId: "current",
           stream: "Live answer",
@@ -309,15 +314,18 @@ describe("chat transcript full-message recovery", () => {
       if (scenario === "collapsed") {
         const anchor = { sessionKey: target.sessionKey, sessionId, messageId: "answer", limit: 1 };
         expect(request.mock.calls[0]?.slice(0, 2)).toMatchObject(["chat.history", anchor]);
+        const detail = { ...target, messageId: "answer", maxChars: 8_000_000 };
+        expect(await load!(detail)).toEqual(fullMessage(final));
+        state.chatDisplayedLeafEntryId = "next";
         const moved = { ...transcriptPosition, rawSeq: 3 };
         const wrong = { ...parts[1]!, __openclaw: { ...meta, transcriptPosition: moved } };
         request.mockReturnValueOnce({ sessionId, messages: [parts[0], wrong] });
-        const read = () =>
-          load!({ ...target, messageId: "answer", source: messages[0], maxChars: 8_000_000 });
+        const read = () => load!({ ...detail, source: messages[0] });
         expect(await read()).toBeNull();
         const block = (text: string) => ({ type: "text", text });
         const message = { ...base, content: [block(commentary), block(final)] };
         for (const first of [parts[0], messages[0]]) {
+          state.chatDisplayedLeafEntryId = first === parts[0] ? "single" : "both";
           request.mockReturnValueOnce({ sessionId, messages: [first, messages[0]] });
           request.mockReturnValueOnce({ ok: true, message });
           const restored = first === parts[0] ? first : { ...base, content: [block(commentary)] };

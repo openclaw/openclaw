@@ -9,7 +9,7 @@ import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 export const isOversized = (row: unknown) =>
   asNullableRecord(asNullableRecord(row)?.["__openclaw"])?.reason === "oversized";
 
-export function savedReplyIdentity(message: unknown) {
+export function savedReplyKey(message: unknown) {
   const row = asNullableRecord(message);
   const meta = asNullableRecord(row?.["__openclaw"]);
   const position = nativeHistoryMessagePosition(message);
@@ -62,8 +62,8 @@ export function resolveFullMessageRecovery(
   let state = live?.status === "loaded" ? live : (retained ?? live);
   const rows = state?.status === "loaded" && state.message;
   if (Array.isArray(rows)) {
-    const id = savedReplyIdentity(message);
-    if (!id || rows.length < 2 || rows.some((row) => savedReplyIdentity(row) !== id)) {
+    const id = savedReplyKey(message);
+    if (!id || rows.length < 2 || rows.some((row) => savedReplyKey(row) !== id)) {
       state = undefined;
     }
   }

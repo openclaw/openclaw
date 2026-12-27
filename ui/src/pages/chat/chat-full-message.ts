@@ -8,34 +8,30 @@ import { removePrivateChatDisplay } from "../../lib/chat/private-command-display
 import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
-import {
-  savedReplyIdentity,
-  isOversized,
-  resolveSourceMessageId,
-  resolveCappedMessageId,
-} from "./chat-message-recovery.ts";
+import { isOversized, resolveCappedMessageId, savedReplyKey } from "./chat-message-recovery.ts";
 import type { FullMessageCache } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import type { SidebarFullMessageLoader } from "./components/chat-sidebar-content-types.ts";
 import type { projectTranscriptRecovery } from "./components/chat-transcript-recovery.ts";
 
-const isCapped = (row: unknown) => Boolean(resolveCappedMessageId(row, "assistant"));
+const cappedId = (row: unknown) =>
+  resolveCappedMessageId(row, asOptionalRecord(row)?.role === "user" ? "user" : "assistant");
 
 export async function loadFullMessage(
   state: ChatPageHost,
+  client: NonNullable<ChatPageHost["client"]>,
   scope: FullMessageCache,
   isCurrent: () => boolean,
   request: Parameters<SidebarFullMessageLoader>[0],
 ): ReturnType<SidebarFullMessageLoader> {
   const { source, ...params } = request;
   const { sessionKey, agentId, messageId } = params;
-  const client = state.client;
   const leaf = state.chatDisplayedLeafEntryId;
   const current = () =>
     isCurrent() &&
     (!source || (state.chatMessages.includes(source) && state.chatDisplayedLeafEntryId === leaf));
-  if (!client || !current()) {
+  if (!current()) {
     return null;
   }
   const maxChars = request.maxChars ?? 500_000;
@@ -46,20 +42,30 @@ export async function loadFullMessage(
   const sessionId =
     request.sessionId ??
     (owned && (source || !sameTranscript) ? scope.displayedSessionId : undefined);
+  const identity = savedReplyKey(source);
   const key =
-    !source &&
+    (!source || (identity && !request.sessionId)) &&
     owned &&
     sameTranscript &&
     scope.sessionId !== undefined &&
     (sessionId === undefined || sessionId === scope.sessionId) &&
     scope.lifecycleRevision !== undefined
-      ? JSON.stringify([messageId, maxChars])
+      ? JSON.stringify({ messageId, maxChars, identity, leaf: identity && leaf })
       : null;
   const cached = key && scope.messages.get(key);
   if (cached) {
     return cached;
   }
-  const identity = savedReplyIdentity(source);
+  const accept = (message: unknown) => {
+    const result = { ok: true, message };
+    if (key && [message].flat().every(cacheable)) {
+      if (scope.messages.size >= 16) {
+        scope.messages.delete(scope.messages.keys().next().value!);
+      }
+      scope.messages.set(key, result);
+    }
+    return result;
+  };
   let partial: unknown[] | undefined;
   if (owned && sessionId && !request.sessionId && identity) {
     const anchor = { sessionId, messageId, maxChars: 500_000 };
@@ -73,12 +79,12 @@ export async function loadFullMessage(
         Object.hasOwn(result.sessionInfo ?? {}, "activeLeafEntryId") &&
         (result.sessionInfo?.activeLeafEntryId ?? null) !== leaf) ||
       !rows?.length ||
-      !rows.every((row) => savedReplyIdentity(row) === identity)
+      !rows.every((row) => savedReplyKey(row) === identity)
     ) {
       return null;
     }
-    if (!rows.some(isCapped)) {
-      return { ok: true, message: rows.length === 1 ? rows[0] : rows };
+    if (!rows.some(cappedId)) {
+      return accept(rows.length === 1 ? rows[0] : rows);
     }
     partial = rows;
   }
@@ -92,11 +98,11 @@ export async function loadFullMessage(
   const message = result?.ok ? asOptionalRecord(result.message) : undefined;
   if (partial && partial.length > 1 && message) {
     const blocks = message.content;
-    if (!Array.isArray(blocks) || message.role !== "assistant" || isCapped(message)) {
+    if (!Array.isArray(blocks) || message.role !== "assistant" || cappedId(message)) {
       return null;
     }
     const widths = partial.map((row) =>
-      isCapped(row) ? null : [asOptionalRecord(row)?.content ?? []].flat().length,
+      cappedId(row) ? null : [asOptionalRecord(row)?.content ?? []].flat().length,
     );
     const count = widths.filter((width) => width === null).length;
     const missing =
@@ -118,21 +124,16 @@ export async function loadFullMessage(
       const original = i === partial.length - 1 ? message : entry;
       partial[i] = { ...original, content: blocks.slice(start, offset), __openclaw: meta };
     }
-    return { ok: true, message: partial };
+    return accept(partial);
   }
-  if (
-    key &&
-    message &&
-    !asOptionalRecord(message["__openclaw"])?.importedFrom &&
-    asOptionalRecord(message["__openclaw"])?.truncated !== true &&
-    !(message.role === "assistant" && message.stopReason === "error")
-  ) {
-    if (scope.messages.size >= 16) {
-      scope.messages.delete(scope.messages.keys().next().value!);
-    }
-    scope.messages.set(key, result);
-  }
-  return result;
+  return message && (!source || savedReplyKey(message) === identity) ? accept(message) : result;
+}
+
+function cacheable(value: unknown) {
+  const row = asOptionalRecord(value);
+  const meta = asOptionalRecord(row?.["__openclaw"]);
+  const failed = row?.role === "assistant" && row.stopReason === "error";
+  return row && !failed && !meta?.importedFrom && meta?.truncated !== true;
 }
 
 function retainMessage(message: unknown) {
@@ -149,12 +150,12 @@ export async function recoverTranscriptMessage(
   if (!loader || !current()) {
     return;
   }
-  const candidates = props.messages.filter((entry) => resolveSourceMessageId(entry) === messageId);
+  const candidates = props.messages.filter((row) => cappedId(row) === messageId);
   const oversized = candidates.find(isOversized);
-  const source = oversized ?? candidates.find(isCapped);
-  const record = asOptionalRecord(source);
+  const source = oversized ?? candidates[0];
+  const role = asOptionalRecord(source)?.role;
   const persisted = persistedMessageEntryId(source) === messageId;
-  const anchored = oversized && persisted && savedReplyIdentity(source);
+  const anchored = oversized && persisted && savedReplyKey(source);
   const result = await loader({
     sessionKey: props.sessionKey,
     ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
@@ -165,15 +166,10 @@ export async function recoverTranscriptMessage(
   const body = result?.ok ? result.message : null;
   const parts = anchored && Array.isArray(body) ? body : undefined;
   const message = asOptionalRecord(parts ? parts.at(-1) : body);
-  if (!message || !current() || (record?.role === "user" && message.role !== "user")) {
+  if (!message || !current() || (role === "user" && message.role !== "user")) {
     return;
   }
-  if (
-    record?.role === message.role &&
-    (message.role === "assistant" || message.role === "user") &&
-    persisted &&
-    resolveCappedMessageId(source, message.role) === messageId
-  ) {
+  if (persisted && role === message.role && (role === "assistant" || role === "user")) {
     props.displayFacts?.forRow(messageId)?.write({
       recoveredMessage: {
         source: extractTextCached(source) ?? "",

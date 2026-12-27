@@ -129,14 +129,14 @@ export function createSidebarFullMessageLoader(
   }
   const cache = currentFullMessageCache(state, gateway);
   return (cache.load ??= async (request) => {
+    const client = state.client;
+    if (!client || !state.connected) {
+      return null;
+    }
     const scope = currentFullMessageCache(state, gateway);
     const ownsConnection = captureChatConnectionOwner(state);
     const { loadFullMessage } = await import("./chat-full-message.ts");
-    return loadFullMessage(
-      state,
-      scope,
-      () => ownsConnection() && currentFullMessageCache(state, gateway) === scope,
-      request,
-    );
+    const current = () => ownsConnection() && currentFullMessageCache(state, gateway) === scope;
+    return loadFullMessage(state, client, scope, current, request);
   });
 }

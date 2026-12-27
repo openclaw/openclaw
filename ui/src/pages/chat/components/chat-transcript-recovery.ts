@@ -1,5 +1,5 @@
 import {
-  savedReplyIdentity,
+  savedReplyKey,
   isOversized,
   messageRecoveryKey,
   resolveFullMessageRecovery,
@@ -93,9 +93,9 @@ export function projectTranscriptRecovery(
   const messages = !parts.some(Boolean)
     ? props.messages
     : recoveredRows(expandedAssistantMessages, [props.messages, ...parts], () => {
-        const groups = new Map(markers.map((source, i) => [savedReplyIdentity(source), parts[i]]));
+        const groups = new Map(markers.map((source, i) => [savedReplyKey(source), parts[i]]));
         return props.messages.flatMap((row) => {
-          const id = savedReplyIdentity(row);
+          const id = savedReplyKey(row);
           const group = groups.get(id);
           if (group) {
             groups.set(id, []);
