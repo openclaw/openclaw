@@ -82,7 +82,9 @@ function isStoredIdleSummary(value: unknown): value is SessionIdleSummary {
 export function restoreHeldIdleSummary(params: {
   key: string;
   target: SessionTranscriptTargetBinding | undefined;
-  entry: { idleSummary?: unknown } | undefined;
+  entry:
+    | (Pick<SessionEntry, "memoryFlush" | "compactionCount"> & { idleSummary?: unknown })
+    | undefined;
   row: SessionRow;
   config: OpenClawConfig | undefined;
 }): PromptCacheIdleCompaction | undefined {
@@ -113,6 +115,13 @@ export function restoreHeldIdleSummary(params: {
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);
+  }
+  const compactionCount = entry?.compactionCount ?? 0;
+  if (
+    entry?.memoryFlush?.kind === "succeeded" &&
+    entry.memoryFlush.compactionCount === compactionCount
+  ) {
+    promptCacheKeepWarmState.earlyNotes.set(key, compactionCount);
   }
   return held.get(key, target);
 }

@@ -1023,6 +1023,7 @@ async function scheduleIdleMemoryFlush(
     requester: SessionForkRequester;
     personalProfile?: string;
     contextWindow: number;
+    replacesEarlyNotes: boolean;
   },
 ): Promise<void> {
   const { agentId, sessionKey } = candidate;
@@ -1067,7 +1068,9 @@ async function scheduleIdleMemoryFlush(
     lifecycleRevision: entry.lifecycleRevision,
     lifecycleGeneration: getAgentRunLifecycleGeneration(),
     startedAt: Date.now(),
-    compactionPending: true,
+    ...(turn.replacesEarlyNotes
+      ? { earlySummaryReady: entry.compactionCount ?? 0 }
+      : { compactionPending: true as const }),
   });
   if (request) {
     runOutsideAsyncWorkScope(() => scheduleSessionMaintenance(request));
@@ -1371,6 +1374,10 @@ async function processCandidate(
       }
     };
     if (current === candidate) {
+      const replacesEarlyNotes = state.earlyNotes.get(key) === (entry.compactionCount ?? 0);
+      if (replacesEarlyNotes) {
+        idle.notesDue = true;
+      }
       await hold();
       if (summarize) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
@@ -1378,6 +1385,7 @@ async function processCandidate(
           requester,
           personalProfile,
           contextWindow: summarize.contextWindow,
+          replacesEarlyNotes,
         });
       }
     } else {
