@@ -1,7 +1,5 @@
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
-import { foldSearchCase } from "../../../src/shared/search-case.ts";
 import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchText,
@@ -12,7 +10,6 @@ import type { ApplicationContext } from "../app/context.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
-import { matchQuery } from "../lib/text-match.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
@@ -21,10 +18,6 @@ const SESSION_CANDIDATE_LIMIT = 25;
 export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
-const SESSION_SEARCH_SNIPPET_LEAD_CHARS = 20;
-const SUBSTRING_TERM_RE =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const INLINE_MARKDOWN_LINK_RE = /!?\[[^[\]]*\]\([^)]*\)/gu;
 
 export type PaletteSessionListSource = "live" | "archived";
 type SessionList = ApplicationContext["sessions"]["list"];
@@ -60,7 +53,7 @@ type TranscriptPage = SessionsSearchResult & {
   recovered?: boolean;
 };
 
-function matchesWord(word: string, term: string) {
+export function matchesWord(word: string, term: string) {
   if (word.startsWith(term)) {
     return true;
   }
@@ -139,149 +132,24 @@ type SessionItem = CommandPaletteItem & {
   session: GatewaySessionRow;
 };
 
-function findTokenWindow(
-  textTokens: readonly { term: string; start: number; end: number }[],
-  terms: readonly { term: string; prefix: boolean }[],
-  matches: (word: string, term: string, prefix: boolean) => boolean,
-) {
-  if (!terms.length) {
-    return null;
-  }
-  if (terms.length === 1) {
-    const first = terms[0]!;
-    return textTokens.find((token) => matches(token.term, first.term, first.prefix)) ?? null;
-  }
-  const seen = new Map<number, { start: number; end: number }>();
-  let best: { start: number; end: number } | null = null;
-  let bestSpan = Infinity;
-  for (const token of textTokens) {
-    let matched = false;
-    for (const [index, entry] of terms.entries()) {
-      if (matches(token.term, entry.term, entry.prefix)) {
-        seen.set(index, token);
-        matched = true;
-      }
-    }
-    if (matched && seen.size === terms.length) {
-      let start = Infinity;
-      let end = -Infinity;
-      for (const hit of seen.values()) {
-        start = Math.min(start, hit.start);
-        end = Math.max(end, hit.end);
-      }
-      const span = end - start;
-      if (span < bestSpan) {
-        best = { start, end };
-        bestSpan = span;
-      }
-    }
-  }
-  return (
-    best ??
-    textTokens.find((token) =>
-      terms.some((entry) => matches(token.term, entry.term, entry.prefix)),
-    ) ??
-    null
-  );
-}
-
-export function findSnippetMatchRange(text: string, query: string, recovered = false) {
-  const queryText = query.trim();
-  if (!queryText) {
-    return null;
-  }
-  const textTokens = tokenizeTranscriptSearchText(text);
-  for (const token of textTokens) {
-    token.term = foldSearchCase(token.term);
-  }
-  const queryTokens = tokenizeTranscriptSearchText(queryText).map((token) =>
-    foldSearchCase(token.term),
-  );
-  const lastIndex = queryTokens.length - 1;
-  const termMap = new Map<string, boolean>();
-  for (const [index, term] of queryTokens.entries()) {
-    termMap.set(term, (termMap.get(term) ?? false) || (recovered ? true : index === lastIndex));
-  }
-  const terms = [...termMap.entries()].map(([term, prefix]) => ({ term, prefix }));
-  const direct = findTokenWindow(textTokens, terms, (word, term, prefix) =>
-    prefix ? word.startsWith(term) : word === term,
-  );
-  if (direct) {
-    return direct;
-  }
-  for (const term of queryText.split(/\s+/u)) {
-    if (SUBSTRING_TERM_RE.test(term)) {
-      const found = matchQuery(text, term);
-      if (found) {
-        return { start: found.index, end: found.index + found[0].length };
-      }
-    }
-  }
-  if (recovered) {
-    const fuzzy = findTokenWindow(textTokens, terms, (word, term) => matchesWord(word, term));
-    if (fuzzy) {
-      return fuzzy;
-    }
-  }
-  const literal = matchQuery(text, queryText);
-  return literal ? { start: literal.index, end: literal.index + literal[0].length } : null;
-}
-
-function buildMessageSnippets(snippet: string, query: string, recovered: boolean) {
-  const text = snippet.replace(/\s+/gu, " ").trim();
-  const opening = clampText(text, SESSION_SEARCH_SNIPPET_MAX_CHARS);
-  const match = findSnippetMatchRange(text, query, recovered);
-  if (!match) {
-    return { description: opening };
-  }
-  const trailing = match.end < text.length ? 1 : 0;
-  const room = SESSION_SEARCH_SNIPPET_MAX_CHARS - trailing - (match.end - match.start);
-  const prefix = room >= 2 ? "… " : "…";
-  const lead = Math.max(0, Math.min(SESSION_SEARCH_SNIPPET_LEAD_CHARS, room - prefix.length));
-  let start = Math.max(0, match.start - lead);
-  if (start > 0 && text[start - 1] !== " ") {
-    const nextSpace = text.indexOf(" ", start);
-    if (nextSpace >= 0 && nextSpace < match.start) {
-      start = nextSpace + 1;
-    }
-  }
-  const link = [...text.matchAll(INLINE_MARKDOWN_LINK_RE)].find(
-    ({ index, 0: source }) => index < start && index + source.length > start,
-  );
-  if (link && match.start - link.index <= room - prefix.length) {
-    start = link.index;
-  }
-  const cropped =
-    start <= prefix.length
-      ? opening
-      : clampText(prefix + sliceUtf16Safe(text, start), SESSION_SEARCH_SNIPPET_MAX_CHARS);
-  if (cropped === opening) {
-    return { description: opening };
-  }
-  return match.end > SESSION_SEARCH_SNIPPET_MAX_CHARS - trailing
-    ? { description: cropped }
-    : { description: opening, matchDescription: cropped };
-}
-
 function sessionItem(
   session: GatewaySessionRow,
   category: "chats" | "archived" | "messages",
   messageHit?: SessionItem["messageHit"],
-  query = "",
-  recovered = false,
+  messageRecovered?: boolean,
 ): SessionItem {
-  const snippets = messageHit ? buildMessageSnippets(messageHit.snippet, query, recovered) : null;
   return {
     id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
     label: resolveSessionDisplayName(session.key, session),
     icon: "messageSquare",
     category,
     messageHit,
+    messageRecovered,
     action: `${SESSION_ACTION_PREFIX}${session.key}`,
     session,
-    description: snippets?.description,
-    matchDescription: snippets?.matchDescription,
-    ...(recovered && snippets?.matchDescription ? { matchRecovered: true } : {}),
+    description: messageHit
+      ? clampText(messageHit.snippet.replace(/\s+/gu, " ").trim(), SESSION_SEARCH_SNIPPET_MAX_CHARS)
+      : undefined,
   };
 }
 
@@ -368,7 +236,7 @@ function rankMessages(
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ row, hit }) => sessionItem(row, "messages", hit, query, Boolean(page.recovered)));
+    .map(({ row, hit }) => sessionItem(row, "messages", hit, page.recovered));
 }
 
 export function buildCommandPaletteSessionItems(params: {

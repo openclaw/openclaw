@@ -53,6 +53,7 @@ export type CommandPaletteItem = {
   action: string;
   session?: GatewaySessionRow;
   messageHit?: SessionsSearchHit;
+  messageRecovered?: boolean;
   search?: string;
   hash?: string;
   agentId?: string;
@@ -61,8 +62,6 @@ export type CommandPaletteItem = {
   catalogId?: string;
   hasPluginIcon?: boolean;
   description?: string;
-  matchDescription?: string;
-  matchRecovered?: boolean;
   searchText?: string;
   primaryModel?: string;
 };

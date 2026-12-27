@@ -10,7 +10,7 @@ import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { matchQuery } from "../lib/text-match.ts";
 import { PluginArtTile } from "../pages/plugins/presentation.tsx";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
-import { findSnippetMatchRange } from "./command-palette-session-search.ts";
+import { cropExcerpt, findExcerptMatches } from "./command-palette-excerpt.ts";
 import { Icon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
@@ -34,13 +34,36 @@ const snippetParser = new MarkdownIt({ html: false, linkify: false });
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
-function renderSnippet(text: string, query: string) {
-  function destinationSuffix(destination: string, labelMatched: boolean): string {
-    return destination && matchQuery(destination, query) && !labelMatched
-      ? ` (${destination})`
-      : "";
-  }
+function destinationSuffix(destination: string, query: string, labelMatched: boolean) {
+  return destination && matchQuery(destination, query) && !labelMatched ? ` (${destination})` : "";
+}
 
+function snippetText(tokens: readonly Token[], query: string): string {
+  let text = "";
+  let labelStart = 0;
+  let destination = "";
+  for (const token of tokens) {
+    if (token.type === "link_open") {
+      labelStart = text.length;
+      destination = String(token.attrGet("href") ?? "");
+    } else if (token.type === "link_close") {
+      text += destinationSuffix(
+        destination,
+        query,
+        matchQuery(text.slice(labelStart), query) !== null,
+      );
+    } else {
+      text += token.children
+        ? snippetText(token.children, query)
+        : token.type.endsWith("break")
+          ? " "
+          : token.content;
+    }
+  }
+  return text;
+}
+
+function renderSnippet(text: string, query: string) {
   function renderTokens(tokens: IterableIterator<Token>): {
     parts: JSX.Element[];
     matched: boolean;
@@ -71,7 +94,7 @@ function renderSnippet(text: string, query: string) {
             const destination = String(
               token.attrGet(token.type === "image" ? "src" : "href") ?? "",
             );
-            const suffix = destinationSuffix(destination, content.matched);
+            const suffix = destinationSuffix(destination, query, content.matched);
             parts.push(...content.parts, highlightMatch(suffix, query));
             matched ||= suffix.length > 0;
             break;
@@ -94,34 +117,40 @@ function renderSnippet(text: string, query: string) {
   return renderTokens((snippetParser.parseInline(text, {})[0]?.children ?? []).values()).parts;
 }
 
-function isSnippetMatchVisible(element: HTMLElement, query: string, recovered?: boolean) {
-  const match = findSnippetMatchRange(element.textContent ?? "", query, recovered);
-  if (!match) {
-    return true;
+function showsMatch(element: HTMLElement, query: string, recovered = false, complete = false) {
+  const matches = findExcerptMatches(element.textContent ?? "", query, recovered);
+  if (complete && !matches.complete) {
+    return false;
   }
-  const range = document.createRange();
+  const nodes: { node: Node; end: number }[] = [];
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-  let offset = 0;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const next = offset + (node.nodeValue?.length ?? 0);
-    if (match.start >= offset && match.start < next) {
-      range.setStart(node, match.start - offset);
-    }
-    if (match.end > offset && match.end <= next) {
-      range.setEnd(node, match.end - offset);
-    }
-    offset = next;
+  let length = 0;
+  while (walker.nextNode()) {
+    length += walker.currentNode.nodeValue?.length ?? 0;
+    nodes.push({ node: walker.currentNode, end: length });
   }
+  const point = (offset: number, atEnd: boolean) => {
+    const { node, end } = nodes.find((entry) =>
+      atEnd ? offset <= entry.end : offset < entry.end,
+    )!;
+    return [node, offset - end + node.nodeValue!.length] as const;
+  };
   const box = element.getBoundingClientRect();
+  const { fontSize, lineHeight } = getComputedStyle(element);
+  const lastLine = box.bottom - Number.parseFloat(lineHeight);
   const clipped = element.scrollHeight > element.clientHeight;
-  const ellipsisWidth = Number.parseFloat(getComputedStyle(element).fontSize);
-  return [...range.getClientRects()].every(
-    (rect) =>
-      rect.bottom <= box.bottom + 1 &&
-      (!clipped ||
-        rect.bottom <= box.bottom - rect.height ||
-        rect.right <= box.right - ellipsisWidth),
-  );
+  return matches.ranges.some(({ start, end }) => {
+    const range = document.createRange();
+    range.setStart(...point(start, false));
+    range.setEnd(...point(end, true));
+    return [...range.getClientRects()].every(
+      ({ top, bottom, right }) =>
+        bottom <= box.bottom + 1 &&
+        (!clipped ||
+          (top + bottom) / 2 < lastLine ||
+          right <= box.right - Number.parseFloat(fontSize)),
+    );
+  });
 }
 
 export function CommandPaletteResult(props: {
@@ -138,41 +167,52 @@ export function CommandPaletteResult(props: {
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
-  let descriptionElement: HTMLSpanElement | undefined;
-  const snippetKey = () => JSON.stringify([props.item.description, props.query]);
-  const [croppedAt, setCroppedAt] = createSignal<{ key: string; width: number }>();
-  const cropped = () => croppedAt()?.key === snippetKey();
+  const description = createMemo(() =>
+    props.item.description
+      ? session()
+        ? renderSnippet(props.item.description, props.query)
+        : highlightMatch(props.item.description, props.query)
+      : undefined,
+  );
+  const excerpt = createMemo(() => {
+    const hit = props.item.messageHit;
+    return hit
+      ? cropExcerpt(
+          snippetText(
+            snippetParser.parseInline(
+              hit.snippet
+                .replace(/\s+/gu, " ")
+                .trim()
+                .replace(/(\]\([^()\s]*)(?: …)?$/u, "$1)"),
+              {},
+            ),
+            props.query,
+          ),
+          props.query,
+          props.item.messageRecovered,
+        )
+      : null;
+  });
+  let openingElement: HTMLElement | undefined;
+  const [openingHidesMatch, setOpeningHidesMatch] = createSignal(false);
+  const cropped = () => (openingHidesMatch() ? excerpt() : null);
   createLayoutMeasurement(
-    () => [snippetKey(), props.item.matchDescription, cropped()],
+    () => [description(), excerpt()],
     () => {
-      const width = descriptionElement?.clientWidth;
-      if (!descriptionElement || !width || !props.item.matchDescription) {
-        return;
-      }
-      if (cropped()) {
-        if (croppedAt()?.width !== width) {
-          setCroppedAt(undefined);
-        }
-      } else if (
-        !isSnippetMatchVisible(descriptionElement, props.query, props.item.matchRecovered)
-      ) {
-        setCroppedAt({ key: snippetKey(), width });
-      }
+      const crop = excerpt();
+      const hidesMatch = Boolean(
+        crop &&
+        openingElement?.clientWidth &&
+        !showsMatch(openingElement, props.query, props.item.messageRecovered, crop.complete),
+      );
+      return () => setOpeningHidesMatch(hidesMatch);
     },
     {
-      targets: () => (descriptionElement ? [descriptionElement] : []),
+      targets: () => (openingElement ? [openingElement] : []),
       fonts: true,
       changeTiming: "sync",
     },
   );
-  const description = createMemo(() => {
-    const text = (cropped() && props.item.matchDescription) || props.item.description;
-    return text
-      ? session()
-        ? renderSnippet(text, props.query)
-        : highlightMatch(text, props.query)
-      : undefined;
-  });
   return (
     <>
       <Switch
@@ -249,9 +289,20 @@ export function CommandPaletteResult(props: {
           </span>
         </Show>{" "}
         <Show when={props.item.description}>
-          <span ref={(element) => (descriptionElement = element)} class="cmd-palette__item-desc">
+          <span
+            ref={(element) => (openingElement = element)}
+            class={[
+              "cmd-palette__item-desc",
+              { "cmd-palette__item-desc--measured": cropped() !== null },
+            ]}
+          >
             {description()}
           </span>
+        </Show>
+        <Show when={cropped()}>
+          {(crop) => (
+            <span class="cmd-palette__item-desc">{highlightMatch(crop().text, props.query)}</span>
+          )}
         </Show>
       </span>
     </>

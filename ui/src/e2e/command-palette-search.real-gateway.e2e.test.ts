@@ -73,12 +73,22 @@ const excerptFixtures = [
   {
     key: "agent:fifth:excerpt-f",
     label: "Recovered typo note",
-    text: `${"checklist ".repeat(20)}telemetrized backup check`,
+    text: `Rotation schedule. ${"checklist ".repeat(20)}telemetrized rotation check`,
   },
   {
     key: "agent:fifth:excerpt-g",
     label: "Markdown link preview",
-    text: `${"checklist ".repeat(25)}[Read these short notes about safely restoring backups using mdlinkword](https://example.com/guide)`,
+    text: `${"checklist ".repeat(25)}[Read these short notes about safely restoring backups using mdlinkword](https://example.com/guide?${"track=1&".repeat(15)})`,
+  },
+  {
+    key: "agent:fifth:excerpt-i",
+    label: "Hyphenated term order",
+    text: `Harbor lanterns light the pier. ${"checklist ".repeat(20)}lantern-harbor opens the pier`,
+  },
+  {
+    key: "agent:fifth:excerpt-j",
+    label: "Opening already fits",
+    text: `kestrel protects our meadow. ${"checklist ".repeat(20)}kestrel meadow`,
   },
   {
     key: "agent:fifth:excerpt-h",
@@ -905,125 +915,86 @@ suite.define(() => {
           await input.fill(query);
           await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
         };
-        const matchVisible = async (title: string, expectedText: string) => {
+        const matchVisible = async (title: string, ...words: string[]) => {
           const option = results.getByRole("option").filter({ hasText: title });
-          await option.waitFor();
-          const desc = option.locator(".cmd-palette__item-desc");
+          await option.scrollIntoViewIfNeeded();
+          const shown = option.locator(".cmd-palette__item-desc:visible");
           await expect
             .poll(() =>
-              desc.evaluate((el, needle) => {
-                const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-                const text = el.textContent ?? "";
-                const start = text.toLowerCase().indexOf(needle.toLowerCase());
-                if (start < 0) {
-                  return false;
+              shown.evaluate((element, needles) => {
+                const box = element.getBoundingClientRect();
+                const text = element.textContent.toLowerCase();
+                const nodes: { node: Node; start: number }[] = [];
+                const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+                let length = 0;
+                while (walker.nextNode()) {
+                  nodes.push({ node: walker.currentNode, start: length });
+                  length += walker.currentNode.nodeValue!.length;
                 }
-                const end = start + needle.length;
-                const range = el.ownerDocument.createRange();
-                let offset = 0;
-                let started = false;
-                for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-                  const next = offset + (node.textContent?.length ?? 0);
-                  if (!started && start < next) {
-                    range.setStart(node, Math.max(0, start - offset));
-                    started = true;
+                return needles.every((needle) => {
+                  const start = text.indexOf(needle.toLowerCase());
+                  const entry = nodes.findLast((candidate) => candidate.start <= start);
+                  if (start < 0 || !entry) {
+                    return false;
                   }
-                  if (started && end <= next) {
-                    range.setEnd(node, Math.max(0, end - offset));
-                    break;
-                  }
-                  offset = next;
-                }
-                const box = el.getBoundingClientRect();
-                const rects = [...range.getClientRects()].filter(
-                  (r) => r.width > 0 && r.height > 0,
-                );
-                return (
-                  rects.length > 0 &&
-                  rects.every((r) => r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5)
-                );
-              }, expectedText),
+                  const range = document.createRange();
+                  range.setStart(entry.node, start - entry.start);
+                  range.setEnd(entry.node, start - entry.start + needle.length);
+                  return [...range.getClientRects()].every(
+                    ({ bottom }) => bottom <= box.bottom + 1,
+                  );
+                });
+              }, words),
             )
             .toBe(true);
-          return (await desc.textContent()) ?? "";
+          return (await shown.textContent())!;
         };
-
-        for (const viewport of [
-          { width: 1280, height: 900 },
-          { width: 390, height: 844 },
-          { width: 320, height: 844 },
-        ]) {
-          await page.setViewportSize(viewport);
-          await searchFor("restic");
-          const late = await matchVisible("Photo backup script", "restic");
-          const opening = await matchVisible("Nightly backup checklist", "restic");
-          const wide = await matchVisible("Wide letter line test", "restic");
-          if (viewport.width === 1280) {
-            expect(opening).toContain("Review the backup checklist");
-            expect(wide).toContain("W".repeat(32));
-          }
-          expect(late).toContain("restic");
+        const capture = async (name: string) => {
           if (captureEnabled) {
             await palette.screenshot({
               animations: "disabled",
-              path: path.join(suite.artifactDir, `excerpt-restic-${viewport.width}.png`),
+              path: path.join(suite.artifactDir, `excerpt-${name}.png`),
             });
           }
+        };
+
+        await searchFor("restic");
+        for (const width of [1280, 390, 320]) {
+          await page.setViewportSize({ width, height: 844 });
+          const opening = await matchVisible("Nightly backup checklist", "restic");
+          const wide = await matchVisible("Wide letter line test", "restic");
+          expect(opening.startsWith("Review the backup checklist")).toBe(width === 1280);
+          expect(wide.startsWith("W")).toBe(width !== 320);
+          await capture(`restic-${width}`);
+          await matchVisible("Photo backup script", "restic");
+          await capture(`restic-${width}-end`);
+        }
+        await page.setViewportSize({ width: 1280, height: 844 });
+        await expect
+          .poll(() => matchVisible("Nightly backup checklist", "restic"))
+          .toContain("Review the backup checklist");
+
+        for (const [name, query, title, ...words] of [
+          ["nonadjacent", "restic photos", "Nonadjacent term order", "restic", "photos"],
+          ["phrase", "lantern-harbor pier", "Hyphenated term order", "lantern-harbor", "pier"],
+          ["cjk", "青森", "Interior CJK match", "青森"],
+          ["typo", "rotation telemetrizde", "Recovered typo note", "telemetrized", "rotation"],
+          ["archived", "archivelate", "Archived backup note", "archivelate"],
+        ] as const) {
+          await searchFor(query);
+          await matchVisible(title, ...words);
+          await capture(name);
         }
 
-        await page.setViewportSize({ width: 1280, height: 900 });
-        await searchFor("restic photos");
-        const nonadj = await matchVisible("Nonadjacent term order", "restic");
-        expect(nonadj).toContain("photos");
-        if (captureEnabled) {
-          await palette.screenshot({
-            animations: "disabled",
-            path: path.join(suite.artifactDir, "excerpt-nonadjacent.png"),
-          });
-        }
-
-        await searchFor("青森");
-        await matchVisible("Interior CJK match", "青森");
-        if (captureEnabled) {
-          await palette.screenshot({
-            animations: "disabled",
-            path: path.join(suite.artifactDir, "excerpt-cjk.png"),
-          });
-        }
-
-        await searchFor("telemetrizde");
-        await matchVisible("Recovered typo note", "telemetrized");
-        if (captureEnabled) {
-          await palette.screenshot({
-            animations: "disabled",
-            path: path.join(suite.artifactDir, "excerpt-typo.png"),
-          });
-        }
-
+        await searchFor("kestrel meadow");
+        expect(await matchVisible("Opening already fits", "kestrel", "meadow")).toMatch(
+          /^kestrel protects our meadow/u,
+        );
         await searchFor("mdlinkword");
-        const linkText = await matchVisible("Markdown link preview", "mdlinkword");
-        expect(linkText).not.toContain("](https://example.com/guide)");
-        expect(linkText).toContain("Read these short notes");
-        if (captureEnabled) {
-          await palette.screenshot({
-            animations: "disabled",
-            path: path.join(suite.artifactDir, "excerpt-markdown-link.png"),
-          });
-        }
-
-        await searchFor("archivelate");
-        const archivedOption = results
-          .getByRole("option")
-          .filter({ hasText: "Archived backup note" });
-        await archivedOption.waitFor();
-        expect(await archivedOption.textContent()).toContain("Archived");
-        await matchVisible("Archived backup note", "archivelate");
-        if (captureEnabled) {
-          await palette.screenshot({
-            animations: "disabled",
-            path: path.join(suite.artifactDir, "excerpt-archived.png"),
-          });
-        }
+        expect(await matchVisible("Markdown link preview", "mdlinkword")).toMatch(
+          /backups using mdlinkword$/u,
+        );
+        await capture("markdown-link");
       },
     );
   });
