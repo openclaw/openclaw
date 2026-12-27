@@ -1,6 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
-import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
+import {
+  compactCommandResultDetails,
+  unwrapToolCallForDisplay,
+} from "../agents/tool-display-call.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import {
   automationCreationCall,
@@ -94,8 +97,10 @@ export function createNestedToolActivity(
       !details.isError && isAutomationsToolName(details.toolName)
         ? automationCreationFromToolDetails(asOptionalRecord(result)?.details)
         : undefined;
+    const command = compactCommandResultDetails(details.toolName, result);
     result = {
       content: [{ type: "text", text: omittedResultText }],
+      ...(command ? { details: { ...command, persistedDetailsTruncated: true } } : {}),
       ...(automationCreation && boundedJsonUtf8Bytes(automationCreation, 8_192).complete
         ? { details: { automationCreation } }
         : {}),
@@ -122,7 +127,8 @@ export function isNestedToolActivityResultOmitted({ details }: NestedToolActivit
   const { result } = details;
   const content = asOptionalRecord(result.content[0]);
   return (
-    result.details === undefined &&
+    (result.details === undefined ||
+      asOptionalRecord(result.details)?.persistedDetailsTruncated === true) &&
     result.content.length === 1 &&
     content?.type === "text" &&
     content.text === omittedResultText

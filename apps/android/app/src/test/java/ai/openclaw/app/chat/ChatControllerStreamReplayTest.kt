@@ -1723,6 +1723,35 @@ class ChatControllerStreamReplayTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
+  fun savedNestedCommandFillsOmittedInputFromItsOwnDispatcher() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val command = "echo draft; " + "x".repeat(8500)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[
+            {"role":"assistant","__openclaw":{"id":"outer","runId":"run"},"content":[{"type":"toolCall","id":"call","name":"dispatch_action","arguments":{"id":"openclaw:core:exec","args":{"command":"$command"}}}]},
+            {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"id":"inner","runId":"run"},"content":[
+              {"type":"toolCall","id":"exec","name":"exec","parentToolCallId":"call","arguments":"[Nested tool input omitted: exceeds display limit]"},
+              {"type":"toolResult","toolCallId":"exec","toolName":"exec","parentToolCallId":"call","content":"saved draft"}
+            ]},
+            {"role":"toolResult","__openclaw":{"id":"receipt","runId":"run"},"toolCallId":"call","toolName":"dispatch_action","content":"dispatcher copy"}
+          ]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val row = controller.attachedRows().single()
+      assertEquals("exec", row.toolCallId)
+      assertEquals(command.take(600).trimEnd() + "…", completedCommandText(row))
+      assertEquals("saved draft", row.result)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
   fun savedNestedFailureReplacesOnlyItsOwnDispatcher() =
     runTest {
       val gateway = ScriptedGateway(json)

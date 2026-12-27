@@ -1,6 +1,9 @@
 import { expect, expectTypeOf, onTestFinished, test } from "vitest";
 import { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import {
+  createNestedToolActivity,
+  isNestedToolActivityResultOmitted,
+} from "../sessions/nested-tool-activity.js";
 import {
   emitAgentActivityEvent,
   projectAgentHistoryActivity,
@@ -170,6 +173,51 @@ test("keeps the matched command outcome on saved dispatchers without duplicating
   expect(projectAgentHistoryActivity([unrelated, receipt])[1]?.items).toMatchObject([
     { toolCallId: parent, status: "completed" },
   ]);
+});
+
+test("keeps the command outcome but not oversized output on cold history and quiet polls", () => {
+  const output = "draft".repeat(7_000);
+  for (const [name, exitCode, exitReason, status] of [
+    ["exec", 2, "exit", "failed"],
+    ["exec", 0, "exit", "completed"],
+    ["exec", 2, "manual-cancel", "completed"],
+    ["process", 2, "exit", "failed"],
+    ["process", 0, "exit", undefined],
+  ] as const) {
+    const child = nestedEntry("child", {
+      toolName: name,
+      parentToolCallId: "outer",
+      input: name === "process" ? { action: "poll" } : { command: "check draft" },
+      result: {
+        content: [],
+        details: { status: "completed", exitCode, exitReason, aggregated: output },
+      },
+    });
+    expect(isNestedToolActivityResultOmitted(child.message)).toBe(true);
+    expect(child.message.details.isError).toBe(false);
+    expect(JSON.stringify(child.message)).not.toContain(output);
+    const items = projectAgentHistoryActivity([child])[0]?.items;
+    expect(items).toMatchObject(status ? [{ toolCallId: "child", name, status }] : []);
+  }
+});
+
+test("recognizes a saved core command on a result-only page without guessing from a tool name", () => {
+  const receipt = (id: string, source: string) => ({
+    messageId: "result",
+    message: toolResult("outer", "dispatch_action", {
+      details: {
+        tool: { id, source, name: "exec" },
+        result: { details: { status: "completed", exitCode: 2, exitReason: "exit" } },
+      },
+    }),
+  });
+  const core = receipt("openclaw:core:exec", "openclaw");
+  expect(projectAgentHistoryActivity([core])[0]?.items).toMatchObject([
+    { toolCallId: "outer", name: "exec", title: "Exec", status: "failed" },
+  ]);
+  expect(projectAgentHistoryActivity([receipt("mcp:tracker:exec", "mcp")])[0]?.items).toMatchObject(
+    [{ toolCallId: "outer", status: "completed" }],
+  );
 });
 
 test("derives historical Tool Search metadata from the executed inner input", () => {

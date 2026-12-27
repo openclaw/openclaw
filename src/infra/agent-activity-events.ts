@@ -156,11 +156,26 @@ export function projectStandaloneToolActivity(
     return activity;
   }
   const target = readDispatchedCommand(tool.name, tool.result);
-  if (!target || activity.name !== target.name) {
+  if (!target) {
     return activity;
   }
+  if (tool.args === undefined && tool.presentationName === undefined) {
+    const details = asOptionalRecord(asOptionalRecord(target.result)?.details);
+    return projectAgentToolActivity({
+      ...tool,
+      name: target.name,
+      result: target.result,
+      ...(target.name === "process" && isProcessPollResultDetails(details)
+        ? { nativeOperation: "process.poll" as const }
+        : {}),
+    });
+  }
   const invocation = asOptionalRecord(tool.args);
-  if (!invocation || (invocation.id !== target.id && invocation.id !== target.name)) {
+  if (
+    !invocation ||
+    activity.name !== target.name ||
+    (invocation.id !== target.id && invocation.id !== target.name)
+  ) {
     return activity;
   }
   return projectAgentActivityItem(activity, { args: invocation.args, result: target.result });

@@ -19,7 +19,11 @@ import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js"
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
-import { isToolCallDispatcherName, readDispatchedCommand } from "../agents/tool-display-call.js";
+import {
+  compactCommandResultDetails,
+  isToolCallDispatcherName,
+  readDispatchedCommand,
+} from "../agents/tool-display-call.js";
 import { isToolResultError, readToolResultDetails } from "../agents/tool-result-error.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
@@ -109,23 +113,8 @@ function boundLiveResult(
     isProcessPollResultDetails(details) &&
     !isFailedCommandExit(details);
   const hint = quiet ? { hideFromChannelProgress: true as const } : {};
-  if (details?.status !== "completed" || typeof details.exitCode !== "number") {
-    return { result: bounded, ...hint };
-  }
-  const outcome = {
-    status: details.status,
-    exitCode: details.exitCode,
-    ...(details.exitReason === "manual-cancel" || details.exitReason === "exit"
-      ? { exitReason: details.exitReason }
-      : {}),
-  };
-  const summary = dispatched
-    ? {
-        tool: { id: dispatched.id, name: dispatched.name, source: "openclaw" },
-        result: { details: outcome },
-      }
-    : outcome;
-  return { result: { ...bounded, details: summary }, ...hint };
+  const summary = compactCommandResultDetails(name, result, dispatched);
+  return { result: summary ? { ...bounded, details: summary } : bounded, ...hint };
 }
 
 function redactLiveText(value: string): string {

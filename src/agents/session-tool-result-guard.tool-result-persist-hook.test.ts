@@ -23,6 +23,7 @@ import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcrip
 import { toWorkerTranscriptMessage } from "../worker/transcript-message.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
+import { capToolResultForPersistence } from "./session-tool-result-guard.payload.js";
 import {
   getSteeringMessageIdentity,
   setSteeringMessageIdentity,
@@ -164,6 +165,35 @@ describe("session persistence hooks", () => {
     expect(details.status).toMatchObject({ token: tokenValue });
     expect(details.spill).toEqual(spill);
     expect(serialized).toContain(tokenValue);
+  });
+
+  it("retains only core command exit facts from an oversized dispatcher payload", () => {
+    const output = "draft".repeat(9_000);
+    for (const source of ["openclaw", "mcp"]) {
+      const tool = { id: source + ":core:exec", source, name: "exec" };
+      const receipt = {
+        ...makeTextToolResult("review", "dispatch_action", "draft", false, 1),
+        details: {
+          tool,
+          result: {
+            details: { status: "completed", exitCode: 2, exitReason: "exit", aggregated: output },
+          },
+        },
+      };
+      const saved = capToolResultForPersistence(receipt, 2_000);
+      expect(saved).toMatchObject({ isError: false, details: { persistedDetailsTruncated: true } });
+      expect(JSON.stringify(saved)).not.toContain(output);
+      if (source === "openclaw") {
+        expect(saved).toMatchObject({
+          details: {
+            tool,
+            result: { details: { status: "completed", exitCode: 2, exitReason: "exit" } },
+          },
+        });
+      } else {
+        expect(saved).not.toHaveProperty("details.result");
+      }
+    }
   });
 
   it("caps oversized toolResult details without serializing the original payload", () => {

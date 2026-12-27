@@ -15,6 +15,7 @@ internal class ChatToolLinks(
   private val parents = mutableMapOf<ToolKey, ToolKey>()
   private val nested = mutableMapOf<ToolKey, ToolKey?>()
   private val previews = mutableMapOf<ToolKey, String?>()
+  private val invocations = mutableMapOf<ToolKey, ChatToolActivity?>()
 
   fun record(
     runId: String?,
@@ -22,13 +23,14 @@ internal class ChatToolLinks(
     dispatcher: Boolean,
     parentId: String?,
     presentationKey: ToolKey? = null,
-    dispatcherResult: String? = null,
+    savedDispatcher: ChatToolActivity? = null,
   ) {
     if (runId == null || id == null || (!dispatcher && parentId == null)) return
     val key = toolIdentity(runId, id)
     if (dispatcher) {
       dispatchers[key] = presentationKey ?: key
-      if (dispatcherResult != null) previews[key] = dispatcherResult.takeUnless { key in previews }
+      if (savedDispatcher?.result != null) previews[key] = savedDispatcher.result.takeUnless { key in previews }
+      if (savedDispatcher?.arguments != null) invocations[key] = savedDispatcher.takeUnless { key in invocations }
     }
     if (parentId != null) {
       val parent = toolIdentity(runId, parentId)
@@ -39,10 +41,14 @@ internal class ChatToolLinks(
 
   fun hasChild(key: ToolKey): Boolean = key in nested || history?.nested?.containsKey(key) == true
 
-  fun omittedResultPreview(key: ToolKey): String? {
-    val parent = parents[key] ?: return null
-    return previews[parent]?.takeIf { nested[parent] == key }
-  }
+  private fun singleParent(key: ToolKey): ToolKey? = parents[key]?.takeIf { nested[it] == key }
+
+  fun omittedResultPreview(key: ToolKey): String? = singleParent(key)?.let(previews::get)
+
+  fun commandSource(
+    key: ToolKey,
+    name: String,
+  ): ChatToolActivity? = singleParent(key)?.let(invocations::get)?.takeIf { it.name == name && completedToolKind(name) == CompletedToolKind.Command }
 
   fun expansionOwner(key: ToolKey): ToolKey? {
     val owner = parents[key] ?: history?.parents?.get(key) ?: key

@@ -144,7 +144,7 @@ internal fun prepareChatHistory(
         tool.toolCallId,
         tool.dispatcher,
         tool.parentToolCallId.takeIf { message.role == "custom" },
-        dispatcherResult = tool.result?.takeIf { part.type.equals("toolResult", ignoreCase = true) },
+        savedDispatcher = tool.takeIf { it.dispatcher },
       )
     }
   }
@@ -702,9 +702,22 @@ private fun projectTranscriptToolActivity(
       }
     }
     message.content.forEach { content ->
-      val tool = content.toolActivity?.let { raw -> raw.copy(activity = message.activity?.firstOrNull { it.toolCallId == raw.toolCallId }, activityPrepared = message.activity != null) } ?: return@forEach
-      if (tool.dispatcher && toolLinks.hasChild(toolIdentity(message.runId, tool.toolCallId))) return@forEach
+      val raw = content.toolActivity ?: return@forEach
       val result = content.type.equals("toolResult", ignoreCase = true)
+      if (raw.dispatcher && toolLinks.hasChild(toolIdentity(message.runId, raw.toolCallId))) return@forEach
+      val source =
+        if (!result && raw.parentToolCallId != null && raw.arguments == null && raw.detail == null) {
+          toolLinks.commandSource(toolIdentity(message.runId, raw.toolCallId), raw.name)
+        } else {
+          null
+        }
+      val tool =
+        raw.copy(
+          arguments = raw.arguments ?: source?.arguments,
+          detail = raw.detail ?: source?.detail,
+          activity = message.activity?.firstOrNull { it.toolCallId == raw.toolCallId },
+          activityPrepared = message.activity != null,
+        )
       if (result && tool.activity?.unpairedCall == true) return@forEach
       val candidates = if (result) tool.toolCallId?.let(calls::get) else null
       val owner =

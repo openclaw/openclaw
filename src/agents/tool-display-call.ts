@@ -48,6 +48,38 @@ export function readDispatchedCommand(name: string, result: unknown) {
   return { id, name: command, result: details?.result };
 }
 
+export function compactCommandResultDetails(
+  name: string,
+  result: unknown,
+  dispatched = readDispatchedCommand(name, result),
+) {
+  const command = dispatched?.name ?? name;
+  if (command !== "exec" && command !== "bash" && command !== "process") {
+    return undefined;
+  }
+  const details = asOptionalRecord(asOptionalRecord(dispatched?.result ?? result)?.details);
+  if (
+    details?.status !== "completed" ||
+    typeof details.exitCode !== "number" ||
+    !Number.isFinite(details.exitCode)
+  ) {
+    return undefined;
+  }
+  const exit = {
+    status: details.status,
+    exitCode: details.exitCode,
+    ...(details.exitReason === "manual-cancel" || details.exitReason === "exit"
+      ? { exitReason: details.exitReason }
+      : {}),
+  };
+  return dispatched
+    ? {
+        tool: { id: dispatched.id, name: dispatched.name, source: "openclaw" },
+        result: { details: exit },
+      }
+    : exit;
+}
+
 export function stripOpenClawMcpToolPrefix(toolName: string): string {
   return toolName.startsWith(OPENCLAW_MCP_TOOL_PREFIX)
     ? toolName.slice(OPENCLAW_MCP_TOOL_PREFIX.length)
