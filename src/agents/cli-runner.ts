@@ -11,7 +11,10 @@ import {
 } from "../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../sessions/input-provenance.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -23,7 +26,10 @@ import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
-import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
+import {
+  acceptsCliLiveSession,
+  assertCliLiveSessionCapacity,
+} from "./cli-runner/cli-live-session-registry.js";
 import {
   resolveCliSessionId,
   runCliRecovery,
@@ -62,7 +68,11 @@ import {
   readCliStreamRefusalOutput,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
-import { loadCliPromptImagesOrDegrade, selectCliForkImages } from "./cli-runner/helpers.js";
+import {
+  isClaudeCliBackendId,
+  loadCliPromptImagesOrDegrade,
+  selectCliForkImages,
+} from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
@@ -847,6 +857,12 @@ async function runPreparedCliAgentOwned(
       });
     };
 
+    if (
+      isExecCompletionInputProvenance(params.inputProvenance) &&
+      isClaudeCliBackendId(context.backendResolved.id)
+    ) {
+      assertCliLiveSessionCapacity(context);
+    }
     if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {
       const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,
