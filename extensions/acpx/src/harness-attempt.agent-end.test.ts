@@ -3701,6 +3701,19 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
+  it.each(["Request", "Req", "Request contains"])(
+    "releases an answer that diverges from the repeated detail after %s",
+    async (prefix) => {
+      const { result, onPartialReply } = await streamNotice([
+        invalid.replace(/Request contains an invalid argument\.$/, prefix),
+        " All checks passed.",
+      ]);
+      expect(result.terminal.kind).toBe("ok");
+      expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["All checks passed."]);
+      expect(onPartialReply).toHaveBeenCalledWith({ text: " All checks passed." });
+    },
+  );
+
   it("keeps quoted quota text out of the wrapped HTTP 400 classification", async () => {
     const { result } = await streamNotice(
       invalid.replace(
@@ -3940,6 +3953,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   it.each([
     ["<fin", "al>NO_REPLY</final>"],
+    ["<mm:rea", "soning>Checking.</mm:reasoning><final>NO_REPLY</final>"],
     ["<think>Checking.", "</think><final>NO_REPLY</final>"],
     ["<think>Checking.</thi", "nk><final>NO_REPLY</final>"],
     ["<antml:thou", "ght>Checking.</antml:thought><final>NO_REPLY</final>"],
@@ -3951,6 +3965,16 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
       expect(result.replayMetadata?.replaySafe).toBe(true);
       expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["<foo", "<antml:other"])(
+    "preserves a usage boundary after literal %s",
+    async (literal) => {
+      startUnavailableTurn();
+      const { result, onPartialReply } = await streamNotice([literal, "Done."]);
+      expect(result.assistantTexts).toEqual([literal + "\n\nDone."]);
+      expect(onPartialReply).toHaveBeenCalledWith({ text: literal });
     },
   );
 

@@ -126,6 +126,17 @@ function mayBecomeAcpSilentText(text: string): boolean {
   );
 }
 
+const SILENT_ENVELOPE_TAGS = [
+  "final",
+  "internal",
+  "antthinking",
+  ...["think", "thinking", "thought", "reasoning"].flatMap((name) => [
+    name,
+    "antml:" + name,
+    "mm:" + name,
+  ]),
+];
+
 function mayBecomeTaggedSilence(text: string) {
   if (!text.trimStart().startsWith("<")) {
     return false;
@@ -133,8 +144,12 @@ function mayBecomeTaggedSilence(text: string) {
   const visible = sanitizeAssistantVisibleTextWithProfile(text, "final-answer-delivery", true);
   const start = visible.lastIndexOf("<");
   if (start >= 0) {
+    const prefix = visible
+      .slice(start)
+      .replace(/^<\s*\/?\s*/u, "")
+      .toLowerCase();
     return (
-      /^<\s*\/?\s*[a-z:]*$/iu.test(visible.slice(start)) &&
+      SILENT_ENVELOPE_TAGS.some((name) => name.startsWith(prefix)) &&
       mayBecomeAcpSilentText(visible.slice(0, start))
     );
   }
@@ -202,6 +217,8 @@ function parseAgyBackendError(body: string) {
       complete:
         outer === detail || (!partialQuote && !outer.startsWith(detail) && !/[a-z]$/u.test(detail)),
       openWord: !partialQuote && !outer.startsWith(detail),
+      remaining:
+        detail && outer.startsWith(detail) ? outer.slice(detail.length).trimStart() : undefined,
     };
   }
   const bare = AGY_BACKEND_ERROR.exec(body);
@@ -674,7 +691,12 @@ export async function runAcpHarnessAttempt(params: {
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
   let terminalNotice: RegExpExecArray | null = null;
-  let heldNotice: { match: RegExpExecArray; messageId?: string; openWord?: boolean } | null = null;
+  let heldNotice: {
+    match: RegExpExecArray;
+    messageId?: string;
+    openWord?: boolean;
+    remaining?: string;
+  } | null = null;
   const continuesDiagnostic = () => {
     if (!heldNotice?.openWord) {
       return false;
@@ -699,6 +721,8 @@ export async function runAcpHarnessAttempt(params: {
     if (
       !heldNotice ||
       (direct && segmentText.trim()) ||
+      (heldNotice.remaining !== undefined &&
+        !heldNotice.remaining.startsWith(segmentText.trim())) ||
       (heldNotice.openWord && !continuesDiagnostic())
     ) {
       return direct;
@@ -767,6 +791,7 @@ export async function runAcpHarnessAttempt(params: {
               match: terminalNotice,
               messageId: segmentMessageId ?? heldNotice?.messageId,
               openWord: backend?.openWord,
+              remaining: backend?.remaining,
             }
           : null;
     }
@@ -2022,20 +2047,6 @@ export async function runAcpHarnessAttempt(params: {
           fallbackBoundary = "message";
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
-          }
-          if (
-            segmentMayBeSilent &&
-            hasPendingFailure() &&
-            segmentText.trimStart().startsWith("<") &&
-            !isSilentSegment() &&
-            sanitizeAssistantVisibleTextWithProfile(
-              segmentText,
-              "final-answer-delivery",
-              true,
-            ).trim()
-          ) {
-            segmentMayBeSilent = false;
-            await publishText(visibleText());
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
