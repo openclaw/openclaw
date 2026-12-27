@@ -271,7 +271,7 @@ Declare it for new plugins and any plugin that meets these rules:
 - **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for your own workers and timers there.
 - **A context engine keeps turn state durable.** The new version's engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
 
-A long tool call still delays handover, and a turn hands over only when every replaced plugin it uses declares the field. If the new version drops the turn's context engine, the turn ends with an error. Reload status names the plugins that kept a turn waiting.
+A long tool call still delays handover, and a turn hands over only when every replaced plugin it uses declares the field. If the new version drops the turn's context engine, the turn ends with an error. Reload status names the plugins that kept a turn waiting. If a saved update or settings change is deferred, OpenClaw retries it after the turns that delayed it finish, even when newer turns are running.
 
 If a reload times out, the old version keeps running. If the new version fails to register, OpenClaw restores the previous code and config. A plugin cannot reload itself from one of its own calls. Cleanup hooks receive `reason: "restart"`.
 

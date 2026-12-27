@@ -336,6 +336,17 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
+  waitForCurrentWork(signal: AbortSignal): Promise<void> {
+    const pending = () => [
+      ...this.retainedWork,
+      ...[...this.consumers].flatMap(([token, { kind }]) => (kind === "work" ? [token] : [])),
+      ...[...this.calls].flatMap(([token, call]) => (blocksServiceStop(call) ? [token] : [])),
+    ];
+    const admitted = new Set(pending());
+    const settled = () => !pending().some((token) => admitted.has(token));
+    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
+  }
+
   private refuseFreshCall(accepting: boolean): PluginInstanceUnavailableError {
     return createPluginInstanceCallRefusal(this.pluginId, accepting, this.replacement.settled);
   }

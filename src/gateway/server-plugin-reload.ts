@@ -405,6 +405,7 @@ export async function reloadGatewayPlugins(
           facts.releaseResourceHandoff = assertResourceHandoff(
             drainPluginIds,
             !params.pluginLifecycle,
+            params.handOverTurns,
           );
         }
         const configEffects = params.prepareConfigEffects({

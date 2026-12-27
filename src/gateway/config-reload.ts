@@ -210,6 +210,7 @@ export function startGatewayConfigReloader(
     withPluginCache(createPluginCache(), loadInstalledPluginIndexInstallRecords);
   let currentPluginInstallRecords: PluginInstallRecords = {};
   let pluginDrainRetry: AbortController | undefined;
+  let pluginDrainSettled = false;
   let deferredPluginApplication:
     | {
         snapshot: ConfigFileSnapshot;
@@ -221,10 +222,12 @@ export function startGatewayConfigReloader(
   const clearDeferredPluginApplication = () => {
     pluginDrainRetry?.abort();
     pluginDrainRetry = undefined;
+    pluginDrainSettled = false;
     deferredPluginApplication = undefined;
   };
   const retryAfterPluginDrain = () => {
     pluginDrainRetry = undefined;
+    pluginDrainSettled = true;
     deferredPluginApplication = undefined;
     acceptedSourceSnapshot = undefined;
     schedule();
@@ -559,6 +562,9 @@ export function startGatewayConfigReloader(
       return acceptSourceOnly(`config reload skipped by writer intent (${followUp.reason})`);
     }
     const plan = await buildPlan(pluginLifecycle);
+    if (pluginDrainSettled && !pluginLifecycle) {
+      plan.handOverTurns = true;
+    }
     await checkpoint();
     if (nextSettings.mode === "off" && !pluginLifecycle) {
       return acceptSourceOnly("config reload disabled (gateway.reload.mode=off)");

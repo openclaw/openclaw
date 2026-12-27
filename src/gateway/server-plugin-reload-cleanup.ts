@@ -542,7 +542,11 @@ export function createPluginReloadCleanup({
       pendingServiceCleanup && pendingServiceCleanup.error !== error
         ? new AggregateError([pendingServiceCleanup.error, error], "Previous plugin cleanup failed")
         : error,
-    assertResourceHandoff: (pluginIds: ReadonlySet<string>, automatic = false) => {
+    assertResourceHandoff: (
+      pluginIds: ReadonlySet<string>,
+      automatic = false,
+      handOverTurns = false,
+    ) => {
       const releases: Array<() => void> = [];
       const heldInstances = new Set(pluginInvocationContext.getStore()?.retainedInstances);
       const predecessors = pendingPredecessors();
@@ -553,7 +557,11 @@ export function createPluginReloadCleanup({
       if (
         automatic &&
         (predecessors.length ||
-          instances.some((instance) => instance.retainedWorkCount || instance.ordinaryCallCount))
+          instances.some(
+            (instance) =>
+              (instance.retainedWorkCount || instance.ordinaryCallCount) &&
+              !(handOverTurns && pluginHandsOverTurns(instance.owner?.record)),
+          ))
       ) {
         throw new PluginAdmittedWorkDeferredError(
           `Plugin ${[...pluginIds].join(", ")} reload is waiting for retained work, calls, or previous-generation cleanup; the previous plugin configuration remains active.`,

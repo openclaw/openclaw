@@ -389,13 +389,17 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         },
       );
 
-      const createDrainBudgetHarness = async (mode: "hybrid" | "off") => {
+      const createDrainBudgetHarness = async (mode: "hybrid" | "off", turnHandover = false) => {
         let config: OpenClawConfig = {
           ...codexConfig("read-only"),
           gateway: { reload: { mode } },
         };
         const builder = createTestPluginRegistry();
-        const record = createPluginRecord({ id: "codex", source: "/synthetic/codex.ts" });
+        const record = createPluginRecord({
+          id: "codex",
+          source: "/synthetic/codex.ts",
+          turnHandover,
+        });
         builder.registry.plugins.push(record);
         builder.createApi(record, { config: {} });
         setActivePluginRegistry(builder.registry);
@@ -417,7 +421,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
                 { cause: drainSignal.reason },
               );
             }
-            if (instance.retainedWorkCount) {
+            if (instance.retainedWorkCount && !(turnHandover && plan.handOverTurns)) {
               throw new PluginRuntimeApplicationError(
                 "admitted work did not settle",
                 { ...codexRuntime("held"), phase: "drain", committed: false },
@@ -442,6 +446,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             config = next;
           },
           releaseTurn,
+          startTurn: () => instance.retainWork("prepared-generation-lease"),
           close: async () => {
             releaseTurn();
             await harness.reloader.stop();
@@ -480,6 +485,37 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
               status: "applied",
             });
           } finally {
+            await test.close();
+          }
+        },
+      );
+
+      it.each([true, false])(
+        "retries an installed update under overlapping turns only when the plugin hands them over: %s",
+        async (turnHandover) => {
+          const test = await createDrainBudgetHarness("hybrid", turnHandover);
+          const { harness } = test;
+          let releaseCurrent = test.releaseTurn;
+          try {
+            await expect(
+              applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+            ).rejects.toMatchObject({ retryAfterDrain: true });
+            const attempts = harness.onHotReload.mock.calls.length;
+            const releaseNext = test.startTurn();
+            await flushReload(harness.reloader, 1_000);
+            expect(harness.onHotReload).toHaveBeenCalledTimes(attempts);
+            releaseCurrent();
+            releaseCurrent = releaseNext;
+            await flushReload(harness.reloader, 1_000);
+            expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + (turnHandover ? 1 : 0));
+            releaseCurrent();
+            await flushReload(harness.reloader, 1_000);
+            expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
+            await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+              status: "applied",
+            });
+          } finally {
+            releaseCurrent();
             await test.close();
           }
         },

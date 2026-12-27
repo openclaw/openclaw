@@ -30,6 +30,7 @@ export type GatewayReloadPlan = {
   reloadPlugins: boolean;
   reloadPluginPaths?: string[];
   reloadPluginIds?: Set<string>;
+  handOverTurns?: boolean;
   pluginLifecycle?: {
     pluginIds: readonly string[];
     reason: PluginLifecycleReason;

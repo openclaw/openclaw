@@ -7,6 +7,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorStackWithMessage, readErrorCause } from "../infra/errors.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
+import { pluginHandsOverTurns } from "../plugins/plugin-turn-handover-eligibility.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runOutsideGatewayRootWorkAdmission,
@@ -94,7 +95,11 @@ export function reportConfigReloadFailure(params: {
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
   void Promise.all([
-    ...deferred.instances.map((instance) => instance.waitForIdle(retrySignal)),
+    ...deferred.instances.map((instance) =>
+      pluginHandsOverTurns(instance.owner?.record)
+        ? instance.waitForCurrentWork(retrySignal)
+        : instance.waitForIdle(retrySignal),
+    ),
     ...deferred.retirements.map((retirement) =>
       racePromiseWithAbortSignal(retirement, retrySignal),
     ),
