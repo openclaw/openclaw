@@ -817,6 +817,7 @@ internal class WearViewModel(
         "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
         "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
         "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.live_start_timeout)
+        "gateway_changed" -> app.getString(R.string.live_gateway_changed)
         "phone_ambiguous" -> app.getString(R.string.try_again)
         "phone_unavailable" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
         "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }

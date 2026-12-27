@@ -563,18 +563,20 @@ internal class WearGatewayRepository(
   }
 
   suspend fun startRealtimeTalk(
-    sessionKey: String,
+    session: WearSession,
     attemptId: String,
     language: String?,
-    phoneNodeId: String,
-    attemptScopedAudio: Boolean,
+    capabilities: Set<WearProxyCapability>,
   ): WearRealtimeTalkSnapshot {
     val response =
-      request(WearRpcMethod.TalkStart, phoneNodeId) {
-        put("sessionKey", sessionKey)
+      request(WearRpcMethod.TalkStart, session.phoneNodeId) {
+        put("sessionKey", session.key)
         put("attemptId", attemptId)
         language?.let { put("language", it) }
-        if (attemptScopedAudio) put("attemptScopedAudio", true)
+        if (WearProxyCapability.AttemptScopedRealtimeAudio in capabilities) put("attemptScopedAudio", true)
+        if (WearProxyCapability.GatewayScopedTalkStart in capabilities) {
+          put("gatewayRoute", session.gatewayRoute ?: throw WearProxyException("gateway_changed", "Missing chat Gateway"))
+        }
       }
     return WearRealtimeTalkCodec.decode(response.payload)
   }

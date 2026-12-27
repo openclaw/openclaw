@@ -260,7 +260,7 @@ class WearGatewayRepositoryTest {
 
             WearRpcMethod.GatewayDisconnect -> {
               json.parseToJsonElement(
-                """{"connected":false,"status":"Offline","activeAgentId":"main","selectedModelRef":"openai/gpt-test","capabilities":["agent-controls","gateway-controls","model-controls","model-catalog-search","session-selection-lookup","session-search-pagination","agent-pulse","attempt-scoped-realtime-audio","reply-text","chat-history-input-receipt"]}""",
+                """{"connected":false,"status":"Offline","activeAgentId":"main","selectedModelRef":"openai/gpt-test","capabilities":["agent-controls","gateway-controls","model-controls","model-catalog-search","session-selection-lookup","session-search-pagination","agent-pulse","attempt-scoped-realtime-audio","gateway-scoped-talk-start","reply-text","chat-history-input-receipt"]}""",
               )
             }
 
@@ -332,7 +332,7 @@ class WearGatewayRepositoryTest {
       val requester =
         RecordingRequester { _, _ ->
           json.parseToJsonElement(
-            """{"connected":true,"status":"Connected","capabilities":["agent-controls","future-capability","gateway-controls","model-controls","model-catalog-search","session-scoped-model-catalog","session-selection-lookup","scoped-session-selection-lookup","notification-session-selection-lookup","session-search-pagination","agent-pulse","attempt-scoped-realtime-audio","reply-text","chat-history-input-receipt"]}""",
+            """{"connected":true,"status":"Connected","capabilities":["agent-controls","future-capability","gateway-controls","model-controls","model-catalog-search","session-scoped-model-catalog","session-selection-lookup","scoped-session-selection-lookup","notification-session-selection-lookup","session-search-pagination","agent-pulse","attempt-scoped-realtime-audio","gateway-scoped-talk-start","reply-text","chat-history-input-receipt"]}""",
           )
         }
 
@@ -573,49 +573,33 @@ class WearGatewayRepositoryTest {
           assertEquals(WearRpcMethod.TalkStart, method)
           json.parseToJsonElement("""{"active":true}""")
         }
+      val repository = WearGatewayRepository(requester)
+      val session = WearSession("agent:main:thread-7", "Chat", null, false, "phone-a", gatewayRoute = "gateway-a")
+      val audioOnly = setOf(WearProxyCapability.AttemptScopedRealtimeAudio)
+      val scoped = audioOnly + WearProxyCapability.GatewayScopedTalkStart
 
-      val snapshot =
-        WearGatewayRepository(requester).startRealtimeTalk(
-          sessionKey = "agent:main:thread-7",
-          attemptId = "attempt-7",
-          language = "de",
-          phoneNodeId = "phone-a",
-          attemptScopedAudio = true,
-        )
+      assertTrue(repository.startRealtimeTalk(session, "attempt-7", "de", audioOnly).active)
+      assertTrue(repository.startRealtimeTalk(session, "attempt-7", "de", scoped).active)
+      val expected = json.parseToJsonElement("""{"sessionKey":"agent:main:thread-7","attemptId":"attempt-7","language":"de","attemptScopedAudio":true}""").jsonObject
+      assertEquals(expected, requester.calls[0].second)
+      assertEquals(JsonObject(expected + ("gatewayRoute" to JsonPrimitive("gateway-a"))), requester.calls[1].second)
+      assertEquals(listOf("phone-a", "phone-a"), requester.expectedNodeIds)
+      assertTrue(requester.requirePreferredNodes.all { it })
 
-      assertTrue(snapshot.active)
-      assertEquals(
-        json
-          .parseToJsonElement(
-            """{"sessionKey":"agent:main:thread-7","attemptId":"attempt-7","language":"de","attemptScopedAudio":true}""",
-          ).jsonObject,
-        requester.calls.single().second,
-      )
-      assertEquals("phone-a", requester.expectedNodeIds.single())
-      assertTrue(requester.requirePreferredNodes.single())
+      val missing = runCatching { repository.startRealtimeTalk(session.copy(gatewayRoute = null), "attempt-8", null, scoped) }.exceptionOrNull()
+      assertEquals("gateway_changed", (missing as? WearProxyException)?.code)
+      assertEquals(2, requester.calls.size)
     }
 
   @Test
   fun realtimeTalkStartOmitsAttemptScopedAudioForLegacyPhones() =
     runTest {
-      val requester =
-        RecordingRequester { _, _ ->
-          json.parseToJsonElement("""{"active":true}""")
-        }
-
-      WearGatewayRepository(requester).startRealtimeTalk(
-        sessionKey = "agent:main:thread-7",
-        attemptId = "attempt-7",
-        language = null,
-        phoneNodeId = "phone-a",
-        attemptScopedAudio = false,
-      )
+      val requester = RecordingRequester { _, _ -> json.parseToJsonElement("""{"active":true}""") }
+      val session = WearSession("agent:main:thread-7", "Chat", null, false, "phone-a", gatewayRoute = "gateway-a")
+      WearGatewayRepository(requester).startRealtimeTalk(session, "attempt-7", null, emptySet())
 
       assertEquals(
-        json
-          .parseToJsonElement(
-            """{"sessionKey":"agent:main:thread-7","attemptId":"attempt-7"}""",
-          ).jsonObject,
+        json.parseToJsonElement("""{"sessionKey":"agent:main:thread-7","attemptId":"attempt-7"}""").jsonObject,
         requester.calls.single().second,
       )
     }

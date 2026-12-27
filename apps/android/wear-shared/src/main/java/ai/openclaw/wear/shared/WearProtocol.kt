@@ -76,6 +76,7 @@ enum class WearProxyCapability(
   SessionSearchPagination(wireValue = "session-search-pagination"),
   AgentPulse(wireValue = "agent-pulse"),
   AttemptScopedRealtimeAudio(wireValue = "attempt-scoped-realtime-audio"),
+  GatewayScopedTalkStart(wireValue = "gateway-scoped-talk-start"),
   ;
 
   companion object {

@@ -4397,6 +4397,7 @@
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.245f1127ee17dae9","source":"Status: %1$s"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.ee342dc029b07f75","source":"Stop Talk on your phone."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.c6b171573a7318eb","source":"Stop speaking"},
+    {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.27c36f5c13cb7291","source":"Switch back to this chat’s Gateway."},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.5e81b684e1330769","source":"System"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.201e06a2b70c140e","source":"Talk"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.286d903157d1761c","source":"Talk or type on your watch. The paired phone sends the message through its authenticated OpenClaw session."},

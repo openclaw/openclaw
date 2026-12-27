@@ -12,6 +12,7 @@
     <string name="live_phone_active" tools:ignore="MissingTranslation">Stop Talk on your phone.</string>
     <string name="live_provider_missing" tools:ignore="MissingTranslation">Set up a Talk provider on the Gateway.</string>
     <string name="live_start_timeout" tools:ignore="MissingTranslation">Live timed out. Try again.</string>
+    <string name="live_gateway_changed" tools:ignore="MissingTranslation">Switch back to this chat’s Gateway.</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation">Microphone permission required</string>
     <string name="open_settings" tools:ignore="MissingTranslation">Open Settings</string>
     <string name="dictate">Dictate</string>

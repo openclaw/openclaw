@@ -781,6 +781,7 @@ class WearProxyControllerTest {
       var startArgs: List<String?>? = null
       val controller =
         WearProxyController(
+          gatewayRoute = "gateway-a",
           requestGateway = { _, _, _ -> buildJsonObject {} },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
@@ -790,20 +791,22 @@ class WearProxyControllerTest {
           },
         )
 
-      val response =
-        controller.handle(
-          request(
-            WearRpcMethod.TalkStart,
-            buildJsonObject {
-              put("sessionKey", "agent:main:thread-7")
-              put("attemptId", "attempt-7")
-              put("language", "DE")
-              put("attemptScopedAudio", true)
-            },
-          ),
-          sourceNodeId = "watch-a",
+      fun startOn(route: String) =
+        request(
+          WearRpcMethod.TalkStart,
+          buildJsonObject {
+            put("sessionKey", "agent:main:thread-7")
+            put("attemptId", "attempt-7")
+            put("language", "DE")
+            put("attemptScopedAudio", true)
+            put("gatewayRoute", route)
+          },
         )
 
+      val changed = controller.handle(startOn("gateway-b"), sourceNodeId = "watch-a")
+      assertEquals("gateway_changed", changed.error?.code)
+      assertEquals(null, startArgs)
+      val response = controller.handle(startOn("gateway-a"), sourceNodeId = "watch-a")
       assertTrue(response.ok)
       assertEquals(listOf("watch-a", "agent:main:thread-7", "attempt-7", "de", "true"), startArgs)
       assertTrue(

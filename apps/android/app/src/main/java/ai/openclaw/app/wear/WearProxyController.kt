@@ -134,7 +134,8 @@ internal class WearProxyController(
     params: JsonObject,
   ): JsonElement {
     if (sourceNodeId.isBlank()) throw WearProxyInvalidRequest("Missing Watch node")
-    params.requireOnly("sessionKey", "attemptId", "language", "attemptScopedAudio")
+    params.requireOnly("sessionKey", "attemptId", "language", "attemptScopedAudio", "gatewayRoute")
+    requireCurrentGateway(params)
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val attemptId = params.stringParam("attemptId", MAX_ATTEMPT_ID_CHARS)
     val language =
@@ -199,6 +200,7 @@ internal class WearProxyController(
                 WearProxyCapability.SessionSearchPagination,
                 WearProxyCapability.AgentPulse,
                 WearProxyCapability.AttemptScopedRealtimeAudio,
+                WearProxyCapability.GatewayScopedTalkStart,
                 -> true
               }
             }.forEach { capability -> add(JsonPrimitive(capability.wireValue)) }
@@ -437,10 +439,14 @@ internal class WearProxyController(
     }
   }
 
-  private suspend fun chatHistory(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute", "inputRunId")
+  private fun requireCurrentGateway(params: JsonObject) {
     val expected = params.optionalStringParam("gatewayRoute", 64)
     if (expected != null && expected != gatewayRoute) throw WearProxyGatewayException("gateway_changed", "Chat is on another Gateway")
+  }
+
+  private suspend fun chatHistory(params: JsonObject): JsonObject {
+    params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute", "inputRunId")
+    requireCurrentGateway(params)
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val limit = params.intParam("limit", default = DEFAULT_HISTORY_LIMIT, range = 1..MAX_HISTORY_LIMIT)
     val maxChars = params.intParam("maxChars", default = DEFAULT_HISTORY_CHARS, range = 1..MAX_HISTORY_CHARS)

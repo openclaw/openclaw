@@ -135,6 +135,9 @@ class WearTalkStartLifecycleTest {
   fun missingProviderUsesTheWatchLocale() = assertRefusedStart("talk_provider_missing", "Phone fallback", RuntimeEnvironment.getApplication().getString(R.string.live_provider_missing))
 
   @Test
+  fun changedGatewayKeepsCaptureOffAndExplainsHowToReturn() = assertRefusedStart("gateway_changed", "Phone fallback", "Switch back to this chat’s Gateway.")
+
+  @Test
   fun slowGatewayUsesTheWatchLocale() = assertRefusedStart("talk_start_timeout", "Phone fallback", RuntimeEnvironment.getApplication().getString(R.string.live_start_timeout))
 
   @Test

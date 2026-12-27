@@ -121,11 +121,10 @@ internal class WearRealtimeTalkClient(
             .takeIf { value -> value.length == ISO_639_1_LANGUAGE_LENGTH }
         val snapshot =
           repository.startRealtimeTalk(
-            sessionKey = session.key,
+            session = session,
             attemptId = attemptId,
             language = language,
-            phoneNodeId = nodeId,
-            attemptScopedAudio = attemptScopedAudio,
+            capabilities = capabilities,
           )
         val attempt =
           ActiveAttempt(
