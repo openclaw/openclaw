@@ -234,7 +234,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       stream.push({ type: "start", partial: output });
       const signal = options?.signal;
       let currentBlock: TextContent | ThinkingContent | null = null;
-      let terminalFinishReason: string | undefined;
+      let terminalAt: number | undefined;
       const blocks = output.content;
       const blockIndex = () => blocks.length - 1;
       type ToolBlock = {
@@ -372,7 +372,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         if (chunk.usage) {
           const usageOutput = output.usage;
           const usage = chunk.usage;
-          const terminal = Boolean(terminalFinishReason || chunk.choices[0]?.finishReason);
+          const terminal = terminalAt !== undefined || Boolean(chunk.choices[0]?.finishReason);
           const promptTokens = usage.promptTokens || 0;
           // SAFETY: SDK usage permits extra cache fields; only finite numeric counts are accepted below.
           const record = usage as {
@@ -419,7 +419,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         }
 
         if (choice.finishReason) {
-          terminalFinishReason = choice.finishReason;
+          terminalAt ??= Date.now();
           const { stopReason, errorMessage } = mapOpenAIStopReason(
             choice.finishReason === "model_length" ? "length" : choice.finishReason,
           );
@@ -527,9 +527,9 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       }
 
       finishCurrentBlock();
-      if (!terminalFinishReason || output.stopReason !== "toolUse") {
+      if (terminalAt === undefined || output.stopReason !== "toolUse") {
         blocks.splice(0, blocks.length, ...blocks.filter((block) => block.type !== "toolCall"));
-        if (!terminalFinishReason) {
+        if (terminalAt === undefined) {
           throw new Error("Mistral stream ended without a terminal finish reason");
         }
       } else {
@@ -544,7 +544,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         }
       }
 
-      finalizeTransportStream({ stream, output, signal: options?.signal });
+      finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
     } catch (error) {
       const terminal = assignTransportErrorDetails(output, error, options?.signal);
       output.content = output.content.filter((block) => block.type !== "toolCall");

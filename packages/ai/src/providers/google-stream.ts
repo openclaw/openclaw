@@ -4,6 +4,7 @@ import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coerci
 import { calculateCost } from "../model-utils.js";
 import {
   createEmptyTransportUsage,
+  finalizeTransportStream,
   iterateModelStream,
   throwIfModelStreamAborted,
   type WritableTransportStream,
@@ -124,7 +125,7 @@ export async function consumeGoogleGenerateContentStream(params: {
   params.stream.push({ type: "start", partial: params.output });
   let currentBlock: TextContent | ThinkingContent | null = null;
   const blocks = params.output.content;
-  let sawTerminalReason = false;
+  let terminalAt: number | undefined;
   let terminalGenerationError: (Error & { code: string; type: string }) | undefined;
   let reportedCacheRead: number | undefined;
   const knownUsage = {
@@ -183,7 +184,7 @@ export async function consumeGoogleGenerateContentStream(params: {
       const toolUsePromptTokens = knownUsage.toolUsePromptTokenCount;
       const outputTokens = knownUsage.candidatesTokenCount + knownUsage.thoughtsTokenCount;
       const usageReported =
-        sawTerminalReason ||
+        terminalAt !== undefined ||
         chunk.candidates?.some(
           (candidate) =>
             candidate.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED",
@@ -373,7 +374,7 @@ export async function consumeGoogleGenerateContentStream(params: {
     }
 
     if (candidate?.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED") {
-      sawTerminalReason = true;
+      terminalAt ??= Date.now();
       params.output.stopReason = (params.resolveStopReason ?? mapStopReason)(
         candidate.finishReason,
       );
@@ -399,7 +400,7 @@ export async function consumeGoogleGenerateContentStream(params: {
 
   endCurrentBlock();
 
-  if (!sawTerminalReason) {
+  if (terminalAt === undefined) {
     terminalGenerationError = Object.assign(
       new Error("Google stream ended before a terminal finish reason"),
       { code: "STREAM_INCOMPLETE", type: "google_incomplete_stream" },
@@ -413,15 +414,5 @@ export async function consumeGoogleGenerateContentStream(params: {
     throw terminalGenerationError;
   }
 
-  if (params.output.stopReason === "aborted" || params.output.stopReason === "error") {
-    throw new Error("An unknown error occurred");
-  }
-
-  params.output.usage.contextUsage ??= { state: "unavailable" };
-  params.stream.push({
-    type: "done",
-    reason: params.output.stopReason,
-    message: params.output,
-  });
-  params.stream.end();
+  finalizeTransportStream({ stream: params.stream, output: params.output, terminalAt });
 }

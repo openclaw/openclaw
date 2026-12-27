@@ -630,7 +630,7 @@ export const streamGoogleInteractions: StreamFunction<
       };
 
       let sawCreation = false;
-      let sawCompletion = false;
+      let terminalAt: number | undefined;
       let ambiguousInteraction = false;
       let creationModel: ReturnType<typeof readInteractionModelObservation>;
       let completionModel: ReturnType<typeof readInteractionModelObservation>;
@@ -662,7 +662,7 @@ export const streamGoogleInteractions: StreamFunction<
           });
           throw error;
         } else if (eventType === "interaction.created") {
-          ambiguousInteraction ||= sawCreation || sawCompletion;
+          ambiguousInteraction ||= sawCreation || terminalAt !== undefined;
           sawCreation = true;
           creationModel = readInteractionModelObservation(dataStr);
         } else if (eventType === "step.delta") {
@@ -753,8 +753,8 @@ export const streamGoogleInteractions: StreamFunction<
           updateUsage(asOptionalRecord(event.usage));
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
-          ambiguousInteraction ||= sawCompletion;
-          sawCompletion = true;
+          ambiguousInteraction ||= terminalAt !== undefined;
+          terminalAt ??= Date.now();
           completionModel = readInteractionModelObservation(dataStr);
           const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
@@ -821,7 +821,7 @@ export const streamGoogleInteractions: StreamFunction<
 
       endCurrentBlock();
 
-      if (!sawCompletion) {
+      if (terminalAt === undefined) {
         throw Object.assign(new Error("Google Interactions stream ended before a terminal event"), {
           code: "STREAM_INCOMPLETE",
           type: "google_incomplete_stream",
@@ -856,11 +856,14 @@ export const streamGoogleInteractions: StreamFunction<
         throw new Error("An unknown error occurred");
       }
 
-      stream.push({
-        type: "done",
-        reason: output.stopReason,
-        message: output,
-      });
+      stream.push(
+        {
+          type: "done",
+          reason: output.stopReason,
+          message: output,
+        },
+        terminalAt,
+      );
       stream.end();
     } catch (error) {
       const failure = options?.signal?.aborted ? transportAbortError(options.signal) : error;

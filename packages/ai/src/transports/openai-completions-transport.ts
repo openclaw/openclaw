@@ -689,8 +689,9 @@ export function streamOpenAICompletionsRequest(
       }
       const directEvents =
         mode === "direct" ? createDirectCompletionsEventStream(output, stream) : undefined;
+      let terminalAt: number | undefined;
       try {
-        await processCompletionsStream(
+        terminalAt = await processCompletionsStream(
           buffered?.stream ?? providerStream,
           output,
           model,
@@ -744,7 +745,7 @@ export function streamOpenAICompletionsRequest(
       if (rejectedField && output.stopReason !== "error" && output.stopReason !== "aborted") {
         reasoningEchoRejected(echoKey(rejectedField), true);
       }
-      finalizeTransportStream({ stream, output, signal: options?.signal });
+      finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
     } catch (error) {
       if (discardCandidate) {
         output.content = [];

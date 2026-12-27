@@ -38,6 +38,7 @@ import { registerBuiltInApiProviders } from "../packages/ai/src/providers/regist
 import { createAnthropicMessagesTransportStreamFn } from "../packages/ai/src/transports/anthropic-transport-stream.js";
 import type { Api, AssistantMessage, Model } from "../packages/ai/src/types.js";
 import { onLlmRequestActivity } from "../packages/ai/src/utils/llm-request-activity.js";
+import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
 import {
@@ -92,11 +93,16 @@ function respond(response: Response) {
   vi.stubGlobal("fetch", upstream.fetch);
 }
 
-function builtin(target: Model, apiKey = options.apiKey) {
+function registeredProvider(target: Model) {
   const provider = registry.getApiProvider(target.api);
   if (!provider) {
     throw new Error(`Unregistered contract API: ${target.api}`);
   }
+  return provider;
+}
+
+function builtin(target: Model, apiKey = options.apiKey) {
+  const provider = registeredProvider(target);
   return provider.streamSimple(target, context, { ...options, apiKey }).result();
 }
 
@@ -167,7 +173,8 @@ it.each(["anthropic", "bedrock"] as const)(
         },
       );
       const stream = await call(target, context, { ...options, signal });
-      await Array.fromAsync(stream);
+      for await (const _ of stream) {
+      }
       expect(await stream.result()).toMatchObject({
         stopReason: "stop",
         content: [{ type: "text", text: "reply" }],
@@ -381,6 +388,164 @@ it("attributes the Azure address to the selected request endpoint rather than th
     vi.unstubAllEnvs();
   }
 });
+
+it.each([
+  model("openai-completions"),
+  model("mistral-conversations", "mistral", "mistral-large-latest"),
+  model("google-generative-ai", "google", "gemini-2.5-flash"),
+  model("google-interactions", "google", "gemini-3-flash-preview"),
+])("keeps the $api stop time when usage or EOF arrives later", async (target) => {
+  const { api } = target;
+  const provider = registeredProvider(target);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  const { signal } = new AbortController();
+  const times = [100, 160, 810];
+  const tick = () => {
+    clock.mockReturnValue(times.shift() ?? 810);
+  };
+  if (api === "google-generative-ai") {
+    upstream.google.mockResolvedValue(
+      events(
+        [
+          { candidates: [{ content: { parts: [{ text: "reply" }] } }] },
+          { candidates: [{ finishReason: "STOP" }] },
+          { usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 } },
+        ].map((chunk) => Object.assign(new GenerateContentResponse(), chunk)),
+      ),
+    );
+  } else if (api === "google-interactions") {
+    const records = [
+      { event_type: "step.delta", delta: { type: "text", text: "reply" } },
+      {
+        event_type: "interaction.completed",
+        interaction: {
+          status: "completed",
+          usage: { total_input_tokens: 3, total_output_tokens: 1, total_tokens: 4 },
+        },
+      },
+    ];
+    respond(
+      new Response(
+        new ReadableStream(
+          {
+            pull(controller) {
+              tick();
+              const event = records.shift();
+              if (event) {
+                controller.enqueue(
+                  new TextEncoder().encode("data: " + JSON.stringify(event) + "\n\n"),
+                );
+              } else {
+                controller.close();
+              }
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+    );
+  } else {
+    const chunk = {
+      id: "chatcmpl-contract",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: target.id,
+    };
+    respond(
+      sseResponse(
+        {
+          ...chunk,
+          choices: [
+            { index: 0, delta: { role: "assistant", content: "reply" }, finish_reason: null },
+          ],
+        },
+        { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        {
+          ...chunk,
+          choices: [],
+          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+        },
+      ),
+    );
+  }
+  const stop = api === "google-interactions" ? undefined : onLlmRequestActivity(signal, tick);
+  try {
+    const stream = await provider.streamSimple(target, context, { ...options, signal });
+    const timings = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta" || event.type === "done") {
+        timings.push([event.type, getAssistantEventTimes(event)?.last]);
+      }
+    }
+    expect(await stream.result()).toMatchObject({
+      stopReason: "stop",
+      usage: { output: 1 },
+      content: [{ type: "text", text: "reply" }],
+    });
+    expect(Date.now()).toBe(810);
+    expect(timings).toEqual([
+      ["text_delta", 100],
+      ["done", 160],
+    ]);
+  } finally {
+    stop?.();
+  }
+});
+
+it.each(["", "visible\n", "```\n"])(
+  "times only retained Responses seed text around an incomplete tool call (%j)",
+  async (prefix) => {
+    const target = model("openai-responses");
+    const provider = registeredProvider(target);
+    const seed = prefix + "<function=read><parameter=path>notes";
+    const item = {
+      id: "msg_tool",
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: seed, annotations: [] }],
+    };
+    respond(
+      sseResponse(
+        { type: "response.output_item.added", output_index: 0, item },
+        { type: "response.output_item.done", output_index: 0, item },
+        {
+          type: "response.completed",
+          response: { id: "resp_tool", status: "completed", output: [item] },
+        },
+      ),
+    );
+    const observation: ProviderRequestObservation = {};
+    const invoke = wrapStreamFnPromoteStandaloneTextToolCalls(
+      (_model, ctx, request) => provider.streamSimple(target, ctx, { ...request, ...options }),
+      new Set(["read"]),
+    );
+    const stream = await invoke(
+      target,
+      {
+        ...context,
+        tools: [{ name: "read", description: "read", parameters: { type: "object" } }],
+      },
+      providerRequestObservation.attach({}, observation),
+    );
+    for await (const _ of stream) {
+    }
+    const result = await stream.result();
+    expect(result.stopReason).toBe("stop");
+    expect(result.content).toEqual(
+      prefix
+        ? [
+            expect.objectContaining({
+              type: "text",
+              text: prefix.startsWith("visible") ? prefix : seed,
+            }),
+          ]
+        : [],
+    );
+    expect(observation.snapshot?.kind).toBe(prefix ? "initial" : undefined);
+  },
+);
 
 function completionsResponse(withUsage: boolean) {
   return sseResponse({

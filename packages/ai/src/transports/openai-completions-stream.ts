@@ -216,6 +216,7 @@ export async function processCompletionsStream(
   const blockIndices = new WeakMap<TextBlock | ThinkingBlock | ToolCallBlock, number>();
   const normalizeToolCallDeltas = createOpenAICompletionsToolCallDeltaNormalizer();
   let finishReason: string | undefined;
+  let terminalAt: number | undefined;
   let sawNativeToolCallDelta = false;
   let chunkPushedEvent = false;
   let bufferedOutput = false;
@@ -546,6 +547,7 @@ export async function processCompletionsStream(
       };
     }
     if (choice?.finish_reason) {
+      terminalAt ??= Date.now();
       const finishReasonResult = mapOpenAIStopReason(choice.finish_reason, {
         allowSingularToolCall: true,
       });
@@ -772,6 +774,7 @@ export async function processCompletionsStream(
       throw error;
     }
   }
+  return terminalAt;
 }
 
 const MAX_MISSING_USAGE_HINT_KEYS = 256;
