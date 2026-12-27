@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatAgentActivity
 import ai.openclaw.app.chat.ChatToolActivity
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -109,6 +110,7 @@ class ToolActivityPresentationTest {
     assertEquals("Find tools", summary(listOf(lookup, note)))
     assertEquals("Commands", summary(listOf(command, lookup, note)))
     assertEquals("", summary(listOf(note.copy(name = "mcp__openclaw__progress_card"))))
+    assertEquals("", summary(listOf(note.copy(name = "mcp_openclaw_progress_card"))))
     assertEquals("Progress Card (failed)", summary(listOf(note.copy(isError = true))))
   }
 
@@ -150,6 +152,13 @@ class ToolActivityPresentationTest {
       )
 
     assertEquals("Progress updated — 1/2 · Build APK", progressReceiptLabel(plan))
+    val legacy = plan.copy(name = "update_plan", arguments = JsonObject(checkNotNull(plan.arguments) + ("explanation" to kotlinx.serialization.json.JsonPrimitive("Finishing the retained plan"))), result = "Plan updated")
+    val lookup = tool("ToolSearch").copy(activity = ChatAgentActivity("lookup", "tool", "end", "Find tools", status = "completed"), activityPrepared = true)
+    assertEquals("", summary(listOf(legacy)))
+    assertEquals("Commands", summary(listOf(tool("exec"), legacy)))
+    assertEquals("Find tools", summary(listOf(lookup, legacy)))
+    assertEquals("Update Plan (failed)", summary(listOf(legacy.copy(isError = true))))
+    assertEquals("Outcome unknown", summary(listOf(legacy.copy(activity = ChatAgentActivity("legacy", "tool", "end", "Update Plan", summary = "Outcome unknown"), activityPrepared = true))))
   }
 
   @Test

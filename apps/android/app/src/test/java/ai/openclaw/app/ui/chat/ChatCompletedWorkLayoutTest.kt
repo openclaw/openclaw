@@ -468,24 +468,28 @@ class ChatCompletedWorkLayoutTest {
     for ((kind, arguments, label) in listOf(
       Triple("plan", """{"plan":[{"step":"Inspect source","status":"completed"},{"step":"Build APK","status":"in_progress"}]}""", "Progress updated — 1/2 · Build APK"),
       Triple("note", """{"markdown":"Checking the Android build."}""", "Progress note updated"),
+      Triple("legacy", """{"explanation":"Finishing the retained plan","plan":[{"step":"Inspect retained report","status":"completed"},{"step":"Build retained APK","status":"in_progress"}]}""", "Plan updated"),
     )) {
       val id = "standalone-$kind"
-      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"progress_card","arguments":$arguments}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
+      val toolName = if (kind == "legacy") "update_plan" else "progress_card"
+      val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$toolName","arguments":$arguments}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
       showToolResults(
-        listOf(call, toolResult("$id-result", "progress_card", "Receipt acknowledged", false, toolCallId = id)),
+        listOf(call, toolResult("$id-result", toolName, if (kind == "legacy") label else "Receipt acknowledged", false, toolCallId = id)),
         activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":[]},{"messageId":"$id-result","items":[]}]""").jsonArray,
       )
-      capture("$id-collapsed")
-      val receiptGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
-      receiptGroup.assertIsDisplayed().assert(hasText("Progress Card").not())
-      composeRule.onNodeWithText(label).assertDoesNotExist()
-      receiptGroup.performClick()
-      capture("$id-receipt")
-      composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
-      receiptGroup.performClick()
-      if (kind == "note") {
+      if (kind != "legacy") {
+        capture("$id-collapsed")
+        val receiptGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+        receiptGroup.assertIsDisplayed().assert(hasText("Progress Card").not())
+        composeRule.onNodeWithText(label).assertDoesNotExist()
+        receiptGroup.performClick()
+        capture("$id-receipt")
+        composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
+        receiptGroup.performClick()
+      }
+      if (kind != "plan") {
         showToolResults(
-          listOf(call, toolResult("$id-result", "progress_card", "Receipt acknowledged", false, toolCallId = id), toolResult("$id-command", "exec", OUTPUT, false)),
+          listOf(call, toolResult("$id-result", toolName, if (kind == "legacy") label else "Receipt acknowledged", false, toolCallId = id), toolResult("$id-command", "exec", OUTPUT, false)),
           activity = Json.parseToJsonElement("""[{"messageId":"$id-start","items":[]},{"messageId":"$id-result","items":[]},{"messageId":"$id-command","items":[{"itemId":"tool:$id-command","toolCallId":"$id-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed"}]}]""").jsonArray,
         )
       }
@@ -500,7 +504,9 @@ class ChatCompletedWorkLayoutTest {
       val cachedTools = cachedMessages.flatMap { it.content }.mapNotNull { it.toolActivity }
       assertTrue(cachedMessages.isNotEmpty() && cachedMessages.all { it.activity == null })
       assertTrue(cachedTools.isNotEmpty() && cachedTools.all { it.activity == null && !it.activityPrepared })
-      assertTrue(cachedTools.any { it.name == "progress_card" && it.arguments == Json.parseToJsonElement(arguments).jsonObject })
+      val rawArguments = Json.parseToJsonElement(arguments).jsonObject
+      val retainedArguments = if (kind == "legacy") JsonObject(mapOf("plan" to rawArguments.getValue("plan"))) else rawArguments
+      assertTrue(cachedTools.any { it.name == toolName && it.arguments == retainedArguments })
       val restoredRows =
         cachedMessages.flatMap { message ->
           message.content.mapNotNull { it.toolActivity }.mapIndexed { index, tool ->
@@ -536,13 +542,21 @@ class ChatCompletedWorkLayoutTest {
       cachedGroup.assertIsDisplayed()
       assertions.checkSucceeds {
         cachedGroup.assert(hasText("Progress Card", substring = true).not())
-        if (kind == "note") {
+        if (kind != "plan") {
           cachedGroup.assert(hasText("Commands"))
         }
       }
       cachedGroup.performClick()
-      capture("cached-$kind-receipt")
-      composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
+      if (kind == "legacy") {
+        val legacyResult = composeRule.onNode(hasClickAction() and hasText("Update Plan", substring = true) and hasText(nativeString("Tool activity")).not())
+        legacyResult.performClick()
+        capture("cached-$kind-receipt")
+        composeRule.onNodeWithText(label).assertIsDisplayed()
+        legacyResult.performClick()
+      } else {
+        capture("cached-$kind-receipt")
+        composeRule.onNodeWithText(label).assertIsDisplayed().assert(hasClickAction().not())
+      }
       cachedGroup.performClick()
     }
   }
@@ -1066,6 +1080,10 @@ class ChatCompletedWorkLayoutTest {
       listOf(toolResult("hidden-progress", "progress_card", "Receipt acknowledged", isError = false)),
       activity = Json.parseToJsonElement("""[{"messageId":"hidden-progress","items":[]}]""").jsonArray,
     )
+    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    val prefixedClear = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"prefixed-clear","name":"mcp__openclaw__progress_card","arguments":{"markdown":"","plan":[]}}],"timestamp":1783555002000,"__openclaw":{"id":"prefixed-clear-start"}}""").jsonObject
+    showToolResults(listOf(prefixedClear, toolResult("prefixed-clear-result", "mcp__openclaw__progress_card", "Progress card cleared", false, toolCallId = "prefixed-clear")))
+    capture("prefixed-progress-clear")
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
   }
 

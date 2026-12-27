@@ -18,9 +18,13 @@ private fun normalizedToolName(name: String): String =
     .removePrefix("mcp__openclaw__")
     .removePrefix("mcp_openclaw_")
 
-private fun summaryToolKind(name: String): CompletedToolKind {
+internal fun summaryToolKind(name: String): CompletedToolKind {
   val normalized = normalizedToolName(name)
-  return if (normalized == "web_search") CompletedToolKind.Search else completedToolKind(normalized)
+  return when (normalized) {
+    "web_search" -> CompletedToolKind.Search
+    "update_plan" -> CompletedToolKind.Progress
+    else -> completedToolKind(normalized)
+  }
 }
 
 internal fun completedToolKind(name: String): CompletedToolKind =
