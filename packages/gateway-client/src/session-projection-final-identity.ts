@@ -273,3 +273,41 @@ export function isUnsequencedLiveTerminal(
     readFinalContentIdentity(current.message) === readFinalContentIdentity(run.message),
   );
 }
+
+/** A run that answered several messages ends with one final that joins its saved replies. */
+export function isTerminalCoveredBySnapshotReplies(
+  current: TerminalProjectionEntry,
+  run: TerminalProjectionRun | undefined,
+  snapshot: readonly TerminalProjectionEntry[],
+): boolean {
+  const runId = current.identity?.runId;
+  if (!runId || !isUnsequencedLiveTerminal(current, run)) {
+    return false;
+  }
+  const terminal = readSessionMessageDisplayContent(
+    projectSessionTerminalReplyMessage(current.message),
+  );
+  if (terminal.hasNonText) {
+    return false;
+  }
+  let rest = terminal.text;
+  let replies = 0;
+  for (const { identity, message } of snapshot) {
+    if (
+      !rest ||
+      identity?.role !== "assistant" ||
+      identity.runId !== runId ||
+      !identity.id ||
+      identity.isImported
+    ) {
+      continue;
+    }
+    const { text } = readSessionMessageDisplayContent(message);
+    const next = rest.slice(text.length);
+    if (text && rest.startsWith(text) && (!next || /^\s*\n/u.test(next))) {
+      rest = next.trimStart();
+      replies += 1;
+    }
+  }
+  return !rest && replies > 1;
+}

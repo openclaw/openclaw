@@ -678,6 +678,17 @@ it("does not restore a removed or filtered inferred terminal", () => {
     expect(snapshot(retired, [prompt]).messages).toEqual([prompt]);
   }
 });
+it("drops a joined final once history holds each reply of the run", () => {
+  const first = savedReply("First answer", "assistant-first", 2, { runId });
+  const steered = savedUser("And the second one?", "user-steered", 3, { runId });
+  const second = savedReply("Second answer", "assistant-second", 4, { runId });
+  const joined = reply("First answer\n\nSecond answer");
+  const state = announce(joined);
+  expectRows(snapshot(state, [first, steered, second]), first, steered, second);
+  expectRows(snapshot(state, [first, steered]), first, steered, joined);
+  const cut = savedReply("Second", "assistant-cut", 4, { runId });
+  expectRows(snapshot(state, [first, steered, cut]), first, steered, cut, joined);
+});
 it("retains an unsequenced terminal when multiple same-run rows have terminal content", () => {
   const first = savedReply("Selected answer", "assistant-first", 2, { runId });
   const second = savedReply("Selected answer", "assistant-second", 3, { runId });

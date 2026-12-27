@@ -6,6 +6,7 @@ import {
   findUniqueSnapshotTerminalMatch,
   isUnsequencedLiveTerminal,
   isSessionProjectionToolContinuation,
+  isTerminalCoveredBySnapshotReplies,
   isToolUsePersistedFinalRow,
   readFinalContentIdentity,
   readSessionProjectionFinalMessageIdentity,
@@ -426,7 +427,8 @@ export function reconcileSessionProjectionSnapshot(
       (uniqueMatch &&
         (sameAssistantPersistenceReceipt(uniqueMatch.identity, current.identity) ||
           !isUnsequencedLiveTerminal(current, run))) ||
-      terminalMatch
+      terminalMatch ||
+      isTerminalCoveredBySnapshotReplies(current, run, entries)
     ) {
       if (
         terminalMatch?.inferred &&
