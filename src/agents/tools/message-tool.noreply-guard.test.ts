@@ -1,5 +1,9 @@
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelMessageToolDiscovery,
+  ChannelPlugin,
+} from "../../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -18,12 +22,21 @@ import {
 
 const received: Array<Record<string, unknown>> = [];
 
-function createWorkspaceMessageTool() {
+const describeSend = (): ChannelMessageToolDiscovery => ({ actions: ["send"] });
+const describeSendWithComponents = (): ChannelMessageToolDiscovery => ({
+  actions: ["send"],
+  schema: {
+    actions: ["send"],
+    properties: { components: Type.Optional(Type.Object({}, { additionalProperties: true })) },
+  },
+});
+
+function createWorkspaceMessageTool(describeMessageTool = describeSend) {
   stubMessageSecrets();
   registerMessageChannel({
     ...workspaceTestPlugin,
     actions: {
-      describeMessageTool: () => ({ actions: ["send"] }),
+      describeMessageTool,
       handleAction: async ({ params }) => {
         received.push(params);
         return jsonResult({ ok: true, messageId: "sent-1" });
@@ -97,6 +110,63 @@ describe("message tool NO_REPLY send guard", () => {
     expect(received).toEqual([]);
   });
 
+  const card = { blocks: [{ type: "text", text: "Build 42 passed." }] };
+
+  it.each([
+    ["object", card],
+    ["JSON-stringified", JSON.stringify(card)],
+  ])(
+    "suppresses NO_REPLY with %s components the selected channel does not declare",
+    async (_name, components) => {
+      const tool = createWorkspaceMessageTool();
+
+      const result = await tool.execute("ignored-components", {
+        action: "send",
+        message: "NO_REPLY",
+        components,
+      });
+
+      expect(result.details).toMatchObject({
+        status: "suppressed",
+        reason: "no_reply_control_token",
+      });
+      expect(received).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["object", card],
+    ["JSON-stringified", JSON.stringify(card)],
+  ])(
+    "delivers NO_REPLY with %s components the selected channel declares",
+    async (_name, components) => {
+      const tool = createWorkspaceMessageTool(describeSendWithComponents);
+
+      const result = await tool.execute("declared-components", {
+        action: "send",
+        dryRun: true,
+        message: "NO_REPLY",
+        components,
+      });
+
+      expect(result.details).not.toMatchObject({ status: "suppressed" });
+      expect(result.details).toMatchObject({ dryRun: true });
+    },
+  );
+
+  it("leaves components to the sender when the channel does not describe its send action", async () => {
+    const tool = createWorkspaceMessageTool(() => ({ actions: [], schema: null }));
+
+    const result = await tool.execute("undescribed-components", {
+      action: "send",
+      dryRun: true,
+      message: "NO_REPLY",
+      components: card,
+    });
+
+    expect(result.details).not.toMatchObject({ status: "suppressed" });
+  });
+
   it.each([
     ["ordinary text", { message: "Deploy finished." }],
     [
@@ -114,17 +184,6 @@ describe("message tool NO_REPLY send guard", () => {
     [
       "NO_REPLY with presentation",
       { message: "NO_REPLY", presentation: { blocks: [{ type: "text", text: "visible" }] } },
-    ],
-    [
-      "NO_REPLY with Discord components",
-      { message: "NO_REPLY", components: { blocks: [{ type: "text", text: "visible" }] } },
-    ],
-    [
-      "NO_REPLY with JSON-stringified Discord components",
-      {
-        message: "NO_REPLY",
-        components: '{"blocks":[{"type":"text","text":"Build 42 passed."}]}',
-      },
     ],
     ["NO_REPLY with Discord embeds", { message: "NO_REPLY", embeds: [{ title: "Build 42" }] }],
     // Known limit: the guard leaves these to the channel. Telegram sends content and Feishu

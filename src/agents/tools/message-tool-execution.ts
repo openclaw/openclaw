@@ -374,7 +374,18 @@ function* createMessageToolSteps(
               : "Suppressed outbound message text because it matched internal runtime context.",
         });
       }
-      if (action === "send" && (await isNoReplyOnlySend(params, rawConfig))) {
+      if (
+        action === "send" &&
+        (await isNoReplyOnlySend(params, {
+          cfg: rawConfig,
+          channel: resolveMessageSecretScope({
+            channel: params.channel,
+            target: params.target,
+            fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
+          }).channel,
+          preparedMessageToolCatalog,
+        }))
+      ) {
         log.warn("refused send of the NO_REPLY control token");
         decisions.recordNoReplyControlTokenSuppressed();
         return jsonResult({
