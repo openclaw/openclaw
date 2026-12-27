@@ -204,8 +204,8 @@ export async function visitClaudeCliForkMessages(
   visit: Parameters<typeof visitClaudeCliSessionEntries>[2],
 ): Promise<boolean> {
   const filePath = await resolveClaudeCliSessionFilePathAsync(params);
-  return filePath
-    ? readCliTranscriptFile(filePath, false, (_, size) =>
+  const complete = filePath
+    ? await readCliTranscriptFile(filePath, false, (_, size) =>
         visitClaudeCliSessionEntries(
           filePath,
           params,
@@ -214,6 +214,8 @@ export async function visitClaudeCliForkMessages(
         ),
       )
     : false;
+  params.abortSignal?.throwIfAborted();
+  return complete;
 }
 
 export async function claudeCliSessionTranscriptHasOrphanedToolUse(

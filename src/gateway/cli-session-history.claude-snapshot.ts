@@ -153,7 +153,7 @@ export async function resolveClaudeCliHistorySource(
 
 export async function visitClaudeCliSessionEntries(
   filePath: string,
-  params: ClaudeCliHistoryParams,
+  params: ClaudeCliHistoryParams & { abortSignal?: AbortSignal },
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
@@ -243,6 +243,7 @@ export async function visitClaudeCliSessionEntries(
       }
     },
     byteLength,
+    params.abortSignal,
   );
 }
 

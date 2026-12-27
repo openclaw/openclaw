@@ -1150,7 +1150,10 @@ export async function loadCliSessionPromptContext(
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
   if (params.claudeForkHistory) {
-    await includeClaudeForkToolResults(params.claudeForkHistory, transcriptHistory);
+    await includeClaudeForkToolResults(
+      { ...params.claudeForkHistory, abortSignal: params.abortSignal },
+      transcriptHistory,
+    );
     assertActive?.();
   }
   const history = [...projectTranscriptForModel(transcriptHistory, currentTurn)];

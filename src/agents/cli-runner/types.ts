@@ -41,6 +41,7 @@ import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
 export type ClaudeCliForkHistory = {
+  abortSignal?: AbortSignal;
   projectsDir: string;
   cliSessionId: string;
   throughCheckpointId: string;
