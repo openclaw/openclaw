@@ -776,7 +776,7 @@ it.each([
     "is invalid",
     '{ gateway: { mode: "local" }, plugins: { enabled: false }, agents: { entries: 7 } }',
   ],
-])("moves no store while the config %s (holds steady)", async (_label, broken) => {
+])("stops before archiving when the config %s (holds steady)", async (_label, broken) => {
   await withFormerStore(async ({ stateDir }) => {
     const kept = databaseAt(stateDir, "elsewhere");
     seedClaim({ databaseAgentId: "main", databasePath: kept, key: "agent:main:kept" });

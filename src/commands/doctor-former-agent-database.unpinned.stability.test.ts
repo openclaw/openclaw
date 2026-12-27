@@ -128,8 +128,6 @@ describe("former agent folders: behavior no other test pins", () => {
     });
   });
 
-  // Current behavior of the branch, reported as a likely defect: an unreadable config
-  // reaches this step as {}, whose only agent is "main".
   it("archives a database of main under another folder when the config is empty (holds steady)", async () => {
     await withFormer("main", async ({ env, former, archive }) => {
       await repair({}, env);
