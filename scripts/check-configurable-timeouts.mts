@@ -65,7 +65,7 @@ function cancelsWork(callback: ts.Expression | undefined): boolean {
 
 function fixedTimeouts(source: ts.SourceFile) {
   const constants = new Map<string, ts.Expression>();
-  for (const statement of source.statements) {
+  function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
       for (const entry of statement.declarationList.declarations) {
         if (ts.isIdentifier(entry.name) && entry.initializer) {
@@ -73,7 +73,9 @@ function fixedTimeouts(source: ts.SourceFile) {
         }
       }
     }
+    statement.forEachChild(collectConstants);
   }
+  collectConstants(source);
   function excludeAmbiguousBindings(node: ts.Node): void {
     if (
       ts.isVariableDeclaration(node) ||
@@ -96,6 +98,53 @@ function fixedTimeouts(source: ts.SourceFile) {
   if (constants.size) {
     excludeAmbiguousBindings(source);
   }
+  const requestProperties = new Set<ts.Node>();
+  function collectOptions(value: ts.Expression, keys: Set<string>, seen: Set<ts.Node>) {
+    const node = unwrapExpression(value);
+    if (seen.has(node)) {
+      return;
+    }
+    seen.add(node);
+    if (ts.isIdentifier(node)) {
+      const initializer = constants.get(node.text);
+      if (initializer) {
+        collectOptions(initializer, keys, seen);
+      }
+    } else if (ts.isSatisfiesExpression(node)) {
+      collectOptions(node.expression, keys, seen);
+    } else if (ts.isConditionalExpression(node)) {
+      const left = new Set(keys);
+      const right = new Set(keys);
+      collectOptions(node.whenTrue, left, new Set(seen));
+      collectOptions(node.whenFalse, right, new Set(seen));
+      for (const key of left) {
+        if (right.has(key)) {
+          keys.add(key);
+        }
+      }
+    } else if (ts.isObjectLiteralExpression(node)) {
+      for (const property of node.properties.toReversed()) {
+        if (ts.isSpreadAssignment(property)) {
+          collectOptions(property.expression, keys, seen);
+        } else {
+          const name = getPropertyNameText(property.name);
+          if (name && !keys.has(name)) {
+            keys.add(name);
+            requestProperties.add(property);
+          }
+        }
+      }
+    }
+  }
+  function collectRequestObjects(node: ts.Node): void {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      for (const argument of node.arguments ?? []) {
+        collectOptions(argument, new Set(), new Set());
+      }
+    }
+    node.forEachChild(collectRequestObjects);
+  }
+  collectRequestObjects(source);
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
     const node = unwrapExpression(value);
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
@@ -121,6 +170,10 @@ function fixedTimeouts(source: ts.SourceFile) {
   }
   function visit(node: ts.Node) {
     if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+      if (!requestProperties.has(node)) {
+        node.forEachChild(visit);
+        return;
+      }
       const name = getPropertyNameText(node.name);
       if (name && /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u.test(name)) {
         if (ts.isPropertyAssignment(node)) {

@@ -55,6 +55,26 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "ui/src/request.ts:1 fixed requestTimeoutMs: 3000",
   ]);
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write(
+    "src/configurable.ts",
+    "const defaults = { timeoutMs: 1000 }; request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
+  );
+  expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write(
+    "src/overridden.ts",
+    "const defaults = { timeoutMs: 1000 }; request({ ...defaults, timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
+  );
+  write(
+    "src/shared-override.ts",
+    "const configured = { timeoutMs: cfg.timeoutMs }; request(flag ? configured : { timeoutMs: 1000, ...configured });",
+  );
+  write("src/spread.ts", "const options = { timeoutMs: 5000 }; request({ ...options, signal });");
+  write("src/conditional.ts", "request(interactive ? { timeoutMs: 1400 } : { timeoutMs: 1500 });");
+  write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");
+  write(
+    "src/local-options.ts",
+    "function send() { const options = { timeoutMs: 1300 }; return request(options); }",
+  );
   write("apps/ios/Client.swift", "request.timeoutInterval = 42");
   write("apps/android/Client.kt", "withTimeout(2_000L) { fetch() }");
   write("apps/linux/worker.py", "request(url, timeout=3)");
@@ -71,9 +91,14 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "apps/linux/worker.py:1 fixed timeout=3",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "scripts/download.sh:1 fixed --max-time 60",
+    "src/conditional.ts:1 fixed timeoutMs: 1400",
+    "src/conditional.ts:1 fixed timeoutMs: 1500",
     "src/extra.ts:1 fixed timeoutSeconds: 30",
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",
     "src/extra.ts:3 fixed socket.setTimeout: 8000",
+    "src/fixed-options.ts:1 fixed timeoutMs: 1200",
+    "src/local-options.ts:1 fixed timeoutMs: 1300",
+    "src/spread.ts:1 fixed timeoutMs: 5000",
   ]);
 });
