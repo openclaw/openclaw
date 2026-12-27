@@ -564,9 +564,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     OPENCLAW_PROXY_URL: undefined,
   });
   const freshShellConfig = resolveConfigPath(freshShellEnv);
-  const relative = relativeConfigPath(installEnv);
-  const pinConfig =
-    relative && configCheck !== "unknown" && relative !== relativeConfigPath(freshShellEnv);
 
   const recordedRuntime =
     opts.runtime === undefined &&
@@ -624,6 +621,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   });
   const shellCaEnv = omitProcessLocalServiceEnv(process.env);
   const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const relative = relativeConfigPath(installEnv);
+  const configFromDotEnv =
+    !installedEnv.OPENCLAW_CONFIG_PATH?.trim() && relative === relativeConfigPath(freshShellEnv);
+  const pinConfig = relative && !wrapperPath && configCheck !== "unknown" && !configFromDotEnv;
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );

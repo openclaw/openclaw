@@ -390,13 +390,31 @@ describe("runNodeDaemonInstall", () => {
     };
   };
 
-  it("keeps the absolute path in the env file when reinstalling with a relative path", async () => {
-    const config = path.resolve("node.json");
+  it.each([
+    [undefined, path.resolve("node.json")],
+    ["/opt/wrap/openclaw-node", "./node.json"],
+  ])("saves the config path for a new service with wrapper %s", async (wrapper, expected) => {
+    vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(expected);
+  });
+
+  function useRelativeDotEnvConfig() {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=./node.json\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    return stateDir;
+  }
+
+  it("keeps the absolute path in the managed env file over a relative path in .env", async () => {
+    const stateDir = useRelativeDotEnvConfig();
+    const config = path.resolve("node.json");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: directLaunch,
-      environment: { OPENCLAW_CONFIG_PATH: config },
+      environment: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: config },
       environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
     });
     await runNodeDaemonInstall({ force: true });
@@ -407,10 +425,7 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it("keeps the relative config path supplied by the state directory's .env", async () => {
-    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
-    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=./node.json\n");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    useRelativeDotEnvConfig();
     await runNodeDaemonInstall({ force: true });
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
