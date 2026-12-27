@@ -6,6 +6,7 @@ import {
   type MemberRole,
   type PublicKeyText,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
 import {
   readMembership,
   usesMembership,
@@ -13,11 +14,12 @@ import {
 } from "../../lib/openclaw-id/membership.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
+import { WaitingRows, waitingDeviceRow } from "./access-list.tsx";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { quickjsExecutorPatch } from "./code-mode-switch.ts";
-import { DeviceRequest, readPendingDevice, type PendingDevice } from "./device-request.tsx";
+import { createDeviceReview, readPendingDevice, type PendingDevice } from "./device-request.ts";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
@@ -110,15 +112,19 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
-  // The only thing that decides whether the row shows. Whatever takes the row away takes its button
-  // too, so a keyboard user who is in it moves to the page, which every layout shows.
-  const waitingDevice = createMemo(() => {
-    const device = viewer() && !props.params?.member ? pendingDevice() : null;
-    if (!device && pendingRow?.contains(document.activeElement)) {
-      page?.focus({ preventScroll: true });
-    }
-    return device;
-  });
+  // The only thing that decides whether the row shows, and where: under the title until the list
+  // arrives, then at the top of the list. Whatever takes the row away takes its button too, so a
+  // keyboard user who is in it moves to the page, which every layout shows.
+  const waitingDevice = createMemo<{ device: PendingDevice; listed: boolean } | null>(
+    (previous) => {
+      const device = viewer() ? pendingDevice() : null;
+      const next = device ? { device, listed: Boolean(state()?.inventory) } : null;
+      if (next?.listed !== previous?.listed && pendingRow?.contains(document.activeElement)) {
+        page?.focus({ preventScroll: true });
+      }
+      return next;
+    },
+  );
 
   // Separate from the inventory, so neither waits for the other. Later answers win.
   const checkPendingDevice = async () => {
@@ -144,6 +150,12 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     void checkPendingDevice();
     return observer?.refresh();
   };
+
+  const review = createDeviceReview({
+    open: (operationId) => host().reviewDevice(operationId),
+    refresh: () => void refreshMembership(),
+    home: () => page,
+  });
 
   const read = async (isCurrent: () => boolean) => {
     try {
@@ -410,15 +422,46 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       : undefined;
 
   return (
-    <section class="ocid-access" tabindex={-1} ref={(element) => (page = element)}>
-      <header class="ocid-access__header">
-        <h1 class="plugin-page-title">Remote access</h1>
-        <p class="ocid-access__hint">
-          Who can reach this claw from other devices through OpenClaw ID. Devices paired with this
-          Gateway are in Settings → Devices.
-        </p>
-      </header>
+    <section
+      class={["ocid-access", { "ocid-access--split": Boolean(latest(state)?.inventory) }]}
+      tabindex={-1}
+      ref={(element) => (page = element)}
+    >
+      <Show when={!latest(state)?.inventory}>
+        <header class="ocid-access__header">
+          <h1 class="plugin-page-title">Remote access</h1>
+          <Show when={latest(state)}>
+            <p class="ocid-access__hint">
+              Who can reach this claw from other devices through OpenClaw ID. Devices paired with
+              this Gateway are in Settings → Devices.
+            </p>
+          </Show>
+        </header>
+      </Show>
       <OperationError error={latest(readError)} page />
+      <Show when={waitingDevice()?.listed === false && waitingDevice()}>
+        {(waiting) => (
+          <>
+            <WaitingRows
+              rows={[
+                waitingDeviceRow(waiting().device, {
+                  own: viewer() === "member" || waiting().device.role === "owner",
+                  review,
+                  mounted: (row) => (pendingRow = row),
+                }),
+              ]}
+            />
+            <Show when={review.failed()}>
+              <p role="alert" class="ocid-access__hint">
+                {roleText("deviceRequestFailed")}
+              </p>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={!latest(state) && !latest(readError)}>
+        <SettingsLoadingSkeleton label={roleText("loading")} rows={5} />
+      </Show>
       <Show when={latest(state)?.inventory ? null : latest(state)}>
         {(current) => (
           <Show
@@ -588,19 +631,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           </Show>
         )}
       </Show>
-      <Show when={waitingDevice()}>
-        {(device) => (
-          <DeviceRequest
-            device={device()}
-            member={viewer() === "member"}
-            inventory={latest(state)?.inventory}
-            review={host().reviewDevice}
-            refresh={() => void refreshMembership()}
-            home={() => page}
-            mounted={(row) => (pendingRow = row)}
-          />
-        )}
-      </Show>
       <Show when={latest(state)?.inventory}>
         {(inventory) => (
           <Show
@@ -617,7 +647,15 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
               params={props.params}
               host={host()}
               motion={motion}
+              local={latest(state)?.channel === "local_operator"}
+              reachable={
+                latest(state)?.channel === "tunnel" ||
+                latest(state)?.status.tunnel?.relayOnline !== false
+              }
               sandboxSetup={sandboxSetup}
+              waitingDevice={waitingDevice()?.listed ? waitingDevice()?.device : undefined}
+              deviceReview={review}
+              waitingRow={(row) => (pendingRow = row)}
               refresh={refreshMembership}
             />
           </Show>

@@ -125,7 +125,7 @@ const waiting = (role: "owner" | "member", accountId?: string) => ({
   accountId,
   expiresAtMs: Date.now() + 60_000,
 });
-const title = "Waiting for your approval";
+const title = "Waiting for you";
 
 it("shows and drops an owner's requests when people change, without polling", async () => {
   const view = await setup("owner", null);
@@ -133,10 +133,10 @@ it("shows and drops an owner's requests when people change, without polling", as
   expect(view.container.textContent).not.toContain(title);
   view.set(waiting("owner"));
   await view.changed();
-  expect(view.container.textContent).toContain("A new device wants to use your account");
+  expect(view.container.textContent).toContain("A new device of yours");
   view.set(waiting("member", "acct-river"));
   await view.changed();
-  expect(view.container.textContent).toContain("River Vale wants to use a new device");
+  expect(view.container.textContent).toContain("River Vale’s new device");
   view.set(null);
   await view.changed();
   expect(view.container.textContent).not.toContain(title);
@@ -150,7 +150,7 @@ it("checks for a member's own requests while the page is visible, even over a sl
   const view = await setup("member", null, 12_000);
   view.set(waiting("member", "acct-river"));
   await view.settle(40_000);
-  expect(view.container.textContent).toContain("A new device wants to use your account");
+  expect(view.container.textContent).toContain("A new device of yours");
   view.set(null);
   await view.settle(40_000);
   expect(view.container.textContent).not.toContain(title);
@@ -174,7 +174,7 @@ it("leaves expiry to the Gateway when this device's clock is ahead", async () =>
 it("opens the code check and looks again once it closes", async () => {
   const view = await setup("owner", waiting("owner"));
   view.set(null);
-  button(view.container, "Review request")!.click();
+  button(view.container, "Review")!.click();
   await view.settle();
   expect(view.reviewDevice).toHaveBeenCalledExactlyOnceWith("request-owner");
   expect(view.container.textContent).not.toContain(title);
@@ -221,11 +221,11 @@ it("drops an answer that belongs to an earlier connection", async () => {
 it("says so when the code check can't open", async () => {
   const view = await setup("owner", waiting("owner"));
   view.reviewDevice.mockRejectedValueOnce(new Error("offline"));
-  button(view.container, "Review request")!.click();
+  button(view.container, "Review")!.click();
   await view.settle();
   expect(view.container.textContent).toContain("The code check didn’t open");
   expect(view.container.textContent).toContain(title);
-  button(view.container, "Review request")!.click();
+  button(view.container, "Review")!.click();
   await view.settle();
   expect(view.container.textContent).not.toContain("The code check didn’t open");
 });
@@ -234,17 +234,17 @@ it("opens one code check however often the button is pressed", async () => {
   const view = await setup("owner", waiting("owner"));
   const opened = Promise.withResolvers<void>();
   view.reviewDevice.mockReturnValueOnce(opened.promise);
-  button(view.container, "Review request")!.click();
+  button(view.container, "Review")!.click();
   flush();
-  button(view.container, "Review request")!.click();
+  button(view.container, "Review")!.click();
   flush();
   expect(view.reviewDevice).toHaveBeenCalledOnce();
-  expect(button(view.container, "Review request")!.disabled).toBe(false);
-  expect(button(view.container, "Review request")!.getAttribute("aria-disabled")).toBe("true");
+  expect(button(view.container, "Review")!.disabled).toBe(false);
+  expect(button(view.container, "Review")!.getAttribute("aria-disabled")).toBe("true");
   view.stallInventory();
   opened.resolve();
   await view.settle();
-  expect(button(view.container, "Review request")!.getAttribute("aria-disabled")).toBeNull();
+  expect(button(view.container, "Review")!.getAttribute("aria-disabled")).toBeNull();
 });
 
 it("keeps a request through a failed check, and finds one whose check failed", async () => {
@@ -270,10 +270,8 @@ it.each(["owner", "member"] as const)(
   async (role) => {
     const view = await setup(role, waiting("member", "acct-river"), 0, 0, true);
     expect(view.container.textContent).toContain(title);
-    expect(view.container.textContent!.includes("A new device wants to use your account")).toBe(
-      role === "member",
-    );
-    button(view.container, "Review request")!.click();
+    expect(view.container.textContent!.includes("A new device of yours")).toBe(role === "member");
+    button(view.container, "Review")!.click();
     await view.settle();
     expect(view.reviewDevice).toHaveBeenCalledExactlyOnceWith("request-acct-river");
   },
@@ -284,7 +282,7 @@ it("moves focus to the page when the request is gone once its check closes", asy
   document.body.append(view.container);
   const closed = Promise.withResolvers<void>();
   view.reviewDevice.mockReturnValueOnce(closed.promise);
-  const review = button(view.container, "Review request")!;
+  const review = button(view.container, "Review")!;
   review.focus();
   review.click();
   view.set(null);
@@ -312,11 +310,11 @@ it("keeps one code check when the first inventory arrives while it opens", async
   const view = await setup("owner", waiting("owner"), 0, 0, true);
   const opened = Promise.withResolvers<void>();
   view.reviewDevice.mockReturnValue(opened.promise);
-  button(view.container, "Review request")!.click();
+  button(view.container, "Review")!.click();
   flush();
   view.arriveInventory();
   await view.settle();
-  button(view.container, "Review request")!.click();
+  button(view.container, "Review")!.click();
   await view.settle();
   expect(view.reviewDevice).toHaveBeenCalledOnce();
   opened.resolve();
@@ -340,17 +338,47 @@ const gone = async (view: View) => {
 };
 it.each<[string, (view: View) => Promise<void> | void]>([
   ["answered or expired", gone],
-  ["left for one member", (view) => void view.openMember("acct-river")],
   ["cut off by a reconnect", (view) => view.connect(false)],
 ])("moves keyboard focus only from a row that is %s", async (_reason, leave) => {
   for (const focused of [true, false]) {
     const view = await setup("owner", waiting("owner"));
     document.body.append(view.container);
     const elsewhere = document.body.appendChild(document.createElement("button"));
-    (focused ? button(view.container, "Review request")! : elsewhere).focus();
+    (focused ? button(view.container, "Review")! : elsewhere).focus();
     await leave(view);
     await view.settle();
     expect(view.container.textContent).not.toContain(title);
+    expect(document.activeElement).toBe(
+      focused ? view.container.querySelector(".ocid-access") : elsewhere,
+    );
+    elsewhere.remove();
+    view.container.remove();
+  }
+});
+
+it("keeps the row in the list while one person is open", async () => {
+  const view = await setup("owner", waiting("owner"));
+  document.body.append(view.container);
+  const review = button(view.container, "Review")!;
+  review.focus();
+  view.openMember("acct-river");
+  await view.settle();
+  expect(button(view.container, "Review")).toBe(review);
+  view.container.remove();
+});
+
+it("moves keyboard focus to the page when the row moves into the list", async () => {
+  for (const focused of [true, false]) {
+    const view = await setup("owner", waiting("member", "acct-river"), 0, 0, true);
+    document.body.append(view.container);
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    (focused ? button(view.container, "Review")! : elsewhere).focus();
+    view.arriveInventory();
+    await view.settle();
+    expect(view.container.querySelector(".access-page__list")!.textContent).toContain(
+      "River Vale’s new device",
+    );
+    expect(view.container.textContent!.split(title)).toHaveLength(2);
     expect(document.activeElement).toBe(
       focused ? view.container.querySelector(".ocid-access") : elsewhere,
     );

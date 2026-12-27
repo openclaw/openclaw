@@ -185,10 +185,8 @@ suite.define(() => {
         await expect
           .poll(() => member.getByRole("button", { name: "Remove", exact: true }).isEnabled())
           .toBe(true);
-        await page
-          .locator("openclaw-modal-dialog .exec-approval-card")
-          .getByRole("button", { name: "Later" })
-          .click();
+        await surface.getByText("Request details", { exact: true }).waitFor();
+        expect(await page.locator("openclaw-modal-dialog .exec-approval-card").count()).toBe(0);
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.setViewportSize({ width: 1400, height: 1000 });
           const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {

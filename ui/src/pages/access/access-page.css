@@ -10,6 +10,11 @@
   gap: 40px;
 }
 
+.ocid-access:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 .ocid-access h1 {
   margin: 0;
   color: var(--text-strong);

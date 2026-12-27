@@ -112,8 +112,11 @@ function showJoinRequestPrompt(initial: readonly JoinRequest[]): {
 }
 
 export function bindJoinRequestPrompt(
-  context: Pick<ApplicationContext, "gateway" | "sidebarAttention" | "navigate">,
+  context: Pick<ApplicationContext, "gateway" | "sidebarAttention" | "navigate"> &
+    Partial<Pick<ApplicationContext, "router">>,
 ): () => void {
+  const listedOnPage = () =>
+    context.router?.getState().matches.some((match) => match.routeId === "access") === true;
   const shown = new Set<string>();
   let disposed = false;
   let prompt: {
@@ -137,14 +140,14 @@ export function bindJoinRequestPrompt(
       (request) => !kept.includes(request.signature) && !shown.has(`${key}\n${request.signature}`),
     );
     if (prompt) {
-      if (fresh.length === 0) {
+      if (fresh.length === 0 || listedOnPage()) {
         prompt.view.close();
       } else {
         prompt.view.update(fresh);
       }
       return;
     }
-    if (!key || fresh.length === 0) {
+    if (!key || fresh.length === 0 || listedOnPage()) {
       return;
     }
     const opened = { key, view: showJoinRequestPrompt(fresh) };
@@ -170,6 +173,9 @@ export function bindJoinRequestPrompt(
     });
   };
   const stops = [context.sidebarAttention.subscribe(sync), context.gateway.subscribe(sync)];
+  if (context.router) {
+    stops.push(context.router.subscribe(sync));
+  }
   sync();
   return () => {
     disposed = true;

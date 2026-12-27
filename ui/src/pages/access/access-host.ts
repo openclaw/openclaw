@@ -1,10 +1,11 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { openOwnerInboxAction } from "../../lib/openclaw-id/open-browser-approval.ts";
 import { normalizeSessionKeyForUiComparison } from "../../lib/sessions/session-key.ts";
-import { accessPageHref, type AccessParams } from "./access-location.ts";
+import { accessPageHref, accessSearch, type AccessParams } from "./access-location.ts";
 
 type SessionRow = {
   key: string;
@@ -22,6 +23,7 @@ export type AccessHost = {
   readonly signal: AbortSignal;
   redact: (text: string) => string;
   pageHref: (params?: AccessParams) => string;
+  navigate: (params: AccessParams, options?: { replace?: boolean }) => void;
   readonly connection: {
     readonly connected: boolean;
     readonly canAdmin: boolean;
@@ -32,8 +34,9 @@ export type AccessHost = {
   bindRequest: () => AccessRequest;
   subscribe: (listener: () => void) => () => void;
   onEvent: (event: string, listener: (payload: unknown) => void) => () => void;
-  /** Opens the code check for this waiting device only, until it closes. */
-  reviewDevice: (operationId: string) => Promise<void>;
+  /** Opens the code check for this waiting device only, or any when none is named, until it closes. */
+  reviewDevice: (operationId?: string) => Promise<void>;
+  resetAccess: () => Promise<void>;
   sessions: {
     readonly rows: readonly SessionRow[];
     normalizeKey: (sessionKey: string) => string;
@@ -75,6 +78,14 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
     signal,
     redact: redactToolDetail,
     pageHref: (params) => accessPageHref(context.basePath, params),
+    navigate: (params, options) => {
+      const target = { search: accessSearch(params) };
+      if (options?.replace) {
+        context.replace("access", target);
+      } else {
+        context.navigate("access", target);
+      }
+    },
     get connection() {
       const snapshot = gateway.snapshot;
       return {
@@ -126,6 +137,16 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
         },
         () => !signal.aborted && revision === gateway.connectionRevision,
       );
+    },
+    resetAccess: async () => {
+      const client = gateway.snapshot.client;
+      const revision = gateway.connectionRevision;
+      const { showResetDialog } = await retryControlUiImport(
+        () => import("../../components/openclaw-id/reset-dialog.tsx"),
+      );
+      if (client && !signal.aborted && revision === gateway.connectionRevision) {
+        await showResetDialog({ client, gateway, revision });
+      }
     },
     sessions: {
       get rows() {

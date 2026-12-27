@@ -16,6 +16,7 @@ import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
+import { accessParentSearch } from "../pages/access/access-location.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
 import { isPluginPromptLink } from "../pages/plugins/route-data.ts";
 import { isTemplatesAvailable } from "../pages/templates/availability.ts";
@@ -200,12 +201,18 @@ export function readShellView(host: ShellViewHost) {
     floatingHeader && settingsTakeover
       ? settingsParentTarget(activeRoute, host.routeState.location, context.basePath)
       : null;
+  const accessParent =
+    floatingHeader && activeRoute === "access"
+      ? accessParentSearch(host.routeState.location?.search ?? "")
+      : null;
   const floatingBack = backTarget
     ? () => {
         const { routeId, ...location } = backTarget;
         host.shellNavigation.navigate(routeId, location);
       }
-    : undefined;
+    : accessParent !== null
+      ? () => context.replace("access", { search: accessParent })
+      : undefined;
   const pageSidebar = sidebarViewForPage(
     activeRoute,
     Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),

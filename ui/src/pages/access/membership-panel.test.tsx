@@ -3,10 +3,9 @@ import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { button, hostFor, linked } from "./people-page.test-support.tsx";
-import { PeoplePage } from "./people-page.tsx";
+import type { AccessParams } from "./access-location.ts";
+import { button, hostFor, linked, mountRouted, rolePicker } from "./people-page.test-support.tsx";
 
 // mock-isolation: the Control UI picker's menu is replaced by a select with the same selection contract.
 vi.mock("../../components/solid/select-picker.tsx", async () => ({
@@ -26,7 +25,7 @@ const identity = {
   accountId: "acct-a",
 };
 const head = { revision: 3, digest: "reviewed" };
-function setup(member = false, review?: string) {
+function setup(member = false, params: AccessParams = {}) {
   const harness = hostFor([]);
   const { host, request } = harness;
   const summary = {
@@ -108,27 +107,28 @@ function setup(member = false, review?: string) {
   };
   const mutate = vi.fn(async (_params: unknown): Promise<unknown> => ({ ok: true }));
   const list = vi.fn(async () => structuredClone(inventory));
-  request.mockImplementation(async (method: string, params?: { action?: string }) => {
+  request.mockImplementation(async (method: string, change?: { action?: string }) => {
     if (method === "openclawId.status") {
       return summary;
     }
     if (method !== "openclawId.membership") {
       throw new Error("Unexpected request");
     }
-    return params?.action === "list" ? list() : mutate(params);
+    return change?.action === "list" ? list() : mutate(change);
   });
-  const { container } = mountSolid(() => <PeoplePage host={host} params={{ request: review }} />);
-  return { ...harness, inventory, mutate, list, container };
+  return { ...harness, ...mountRouted(host, params), inventory, mutate, list };
 }
 
 it("approves the displayed member, code and revision without re-reading or signing as a legacy owner", async () => {
-  const { request, container, mutate, inventory } = setup(false, "member:inv-a");
+  const { request, container, mutate, inventory } = setup(false, { request: "member:inv-a" });
   await waitForSolid(() => expect(container.textContent).toContain("ABCD-2345"));
   expect(container.textContent).toContain("acct-b");
-  expect(container.textContent).not.toContain("Builder");
+  expect(container.querySelector(".access-detail")!.textContent).not.toContain("Builder");
   Object.assign(inventory, { revision: 4, digest: "replacement", invites: [] });
-  button(container, "Codes match — approve")!.click();
-  await waitForSolid(() => expect(container.textContent).toContain("no longer available"));
+  button(container, "Codes match, approve")!.click();
+  await waitForSolid(() =>
+    expect(container.textContent).toContain("invited@example.test can use this claw now."),
+  );
   expect(mutate).toHaveBeenCalledExactlyOnceWith({
     ...head,
     action: "approve",
@@ -142,18 +142,18 @@ it("directs a native member to an approved browser instead of opening a local ki
   vi.stubGlobal("webkit", {
     messageHandlers: { openclawIdSignMembership: { postMessage: vi.fn() } },
   });
-  const { container } = setup(true);
+  const { container } = setup(true, { view: "kit" });
   await waitForSolid(() =>
     expect(container.textContent).toContain(
       "open claw.example.test in a browser approved for your account",
     ),
   );
-  expect(button(container, "Save recovery kit")).toBeUndefined();
+  expect(button(container, "Get a recovery kit")).toBeUndefined();
   expect(button(container, "Get a new recovery kit")).toBeUndefined();
 });
 
 it("offers both service commands for a v2 node invitation", async () => {
-  const { container, mutate, inventory } = setup();
+  const { container, mutate, inventory } = setup(false, { view: "add" });
   const url = "openclaw-node://claw.example.test/join#v=2&inviteId=node";
   mutate.mockResolvedValue({
     inviteId: "node",
@@ -161,8 +161,8 @@ it("offers both service commands for a v2 node invitation", async () => {
     version: "1.2.3",
     discoveryUrl: "https://discovery.example.test",
   });
-  await waitForSolid(() => expect(button(container, "Add node")).toBeDefined());
-  button(container, "Add node")!.click();
+  await waitForSolid(() => expect(button(container, "Add a computer")).toBeDefined());
+  button(container, "Add a computer")!.click();
   await waitForSolid(() =>
     expect(document.querySelector(".ocid-node-dialog input")).not.toBeNull(),
   );
@@ -182,13 +182,26 @@ it("offers both service commands for a v2 node invitation", async () => {
     expect(document.body.textContent).toContain(`npx -y 'openclaw@1.2.3' ${suffix}`),
   );
   expect(document.body.textContent).toContain(`openclaw ${suffix}`);
+  expect(document.body.textContent).toMatch(/expires in \d+:\d\d\./);
+});
+
+it.each([
+  ["an owner", false, "Choose Approve with a code instead, and sign in with the same OpenClaw ID."],
+  [
+    "a member",
+    true,
+    "Choose Approve with a code instead, sign in with the same OpenClaw ID, then choose Use another of my devices.",
+  ],
+])("tells %s which choices the new device will show", async (_who, member, step) => {
+  const { container } = setup(member, { view: "add" });
+  await waitForSolid(() => expect(container.textContent).toContain(step));
 });
 
 it("keeps a created node invitation's link when the refresh after creation fails", async () => {
-  const { container, mutate, list } = setup();
+  const { container, mutate, list } = setup(false, { view: "add" });
   const url = "openclaw-node://claw.example.test/join#v=2&inviteId=node";
-  await waitForSolid(() => expect(button(container, "Add node")).toBeDefined());
-  button(container, "Add node")!.click();
+  await waitForSolid(() => expect(button(container, "Add a computer")).toBeDefined());
+  button(container, "Add a computer")!.click();
   await waitForSolid(() =>
     expect(document.querySelector(".ocid-node-dialog input")).not.toBeNull(),
   );
@@ -207,9 +220,11 @@ it("keeps a created node invitation's link when the refresh after creation fails
 });
 
 it("reviews the node’s full code and commands and submits the reviewed node request", async () => {
-  const { container, mutate } = setup(false, "node:inv-b");
-  await waitForSolid(() => expect(button(container, "Review node")).toBeDefined());
-  button(container, "Review node")!.click();
+  const { container, mutate } = setup(false, { request: "node:inv-b" });
+  await waitForSolid(() =>
+    expect(container.querySelector(".access-detail")?.textContent).toContain("Builder"),
+  );
+  button(container.querySelector<HTMLElement>(".access-detail")!, "Review")!.click();
   await waitForSolid(() => expect(document.body.textContent).toContain("PQRS-2345"));
   expect(document.body.textContent).toContain("system.run");
   expect(document.body.textContent).not.toContain("ABCD-2345");
@@ -223,17 +238,18 @@ it("reviews the node’s full code and commands and submits the reviewed node re
 });
 
 it("issues a scoped link, preserving the selected existing profile", async () => {
-  const { container, mutate } = setup();
+  const { container, mutate } = setup(false, { view: "invite" });
   mutate.mockResolvedValue({ inviteId: "fresh", url: "https://example.test/join#synthetic" });
   await waitForSolid(() => expect(button(container, "Create invite link")).toBeDefined());
-  const profile = container.querySelector<HTMLSelectElement>(
-    'select[aria-label="Existing person on this claw"]',
-  )!;
+  const profile = container.querySelector<HTMLSelectElement>(".access-form select")!;
   profile.value = "profile-1";
   profile.dispatchEvent(new Event("change", { bubbles: true }));
   const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
   email.value = "FRIEND@example.test";
   email.dispatchEvent(new Event("input", { bubbles: true }));
+  const operator = container.querySelector<HTMLInputElement>('input[value="operator"]')!;
+  expect(container.querySelector<HTMLInputElement>('input[value="viewer"]')!.checked).toBe(true);
+  operator.click();
   flush();
   button(container, "Create invite link")!.click();
   await waitForSolid(() =>
@@ -252,11 +268,17 @@ it("issues a scoped link, preserving the selected existing profile", async () =>
 it("uses the selected language for the enrollment date on an open device list", async () => {
   const restore = captureI18nStateForTesting();
   try {
-    const { container } = setup(true);
+    const { container } = setup(true, { device: "other" });
     await waitForSolid(() => expect(container.textContent).toContain("Other browser"));
     await i18n.setLocale("de");
     await waitForSolid(() =>
-      expect(container.textContent).toContain(new Date(30000).toLocaleString("de")),
+      expect(container.textContent).toContain(
+        new Date(30000).toLocaleDateString("de", {
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        }),
+      ),
     );
   } finally {
     await restore();
@@ -264,18 +286,21 @@ it("uses the selected language for the enrollment date on an open device list", 
 });
 
 it("limits a member to self and prevents removal of the current device or its ancestor", async () => {
-  const { host, container, mutate, connect } = setup(true);
+  const { host, container, open, mutate, connect } = setup(true);
   Object.assign(host.connection, { canAdmin: false });
   await waitForSolid(() => expect(container.textContent).toContain("Your role: Viewer"));
   expect(container.textContent).not.toMatch(
-    /other-account|Builder|invited@example|Create invite|Change role/,
+    /other-account|Builder|invited@example|Invite|Change role/,
   );
-  expect(
-    [...container.querySelectorAll("button")].filter((el) => el.textContent === "Remove device"),
-  ).toHaveLength(1);
-  button(container, "Remove device")!.click();
+  for (const kept of ["Current browser", "First browser"]) {
+    await open(kept);
+    expect(button(container, "Remove this device")).toBeUndefined();
+  }
+  await open("Other browser");
+  button(container, "Remove this device")!.click();
   flush();
-  button(container, "Remove Other browser")!.click();
+  expect(mutate).not.toHaveBeenCalled();
+  button(container, "Remove")!.click();
   expect(mutate).toHaveBeenCalledExactlyOnceWith({
     ...head,
     action: "removeDevice",
@@ -287,13 +312,13 @@ it("limits a member to self and prevents removal of the current device or its an
 });
 
 it("accepts only the bound loader popup, sending only the public key once", async () => {
-  const { container, mutate } = setup(true);
+  const { container, mutate } = setup(true, { view: "kit" });
   const popup = document.createElement("iframe");
   document.body.append(popup);
   const source = popup.contentWindow!;
   const open = vi.spyOn(window, "open").mockReturnValue(source);
-  await waitForSolid(() => expect(button(container, "Save recovery kit")).toBeDefined());
-  button(container, "Save recovery kit")!.click();
+  await waitForSolid(() => expect(button(container, "Get a recovery kit")).toBeDefined());
+  button(container, "Get a recovery kit")!.click();
   expect(open).toHaveBeenCalledWith(
     new URL("/_loader/v2.html?member-kit", location.href).href,
     "_blank",
@@ -324,11 +349,9 @@ it("accepts only the bound loader popup, sending only the public key once", asyn
 });
 
 it("requires an explicit role change and refreshes after a stale refusal without resubmitting", async () => {
-  const { container, mutate, inventory } = setup();
-  await waitForSolid(() => expect(container.textContent).toContain("other-account"));
-  const picker = container.querySelector<HTMLSelectElement>(
-    '.ocid-access__row--member select[aria-label="Role"]',
-  )!;
+  const { container, mutate, inventory } = setup(false, { member: "acct-a" });
+  await waitForSolid(() => expect(rolePicker(container)).not.toBeNull());
+  const picker = rolePicker(container)!;
   picker.value = "operator";
   picker.dispatchEvent(new Event("change", { bubbles: true }));
   flush();
@@ -346,13 +369,13 @@ it("requires an explicit role change and refreshes after a stale refusal without
 });
 
 it("does not register a kit created for a previous membership grant", async () => {
-  const { container, mutate } = setup(true);
+  const { container, mutate } = setup(true, { view: "kit" });
   const popup = document.createElement("iframe");
   document.body.append(popup);
   const source = popup.contentWindow!;
   vi.spyOn(window, "open").mockReturnValue(source);
-  await waitForSolid(() => expect(button(container, "Save recovery kit")).toBeDefined());
-  button(container, "Save recovery kit")!.click();
+  await waitForSolid(() => expect(button(container, "Get a recovery kit")).toBeDefined());
+  button(container, "Get a recovery kit")!.click();
   window.dispatchEvent(
     new MessageEvent("message", {
       origin: location.origin,
@@ -373,11 +396,11 @@ it("does not register a kit created for a previous membership grant", async () =
 it("expires an open member review at the Gateway deadline", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
-    const { container, mutate } = setup(false, "member:inv-a");
+    const { container, mutate } = setup(false, { request: "member:inv-a" });
     await waitForSolid(() => expect(container.textContent).toContain("ABCD-2345"));
     await vi.advanceTimersByTimeAsync(60_001);
     await waitForSolid(() => expect(container.textContent).toContain("no longer available"));
-    expect(button(container, "Codes match — approve")).toBeUndefined();
+    expect(button(container, "Codes match, approve")).toBeUndefined();
     expect(mutate).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
@@ -385,12 +408,12 @@ it("expires an open member review at the Gateway deadline", async () => {
 });
 
 it("clears only the reviewed member kit after owner confirmation", async () => {
-  const { container, mutate } = setup();
+  const { container, mutate } = setup(false, { member: "other-account" });
   await waitForSolid(() => expect(button(container, "Turn off recovery kit")).toBeDefined());
   button(container, "Turn off recovery kit")!.click();
   flush();
   expect(mutate).not.toHaveBeenCalled();
-  button(container, "Turn off this recovery kit")!.click();
+  button(container, "Turn off")!.click();
   await waitForSolid(() =>
     expect(mutate).toHaveBeenCalledExactlyOnceWith({
       ...head,
@@ -401,17 +424,18 @@ it("clears only the reviewed member kit after owner confirmation", async () => {
 });
 
 it("says what getting a new kit and turning one off do, only when there is a kit", async () => {
-  const lines = ["Your old kit stops working.", "you won’t have one until you make a new one."];
-  const without = setup(true);
-  await waitForSolid(() => expect(button(without.container, "Save recovery kit")).toBeDefined());
+  const lines = ["The kit stops working right away. Your devices stay signed in."];
+  const without = setup(true, { view: "kit" });
+  await waitForSolid(() => expect(button(without.container, "Get a recovery kit")).toBeDefined());
   for (const line of lines) {
     expect(without.container.textContent).not.toContain(line);
   }
-  const { container, inventory, emit } = setup(true);
+  const { container, inventory, emit } = setup(true, { view: "kit" });
   Object.assign(inventory.members[0]!, { hasKit: true });
   emit();
   await waitForSolid(() => expect(button(container, "Get a new recovery kit")).toBeDefined());
   for (const line of lines) {
     expect(container.textContent).toContain(line);
   }
+  expect(container.textContent).toContain("Getting a new kit stops the old one from working.");
 });

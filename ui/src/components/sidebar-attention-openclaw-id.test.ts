@@ -5,6 +5,7 @@ import {
   createApplicationConfigCapability,
   type ApplicationConfigCapability,
 } from "../app/config.ts";
+import type { ApplicationContext } from "../app/context-types.ts";
 import { client, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
 import { startOpenClawIdFeatureLifetime } from "../lib/openclaw-id/feature-lifetime.ts";
@@ -324,6 +325,35 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
   expect(document.querySelector(".exec-approval-queue")?.textContent).toBe("1 more waiting");
   expect(newAfterVisit()).toEqual([false, false]);
+});
+
+it("leaves requests to Remote access while that page is open, then prompts", async () => {
+  const navigate = vi.fn();
+  const h = setup(async () => tunnelOwner, { invites: [memberRequest("ada", "Ada")] });
+  let routeId = "access";
+  const listeners = new Set<() => void>();
+  const router = {
+    getState: () => ({ matches: [{ routeId }] }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as ApplicationContext["router"];
+  const visit = (next: string) => {
+    routeId = next;
+    listeners.forEach((listener) => listener());
+  };
+  unbindPrompt = bindJoinRequestPrompt({ ...h, sidebarAttention: store!, navigate, router });
+  await waitForFast(() => expect(store?.entries).toHaveLength(1));
+  await Promise.resolve();
+  expect(promptTitle()).toBeNull();
+  visit("chat");
+  await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
+  visit("access");
+  await waitForFast(() => expect(promptTitle()).toBeNull());
+  visit("chat");
+  await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
+  expect(navigate).not.toHaveBeenCalled();
 });
 
 it("prompts once per new request and clears when requests resolve or expire", async () => {
