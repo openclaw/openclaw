@@ -186,6 +186,13 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun reconnectReplaysCursorOnlyPagesWithoutSpendingTheProbeBudgetTwice() {
+    val original = (1..30).map { row(it) }
+    val tail = original.takeLast(7)
+    checkCollapsedHistoryRestore(original, listOf(tail, tail, tail, tail, original), disconnectAt = 3)
+  }
+
+  @Test
   fun historyWithoutUserTurnsGetsABoundedSearchBeyondTheSavedWindow() {
     val original = (1..30).map { row(it) }
     val newer = (31..110).map { row(it) }
@@ -290,14 +297,55 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun expandedToolsKeepTheVisibleCallWhenTheWorkKeyChangesAndOlderCallsJoin() {
+  fun openToolRowsAboveTheReadingAnchorSurviveOnlyForTheSameOwner() {
+    val source = row(2).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read", "read", "report", "done", false))))
+    val history = prepareChatHistory(listOf(row(1, "user"), source, row(3)), "thread", "main").buildTimeline(0, emptyList(), null)
+    val group = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    var owner = "gateway|agent|thread"
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      reader = rememberChatReaderScrollController(owner, history, historyLoading = false)
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(history.items, key = ::chatTimelineItemKey) { item ->
+          if (item == group && reader.expandedTools[group.disclosureKey] == Int.MAX_VALUE) {
+            Text("Open report", modifier = Modifier.height(60.dp))
+          } else {
+            Text(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
+          }
+        }
+      }
+    }
+    composeRule.runOnIdle { reader.expandedTools[group.disclosureKey] = Int.MAX_VALUE }
+    composeRule.onNodeWithText("Open report").assertIsDisplayed()
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.onNodeWithText("Open report").assertIsDisplayed()
+    composeRule.runOnIdle {
+      assertEquals(
+        "message:row-3",
+        reader.listState.layoutInfo.visibleItemsInfo
+          .first()
+          .key,
+      )
+    }
+    owner = "other|agent|thread"
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.onNodeWithText("Open report").assertDoesNotExist()
+  }
+
+  @Test
+  fun expandedToolsKeepTheVisibleCallWhenTheWorkKeyChangesAndOlderCallsJoin() = checkToolRestore(extra = 0)
+
+  @Test
+  fun limitedPreviewKeepsItsLastDisplayedCallWhenOlderCallsJoin() = checkToolRestore(extra = 5)
+
+  private fun checkToolRestore(extra: Int) {
     fun tool(index: Int) =
       row(index).copy(
         content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call-$index", "read", "file-$index", "done", false))),
       )
     val earlier = (1..9).map { row(it) }
-    val later = listOf(row(32), row(33, "user")) + (34..42).map { row(it) }
-    val live = earlier + row(10, "user") + (11..31).map(::tool) + later
+    val later = listOf(row(32 + extra), row(33 + extra, "user")) + (34 + extra..42 + extra).map { row(it) }
+    val live = earlier + row(10, "user") + (11..31 + extra).map(::tool) + later
     val cached = live.filterNot { it.id == "row-11" }.map { it.copy(entryId = null, id = "cached-" + it.id) }
     var restarted = false
     var expandedWork by mutableStateOf(emptySet<String>())
@@ -322,7 +370,7 @@ class ChatHistoryReaderLayoutTest {
           androidx.compose.foundation.layout.Column {
             Text(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
             if (item is ChatTimelineItem.ToolActivity) {
-              val limit = reader.navigation.expandedTools[item.disclosureKey] ?: 0
+              val limit = reader.expandedTools[item.disclosureKey] ?: 0
               item.tools.take(limit).forEach { Text(checkNotNull(it.activity.detail), modifier = Modifier.height(60.dp)) }
             }
           }
@@ -335,15 +383,17 @@ class ChatHistoryReaderLayoutTest {
     val group = start.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     composeRule.runOnIdle {
       expandedWork = setOf(beforeKey)
-      reader.navigation.expandedTools[group.disclosureKey] = 20
+      reader.expandedTools[group.disclosureKey] = 20
     }
     composeRule.waitForIdle()
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(start.items.indexOf(group), 37) } }
     composeRule.waitForIdle()
+    composeRule.onNodeWithText("file-31").assertIsDisplayed()
     val before = composeRule.onNodeWithText("file-30").assertIsDisplayed().getUnclippedBoundsInRoot()
     restarted = true
     restoration.emulateSavedInstanceStateRestore()
     composeRule.waitForIdle()
+    composeRule.onNodeWithText("file-31").assertIsDisplayed()
     val after = composeRule.onNodeWithText("file-30").assertIsDisplayed().getUnclippedBoundsInRoot()
     assertEquals(before.top.value, after.top.value, 1f)
     assertEquals(37, reader.listState.firstVisibleItemScrollOffset)
@@ -406,19 +456,23 @@ class ChatHistoryReaderLayoutTest {
     pages: List<List<ChatMessage>>,
     key: String = "message:row-20",
     restoredKey: String = key,
+    disconnectAt: Int? = null,
   ) {
     var restarted = false
+    var reconnected by mutableStateOf(false)
     var loads by mutableStateOf(0)
     val restoration = StateRestorationTester(composeRule)
     restoration.setContent {
       val history = timeline(if (restarted) pages[loads] else original)
+      val disconnected = !reconnected && loads == disconnectAt
       reader =
         rememberChatReaderScrollController(
           "gateway|agent|session",
           history,
           historyLoading = false,
-          olderPagesLoaded = loads,
-          onRestoreOlderHistory = if (loads < pages.lastIndex) ({ loads++ }) else null,
+          historyFromCache = disconnected,
+          olderPagesLoaded = if (disconnected) 0 else loads,
+          onRestoreOlderHistory = if (!disconnected && loads < pages.lastIndex) ({ loads++ }) else null,
         )
       readerScope = rememberCoroutineScope()
       LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
@@ -434,6 +488,14 @@ class ChatHistoryReaderLayoutTest {
     restoration.emulateSavedInstanceStateRestore()
     composeRule.waitForIdle()
 
+    if (disconnectAt != null) {
+      composeRule.runOnIdle {
+        assertEquals(disconnectAt, loads)
+        loads = 0
+        reconnected = true
+      }
+      composeRule.waitForIdle()
+    }
     assertEquals(pages.lastIndex, loads)
     composeRule.onNodeWithText(restoredKey).assertIsDisplayed()
     composeRule.runOnIdle {

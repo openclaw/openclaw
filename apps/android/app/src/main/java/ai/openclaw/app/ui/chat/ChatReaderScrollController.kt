@@ -55,6 +55,7 @@ internal data class ChatReaderState(
   val readingItemCanonicalVersion: String? = null,
   val readingWindowSize: Int = 0,
   val readingToolLimit: Int = 0,
+  val readingToolBoundary: String? = null,
 )
 
 internal fun createChatReaderStateSaver(
@@ -82,6 +83,7 @@ internal fun createChatReaderStateSaver(
       (state.readingItemCanonicalVersion ?: item?.let(::chatTimelineItemCanonicalVersion)).orEmpty(),
       state.readingWindowSize.takeIf { it > 0 } ?: history?.historyMessageCount ?: 0,
       state.readingToolLimit,
+      state.readingToolBoundary.orEmpty(),
     )
   },
   restore = { saved ->
@@ -101,6 +103,7 @@ internal fun createChatReaderStateSaver(
         readingItemCanonicalVersion = (saved.getOrNull(14) as? String)?.takeIf(String::isNotEmpty),
         readingWindowSize = (saved.getOrNull(15) as? Int)?.coerceAtLeast(0) ?: 0,
         readingToolLimit = (saved.getOrNull(16) as? Int)?.coerceAtLeast(0) ?: 0,
+        readingToolBoundary = (saved.getOrNull(17) as? String)?.takeIf(String::isNotEmpty),
       )
     restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
       ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
@@ -118,6 +121,7 @@ internal data class ChatReaderScrollController(
   val showJumpToLatest: Boolean,
   val jumpToLatest: () -> Unit,
   val retryReadingRestore: (() -> Unit)?,
+  val expandedTools: MutableMap<String, Int>,
   val navigation: ChatReaderNavigation,
   val nestedScrollConnection: NestedScrollConnection,
 )
@@ -138,8 +142,6 @@ internal class ChatReaderNavigation(
   private val pauseFollowing: () -> Unit = {},
 ) {
   val anchors = ChatReaderAnchors(listState)
-
-  val expandedTools = mutableStateMapOf<String, Int>()
 
   private data class Request(
     val job: Job,
@@ -215,6 +217,36 @@ internal class ChatReaderAction(
 }
 
 internal val LocalChatReaderNavigation = staticCompositionLocalOf<ChatReaderNavigation?> { null }
+internal val LocalExpandedTools = staticCompositionLocalOf<MutableMap<String, Int>> { error("Missing chat reader") }
+
+@Composable
+private fun rememberExpandedTools(sessionKey: String): MutableMap<String, Int> =
+  rememberSaveable(
+    sessionKey,
+    saver =
+      listSaver<MutableMap<String, Int>, Any>(
+        save = { groups ->
+          buildList {
+            add(sessionKey)
+            groups.forEach { (key, limit) ->
+              add(key)
+              add(limit)
+            }
+          }
+        },
+        restore = { saved ->
+          mutableStateMapOf<String, Int>().apply {
+            if (saved.firstOrNull() == sessionKey) {
+              for (i in 1 until saved.lastIndex step 2) {
+                val key = saved[i] as? String ?: continue
+                val limit = saved[i + 1] as? Int ?: continue
+                if (limit > 0) put(key, limit)
+              }
+            }
+          }
+        },
+      ),
+  ) { mutableStateMapOf() }
 
 @Composable
 internal fun rememberChatReaderAction(): ChatReaderAction {
@@ -253,6 +285,7 @@ internal fun rememberChatReaderScrollController(
   var lastRestoreMessageCount by remember(sessionKey) { mutableStateOf(-1) }
   var lastRestorePage by remember(sessionKey) { mutableStateOf(olderPagesLoaded) }
   var unpositionedProbes by remember(sessionKey) { mutableStateOf(0) }
+  val expandedTools = rememberExpandedTools(sessionKey)
 
   val navigation =
     remember(scope) {
@@ -327,18 +360,20 @@ internal fun rememberChatReaderScrollController(
   // updates during recreation. Restore a stable row key before resuming observation.
   val readingIndex = if (restoring) remember(timeline, readerState) { timeline.readingIndex(readerState) } else -1
   val reopenTools =
-    (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.disclosureKey?.takeIf {
-      readerState.readingToolLimit > 0 && it !in navigation.expandedTools
+    (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.let { group ->
+      val limit = readerState.restoredToolLimit(group)
+      if (limit > 0 && expandedTools[group.disclosureKey] != limit) group.disclosureKey to limit else null
     }
   LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache, olderPagesLoaded, onRestoreOlderHistory != null, reopenTools) {
     if (!restoring) return@LaunchedEffect
     if (historyFromCache) {
       lastRestoreMessageCount = -1
       lastRestorePage = olderPagesLoaded
+      unpositionedProbes = 0
     }
     if (timeline.items.isEmpty() && onRestoreOlderHistory == null) return@LaunchedEffect
     if (reopenTools != null) {
-      navigation.expandedTools[reopenTools] = readerState.readingToolLimit
+      expandedTools[reopenTools.first] = reopenTools.second
       return@LaunchedEffect
     }
     if (readingIndex < 0 && onRevealReadingItem(readerState)) return@LaunchedEffect
@@ -394,8 +429,8 @@ internal fun rememberChatReaderScrollController(
     ) {
       val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset) ?: return
       val group = item as? ChatTimelineItem.ToolActivity
-      val limit = group?.let { navigation.expandedTools[it.disclosureKey] } ?: 0
-      readerState = readerState.withReadingPosition(item, offset, if (group != null && limit >= group.tools.size && limit > 0) Int.MAX_VALUE else limit)
+      val limit = group?.let { expandedTools[it.disclosureKey] } ?: 0
+      readerState = readerState.withReadingPosition(item, offset, limit)
     }
 
     var previousViewport: ChatReaderViewport? = null
@@ -464,6 +499,7 @@ internal fun rememberChatReaderScrollController(
       }
     },
     retryReadingRestore = onRestoreOlderHistory.takeIf { restoring },
+    expandedTools = expandedTools,
     navigation = navigation,
     nestedScrollConnection = nestedScroll,
   )
@@ -602,19 +638,29 @@ internal fun ChatReaderState.onViewportChanged(
   )
 }
 
+private fun ChatReaderState.restoredToolLimit(group: ChatTimelineItem.ToolActivity): Int {
+  val boundary = readingToolBoundary ?: return readingToolLimit
+  val index = group.tools.indexOfFirst { it.key == boundary }
+  return if (index >= 0) index + 1 else readingToolLimit
+}
+
 private fun ChatReaderState.withReadingPosition(
   item: ChatTimelineItem?,
   offset: Int,
   toolLimit: Int = 0,
-): ChatReaderState =
-  copy(
+): ChatReaderState {
+  val tools = (item as? ChatTimelineItem.ToolActivity)?.tools.orEmpty()
+  val partial = toolLimit in 1 until tools.size
+  return copy(
     readingItemKey = item?.let(::chatTimelineItemKey),
-    readingToolLimit = toolLimit,
+    readingToolLimit = if (!partial && toolLimit > 0) Int.MAX_VALUE else toolLimit,
+    readingToolBoundary = if (partial) tools[toolLimit - 1].key else null,
     readingOffset = offset,
     readingItemVersion = null,
     readingItemCanonicalVersion = null,
     readingWindowSize = 0,
   )
+}
 
 internal fun ChatReaderState.jumpToLatest(timeline: ChatTimeline): ChatReaderTransition =
   ChatReaderTransition(

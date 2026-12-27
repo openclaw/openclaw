@@ -1917,7 +1917,7 @@ private fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalExpandedTools provides readerScroll.expandedTools) {
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
@@ -2723,7 +2723,8 @@ private fun ToolActivityDisclosure(
   val stableKey = "$sessionKey:${item.disclosureKey}"
   if (tools.isEmpty()) return
   val reader = checkNotNull(LocalChatReaderNavigation.current)
-  val limit = reader.expandedTools[item.disclosureKey] ?: 0
+  val expandedTools = LocalExpandedTools.current
+  val limit = expandedTools[item.disclosureKey] ?: 0
   val expanded = limit > 0
   val summary = completedToolGroupSummary(tools)
   val hasError = tools.any { it.hasFailedOutcome }
@@ -2738,7 +2739,7 @@ private fun ToolActivityDisclosure(
     Surface(
       onClick = {
         reader.pause()
-        if (expanded) reader.expandedTools.remove(item.disclosureKey) else reader.expandedTools[item.disclosureKey] = COMPLETED_TOOL_DETAIL_LIMIT
+        if (expanded) expandedTools.remove(item.disclosureKey) else expandedTools[item.disclosureKey] = COMPLETED_TOOL_DETAIL_LIMIT
       },
       modifier =
         Modifier
@@ -2826,7 +2827,7 @@ private fun ToolActivityDisclosure(
           Surface(
             onClick = {
               reader.pause()
-              reader.expandedTools[item.disclosureKey] = Int.MAX_VALUE
+              expandedTools[item.disclosureKey] = Int.MAX_VALUE
             },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
             shape = RoundedCornerShape(4.dp),
@@ -2870,6 +2871,7 @@ private fun ToolActivityItem(
   }
   val context = LocalContext.current
   val toolDisplayConfig = remember(context) { (context.applicationContext as NodeApp).toolDisplayConfig }
+  val reader = LocalChatReaderNavigation.current
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
@@ -2895,8 +2897,16 @@ private fun ToolActivityItem(
       modifier =
         Modifier
           .fillMaxWidth()
-          .then(if (expandable) Modifier.clickable { expanded = !expanded } else Modifier)
-          .semantics(mergeDescendants = true) {
+          .then(
+            if (expandable) {
+              Modifier.clickable {
+                reader?.pause()
+                expanded = !expanded
+              }
+            } else {
+              Modifier
+            },
+          ).semantics(mergeDescendants = true) {
             if (expandable) {
               role = Role.Button
               stateDescription = state
