@@ -9,6 +9,7 @@ import { keepHttpServerTaskAlive, waitUntilAbort } from "openclaw/plugin-sdk/cha
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJsonNoStore as sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 import {
   killProcessTree,
@@ -18,7 +19,6 @@ import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   readJsonBodyWithLimit,
-  resolveWebhookBodyReadTimeoutMs,
   sendHttpRequestRejection,
   WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -74,7 +74,7 @@ function hasMatchingToken(request: IncomingMessage, expected: string): boolean {
 async function readWakePayload(request: IncomingMessage): Promise<Record<string, unknown>> {
   const body = await readJsonBodyWithLimit(request, {
     ...WEBHOOK_BODY_READ_DEFAULTS.postAuthResponseFirst,
-    timeoutMs: resolveWebhookBodyReadTimeoutMs("response-first"),
+    timeoutMs: resolveTimeoutMs("webhook.body.response-first", 30_000),
     maxBytes: MAX_WAKE_BODY_BYTES,
   });
   if (!body.ok) {

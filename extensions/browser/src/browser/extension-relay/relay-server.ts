@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -9,7 +10,6 @@ import {
   readRequestBodyWithLimit,
   resolveRequestClientIp,
 } from "openclaw/plugin-sdk/webhook-ingress";
-import { resolveWebhookBodyReadTimeoutMs } from "openclaw/plugin-sdk/webhook-request-guards";
 import {
   rejectWebSocketUpgrade,
   WebSocketServer,
@@ -50,6 +50,7 @@ export { authenticateExtensionWebSocket } from "./auth-v2-websocket.js";
 
 const log = createSubsystemLogger("browser").child("extension-relay");
 const INTERNAL_CDP_USERNAME = "openclaw-internal";
+const MAX_PRE_AUTH_BODY_TIMEOUT_MS = 5_000;
 const MAX_AUTH_BODY_BYTES = 8 * 1024;
 
 export { EXTENSION_RELAY_MAX_PAYLOAD_BYTES };
@@ -147,7 +148,10 @@ async function readAuthBody(req: IncomingMessage): Promise<string | null> {
   try {
     return await readRequestBodyWithLimit(req, {
       maxBytes: MAX_AUTH_BODY_BYTES,
-      timeoutMs: resolveWebhookBodyReadTimeoutMs("pre-auth"),
+      timeoutMs: Math.min(
+        MAX_PRE_AUTH_BODY_TIMEOUT_MS,
+        resolveTimeoutMs("webhook.body.pre-auth", MAX_PRE_AUTH_BODY_TIMEOUT_MS),
+      ),
       destroyOnLimit: false,
     });
   } catch {

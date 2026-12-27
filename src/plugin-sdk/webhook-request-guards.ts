@@ -56,18 +56,14 @@ export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
   },
 });
 
-export function resolveWebhookBodyReadTimeoutMs(
-  profile: WebhookBodyReadProfile | "response-first",
-): number {
+function resolveWebhookBodyReadTimeoutMs(profile: WebhookBodyReadProfile): number {
   if (profile === "pre-auth") {
     return Math.min(
       MAX_PRE_AUTH_BODY_TIMEOUT_MS,
       resolveTimeoutMs("webhook.body.pre-auth", MAX_PRE_AUTH_BODY_TIMEOUT_MS),
     );
   }
-  return profile === "response-first"
-    ? resolveTimeoutMs("webhook.body.response-first", DEFAULT_POST_AUTH_BODY_TIMEOUT_MS)
-    : resolveTimeoutMs("webhook.body.post-auth", DEFAULT_POST_AUTH_BODY_TIMEOUT_MS);
+  return resolveTimeoutMs("webhook.body.post-auth", DEFAULT_POST_AUTH_BODY_TIMEOUT_MS);
 }
 
 export const WEBHOOK_IN_FLIGHT_DEFAULTS = Object.freeze({

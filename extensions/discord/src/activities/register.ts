@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-plugin-common";
 import { logError } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asOptionalRecord,
   normalizeBoundedOptionalString,
@@ -11,7 +12,6 @@ import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normal
 import { resolveRequestClientIp } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   readJsonBodyWithLimit,
-  resolveWebhookBodyReadTimeoutMs,
   sendHttpRequestRejection,
 } from "openclaw/plugin-sdk/webhook-request-guards";
 import { WIDGET_CDN_ORIGINS } from "openclaw/plugin-sdk/widget-html";
@@ -31,6 +31,7 @@ import {
 } from "./shell.js";
 import { DiscordActivityStore, openDiscordActivityStores } from "./store.js";
 
+const MAX_PRE_AUTH_BODY_TIMEOUT_MS = 5_000;
 const BODY_MAX_BYTES = 8 * 1024;
 const JSON_CONTENT_TYPE = "application/json; charset=utf-8";
 const WIDGET_ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
@@ -214,7 +215,10 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
       }).catch(() => undefined);
     const bodyResult = await readJsonBodyWithLimit(req, {
       maxBytes: BODY_MAX_BYTES,
-      timeoutMs: resolveWebhookBodyReadTimeoutMs("pre-auth"),
+      timeoutMs: Math.min(
+        MAX_PRE_AUTH_BODY_TIMEOUT_MS,
+        resolveTimeoutMs("webhook.body.pre-auth", MAX_PRE_AUTH_BODY_TIMEOUT_MS),
+      ),
       emptyObjectOnEmpty: true,
       destroyOnLimit: false,
     });

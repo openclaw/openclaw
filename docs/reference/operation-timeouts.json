@@ -1496,9 +1496,9 @@
     {"surface":"operation","key":"session-title","unit":"ms","fallback":15000,"locations":["src/auto-reply/reply/conversation-label-generator.ts:246"]},
     {"surface":"operation","key":"session-title","unit":"ms","fallback":5000,"locations":["src/gateway/server-methods/cron-add.ts:244"]},
     {"surface":"operation","key":"session-title","unit":"ms","fallback":60000,"locations":["extensions/discord/src/monitor/threading.auto-thread.ts:275"]},
-    {"surface":"operation","key":"webhook.body.post-auth","unit":"ms","fallback":30000,"locations":["src/plugin-sdk/webhook-request-guards.ts:70"]},
-    {"surface":"operation","key":"webhook.body.pre-auth","unit":"ms","fallback":5000,"maximum":5000,"locations":["src/plugin-sdk/webhook-request-guards.ts:65"]},
-    {"surface":"operation","key":"webhook.body.response-first","unit":"ms","fallback":30000,"locations":["src/plugin-sdk/webhook-request-guards.ts:69"]},
+    {"surface":"operation","key":"webhook.body.post-auth","unit":"ms","fallback":30000,"locations":["src/plugin-sdk/webhook-request-guards.ts:66"]},
+    {"surface":"operation","key":"webhook.body.pre-auth","unit":"ms","fallback":5000,"maximum":5000,"locations":["extensions/browser/src/browser/extension-relay/relay-server.ts:153","extensions/discord/src/activities/register.ts:220","extensions/voice-call/src/webhook.ts:580","src/plugin-sdk/webhook-request-guards.ts:63"]},
+    {"surface":"operation","key":"webhook.body.response-first","unit":"ms","fallback":30000,"locations":["extensions/admin-http-rpc/src/handler.ts:119","extensions/raft/src/gateway.ts:77"]},
     {"surface":"service","key":"launchd.ExitTimeOut","unit":"s","fallback":330,"locations":["src/daemon/launchd-plist.ts:19"]},
     {"surface":"service","key":"systemd.Service.TimeoutStartSec","unit":"s","fallback":30,"locations":["src/daemon/systemd-unit.ts:68"]},
     {"surface":"service","key":"systemd.Service.TimeoutStopSec","unit":"s","fallback":330,"locations":["src/daemon/systemd-unit.ts:67"]}

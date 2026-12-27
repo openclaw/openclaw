@@ -5,11 +5,11 @@ import {
   type GatewayMethodDispatchError,
 } from "openclaw/plugin-sdk/gateway-method-runtime";
 import { sendJsonNoStore as sendJson } from "openclaw/plugin-sdk/http-response-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   readJsonBodyWithLimit,
-  resolveWebhookBodyReadTimeoutMs,
   sendHttpRequestRejection,
   WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -116,7 +116,7 @@ export async function handleAdminHttpRpcRequest(
 
   const body = await readJsonBodyWithLimit(req, {
     ...WEBHOOK_BODY_READ_DEFAULTS.postAuthResponseFirst,
-    timeoutMs: resolveWebhookBodyReadTimeoutMs("response-first"),
+    timeoutMs: resolveTimeoutMs("webhook.body.response-first", 30_000),
     emptyObjectOnEmpty: false,
   });
   if (!body.ok) {
