@@ -1,21 +1,19 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { mountTestTranscript } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import { contentRows, emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement,
-  resetTranscriptTestDom,
   transcriptSize,
   transcriptRows,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each([false, true])(
   "defers row resizes without reflecting live geometry (streaming=%s)",
@@ -43,7 +41,6 @@ it.each([false, true])(
     const before = transcriptSize(container);
 
     emitTranscriptResize(row, 800, 180);
-    // A microtask commit still runs inside the browser's resize delivery cycle.
     await flushDeferredRowPrune();
     expect(transcriptSize(container)).toBe(before);
 
@@ -62,7 +59,6 @@ it.each([false, true])(
 );
 
 it("defers replacement rows when resize delivery reads a pending native jump", async () => {
-  // Scroll idle must share the manually advanced frame clock.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   onTestFinished(() => {
     vi.useRealTimers();
@@ -84,8 +80,6 @@ it("defers replacement rows when resize delivery reads a pending native jump", a
   expect(before.length).toBeLessThan(rows.length);
   expect(container.querySelector('.chat-virtual-row[data-index="40"]')).toBeNull();
 
-  // Native scrolling can advance before its scroll event. The outgoing row's
-  // observer must not replace its own observed subtree during delivery.
   container.scrollTop = 4000;
   emitTranscriptResize(outgoing, 800, 120);
   expect(transcriptRows(container)).toEqual(before);

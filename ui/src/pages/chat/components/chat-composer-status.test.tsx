@@ -20,28 +20,71 @@ describe("chat composer status localization", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders translated fallback status", () => {
+  it.each([undefined, "active"] as const)(
+    "renders no floating notice for fallback phase %s",
+    (phase) => {
+      const view = mountSolid(() =>
+        renderFallbackIndicatorSolid({
+          phase,
+          selected: "provider/selected",
+          active: "provider/active",
+          requestedFastMode: false,
+          attempts: ["provider/selected: rate limit"],
+          occurredAt: 900,
+        }),
+      );
+      expect(view.container.childElementCount).toBe(0);
+      expect(view.container.textContent).toBe("");
+    },
+  );
+
+  it("renders translated recovery details in the notice and tooltip", () => {
     const view = mountSolid(() =>
       renderFallbackIndicatorSolid({
+        phase: "cleared",
         selected: "provider/selected",
-        active: "provider/active",
+        active: "provider/selected",
+        previous: "provider/active",
         attempts: ["provider/selected: rate limit"],
         occurredAt: 900,
       }),
     );
-    const fallback = view.container.querySelector(".compaction-indicator--fallback");
+    const fallback = view.container.querySelector('[role="status"]');
     const german = flattenTranslations(de);
     expect(fallback?.textContent?.trim()).toBe(
-      german.get("chat.composer.fallbackActive")?.replace("{model}", "provider/active"),
+      german.get("chat.composer.fallbackCleared")?.replace("{model}", "provider/selected"),
     );
-    expect(fallback?.getAttribute("aria-label")).toBe(
-      [
-        german.get("chat.composer.fallbackSelected")?.replace("{model}", "provider/selected"),
-        german.get("chat.composer.fallbackCurrent")?.replace("{model}", "provider/active"),
-        german
-          .get("chat.composer.fallbackAttempts")
-          ?.replace("{attempts}", "provider/selected: rate limit"),
-      ].join(" • "),
-    );
+    const details = [
+      german.get("chat.composer.fallbackSelected")?.replace("{model}", "provider/selected"),
+      german.get("chat.composer.fallbackCurrent")?.replace("{model}", "provider/selected"),
+      german.get("chat.composer.fallbackPrevious")?.replace("{model}", "provider/active"),
+      german
+        .get("chat.composer.fallbackAttempts")
+        ?.replace("{attempts}", "provider/selected: rate limit"),
+    ].join(" • ");
+    expect(fallback?.getAttribute("aria-label")).toBe(details);
+    expect(view.container.querySelector("openclaw-tooltip")?.content).toBe(details);
+  });
+
+  it("keeps localized automatic speed when the fallback clears", async () => {
+    await i18n.setLocale("th");
+    const view = mountSolid(() => (
+      <>
+        {renderFallbackIndicatorSolid({
+          phase: "cleared",
+          selected: "provider/selected",
+          active: "provider/selected",
+          previous: "provider/active",
+          requestedFastMode: "auto",
+          attempts: [],
+          occurredAt: 900,
+        })}
+      </>
+    ));
+    await vi.waitFor(() => {
+      const status = view.container.querySelector('[role="status"]');
+      expect(status?.textContent).toContain("อัตโนมัติ");
+      expect(status?.getAttribute("aria-label")).toContain("อัตโนมัติ");
+    });
   });
 });

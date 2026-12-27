@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build synthetic agent fixtures for transcript-active-facts.ts.
+"""Build synthetic agent fixtures for active transcript facts measurements.
 
 Requires Python 3.14+ (compression.zstd) and SQLite with STRICT/FTS5 support.
 Example from the repository root, using a schema exported from the pinned base:
@@ -153,15 +153,12 @@ def fragment(db, total, filename, started):
 
 def append_rows(db, sizes, sessions, pool, filename, started, compact_pool=None, finalized_count=1):
     rows = 0
-    # Round robin long tails compete for the scattered free pages.
     for first in range(0, len(sizes), 64):
         cohort = range(first, min(first + 64, len(sizes)))
         for seq in range(max(sizes[index] for index in cohort)):
             for index in cohort:
                 if seq >= sizes[index]:
                     continue
-                # Historical markers exercise dependency scans, not artifact replay.
-                # Keep them outside the measured 512-event suffix, including tiny fixtures.
                 custom = index == 0 and 0 < seq < min(31200, sizes[0] - 512) and seq % 200 == 0
                 kind = "custom" if custom else "message"
                 quantile = ((seq // 200) * 37 + 17) % 100 if kind == "custom" else (seq * 37 + index * 17) % 100
@@ -315,7 +312,6 @@ def main():
     schema = args.schema.read_text()
     args.output.mkdir(parents=True, exist_ok=True)
     filename = args.output / (args.name + ".sqlite")
-    # Exclusive creation also refuses an existing symlink or a failed prior run.
     filename.open("xb").close()
     started = time.monotonic()
     pool = payload_pool(args.mode)
@@ -359,7 +355,6 @@ def main():
                                                   replay_messages=args.finalize_long_sessions,
                                                   activity_epoch_ms=args.activity_epoch_ms)
         if args.cover_message_facts:
-            # Synthetic message rows have no dependency navigation; leave custom markers for real batches.
             db.execute("INSERT INTO session_transcript_active_event_facts "
                        "SELECT session_id,seq,event_utf8_bytes+1,'{}' FROM transcript_events "
                        "WHERE navigation_type='message'")

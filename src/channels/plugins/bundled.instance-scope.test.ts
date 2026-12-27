@@ -69,17 +69,17 @@ it("loads lazy bundled companions independently of the calling plugin's captured
   vi.doMock("./bundled-root.js", () => ({
     resolveBundledChannelRootScope: () => ({ packageRoot: root, cacheKey: root }),
   }));
+  const metadata = {
+    dirName: "alpha",
+    rootDir: pluginRoot,
+    manifest: { id: "alpha", channels: ["alpha"] },
+    source: { source: "./index.js", built: "./index.js" },
+    setupSource: { source: "./setup-entry.js", built: "./setup-entry.js" },
+  };
   // mock-isolation: Expose only the fixture channel so no host plugin metadata is scanned.
   vi.doMock("../../plugins/bundled-channel-runtime.js", () => ({
-    listBundledChannelPluginMetadata: () => [
-      {
-        dirName: "alpha",
-        rootDir: pluginRoot,
-        manifest: { id: "alpha", channels: ["alpha"] },
-        source: { source: "./index.js" },
-        setupSource: { source: "./setup-entry.js" },
-      },
-    ],
+    findBundledChannelPluginMetadata: (id: string) => (id === "alpha" ? metadata : undefined),
+    listBundledChannelPluginMetadata: () => [metadata],
     resolveBundledChannelGeneratedPath: (_root: string, entry: { source: string }) =>
       path.resolve(builtRoot, entry.source),
   }));

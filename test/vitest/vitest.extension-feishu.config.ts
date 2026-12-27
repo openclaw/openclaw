@@ -1,5 +1,4 @@
 import { createExtensionVitestConfig } from "./vitest.extension-config.ts";
-// Vitest extension feishu config wires the extension feishu test shard.
 import { feishuExtensionTestRoots } from "./vitest.extension-feishu-paths.mjs";
 
 export function createExtensionFeishuVitestConfig(

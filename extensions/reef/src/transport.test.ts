@@ -444,9 +444,7 @@ it("rejects a relay frame above the payload limit before dispatch", async () => 
 
 it("errors when the relay accepts TCP but never completes the upgrade", async () => {
   const server = http.createServer();
-  server.on("upgrade", () => {
-    // Leave the HTTP upgrade pending until the client deadline aborts it.
-  });
+  server.on("upgrade", () => {});
   const port = await listen(server);
 
   const socket = createReefWebSocket(`ws://127.0.0.1:${port}`, {

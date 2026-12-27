@@ -137,11 +137,13 @@ describe("unified approval protocol", () => {
   it("accepts only complete channel reviewer facts on every resolve surface", () => {
     const reviewer = { channel: "telegram", accountId: "ops", senderId: "owner" };
     resolve.accepts(request({ reviewer }));
+    resolve.accepts(request({ reviewer: { ...reviewer, conversationId: "group-1" } }));
     check(p.validateExecApprovalResolveParams, [{ id: record.id, decision: "deny", reviewer }]);
     check(p.validatePluginApprovalResolveParams, [
       { id: pluginItem.id, decision: "deny", reviewer },
     ]);
     resolve.rejects(request({ reviewer: { channel: "telegram", accountId: "ops" } }));
+    resolve.rejects(request({ reviewer: { ...reviewer, conversationId: "" } }));
   });
 
   it("validates pending and fail-closed terminal states", () => {

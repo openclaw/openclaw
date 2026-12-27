@@ -4,7 +4,6 @@ import sidePanelStyles from "./chat/side-panel.css?inline";
 import railHeaderStyles from "./rail-header.css?inline";
 import sidebarRailStyles from "./sidebar-rail.css?inline";
 
-// The sidebar, panel headers and resizable panel edges draw one shell hairline.
 it.each(["dark", "light"])("draws one divider color across shell regions (%s)", (theme) => {
   const frame = document.createElement("iframe");
   frame.width = "1200";

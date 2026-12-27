@@ -46,7 +46,6 @@ async function fixture(existingState = false) {
   const statePath = path.join(root, "state", "openclaw.sqlite");
   const originalConfig = JSON.stringify({ database, gateway: { mode: "local" } });
   await fs.writeFile(configPath, originalConfig);
-  // Unreadable shared state detects accidental database access by config-only repairs.
   if (existingState) {
     await fs.mkdir(path.dirname(statePath));
     await fs.writeFile(statePath, originalState);

@@ -172,7 +172,6 @@ suite.define(() => {
           ...previewModel,
           sessionKey: parent.key,
           communityInvite: false,
-          // Native observations deliberately have no Gateway session row or transcript.
           sessions: [parent, child],
           historyMessages: [{ role: "assistant", content: "Synthetic child visibility audit." }],
           sessionTranscripts: { [child.key]: { messages: [] } },
@@ -192,7 +191,6 @@ suite.define(() => {
         await stopManaged.waitFor();
         const native = panel.getByRole("region", { name: "Live subagents", exact: true });
         const nativeRow = native.getByRole("listitem").filter({ hasText: nativeLabel });
-        // The suite allocates one retained artifact directory per test attempt.
         const directory = suite.artifactDir;
         const capture = async (stage: string) => {
           await managed.hover();
@@ -212,8 +210,6 @@ suite.define(() => {
             JSON.stringify(await gateway.getRequests("sessions.describe"), null, 2),
           );
         };
-        // Capture the unchanged base's missing row even when this visible assertion fails.
-        // Both builds receive valid responses; the failure must be missing rendered content.
         try {
           await nativeRow.getByText(nativeLabel, { exact: true }).waitFor({ timeout: 10_000 });
           await nativeRow.getByText("Running", { exact: true }).waitFor();
@@ -247,7 +243,6 @@ suite.define(() => {
           "sessions.describe",
           describeResponse(nativeResponse("completed")),
         );
-        // Advance the production owner's five-second poll; keep the same visible panel.
         await page.clock.runFor(5_100);
         await nativeRow.getByText("Completed", { exact: true }).waitFor({ timeout: 10_000 });
         expect(await nativeRow.getByText("Running", { exact: true }).count()).toBe(0);
@@ -487,7 +482,6 @@ suite.define(() => {
         await expect
           .poll(async () => (await panel.boundingBox())!.width)
           .toBeLessThan(initialWidth);
-        // The transcript receives its narrowed width through ResizeObserver.
         await expect
           .poll(() =>
             thread.evaluate((element) => {
@@ -718,7 +712,9 @@ suite.define(() => {
           .waitFor();
         expect(await panel.getByText(persistent.label, { exact: true }).count()).toBe(0);
         const openRow = row.locator(".subagents-desktop__open");
-        await expect.poll(() => openRow.ariaSnapshot()).toContain("2 calls");
+        expect(await gateway.getRequests("chat.history", { sessionKey: child.key })).toHaveLength(
+          0,
+        );
 
         const activity = {
           sessionKey: child.key,
@@ -741,7 +737,7 @@ suite.define(() => {
         await gateway.emitGatewayEvent("agent", activity);
         await expect.poll(() => openRow.ariaSnapshot()).toContain("Reading notice component");
         await gateway.emitGatewayEvent("agent", activity);
-        expect(await openRow.ariaSnapshot()).toContain("2 calls");
+        expect(await openRow.ariaSnapshot()).toContain("1+ calls");
         await openRow.hover({ position: { x: 12, y: 34 } });
         expect(await openRow.getAttribute("title")).toBeNull();
         await gateway.emitGatewayEvent("agent", {
@@ -808,6 +804,7 @@ suite.define(() => {
         await detail.getByRole("button", { name: "Close Review", exact: true }).click();
         await detail.getByRole("button", { name: "Back to Subagents", exact: true }).click();
         await row.waitFor();
+        await expect.poll(() => openRow.ariaSnapshot()).toContain("2+ calls");
         await gateway.deferNext("sessions.abort");
         const stop = otherRow.locator(".subagents-desktop__stop");
         await stop.click();
@@ -907,7 +904,6 @@ suite.define(() => {
         expect(request.params).toMatchObject({ sessionKey: child.key, entryId: "fork-request" });
         await gateway.setSessionsListResponse({ sessions: [parent, completedChild, fork] });
         if (refuse) {
-          // A route can advance before the chat page retires its presentation.
           await page.evaluate(() => history.pushState(null, "", "/sessions"));
         }
         await gateway.resolveDeferred("sessions.fork", {

@@ -128,7 +128,6 @@ export async function createInstanceConsumers(
           context.groups[1]!.runtime.context.gateway.snapshot.client,
         "Provider scopes require independent native clients",
       );
-      // The target text is identical but native client and session identities differ.
       assert(
         rows.every((row) => row.anchor.getAttribute("aria-description") === row.label),
         "Panel metadata crossed an application/session scope",

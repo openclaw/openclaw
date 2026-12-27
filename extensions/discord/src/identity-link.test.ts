@@ -3,7 +3,6 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { discordIdentityLink } from "./identity-link.js";
 import { fetchDiscordJson } from "./oauth-http.js";
 
-// Provider boundary: the real adapter owns OAuth fields and immutable identity parsing.
 vi.mock("./oauth-http.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./oauth-http.js")>()),
   fetchDiscordJson: vi.fn(),

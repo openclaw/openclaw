@@ -17,34 +17,25 @@ type ProgressItem = Parameters<ProgressContinuationDraft["push"]>[0];
 type Member = {
   childSessionKey: string;
   childAgentId?: string;
-  /** Last observed current execution of this logical task. */
   row: SubagentRunRecord;
   stopEvents: () => void;
 };
 
 type LiveDraft = {
   draft: ProgressContinuationDraft;
-  /** Announcing tasks, by logical task id, whose result the requester is still owed. */
   members: Map<string, Member>;
   stopChanges: () => void;
 };
 
-// Process-local: the channel transport cannot outlive this Gateway, so a
-// replacement never revives a card from stored state.
 const liveByTask = new Map<string, LiveDraft>();
 const liveByWake = new Map<string, LiveDraft>();
 
 const taskId = (entry: SubagentRunRecord) => entry.taskRunId ?? entry.runId;
 
-/**
- * The requester settle wake still owes this task's result to its requester. A
- * kill intent can still roll back, so only accepted cancellation ends the debt.
- */
 function owesCompletion(entry: SubagentRunRecord | undefined): entry is SubagentRunRecord {
   return entry?.requesterSettleWake !== undefined && !isSubagentDeliveryClosed(entry);
 }
 
-/** Steering and resumed yields replace a task's execution under the same task id. */
 function currentRow(
   id: string,
   childSessionKey: string,
@@ -56,7 +47,6 @@ function currentRow(
   );
 }
 
-/** Only prepared operation names and outcomes cross a private child's audience boundary. */
 function projectActivity(event: AgentEventPayload, itemId: string): ProgressItem | undefined {
   const { data } = event;
   if (
@@ -153,10 +143,6 @@ function retire(live: LiveDraft): void {
   live.draft.retire();
 }
 
-/**
- * Settlement, retries, stop, reset and replacement all commit through registry
- * publications, so the draft follows committed task state rather than callers.
- */
 function reconcile(live: LiveDraft): void {
   for (const [id, member] of live.members) {
     const row = currentRow(id, member.childSessionKey, member.childAgentId);
@@ -179,11 +165,6 @@ function reconcile(live: LiveDraft): void {
   }
 }
 
-/**
- * Keep the yielding turn's confirmed draft for its announcing children. The
- * requester settle wake remains the only final-delivery owner; the draft is
- * retired once no tracked task is owed to the requester anymore.
- */
 export function adoptSubagentProgressDraft(
   spawns: readonly AcceptedSessionSpawn[],
   draft: ProgressContinuationDraft,
@@ -198,7 +179,6 @@ export function adoptSubagentProgressDraft(
       (entry) =>
         liveByTask.has(taskId(entry)) ||
         hasSubagentKill(entry) ||
-        // A wake that already started cannot report a re-yield to this draft.
         entry.requesterSettleWake?.status === "dispatching",
     )
   ) {
@@ -210,7 +190,6 @@ export function adoptSubagentProgressDraft(
   return true;
 }
 
-/** Show the resumed requester's work on the same draft while its settle wake runs. */
 export async function withSubagentProgressDraft<T>(
   batch: readonly SubagentRunRecord[],
   wakeRunId: string,
@@ -230,7 +209,6 @@ export async function withSubagentProgressDraft<T>(
   }
 }
 
-/** A resumed requester that yields again hands its committed cohort to the same card. */
 export function trackSubagentProgressYield(
   requesterTurnRunId: string,
   entries: readonly SubagentRunRecord[],

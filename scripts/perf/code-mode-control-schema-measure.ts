@@ -1,11 +1,3 @@
-/**
- * Control assembly + real argument validation, 170 rotating synthetic sessions.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/code-mode-control-schema-measure.ts
- *   [--source /absolute/frozen-code-mode.ts] [--iterations 5000] [--count-compiles]
- * Run five fresh processes per side in AB/BA order. --source substitutes only the
- * owner module at its original URL. No tools execute. CPU/allocation exclude imports,
- * warmup and explicit GC; compilation counts use a separate diagnostic pass.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

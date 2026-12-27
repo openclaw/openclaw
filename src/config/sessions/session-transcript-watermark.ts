@@ -20,7 +20,6 @@ export function readSessionTranscriptWatermarkAsync(scope: SessionTranscriptRead
   );
 }
 
-/** Prepared boundary evidence only; final delivery retains its current writer and turn guards. */
 export async function readSessionTranscriptStartAsync(
   scope: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv },
 ) {

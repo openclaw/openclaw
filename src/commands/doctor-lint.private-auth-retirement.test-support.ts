@@ -88,7 +88,6 @@ export async function verifyDoctorLintPrivateAuthRetirement(
         await expect(remove(privateAuthPath, { force: true })).rejects.toMatchObject(denied);
         expect(auth.prepare("SELECT value FROM fixture").get()).toEqual(unchanged);
         if (cleanupFailure) {
-          // Unowned handle blocks cleanup after Doctor retires its handles.
           blockerPath = path.join(privateStateDir, "held-cleanup.sqlite");
           blocker = openNodeSqliteDatabase(blockerPath);
           blocker.exec("CREATE TABLE fixture AS SELECT 1 AS value");
@@ -119,7 +118,6 @@ export async function verifyDoctorLintPrivateAuthRetirement(
       return readerFailure ? [detectorFinding] : [];
     }
     installHealthChecks([{ id: checkId, kind: "core", description: checkId, detect }]);
-    // Join the native child's outer staging root even when private-root disposal fails.
     const fork = sqliteSnapshotSource.forkSqlitePrivateSnapshot;
     const snapshot = vi
       .spyOn(sqliteSnapshotSource, "forkSqlitePrivateSnapshot")
@@ -142,7 +140,6 @@ export async function verifyDoctorLintPrivateAuthRetirement(
     const removal = vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
       const prefix = `${String(target)}${path.sep}`;
       if (!windows) {
-        // Simulate Windows unlink semantics on POSIX only.
         const openHandle = sqliteOpen.mock.calls.some(
           ([file, , db]) => file.startsWith(prefix) && db.isOpen,
         );
@@ -185,7 +182,6 @@ export async function verifyDoctorLintPrivateAuthRetirement(
       }
       const snapshotRoot = path.dirname(resolveOpenClawStateDirForDatabasePath(privateState!.path));
       if (!cleanupFailure) {
-        // Other full-report snapshots may retire, but this failed family must remain.
         expect(
           removal.mock.calls
             .map(([target]) => path.resolve(String(target)))
@@ -210,7 +206,6 @@ export async function verifyDoctorLintPrivateAuthRetirement(
       if (readerFailure || cleanupFailure) {
         expect([privateState?.db.isOpen, privateRead?.database.db.isOpen]).toEqual([false, false]);
       }
-      // Windows recursive removal may partially succeed before denial.
       expect(fs.existsSync(snapshotRoot)).toBe(true);
       if (!windows || !cleanupFailure) {
         expect(fs.existsSync(privateState!.path)).toBe(true);
@@ -236,7 +231,6 @@ export async function verifyDoctorLintPrivateAuthRetirement(
         const rootPath = resolveOpenClawStateDirForDatabasePath(privateState.path);
         closeAuthProfileReadPool({ kind: "root", rootPath });
         await closeOpenClawStateDatabaseByPathAsync(privateState.path);
-        // Retained snapshots still own native staging tokens after failure.
         expect(
           await (cleanupFork ? cleanupFork() : removeTempDirectoryAsync(path.dirname(rootPath))),
         ).toBe(true);

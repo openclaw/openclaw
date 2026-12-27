@@ -1,6 +1,6 @@
-// Tests parent-session fork facade storage-boundary behavior.
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -32,6 +32,7 @@ import {
   MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE,
   resolveParentForkDecision,
 } from "./session-fork.js";
+import { prepareReplySessionParentFork } from "./session-parent-fork-prepare.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-fork-boundary-");
 
@@ -178,7 +179,6 @@ describe("forkSessionEntryFromParent", () => {
         targetId: "active-answer",
       },
     ]);
-    // Maintenance owns archive publication; elapsed worker startup time is not completion.
     await maintained;
     expect(loadSessionEntry({ agentId: "main", sessionKey: staleSessionKey, storePath })).toBe(
       undefined,
@@ -248,6 +248,64 @@ describe("forkSessionEntryFromParent", () => {
         id: "inactive-answer",
       }),
     );
+  });
+
+  it.each([
+    { engine: undefined, copied: ["kept", "cut", "later"] },
+    { engine: "legacy", copied: ["kept", "cut", "later"] },
+    { engine: "example-engine", copied: ["retired", "kept", "cut", "later"] },
+  ])("copies what context engine $engine can read", async ({ engine, copied }) => {
+    const root = sessionDirs.make();
+    const storePath = path.join(root, "sessions.json");
+    const parentSessionKey = "agent:main:main";
+    const sessionKey = "agent:main:subagent:child";
+    const timestamp = "2026-06-27T00:00:01.000Z";
+    const message = (id: string, parentId: string | null) => ({
+      type: "message",
+      id,
+      parentId,
+      timestamp,
+      message: { role: "user", content: id },
+    });
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: parentSessionKey, storePath },
+      { sessionId: "parent-session", updatedAt: 1 },
+    );
+    await replaceParentTranscript(root, storePath, "parent-session", [
+      message("retired", null),
+      message("kept", "retired"),
+      {
+        type: "compaction",
+        id: "cut",
+        parentId: "kept",
+        timestamp,
+        summary: "earlier work",
+        firstKeptEntryId: "kept",
+        tokensBefore: 10,
+      },
+      message("later", "cut"),
+    ]);
+
+    const result = await forkSessionEntryFromParent({
+      agentId: "main",
+      config: engine ? { plugins: { slots: { contextEngine: engine } } } : {},
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      parentSessionKey,
+      sessionKey,
+      storePath,
+    });
+
+    if (result.status !== "forked") {
+      throw new Error("expected fork");
+    }
+    const events = (await loadTranscriptEvents({
+      agentId: "main",
+      sessionId: result.fork.sessionId,
+      sessionKey,
+      storePath,
+    })) as Array<{ id: string }>;
+    const parentIds = new Set(["retired", "kept", "cut", "later"]);
+    expect(events.map((event) => event.id).filter((id) => parentIds.has(id))).toEqual(copied);
   });
 
   it("leaves the child unmaterialized when the SQLite parent is over the fork limit", async () => {
@@ -593,7 +651,6 @@ describe("forkSessionEntryFromParent", () => {
         },
       });
       if (side) {
-        // Imported transcripts can select side-appended context with a leaf control.
         const events = await loadTranscriptEvents(parentScope);
         for (const event of events) {
           if (isRecord(event) && (event.id === "tool-call" || event.id === "tail")) {
@@ -643,4 +700,100 @@ describe("forkSessionEntryFromParent", () => {
       expect(decision?.parentTokens).toBeLessThan(110_000);
     },
   );
+});
+
+it("reuses the recorded thread window and its committed fork on retry", async () => {
+  const root = sessionDirs.make();
+  const storePath = path.join(root, "sessions.json");
+  const parentSessionKey = "agent:main:main";
+  const scope = { agentId: "main", sessionKey: "agent:main:thread:child", storePath };
+  const parent = {
+    sessionId: "parent",
+    updatedAt: 1,
+    cliSessionBindings: {
+      "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "checkpoint" },
+    },
+  };
+  const child = { sessionId: "recorded-child", updatedAt: 2 };
+  await replaceSessionEntry({ ...scope, sessionKey: parentSessionKey }, parent);
+  await replaceSessionEntry(scope, child);
+  const history = [
+    {
+      type: "message",
+      id: "question",
+      parentId: null,
+      timestamp: "2026-12-08T00:00:00.000Z",
+      message: { role: "user", content: "Keep this" },
+    },
+  ];
+  await replaceParentTranscript(root, storePath, parent.sessionId, history);
+  const prepare = () =>
+    prepareReplySessionParentFork({
+      ...scope,
+      parentSessionKey,
+      sessionEntry: child,
+      alreadyForked: false,
+      config: {},
+      readEntry: (sessionKey) => loadSessionEntry({ ...scope, sessionKey }),
+      warn: () => {},
+    });
+  const forked = await prepare();
+  expect(forked.sessionId).toBe(child.sessionId);
+  expect(forked.cliSessionBindings).toBeUndefined();
+  const target = { ...scope, sessionId: child.sessionId };
+  const copied = await loadTranscriptEvents(target);
+  expect(copied).toEqual(expect.arrayContaining(history));
+  await replaceParentTranscript(root, storePath, parent.sessionId, [
+    ...history,
+    {
+      type: "message",
+      id: "later",
+      parentId: "question",
+      timestamp: "2026-12-08T00:00:01.000Z",
+      message: { role: "user", content: "Not in the original fork" },
+    },
+  ]);
+  expect(await prepare()).toEqual(forked);
+  expect(await loadTranscriptEvents(target)).toEqual(copied);
+  await replaceSessionEntry(scope, forked);
+  const database = new DatabaseSync(
+    resolveOpenClawAgentSqlitePath(
+      toDatabaseOptions(resolveSqliteStoreScope(storePath, { agentId: "main" })),
+    ),
+    { readOnly: true },
+  );
+  try {
+    expect(
+      database
+        .prepare("SELECT count(*) AS count FROM session_windows WHERE session_key = ?")
+        .get(scope.sessionKey)?.count,
+    ).toBe(1);
+  } finally {
+    database.close();
+  }
+});
+
+it("rejects an unavailable parent transcript instead of continuing without it", async () => {
+  const storePath = path.join(sessionDirs.make(), "sessions.json");
+  const scope = { agentId: "main", sessionKey: "agent:main:thread:child", storePath };
+  const parentSessionKey = "agent:main:main";
+  const child = { sessionId: "recorded-child", updatedAt: 2 };
+  await replaceSessionEntry(
+    { ...scope, sessionKey: parentSessionKey },
+    { sessionId: "empty-parent", updatedAt: 1 },
+  );
+  await replaceSessionEntry(scope, child);
+  await expect(
+    prepareReplySessionParentFork({
+      ...scope,
+      parentSessionKey,
+      sessionEntry: child,
+      alreadyForked: false,
+      config: {},
+      readEntry: (sessionKey) => loadSessionEntry({ ...scope, sessionKey }),
+      warn: () => {},
+    }),
+  ).rejects.toThrow("Could not copy the parent conversation");
+  expect(await loadTranscriptEvents({ ...scope, sessionId: child.sessionId })).toEqual([]);
+  expect(loadSessionEntry(scope)?.sessionId).toBe(child.sessionId);
 });

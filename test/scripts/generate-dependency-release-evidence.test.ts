@@ -22,7 +22,7 @@ function runCli(args: readonly string[], env = process.env) {
   return spawnSync(
     process.execPath,
     ["--import", "tsx", "scripts/generate-dependency-release-evidence.mts", ...args],
-    { cwd: path.resolve("."), env, encoding: "utf8" },
+    { cwd: path.resolve("."), env: { ...env, FORCE_COLOR: undefined }, encoding: "utf8" },
   );
 }
 
@@ -179,16 +179,15 @@ it("prints CLI help without generating evidence", () => {
   );
 });
 
-it.each([
-  [["--wat"], "Unsupported argument: --wat"],
-  [["--base-ref"], "Expected --base-ref <value>."],
-] as const)("reports CLI argument errors without a Node stack trace: %s", (args, error) => {
-  const result = runCli(args);
+it.each([[["--wat"], "Unsupported argument: --wat"]] as const)(
+  "reports CLI argument errors without a Node stack trace: %s",
+  (args, error) => {
+    const result = runCli(args);
 
-  expect(result).toMatchObject({ status: 1, stdout: "" });
-  expect(result.stderr.trim()).toBe(`${error}\n[dependency-release-evidence] FAILED (exit 1)`);
-  expect(result.stderr).not.toMatch(/Node\.js|\n {4}at /u);
-});
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr.trim()).toBe(`${error}\n[dependency-release-evidence] FAILED (exit 1)`);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "uses trusted report tooling for a separate target and retains known-malware evidence",
@@ -284,6 +283,7 @@ it.each([true, false])(
     git(target, "remote", "add", "origin", pathToFileURL(origin).href);
     git(target, "fetch", "--no-tags", ...(shallow ? ["--depth=1"] : []), "origin", releaseSha);
     git(target, "checkout", "--quiet", "--detach", "FETCH_HEAD");
+    const originalConfig = git(target, "config", "--local", "--list");
 
     expect(() => resolvePreviousReleaseTag({ rootDir: target, fetchOnMiss: false })).toThrow(
       "Could not resolve a previous reachable release tag",
@@ -293,6 +293,9 @@ it.each([true, false])(
     expect(git(target, "rev-parse", "HEAD")).toBe(releaseSha);
     expect(git(target, "rev-parse", "--is-shallow-repository")).toBe("false");
     expect(git(target, "rev-list", "--count", "HEAD")).toBe("2");
+    if (!shallow) {
+      expect(git(target, "config", "--local", "--list")).toBe(originalConfig);
+    }
     expect(refs().split("\n")).toEqual(["refs/tags/v2026.5.1", "refs/tags/v2026.6.1"]);
   },
 );

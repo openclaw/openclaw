@@ -232,7 +232,6 @@ describe("standing intents", () => {
     await expect(create(0, 1_000)).rejects.toThrow("CHECK constraint failed: max_fires > 0");
     await closeAgents();
 
-    // Inspect durable state without an agent open that could repair the schema.
     const reopened = openNodeSqliteDatabase(databasePath, { readOnly: true });
     try {
       expect(
@@ -396,7 +395,6 @@ describe("standing intents", () => {
     });
   });
 
-  // Unspaced scripts match literally; a row reachable through both candidate lanes fires once.
   it.each([
     ["会议", "明天上午的会议改到下午三点", 1],
     ["版本 release", "新版本 release 已发布", 1],

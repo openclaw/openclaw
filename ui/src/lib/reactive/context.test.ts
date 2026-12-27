@@ -6,7 +6,6 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { ApplicationProvider, useApplication, useOptionalApplication } from "./context.ts";
 
 it("passes the same application capability object through nested owned providers", () => {
-  // Context transport treats capabilities as opaque; no owner method is invoked here.
   const outer = { basePath: "/outer" } as ApplicationContext;
   const inner = { basePath: "/inner" } as ApplicationContext;
   const seen: ApplicationContext[] = [];

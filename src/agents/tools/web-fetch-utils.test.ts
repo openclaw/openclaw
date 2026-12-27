@@ -61,6 +61,25 @@ describe("web-fetch-utils", () => {
     expect(markdownToText(markdown)).toBe(expected);
   });
 
+  it.each([
+    ["SELECT \\`order\\` FROM \\`sales\\`;", "SELECT `order` FROM `sales`;"],
+    ["\\`left and right`", "`left and right`"],
+    ["\\`\\`double\\`\\`", "``double``"],
+    ["\\\\`code` and [\\`label\\`](https://example.com)", "\\code and `label`"],
+  ])("keeps escaped backticks literal in text mode: %s", (markdown, expected) => {
+    expect(markdownToText(markdown)).toBe(expected);
+  });
+
+  it.each([
+    ["run `npm test` now", "run npm test now"],
+    ["```\nSELECT \\`order\\`\n```", "SELECT \\`order\\`"],
+  ])(
+    "still strips delimiters for genuine code and leaves fenced escapes: %s",
+    (markdown, expected) => {
+      expect(markdownToText(markdown)).toBe(expected);
+    },
+  );
+
   it.each<[string, string, ("text" | "markdown")?]>([
     ["<p hidden>Before<bloc\u212aquote>Secret</bloc\u212aquote></p><p>Visible</p>", "Visible"],
     ["<p hidden>Before<div.foo>Secret</div.foo></p><p>Visible</p>", "Visible"],
@@ -133,7 +152,6 @@ describe("web-fetch-utils", () => {
     }
 
     expect(text).toBe("Visible");
-    // Bound logical search spans without depending on machine timing or exact call counts.
     expect(searchedSpanUnits).toBeLessThanOrEqual(html.length * 16);
   });
 
@@ -192,6 +210,24 @@ describe("web-fetch-utils", () => {
 
     expect(rendered).toContain("Visible");
     expect(rendered).not.toContain("script");
+  });
+
+  it.each(["\r", "\u2028", "\u2029"])(
+    "bounds list-marker scanning across line terminator %j",
+    (lineEnd) => {
+      const started = performance.now();
+      const text = markdownToText(`a${lineEnd.repeat(100_000)}b${lineEnd}  - c${lineEnd}1. d`);
+      expect(text.replaceAll(lineEnd, "")).toBe("abcd");
+      expect(performance.now() - started).toBeLessThan(2_000);
+    },
+  );
+
+  it.each([" ", "\t"])("bounds prose normalization for a long run of %j", (space) => {
+    const run = space.repeat(100_000);
+    const started = performance.now();
+    expect(markdownToText(`a${run}b  \nc`)).toBe("a b\nc");
+    expect(htmlToMarkdown(`<p>a${run}b</p>`).text).toBe("a b");
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   const nulPrefix = "\0".repeat(32_768);

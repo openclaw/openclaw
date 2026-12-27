@@ -14,6 +14,8 @@ const MAX_WATCHED_DIRECTORIES = 256;
 const SCAN_BATCH_SIZE = 64;
 const DARWIN_WATCH_ARM_MS = 250;
 
+let watcherDrain = Promise.resolve();
+
 export type CodexCatalogRolloutScan = {
   files: Map<string, CodexCatalogRolloutFingerprint>;
   present: Set<string>;
@@ -26,7 +28,6 @@ function compareRolloutCandidates(left: RolloutCandidate, right: RolloutCandidat
   );
 }
 
-/** Retain only the newest fingerprints while streaming an arbitrarily large home. */
 class NewestRolloutCandidates {
   private readonly heap: RolloutCandidate[] = [];
 
@@ -77,7 +78,6 @@ class NewestRolloutCandidates {
   }
 }
 
-/** Absence is meaningful only inside the layout visited by the currency scan. */
 export function isCodexCatalogRolloutPathCovered(
   sessionsRoot: string,
   rolloutPath: string,
@@ -120,16 +120,14 @@ type CachedDirectory = {
   files: Map<string, CodexCatalogRolloutFingerprint>;
 };
 
-/** The resident home owns a bounded watcher cache; unwatchable leaves are scanned in full. */
 export class CodexCatalogRolloutScanner {
   private readonly directories = new Map<string, CachedDirectory>();
   private cachedFiles = 0;
-  private closed = false;
+  private closing?: Promise<void>;
 
   constructor(private readonly sessionsRoot: string) {}
 
   async scan(trackedPaths: { has(path: string): boolean }): Promise<CodexCatalogRolloutScan> {
-    // The catalog index serializes scans. Deliver pending watcher notifications first.
     await nextTurn();
     try {
       return await this.walk(trackedPaths);
@@ -152,7 +150,7 @@ export class CodexCatalogRolloutScanner {
 
   private watch(directory: string, stat: Stats): CachedDirectory | undefined {
     if (
-      this.closed ||
+      this.closing ||
       directory.length > MAX_CWD_LENGTH ||
       this.directories.size >= MAX_WATCHED_DIRECTORIES
     ) {
@@ -164,14 +162,12 @@ export class CodexCatalogRolloutScanner {
         watcher,
         stat,
         dirty: true,
-        // FSEvents attaches asynchronously; a scan started after this window closes the gap.
         armAt: process.platform === "darwin" ? performance.now() + DARWIN_WATCH_ARM_MS : 0,
         files: new Map(),
       };
       watcher.on("change", () => {
         cached.dirty = true;
       });
-      // A failed watch cannot certify freshness, even when directory mtimes match.
       const withdraw = () => {
         if (this.directories.get(directory) === cached) {
           this.forget(directory);
@@ -182,7 +178,6 @@ export class CodexCatalogRolloutScanner {
       this.directories.set(directory, cached);
       return cached;
     } catch {
-      // Unwatchable directories use full scans instead of cached fingerprints.
       return undefined;
     }
   }
@@ -190,7 +185,7 @@ export class CodexCatalogRolloutScanner {
   private async walk(trackedPaths: {
     has(path: string): boolean;
   }): Promise<CodexCatalogRolloutScan> {
-    if (this.closed) {
+    if (this.closing) {
       throw new Error("Codex catalog rollout scanner is closed");
     }
     const present = new Set<string>();
@@ -204,16 +199,14 @@ export class CodexCatalogRolloutScanner {
       candidates.offer([file, fingerprint]);
     };
     const scan = async (directory: string, depth: number, rootReal: string): Promise<void> => {
-      if (this.closed) {
+      if (this.closing) {
         throw new Error("Codex catalog rollout scanner is closed");
       }
-      // Identity checks prevent reuse after a leaf or ancestor is replaced by a symlink.
       if ((await unlessMissing(fs.realpath(directory))) !== directory) {
         return;
       }
       const directoryPattern = DIRECTORY_PARTS[depth];
       const stat = !directoryPattern ? await unlessMissing(fs.lstat(directory)) : undefined;
-      // The watch may have failed while the directory stat was pending.
       let cached = this.directories.get(directory);
       if (!directoryPattern) {
         if (!stat?.isDirectory() || stat.isSymbolicLink()) {
@@ -236,7 +229,6 @@ export class CodexCatalogRolloutScanner {
         cached ??= this.watch(directory, stat);
       }
       if (cached) {
-        // A change during this read schedules a fresh scan on the next reconciliation.
         cached.dirty = performance.now() < cached.armAt;
       }
       const retained = cached ? new Map<string, CodexCatalogRolloutFingerprint>() : undefined;
@@ -247,7 +239,7 @@ export class CodexCatalogRolloutScanner {
         return;
       }
       for await (const entry of entries) {
-        if (this.closed) {
+        if (this.closing) {
           throw new Error("Codex catalog rollout scanner is closed");
         }
         if (++processed % SCAN_BATCH_SIZE === 0) {
@@ -290,7 +282,7 @@ export class CodexCatalogRolloutScanner {
         }
       }
       if (cached && retained && stat) {
-        if (cacheable && !this.closed && this.directories.get(directory) === cached) {
+        if (cacheable && !this.closing && this.directories.get(directory) === cached) {
           this.cachedFiles += retained.size - cached.files.size;
           cached.files = retained;
           cached.stat = stat;
@@ -312,10 +304,21 @@ export class CodexCatalogRolloutScanner {
     return { files: candidates.finish(), present };
   }
 
-  close(): void {
-    this.closed = true;
-    for (const directory of this.directories.keys()) {
-      this.forget(directory);
+  close(): Promise<void> {
+    if (!this.closing) {
+      const watchers = Array.from(this.directories.values(), ({ watcher }) => watcher);
+      this.directories.clear();
+      if (!watchers.length) {
+        return (this.closing = Promise.resolve());
+      }
+      this.closing = watcherDrain.then(async () => {
+        for (const watcher of watchers) {
+          await nextTurn();
+          watcher.close();
+        }
+      });
+      watcherDrain = this.closing.catch(() => {});
     }
+    return this.closing;
   }
 }

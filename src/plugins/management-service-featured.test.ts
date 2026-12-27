@@ -96,7 +96,6 @@ function hostedFeedEntry({
   };
 }
 
-// Composition fixtures preserve array occurrences that the native catalog producer deduplicates.
 function compositionEntry(
   id: string,
   install: { clawhubSpec?: string; npmSpec?: string; localPath?: string } = {},
@@ -378,7 +377,6 @@ describe("plugin management Featured authority", () => {
             }
           : {}),
       };
-      // The declared ClawHub counterpart suppresses duplicates without inventing npm identity.
       const entries = mode === "clone" ? [hosted, { ...hosted }] : [hosted];
       mocks.officialCatalog.mockResolvedValue(hostedCatalog(entries));
 

@@ -34,7 +34,6 @@ function readFixturePid(file: string): number {
 }
 
 beforeEach(() => {
-  // CI's prebuilt runtime must not skip this fixture's modeled build commands.
   vi.stubEnv("OPENCLAW_E2E_SKIP_BUILD", undefined);
   vi.stubEnv("OPENCLAW_E2E_USE_PREBUILT_DIST", undefined);
 });
@@ -105,7 +104,6 @@ await runE2eGlobalSetup(undefined, process.env);`;
           }
         }),
         async () => {
-          // Runner closure and group death are separate; retain PID evidence until both settle.
           await runQaGatewayFixture(
             () => closed,
             async () => {
@@ -145,7 +143,6 @@ await runE2eGlobalSetup(undefined, process.env);`;
       ),
       signal,
     );
-    // Both PID writes precede setup-stdout in the fixture, which the runner forwards.
     const pids = pidPaths.map(readFixturePid);
     expect(output.stdout).toContain("setup-stdout");
     expect(output.stderr).toContain("setup-stderr");

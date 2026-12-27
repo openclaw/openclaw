@@ -13,7 +13,6 @@ import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 registerChatMessageMetadataEnglish();
 
-/** The pending reply above the composer, naming its author like the sent reply line will. */
 export function ComposerReplyPreview(view: {
   composer: ChatComposerProps;
   target: ChatReplyTarget;
@@ -21,7 +20,6 @@ export function ComposerReplyPreview(view: {
   const line = createMemo(() => {
     const { composer, target } = view;
     const id = target.sourceMessageId ?? "";
-    // The thread's own author projection names a loaded original.
     const message = composer.messages.findLast((entry) => persistedMessageEntryId(entry) === id);
     const senderLabel = target.senderLabel ?? "";
     const loaded = new Map(message ? [[id, { message, messageId: id, senderLabel }]] : []);

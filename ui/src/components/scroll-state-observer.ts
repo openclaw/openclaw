@@ -28,7 +28,6 @@ function schedule(element: HTMLElement): void {
       if (!state) {
         const size = entry.horizontal ? element.scrollWidth : element.scrollHeight;
         const viewport = entry.horizontal ? element.clientWidth : element.clientHeight;
-        // Horizontal consumers describe physical left/right edges, including in RTL.
         const position = entry.horizontal
           ? getComputedStyle(element).direction === "rtl"
             ? size - viewport + element.scrollLeft
@@ -64,7 +63,6 @@ function onScroll(event: Event): void {
   }
 }
 
-/** One observer and one frame batch serve component and sidebar scroll state. */
 export function observeScrollState(
   element: HTMLElement,
   publish: (state: ScrollState) => void,
@@ -78,7 +76,6 @@ export function observeScrollState(
       stopScroll: listen(element, "scroll", onScroll, { passive: true }),
     };
     observations.set(element, group);
-    // Locale loading can change direction without resizing or scrolling the element.
     stopLocale ??= i18n.subscribe(() => {
       for (const [target, current] of observations) {
         if ([...current.entries].some((entry) => entry.horizontal)) {
@@ -86,11 +83,8 @@ export function observeScrollState(
         }
       }
     });
-    // Refs can still belong to the inert template document before adoption.
     const fonts = document.fonts;
     if (fonts) {
-      // Font metrics can change the overflow without resizing the viewport.
-      // The initial frame covers loaded fonts without forcing style through fonts.ready.
       group.stopFonts = observeFontLoading(fonts, () => schedule(element));
     }
     if (!resizeObserver) {

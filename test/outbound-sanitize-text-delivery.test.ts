@@ -1,4 +1,3 @@
-// Root-owned integration combines shared delivery with public plugin surfaces.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { googlechatPlugin } from "../extensions/googlechat/api.js";

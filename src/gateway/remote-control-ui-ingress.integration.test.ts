@@ -157,7 +157,7 @@ describe("remote Control UI ingress production composition", () => {
 
   beforeAll(async () => {
     state = await createOpenClawTestState({
-      prefix: "ingress-", // Leave room for the Unix socket beneath nested CI temporary roots.
+      prefix: "ingress-",
       layout: "state-only",
     });
     const root = path.dirname(
@@ -265,7 +265,6 @@ describe("remote Control UI ingress production composition", () => {
       broadcast: requestContext.broadcast,
       buildRequestContext: () => gatewayContext,
     });
-    // Keep source transformation outside the remote HTTP progress deadline.
     await getControlUiModule();
     http = createGatewayHttpRequestHandler({
       clients,
@@ -452,6 +451,23 @@ describe("remote Control UI ingress production composition", () => {
       assistantAgentId: "main",
       assistantAvatar: expect.stringContaining("/claw/avatar/main"),
     });
+    const credentialed = await ingress!.request({
+      surface: "control-ui",
+      method: "HEAD",
+      pathAndQuery: configPath,
+      headers: [
+        ["authorization", "Basic cHJvb2Y6cHJvb2Y="],
+        ["x-openclaw-gateway-authorization", `Bearer ${SHARED_TOKEN}`],
+      ],
+      signal: grantLifetime.signal,
+    });
+    expect(credentialed.response.status).toBe(401);
+    expect(credentialed.response.headers.has("X-OpenClaw-Gateway-Authorization-Accepted")).toBe(
+      false,
+    );
+    expect(credentialed.response.headers.get("X-OpenClaw-Gateway-Authorization-Rejected")).toBe(
+      "v1",
+    );
     for (const pathname of [configPath, imagePaths[2]!]) {
       await expectStatus(fetch(`${directOrigin}${pathname}`), 401);
     }
@@ -735,9 +751,6 @@ describe("remote Control UI ingress production composition", () => {
           );
         }
         await expectStatus(readRemote(`/claw/api/users/${person.id}/avatar`, ui), 200);
-        // Session byte routes follow session visibility: each person reads the icon of the
-        // draft they created, the reader role (sessions.others: none) cannot see the admin's
-        // draft, and admin scope stays unfiltered.
         const iconPath = (owner: { id: string }) =>
           `/claw/__openclaw__/workspace-icon/${encodeURIComponent(`agent:main:ingress-${owner.id}`)}`;
         await expectStatus(readRemote(iconPath(person), ui), 200);
@@ -878,8 +891,7 @@ describe("remote Control UI ingress production composition", () => {
             expect(recovered.authority.rolePolicy?.sessionAccessCap).toBe("write");
             expect(recovered.authority.scopes).not.toContain("operator.admin");
           } else {
-            // A read-only requester's saved source starts no new work.
-            await expect(restore()).rejects.toThrow("I did not run your queued request.");
+            await expect(restore()).rejects.toThrow("OpenClaw did not run your queued request.");
           }
           resumable = false;
           await expect(restore()).rejects.toThrow("The sign-in it was started with");

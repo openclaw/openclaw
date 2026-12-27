@@ -18,7 +18,6 @@ import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { preparePluginNativeAdmissions } from "./plugin-native-admission-state.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 
-// Run in a child: Node keeps loaded native images mapped until process exit.
 export async function captureLoadedAddonThroughSourceClose(stateDir: string) {
   const native = await getFsSafeNativeStatus({ probe: true });
   assert(native.loaded && native.packageName, "Installed native dependency must be available");

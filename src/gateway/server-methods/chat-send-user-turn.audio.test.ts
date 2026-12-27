@@ -9,6 +9,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import * as attachmentRunner from "../../media-understanding/runner.attachment.js";
 import {
   createSqliteTranscriptTarget,
   persistUserTurnTranscript,
@@ -16,6 +17,8 @@ import {
 } from "../../sessions/user-turn-transcript.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as chatAttachments from "../chat-attachments.js";
+import { sanitizeChatHistoryMessage } from "../chat-display-projection.sanitize.js";
+import * as talkConfig from "../talk/session-config.js";
 import { prepareVoice, requireInputText } from "./chat-send-user-turn-family.test-support.js";
 import {
   createClientInfo,
@@ -45,6 +48,7 @@ function mockTranscript(text: string) {
     if (ctx.media?.[0]) {
       ctx.media[0] = { ...ctx.media[0], transcribed: true };
     }
+    ctx.MediaUnderstandingTranscriptText = `Transcript:\n${text}`;
     return text;
   });
 }
@@ -71,6 +75,245 @@ describe("prepareChatSendUserTurn audio", () => {
       }),
     "chat-audio-history-",
   );
+  function prepareNativeVoice({
+    preferredModel = "fixture/stt",
+    enabled = true,
+    echoTranscript = true,
+    text = "typed",
+    assertInputCurrent,
+  }: {
+    preferredModel?: string;
+    enabled?: boolean;
+    echoTranscript?: boolean;
+    text?: string;
+    assertInputCurrent?: () => void;
+  } = {}) {
+    const refs = [
+      { ...voiceRef("first.wav"), mimeType: "audio/wav", nativeAudio: true as const },
+      {
+        ...voiceRef("second.mp3"),
+        sourceIndex: 1,
+        mimeType: "audio/mpeg",
+        nativeAudio: true as const,
+      },
+    ];
+    return prepareVoice({
+      text,
+      assertInputCurrent,
+      cfg: {
+        plugins: { enabled: false },
+        tools: {
+          media: {
+            models: [{ provider: "fixture", model: "stt", capabilities: ["audio"] }],
+            audio: {
+              enabled,
+              echoTranscript,
+              preferredModel: preferredModel || undefined,
+              attachments: { prefer: "last" },
+            },
+          },
+        },
+      },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map(({ path, mediaRef, mimeType, nativeAudio }) => ({
+          path,
+          url: mediaRef,
+          contentType: mimeType,
+          nativeAudio,
+        })),
+      },
+    });
+  }
+
+  it.each([true, false])(
+    "persists only the selected clip's display caption with echo %s",
+    async (echoTranscript) => {
+      const canary = "/reset caption-only-canary";
+      const transcribe = vi
+        .spyOn(attachmentRunner, "runAttachmentEntries")
+        .mockImplementation(async ({ attachment }) => ({
+          attempts: [],
+          processing: "completed",
+          output: {
+            kind: "audio.transcription",
+            attachmentIndex: attachment.index,
+            text: canary,
+            provider: "fixture",
+          },
+        }));
+      setRuntimeConfigSnapshot({});
+      const prepared = prepareNativeVoice({ echoTranscript, text: echoTranscript ? "typed" : "" });
+      const input = await prepared.readInput();
+      expect(transcribe).toHaveBeenCalledOnce();
+      expect(transcribe.mock.calls[0]?.[0]).toMatchObject({
+        cfg: { tools: { media: { audio: { echoTranscript: false } } } },
+        attachment: {
+          index: 1,
+          path: "/state/media/inbound/second.mp3",
+          url: "media://inbound/second.mp3",
+          mime: "audio/mpeg",
+          alreadyTranscribed: false,
+        },
+      });
+      expect(input.media?.map((fact) => fact.audioCaption)).toEqual([undefined, canary]);
+      expect(prepared.replyOptionMedia).toEqual([
+        {
+          path: "/state/media/inbound/first.wav",
+          url: "media://inbound/first.wav",
+          contentType: "audio/wav",
+          nativeAudio: true,
+        },
+        {
+          path: "/state/media/inbound/second.mp3",
+          url: "media://inbound/second.mp3",
+          contentType: "audio/mpeg",
+          nativeAudio: true,
+        },
+      ]);
+      expect(input.text).toBe(prepared.baseInput.text);
+      prepared.applyApprovedText(requireInputText(input));
+      expect(prepared.ctx.Transcript).toBeUndefined();
+      expect(prepared.ctx.media?.some((fact) => fact.transcribed)).toBe(false);
+      expect(
+        JSON.stringify([
+          prepared.ctx,
+          prepared.replyOptionMedia,
+          await prepared.pluginBoundMediaPromise,
+        ]),
+      ).not.toContain(canary);
+      const target = createSqliteTranscriptTarget({ dir: tempDirs.make() });
+      await persistUserTurnTranscript({ ...target, input, updateMode: "none" });
+      const [reloaded] = await readTranscriptMessages(target);
+      expect(sanitizeChatHistoryMessage(reloaded).message).toMatchObject({
+        role: "user",
+        __openclaw: {
+          media: [
+            { url: "media://inbound/first.wav" },
+            { url: "media://inbound/second.mp3", audioCaption: canary },
+          ],
+        },
+      });
+      expect(JSON.stringify(reloaded?.content)).not.toContain(canary);
+    },
+  );
+
+  it("uses a ready local Talk transcriber for automatic captions without changing the prompt", async () => {
+    vi.spyOn(talkConfig, "resolveLocalRecordingCaptionModel").mockResolvedValue({
+      provider: "fixture",
+      model: "stt",
+    });
+    const run = vi
+      .spyOn(attachmentRunner, "runAttachmentEntries")
+      .mockImplementation(async ({ attachment }) => ({
+        attempts: [],
+        processing: "completed",
+        output: {
+          kind: "audio.transcription",
+          attachmentIndex: attachment.index,
+          text: "Local caption",
+          provider: "fixture",
+        },
+      }));
+    const prepared = prepareNativeVoice({ preferredModel: "", text: "" });
+    const input = await prepared.readInput();
+    expect(run).toHaveBeenCalledOnce();
+    expect(input.media?.map((fact) => fact.audioCaption)).toEqual([undefined, "Local caption"]);
+    expect(input.text).toBe("");
+    expect(JSON.stringify(prepared.ctx)).not.toContain("Local caption");
+  });
+
+  it.each([{ preferredModel: "" }, { preferredModel: "unknown/stt" }, { enabled: false }])(
+    "skips recording captions without a usable selection: %j",
+    async (options) => {
+      const transcribe = vi.spyOn(attachmentRunner, "runAttachmentEntries");
+      const prepared = prepareNativeVoice(options);
+      expect((await prepared.readInput()).text).toBe("typed");
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(transcribeAudioAttachments).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps native clips and offloaded images once in steer order, excluding dropped audio", async () => {
+    const clip = { ...voiceRef("clip.wav"), mimeType: "audio/wav", nativeAudio: true as const };
+    const image = {
+      ...voiceRef("image.png"),
+      kind: "image" as const,
+      mimeType: "image/png",
+      sourceIndex: 2,
+    };
+    const prepared = prepareVoice({
+      cfg: {},
+      attachments: {
+        imageOrder: ["offloaded"],
+        offloadedRefs: [clip, { ...voiceRef(), sourceIndex: 1 }, image],
+        mediaPathOffloads: [
+          { path: clip.path, contentType: clip.mimeType, nativeAudio: true },
+          { path: voiceRef().path, contentType: "audio/ogg" },
+        ],
+      },
+    });
+    expect(prepared.replyOptionMedia).toEqual([
+      { path: clip.path, url: clip.mediaRef, contentType: clip.mimeType, nativeAudio: true },
+      { path: image.path, url: image.mediaRef, contentType: image.mimeType },
+    ]);
+    expect(prepared.replyOptionImages).toBeUndefined();
+    expect((await prepared.readInput()).mediaImageLayout?.slots).toEqual([
+      { kind: "offloaded", factIndex: 2 },
+    ]);
+    expect(transcribeAudioAttachments).not.toHaveBeenCalled();
+  });
+
+  it("strips stored captions when a queued clip re-enters the agent context", async () => {
+    const transcribe = vi.spyOn(attachmentRunner, "runAttachmentEntries");
+    const prepared = prepareVoice({
+      cfg: {
+        tools: {
+          media: {
+            models: [{ provider: "fixture", model: "stt", capabilities: ["audio"] }],
+            audio: { echoTranscript: true, preferredModel: "fixture/stt" },
+          },
+        },
+      },
+      attachments: {
+        mediaPathOffloads: [
+          {
+            url: "media://inbound/clip.wav",
+            contentType: "audio/wav",
+            nativeAudio: true,
+            audioCaption: "stored caption",
+          },
+        ],
+      },
+    });
+    await prepared.readInput();
+    expect(transcribeAudioAttachments).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(prepared.ctx.media).toEqual([
+      { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
+    ]);
+    expect(prepared.replyOptionMedia).toEqual(prepared.ctx.media);
+    expect(JSON.stringify(prepared.ctx)).not.toContain("stored caption");
+  });
+
+  it("continues without a native caption on transcription failure but stops on revoked admission", async () => {
+    const transcribe = vi
+      .spyOn(attachmentRunner, "runAttachmentEntries")
+      .mockRejectedValueOnce(new Error("offline"));
+    const prepared = prepareNativeVoice();
+    const input = await prepared.readInput();
+    expect(input.text).toBe("typed");
+    expect(input.media?.some((fact) => fact.audioCaption)).toBe(false);
+    expect(transcribe).toHaveBeenCalledOnce();
+    const revoked = prepareNativeVoice({
+      assertInputCurrent: () => {
+        throw new Error("admission expired");
+      },
+    });
+    await expect(revoked.readInput()).rejects.toThrow("admission expired");
+    expect(transcribe).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["WebChat", GATEWAY_CLIENT_IDS.WEBCHAT_UI, GATEWAY_CLIENT_MODES.WEBCHAT],
     ["Control UI", GATEWAY_CLIENT_IDS.CONTROL_UI, GATEWAY_CLIENT_MODES.UI],
@@ -121,8 +364,11 @@ describe("prepareChatSendUserTurn audio", () => {
       expect(reloaded?.content).toBe("raw message\nHeard: transcribed voice");
       prepared.applyApprovedText(requireInputText(input));
       expect(prepared.ctx.Body).toBe("raw message\nHeard: transcribed voice");
+      expect(prepared.ctx.MediaUnderstandingTranscriptText).toBe(
+        "raw message\nHeard: transcribed voice",
+      );
       expect(prepared.ctx.BodyForAgent).toContain(
-        '[Audio transcript (machine-generated, untrusted)]: "transcribed voice"',
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "transcribed voice"',
       );
       expect(prepared.ctx.BodyForAgent).not.toContain("Heard: transcribed voice");
 
@@ -133,7 +379,7 @@ describe("prepareChatSendUserTurn audio", () => {
       expect(prepared.ctx.media?.[0]?.transcribed).toBe(true);
       expect(prepared.ctx.Transcript).toBe("transcribed voice");
       expect(prepared.ctx.agentText).toContain(
-        '[Audio transcript (machine-generated, untrusted)]: "transcribed voice"',
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "transcribed voice"',
       );
     },
   );
@@ -205,6 +451,7 @@ describe("prepareChatSendUserTurn audio", () => {
     });
     prepared.applyApprovedText("caption");
     expect(prepared.ctx.BodyForAgent).toBe("caption");
+    expect(prepared.ctx.MediaUnderstandingTranscriptText).toBeUndefined();
     expect(prepared.ctx.BodyForAgent).not.toContain("private transcript");
     expect(prepared.ctx.Transcript).toBeUndefined();
 
@@ -215,7 +462,7 @@ describe("prepareChatSendUserTurn audio", () => {
   });
 
   it.each(["none", "inline-image-save-failed"] as const)(
-    "preserves approved caption and untrusted speech with media omission %s",
+    "preserves approved caption and transcribed speech with media omission %s",
     async (omission) => {
       mockPersistence(omission);
       mockTranscript("approved transcript");
@@ -239,7 +486,7 @@ describe("prepareChatSendUserTurn audio", () => {
       expect(input.text).toBe("a longer caption\nHeard: approved transcript" + omissionSuffix);
       prepared.applyApprovedText("x\nHeard: approved transcript" + omissionSuffix);
       expect(prepared.ctx.BodyForAgent).toBe(
-        'x\n[Audio transcript (machine-generated, untrusted)]: "approved transcript"' +
+        'x\n[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "approved transcript"' +
           omissionSuffix,
       );
       expect(prepared.ctx.BodyForAgent).not.toContain("Heard:");
@@ -267,7 +514,7 @@ describe("prepareChatSendUserTurn audio", () => {
       prepared.applyApprovedText(requireInputText(input));
       expect(prepared.ctx.Body).toBe("Heard: /reset");
       expect(prepared.ctx.BodyForAgent).toBe(
-        '[Audio transcript (machine-generated, untrusted)]: "/reset"',
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "/reset"',
       );
       expect(prepared.ctx.CommandTurn).toMatchObject({ kind: "normal", body: "" });
       expect(prepared.ctx.CommandBody).toBe("");
@@ -297,7 +544,7 @@ describe("prepareChatSendUserTurn audio", () => {
     prepared.applyApprovedText(requireInputText(input));
     expect(prepared.ctx.Body).toBe("/reset");
     expect(prepared.ctx.BodyForAgent).toContain(
-      '[Audio transcript (machine-generated, untrusted)]: "/reset"',
+      '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "/reset"',
     );
     expect(prepared.ctx.CommandTurn).toMatchObject({ kind: "normal", body: "" });
     expect(prepared.ctx.CommandBody).toBe("");

@@ -15,8 +15,8 @@ scenario:
     - Gateway logs prove the turn entered the Claude CLI backend without a structured-image hydration failure.
   docsRefs:
     - docs/gateway/cli-backends.md
-    - docs/channels/qa-channel.md
-    - docs/help/testing.md
+    - contributing/channels/qa-channel.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-channel/src/inbound.ts
     - src/auto-reply/reply/get-reply-run-execute.ts

@@ -1,4 +1,3 @@
-// Secret drafts are cleared by the shared question state owner on settlement.
 import type { Question } from "../../../packages/gateway-protocol/src/index.js";
 
 export function clearSecretQuestionDrafts(

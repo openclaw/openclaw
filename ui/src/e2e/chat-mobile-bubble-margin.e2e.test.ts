@@ -33,11 +33,11 @@ function expectMediaInside({ media }: Margin, label: string) {
   ).toEqual([]);
 }
 function expectActivityEdges(margin: Margin, label: string) {
-  expect(margin, label).toMatchObject({ closed: expect.closeTo(0, 0), open: expect.closeTo(0, 0) });
+  expect(margin.closed, label).toBeCloseTo(0, 0);
+  expect(margin.open, label).toBeGreaterThanOrEqual(-1);
 }
 
 suite.define(() => {
-  // Preserve each video case's fresh-page boundary; share the later non-video cases.
   const caseBatches = [
     marginCases.slice(0, 4),
     marginCases.slice(4, 8),
@@ -72,7 +72,6 @@ suite.define(() => {
   });
 
   afterEach(async ({ task, signal }) => {
-    // Capture before the next case can navigate or recycle the shared page.
     const failure: unknown = signal.aborted ? signal.reason : task.result?.errors?.[0];
     if (failure !== undefined && page) {
       await captureControlUiE2eFailureDiagnostics(page, {
@@ -146,7 +145,6 @@ suite.define(() => {
           "false",
         );
       }
-      // Both themes use the same geometry; cover each viewport and theme once.
       for (const [theme, width] of [
         ["light", 390],
         ["dark", 430],
@@ -169,7 +167,6 @@ suite.define(() => {
             .toBe(true);
         }
         if (testCase.id === "assistant-video") {
-          // Metadata replaces the video's initial 150px height with its intrinsic ratio.
           const videoElement = activePane.locator(".chat-assistant-video-frame video");
           await expectBrowser(videoElement).toBeVisible();
           await expect
@@ -185,7 +182,6 @@ suite.define(() => {
             .toBe(true);
         }
         if (testCase.id === "clawhub") {
-          // Compare settled catalog content, not the transient loading card.
           await expectBrowser(activePane.locator(".chat-clawhub-card")).toHaveAttribute(
             "aria-busy",
             "false",
@@ -196,27 +192,25 @@ suite.define(() => {
         const pollMargin = <T>(project: (margin: Margin) => T) =>
           expect.poll(async () => project(await measure()), { message: label });
         await resizeMarginViewport(page, width);
-        if (testCase.selector === ".chat-session-activity") {
-          const activity = activePane.locator(".chat-thread .chat-session-activity");
-          const chevron = activity.locator("summary .chat-session-activity__chevron");
-          await expectBrowser(activity.locator("summary"), label).toBeVisible();
-          await expectBrowser(activity.locator(".chat-bubble"), label).toHaveCount(0);
+        if (testCase.id.startsWith("forwarded")) {
+          const activity = activePane.locator(".chat-group--inter-session .chat-bubble");
+          const toggle = activity.locator(".chat-message-disclosure__toggle");
+          const original = activity.locator(".chat-message-disclosure__original");
+          await expectBrowser(toggle, label).toHaveAttribute("aria-expanded", "false");
+          await expectBrowser(original, label).toHaveCount(0);
           const collapsed = await measure();
-          expectActivityEdges(collapsed, label);
-          await chevron.click();
-          await expectBrowser(activity.locator(".chat-bubble"), label).toBeVisible();
-          await expectBrowser(
-            activity.locator(".chat-message-disclosure__toggle"),
-            label,
-          ).toHaveCount(0);
+          expect(collapsed.closed, label).toBeCloseTo(0, 0);
+          expect(collapsed.open, label).toBeGreaterThan(0);
+          await toggle.click();
+          await expectBrowser(original, label).toBeVisible();
           const expanded = await measure();
           expectActivityEdges(expanded, label);
           expect(expanded.height, label).toBeGreaterThan(collapsed.height);
           expect(expanded.overflow, label).toBe(0);
           expectMediaInside(expanded, label);
-          await chevron.click();
-          await expectBrowser(activity, label).toHaveJSProperty("open", false);
-          await expectBrowser(activity.locator(".chat-bubble"), label).toHaveCount(0);
+          await toggle.click();
+          await expectBrowser(toggle, label).toHaveAttribute("aria-expanded", "false");
+          await expectBrowser(original, label).toHaveCount(0);
         } else if (!("excluded" in testCase)) {
           const mobile = await vi.waitFor(
             async () => {

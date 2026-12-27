@@ -1,14 +1,22 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { waitUntilAbort } from "../plugin-sdk/channel-lifecycle.core.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import {
   bindPluginMetadataSnapshotCache,
   createPluginCache,
   getScopedPluginCache,
 } from "./plugin-cache.js";
-import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
-import { createOwnedTestInstance, createTestInstance } from "./plugin-instance.test-support.js";
+import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
+import { pluginInstanceInvocation, runCliPluginInspection } from "./plugin-instance-invocation.js";
+import {
+  createOwnedInstance,
+  createOwnedTestInstance,
+  createTestInstance,
+} from "./plugin-instance.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { capturePluginLifecycleAuthority, markPluginRegistryActive } from "./registry-lifecycle.js";
 import {
   getPluginRuntimeGatewayRequestScope as getScope,
   withPluginRuntimeGatewayRequestScope,
@@ -48,6 +56,114 @@ it.each(["ordinary", "consumer"] as const)(
     expect(calls).toBe(1);
   },
 );
+
+it("keeps abort cleanup in its admitted call while the instance is quiesced", async () => {
+  const { instance, record, registry } = createOwnedInstance("abort-cleanup");
+  markPluginRegistryActive(registry);
+  const abort = new AbortController();
+  const finishCleanup = createDeferredCore();
+  const events: string[] = [];
+  let authority: ReturnType<typeof capturePluginLifecycleAuthority>;
+  let settled = false;
+  let pending: Promise<void> | undefined;
+  try {
+    pending = instance
+      .run(() => {
+        const call = pluginInstanceInvocation.getStore();
+        expect(call?.instance).toBe(instance);
+        authority = capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
+        expect(authority?.()).toBe(true);
+        return waitUntilAbort(abort.signal, async () => {
+          expect(pluginInstanceInvocation.getStore()).toBe(call);
+          expect(authority?.()).toBe(true);
+          events.push("cleanup-start");
+          await finishCleanup.promise;
+          expect(pluginInstanceInvocation.getStore()).toBe(call);
+          expect(authority?.()).toBe(true);
+          events.push("cleanup-end");
+        });
+      })
+      .finally(() => {
+        settled = true;
+      });
+    void pending.catch(() => {});
+    instance.quiesce();
+    expect(authority?.()).toBe(false);
+    expect(() => instance.run(() => "fresh call")).toThrow(PluginInstanceUnavailableError);
+    expect(pluginInstanceInvocation.getStore()).toBeUndefined();
+    abort.abort();
+    expect(events).toEqual(["cleanup-start"]);
+    expect(settled).toBe(false);
+    finishCleanup.resolve();
+    await pending;
+    expect(events).toEqual(["cleanup-start", "cleanup-end"]);
+    await instance.dispose();
+    expect(authority?.()).toBe(false);
+    expect(() => instance.run(() => "late call")).toThrow(PluginInstanceUnavailableError);
+  } finally {
+    abort.abort();
+    finishCleanup.resolve();
+    await Promise.allSettled(pending ? [pending] : []);
+    await instance.dispose();
+  }
+});
+
+it("expires only the CLI inspection and still joins and reports actual cleanup", async () => {
+  const instance = createOwnedTestInstance("cli-inspection");
+  const resume = createDeferredCore();
+  const cleanupStarted = createDeferredCore();
+  const finishCleanup = createDeferredCore();
+  const failure = new Error("real cleanup failure");
+  const otherCall = createDeferredCore();
+  const cleanup = vi.fn(async () => {
+    cleanupStarted.resolve();
+    await finishCleanup.promise;
+    throw failure;
+  });
+  instance.lifecycle.onDispose(cleanup);
+  const moduleCleanup = vi.fn();
+  instance.onModuleDispose(moduleCleanup);
+  const suppressed = vi.fn();
+  const callback = instance.wrap(async () => {
+    await resume.promise;
+    expect(instance.hasActiveCall).toBe(false);
+    expect(() => instance.run(suppressed)).toThrow("reloaded or disabled");
+    expect(() => instance.lifecycle.runInBackgroundContext(suppressed)).toThrow(
+      "reloaded or disabled",
+    );
+    throw new Error("late plugin rejection");
+  });
+  let raw: Promise<unknown> | undefined;
+  const other = instance.run(() => otherCall.promise);
+  try {
+    const report = await runCliPluginInspection(instance, async (expire) => {
+      raw = callback();
+      await Promise.resolve();
+      expire();
+      return "timed out";
+    });
+    expect(report).toBe("timed out");
+    expect(instance.ordinaryCallCount).toBe(1);
+    expect(instance.run(() => "still open")).toBe("still open");
+    const late = expect(raw).rejects.toThrow("late plugin rejection");
+    resume.resolve();
+    await late;
+    expect(suppressed).not.toHaveBeenCalled();
+    const closed = instance.dispose(undefined, { waitForSettlement: true });
+    expect(cleanup).not.toHaveBeenCalled();
+    otherCall.resolve();
+    await cleanupStarted.promise;
+    expect(moduleCleanup).not.toHaveBeenCalled();
+    finishCleanup.resolve();
+    await expect(closed).resolves.toEqual({ errors: [failure] });
+    expect(moduleCleanup).toHaveBeenCalledOnce();
+  } finally {
+    resume.resolve();
+    finishCleanup.resolve();
+    otherCall.resolve();
+    await other;
+  }
+});
 
 it("preserves Gateway and generation context through invocation exit and rejection", async () => {
   const instance = createOwnedTestInstance("paired-scope");

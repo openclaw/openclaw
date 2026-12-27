@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -30,7 +31,6 @@ afterAll(async () => {
   await receipts.close();
 });
 
-// A killed launcher cannot report its inherited-pipe child's extinction.
 async function waitForNativeExit(
   pid: number,
   readSnapshot: typeof processSnapshot.readCodexAppServerProcessSnapshot,
@@ -192,7 +192,6 @@ fs.writeFileSync(ready, String(process.pid));
 sendReceipt(ready, "ready");
 `,
       );
-      // Match the pinned npm launcher's inherited pipes and signal mirroring.
       await fs.writeFile(
         wrapperPath,
         `
@@ -244,7 +243,6 @@ child.on("exit", (code, signal) => {
           if (observed.pid !== wrapper?.pid) {
             return readCommand(observed, deadline);
           }
-          // The PID file precedes the receipt; a close on the other pipe may win delivery.
           const closedBeforeReady = wrapperClosed!.then(async () => {
             expect(await fs.readFile(readyPath, "utf8")).not.toBe("");
           });
@@ -290,7 +288,6 @@ child.on("exit", (code, signal) => {
             true,
           );
         }
-        // The injected inspection failure cannot certify physical descendant exit.
         await waitForNativeExit(nativePid!, readSnapshot, signal);
         nativeExited = true;
         const error = await started;
@@ -314,14 +311,13 @@ child.on("exit", (code, signal) => {
         if (nativePid && !nativeExited) {
           try {
             process.kill(nativePid, "SIGKILL");
-          } catch {
-            /* Already exited. */
-          }
+          } catch {}
         }
         wrapper?.kill("SIGKILL");
         await wrapperClosed;
         await started;
         store.clear();
+        await closeOpenClawStateDatabaseAsync();
         await fs.rm(root, { recursive: true, force: true });
       }
     },

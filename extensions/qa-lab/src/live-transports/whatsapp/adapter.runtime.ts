@@ -48,7 +48,6 @@ export async function createWhatsAppQaTransportAdapter(
     authRoot = await fs.mkdtemp(
       path.join(resolvePreferredOpenClawTmpDir(), "openclaw-whatsapp-qa-adapter-"),
     );
-    // Unpack sequentially so rollback cannot remove authRoot while another unpack is writing.
     driverAuthDir = await unpackWhatsAppAuthArchive({
       archiveBase64: runtimeEnv.driverAuthArchiveBase64,
       label: "driver-auth",
@@ -203,8 +202,6 @@ export async function createWhatsAppQaTransportAdapter(
       await driver.close();
     },
     async cleanupAfterGatewayStop() {
-      // The Gateway still uses SUT auth and the shared lease after the driver closes.
-      // Release them only after the suite confirms Gateway teardown succeeded.
       try {
         await releaseQaCredentialLease(lease, heartbeat);
       } finally {

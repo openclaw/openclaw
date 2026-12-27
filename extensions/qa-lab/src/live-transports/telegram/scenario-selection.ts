@@ -7,7 +7,7 @@ import {
 
 const TELEGRAM_QA_CHANNEL_ID = "telegram";
 
-function isDefaultTelegramReleaseScenario(scenarioId: string) {
+export function usesOnlyPrimaryTelegramFixture(scenarioId: string) {
   return (
     readQaScenarioById(scenarioId).execution.config?.requireParticipantIdentityFixture !== true
   );
@@ -27,7 +27,7 @@ export function resolveTelegramQaScenarioIds(params: {
   if (params.scenarioIds?.length || profile !== "release") {
     return scenarioIds;
   }
-  return scenarioIds.filter(isDefaultTelegramReleaseScenario);
+  return scenarioIds.filter(usesOnlyPrimaryTelegramFixture);
 }
 
 export function listTelegramQaScenarios(params: {
@@ -39,7 +39,7 @@ export function listTelegramQaScenarios(params: {
     ...params,
   });
   for (const scenario of scenarios) {
-    scenario.defaultEnabled &&= isDefaultTelegramReleaseScenario(scenario.id);
+    scenario.defaultEnabled &&= usesOnlyPrimaryTelegramFixture(scenario.id);
   }
   return scenarios;
 }

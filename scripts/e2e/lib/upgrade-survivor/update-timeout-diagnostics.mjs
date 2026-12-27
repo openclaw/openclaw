@@ -20,8 +20,6 @@ async function observeUpdateCommand(command) {
       process.stderr.write(formatUpdateTimeoutDiagnostics(samples));
     }
   };
-  // The existing timeout owns this process group and its kill-after deadline.
-  // Do not relay its signal twice or exit before the real updater settles.
   for (const signal of signals) {
     process.on(signal, interrupted);
   }
@@ -44,9 +42,7 @@ async function observeUpdateCommand(command) {
             samples.shift();
           }
         }
-      } catch {
-        // Observation failure must not change the timed command's outcome.
-      }
+      } catch {}
       try {
         await delay(sampleIntervalMs, undefined, { signal: sampling.signal });
       } catch {
@@ -74,7 +70,6 @@ if (import.meta.main) {
     if (result.signal) {
       process.kill(process.pid, result.signal);
     } else {
-      // A stuck /proc read must never keep the observer alive after the updater.
       process.exit(result.code ?? 1);
     }
   }

@@ -77,13 +77,9 @@ if (process.argv[1]) {
   try {
     invokedAsMain =
       realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]);
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 
-// A canonical frozen release source may omit a proof for functionality it cannot use.
-// Current, unknown, and native-consuming sources always verify the installed package.
 if (invokedAsMain) {
   const [ref, workflowSha, allowFrozenSource] = process.argv.slice(2);
   assert.ok(isSha(ref), "ref must be a full lowercase commit SHA");
@@ -101,8 +97,6 @@ if (invokedAsMain) {
           stdio: ["ignore", "pipe", "ignore"],
         }),
     });
-  } catch {
-    // Standalone checks remain strict on unknown source; admission propagates errors.
-  }
+  } catch {}
   process.stdout.write(`${contract}\n`);
 }

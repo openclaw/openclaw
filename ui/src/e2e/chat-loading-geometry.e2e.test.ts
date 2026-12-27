@@ -200,8 +200,6 @@ suite.define(() => {
           });
           const details = page.locator(".chat-details[data-desktop]").filter({ visible: true });
           const detailsBefore = await details.count();
-          // Unload the snapshot writer before resetting browser storage. Clearing
-          // IndexedDB under a live pane lets its pending flush repopulate the cache.
           const reloadUrl = page.url();
           await page.route(reloadUrl, (request) =>
             request.fulfill({

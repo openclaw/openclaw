@@ -124,6 +124,30 @@ describe("gateway talk runtime", () => {
     );
   });
 
+  it("passes the resolved Talk output format to the provider when the caller omits it", async () => {
+    await setTalkConfig({ provider: "acme", providers: { acme: {} } });
+    await withSpeechProviders(
+      [
+        speechProvider("acme", {
+          resolveTalkConfig: () => ({ outputFormat: "ulaw_8000" }),
+          resolveTalkOverrides: ({ params }) => ({ outputFormat: params.outputFormat }),
+        }),
+      ],
+      async () => {
+        const res = await invokeTalkSpeakDirect({ text });
+        expect(res?.ok).toBe(true);
+        expect(synthesizeSpeechMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            overrides: {
+              provider: "acme",
+              providerOverrides: { acme: { outputFormat: "ulaw_8000" } },
+            },
+          }),
+        );
+      },
+    );
+  });
+
   it("returns fallback-eligible details when talk provider is not configured", async () => {
     await setTalkConfig({});
     const res = await invokeTalkSpeakDirect({ text });

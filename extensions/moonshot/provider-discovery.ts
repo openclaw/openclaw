@@ -9,8 +9,8 @@ const moonshotProviderDiscovery: ProviderPlugin = {
   auth: [],
   staticCatalog: {
     order: "simple",
-    run: async () => ({
-      provider: buildMoonshotProvider(),
+    run: async (ctx) => ({
+      provider: buildMoonshotProvider(ctx.manifestModelDefaults),
     }),
   },
 };

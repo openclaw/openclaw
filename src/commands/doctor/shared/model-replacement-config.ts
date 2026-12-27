@@ -16,7 +16,6 @@ function withAccessProgram(settings: unknown, cyber: DoctorModelReplacement["acc
   };
 }
 
-/** Persist explicit target settings before migrating durable selectors. Never replace existing access choices. */
 export function prepareModelReplacementConfig(
   cfg: OpenClawConfig,
   choices: readonly DoctorModelReplacement[],
@@ -64,7 +63,6 @@ export function prepareModelReplacementConfig(
   return { config: changes.length ? config : cfg, changes };
 }
 
-/** Apply explicit choices through the same account/policy guard as declared retirements. */
 export function resolveExplicitModelReplacement(params: {
   choice: DoctorModelReplacement;
   cfg: OpenClawConfig;
@@ -119,7 +117,6 @@ export function resolveExplicitModelReplacement(params: {
     : result;
 }
 
-/** The explicit choice wins over copied source settings in both inherited and local moves. */
 export function withReplacementAccessProgram(settings: unknown, decision: ModelRefRepair) {
   return decision.kind === "replace" &&
     decision.reason === "retirement" &&

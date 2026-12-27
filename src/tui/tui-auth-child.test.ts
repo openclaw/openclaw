@@ -11,7 +11,7 @@ vi.mock("../process/kill-tree.js", () => ({
 import { createTuiAuthChildOwner } from "./tui-auth-child.js";
 
 function createChild(pid: number): ChildProcess {
-  const state = { exitCode: null, kill: vi.fn(), pid, signalCode: null };
+  const state = { exitCode: null, pid, signalCode: null };
   return Object.assign(new EventEmitter(), state) as unknown as ChildProcess;
 }
 

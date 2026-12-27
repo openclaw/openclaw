@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerResourceReceipt } from "./capability-provider.types.js";
 
-/** Admit bounded identity fields once at the provider/storage boundary. */
 export function requireWorkerResourceReceipt(value: unknown): WorkerResourceReceipt {
   if (
     !isRecord(value) ||
@@ -47,7 +46,6 @@ export function sameWorkerResourceReceipt(
   );
 }
 
-/** Missing or replaced identities never qualify an already recorded resource. */
 export function assertWorkerResourceReceiptMatch(
   expected: WorkerResourceReceipt | null | undefined,
   observed: WorkerResourceReceipt | undefined,

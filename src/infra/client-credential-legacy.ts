@@ -8,7 +8,6 @@ import type { ClientCredentialDatabase } from "./client-credential-schema.js";
 import type { ClientCredentialCustody } from "./client-credential-store.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 
-/** Validated rows and their immutable consumed claim commit under the same owner. */
 export function importClientCredentialLegacy(
   owner: ClientCredentialCustody,
   input: {

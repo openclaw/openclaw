@@ -49,7 +49,6 @@ type LegacyMigrationSource = {
   updateReportOnConflict?: boolean;
 };
 
-/** Source keys are persisted contracts; scoped owners hash their scope before the path. */
 export function resolveLegacyMigrationSourceKey(
   prefix: string,
   sourcePath: string,
@@ -150,7 +149,6 @@ export function recordLegacyMigrationSource(
   );
 }
 
-/** Insert run and source together inside the caller's existing synchronous transaction. */
 export function recordLegacyMigrationReceipt(
   database: EngineConnection,
   receipt: Omit<LegacyMigrationSource, "status" | "importedAt" | "updateReportOnConflict"> & {
@@ -172,7 +170,6 @@ export function recordLegacyMigrationReceipt(
   });
 }
 
-/** The caller owns the transaction and its live mutation admission. */
 export function markLegacyMigrationSourceRemovedInDatabase(
   database: EngineConnection,
   sourceKey: string,

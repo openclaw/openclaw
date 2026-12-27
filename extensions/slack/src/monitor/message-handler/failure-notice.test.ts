@@ -71,7 +71,6 @@ it("does not mistake a delivered supplement for an undelivered failure notice", 
   const queued = createSlackQueuedFailureNoticePolicy(params, beginRun);
   const end = queued.begin();
   expect(queued.shouldSuppressReply?.(failure)).toBe(false);
-  // The error send failed; only the later diagnostics supplement reached Slack.
   const supplement = { text: "Usage: 100 tokens" };
   expect(queued.shouldSuppressReply?.(supplement)).toBe(false);
   queued.onReplyDelivered?.(supplement);

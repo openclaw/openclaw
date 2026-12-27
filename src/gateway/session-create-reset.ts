@@ -39,8 +39,6 @@ export function tryResetGatewaySessionForCreation(
     !params.deviceFolder &&
     !requestedToolOverrides &&
     !parentIncognito &&
-    // Creation-only content needs a fresh row; resetting main would return before
-    // the prepared transcript or catalog-owned model/runtime pair is persisted.
     !params.initialAssistantMessage &&
     !params.catalogTarget &&
     params.cyberAccessProgram === undefined &&
@@ -92,6 +90,8 @@ async function resetGatewaySessionForCreation(
     ...(spawnedCwd ? { spawnedCwd } : {}),
     ...(params.sessionRoot ? { sessionRoot: params.sessionRoot } : {}),
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+    recordFullAccessConsent:
+      params.recordFullAccessConsent === true && params.permissionMode === "full",
     ...(params.fastMode !== undefined
       ? {
           fastModeSelection: {

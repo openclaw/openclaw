@@ -87,9 +87,7 @@ function detectSelfLinkWarnings(root: string): string[] {
           `- ${filename} ${description}, which can break frozen pnpm installs. If the link is unintended: ${SELF_LINK_RECOVERY}`,
         );
       }
-    } catch {
-      // Unreadable or malformed files must not abort the remaining install checks.
-    }
+    } catch {}
   }
   return warnings;
 }

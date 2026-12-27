@@ -2,7 +2,6 @@ import type { TranscriptSessionSummary } from "../../packages/gateway-protocol/s
 import { isTranscriptSessionActive, readTranscriptCaptureSnapshot } from "./capture.js";
 import type { projectTranscriptSession } from "./read.js";
 
-/** Stored facts carry no live capture or provider authority across the worker boundary. */
 export function presentTranscriptSession(
   session: ReturnType<typeof projectTranscriptSession>,
   captures = readTranscriptCaptureSnapshot(),

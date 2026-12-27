@@ -1,22 +1,3 @@
-/**
- * Measure lifecycle prepare reply decoding and frozen-preimage reuse at the production owner.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-prepare-measure.ts
- *
- * A real temporary SQLite database and lifecycle planning backend produce both replies:
- * the base request omits retainedEntry; the candidate supplies the current replica receipt.
- * The selected key is also listed as related, as in main-session reply initialization;
- * the owner regression verifies this shape uses the receipt after each real metadata write.
- * Five counterbalanced 5,000-operation timing passes precede separate allocation samples.
- * Candidate timing includes host replica lookup, request metadata and reply reconstruction.
- * Worker SQL, token validation, transport scheduling, builders and commit CAS are excluded.
- * Acceptance: identical reconstructed rows, lower reply bytes and main-isolate CPU/allocation.
- * No Gateway latency or throughput claim is implied.
- *
- * A final owner-residency pass offers 10,000 distinct ~47 KB synthetic session postimages
- * to the existing bounded replica. It creates no 10,000-row database and reports whole-isolate
- * post-GC heap/RSS, including receipt-registry overhead, plus surviving entry payload bytes.
- * This change adds no cache; the base and candidate use the same residency owner and limits.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -216,7 +197,6 @@ try {
           "synthetic-reader",
         );
       }
-      // WeakRef targets survive their creation job even when the replica evicts them.
       await setImmediate();
       gc();
       const afterResidency = process.memoryUsage();

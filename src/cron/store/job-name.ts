@@ -12,7 +12,6 @@ type PreparedNames = {
   names?: ReadonlyMap<string, string | undefined>;
 };
 
-// Live views retain their resolver; the mutation owner does not retain completed requests.
 const preparedNames = new Set<WeakRef<PreparedNames>>();
 const releasedNames = new FinalizationRegistry<WeakRef<PreparedNames>>((reference) => {
   preparedNames.delete(reference);
@@ -33,7 +32,6 @@ function* retainedNames(storeKey?: string) {
   }
 }
 
-/** All cron commit notifications invalidate names, including uncertain outcomes and repairs. */
 export function invalidateCronJobNames(storeKey?: string): void {
   for (const prepared of retainedNames(storeKey)) {
     prepared.revision++;
@@ -41,7 +39,6 @@ export function invalidateCronJobNames(storeKey?: string): void {
   }
 }
 
-/** Publish only acknowledged postimages belonging to a resolver's original physical generation. */
 export function publishCronJobNames(
   storeKey: string,
   context: OpenClawStateWorkerContext,
@@ -55,7 +52,6 @@ export function publishCronJobNames(
       context.admission.assertCurrent();
       prepared.context.admission.assertCurrent();
     } catch {
-      // Retired views remain unusable; a committed result never revives their admission.
       continue;
     }
     const source = context.admission.identity;
@@ -98,7 +94,6 @@ export async function prepareCronJobNameResolver(jobIds: string[], storePath?: s
       prepared.context,
     );
     if (selection.status === "unresolved") {
-      // Transcript presentation must remain available while cron awaits operator selection.
       prepared.names = new Map(ids.map((id) => [id, undefined]));
       return resolveName;
     }

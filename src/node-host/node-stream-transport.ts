@@ -6,7 +6,11 @@ import {
   buildCloudflareAccessHeaders,
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
-import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
+import {
+  formatUnixGatewayUrl,
+  parseUnixGatewayUrl,
+  unixWebSocketOptions,
+} from "../../packages/gateway-client/src/unix-target.js";
 import { applyGatewayWebSocketTlsPin } from "../../packages/gateway-client/src/websocket-transport.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createLoopbackConnectOptions } from "../infra/loopback-connect.js";
@@ -25,12 +29,7 @@ const WEBSOCKET_CLOSING = 2;
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const PAUSE_BUFFERED_BYTES = 4 * 1024 * 1024;
 const RESUME_CHECK_MS = 25;
-// An empty target close has nothing left to deliver. Bound that handshake so
-// a silent gateway cannot hold the command open.
 const STREAM_CLOSE_ACK_MS = 5_000;
-// A peer that stops reading leaves the payload queued in this process.
-// This bounds that wait before close(). After close(), ws owns the
-// handshake and destroys the socket on its own 30 second timer.
 const STREAM_CLOSE_FLUSH_MS = 30_000;
 const streamLog = createSubsystemLogger("node-host/stream");
 
@@ -47,7 +46,6 @@ type NodeStreamCloseTrigger =
 
 type NodeStreamDiagnostics = { trigger?: NodeStreamCloseTrigger };
 
-/** Pairs an enrolled Gateway attach socket with a node-owned loopback connection. */
 export async function runNodeStreamTransport(params: {
   gatewayUrl: string;
   gatewayTlsFingerprint?: string;
@@ -61,7 +59,6 @@ export async function runNodeStreamTransport(params: {
   emitStatus?: (status: string) => Promise<void>;
 }): Promise<void> {
   const socket = "stream" in params.target ? params.target.stream : new net.Socket();
-  // Loopback peers may send immediately; retain their first bytes until metadata is accepted.
   socket.pause();
   const diagnostics: NodeStreamDiagnostics = {};
   let ws: WebSocket | undefined;
@@ -86,7 +83,6 @@ export async function runNodeStreamTransport(params: {
       return;
     }
     const unix = parseUnixGatewayUrl(params.gatewayUrl);
-    // Resolve and validate attach paths normally, but retain the enrolled Unix socket as owner.
     const gateway = new URL(unix ? `ws://localhost${unix.path}` : params.gatewayUrl);
     const url = new URL(params.attachPath, gateway);
     if (url.protocol !== "ws:" && url.protocol !== "wss:") {
@@ -95,15 +91,15 @@ export async function runNodeStreamTransport(params: {
     if (url.origin !== gateway.origin || url.pathname !== params.expectedAttachPath) {
       throw new Error(`${params.streamName} stream attachPath must stay on the connected gateway`);
     }
-    // Auxiliary streams share the enrolled node's reverse-proxy mount point.
     url.pathname = `${gateway.pathname.replace(/\/$/u, "")}${url.pathname}`;
     const attachUrl = unix
-      ? `ws+unix:${unix.socketPath}:${url.pathname}${url.search}${url.hash}`
+      ? formatUnixGatewayUrl(unix.socketPath, `${url.pathname}${url.search}${url.hash}`)
       : url.toString();
     const tlsFingerprint = params.gatewayTlsFingerprint;
     const cloudflareAccess = params.gatewayCloudflareAccess;
     const options: ClientOptions = {
       maxPayload: MAX_PAYLOAD_BYTES,
+      ...(unix ? unixWebSocketOptions(unix.socketPath) : {}),
       ...(cloudflareAccess ? { headers: buildCloudflareAccessHeaders(cloudflareAccess) } : {}),
     };
     if (tlsFingerprint?.trim()) {
@@ -114,7 +110,6 @@ export async function runNodeStreamTransport(params: {
       diagnostics.trigger ??= "websocket-error";
     });
     ws.once("close", (closeCode) => {
-      // Owner teardown can also produce 1006; retain its earlier trigger separately.
       streamLog.info("node stream closed", {
         streamKind: params.streamName,
         trigger: diagnostics.trigger ?? "websocket-close",
@@ -126,7 +121,6 @@ export async function runNodeStreamTransport(params: {
       return;
     }
     if ("port" in params.target && socket instanceof net.Socket) {
-      // Portals attach first so a refused target closes the claimed ticket.
       socket.connect(createLoopbackConnectOptions(params.target.port));
       await racePromiseWithAbortSignal(once(socket, "connect"), params.signal);
     }
@@ -165,7 +159,6 @@ export async function runNodeStreamTransport(params: {
     const stopInbound = () => {
       streamWs.off("message", onMessage);
       socket.off("drain", resumeWebSocket);
-      // A closed target cannot emit drain, but WebSocket close frames still need reads.
       streamWs.resume();
     };
     const done = new Promise<void>((resolve, reject) => {
@@ -192,8 +185,6 @@ export async function runNodeStreamTransport(params: {
           return;
         }
         forwardedBytes += chunk.length;
-        // Runtime reads can exceed the Gateway frame limit (Bun delivers whole bursts);
-        // the attach stream is a plain byte stream, so ordered slices keep it intact.
         for (let offset = 0; offset < chunk.length; offset += NODE_STREAM_MAX_FRAME_BYTES) {
           streamWs.send(
             chunk.subarray(offset, offset + NODE_STREAM_MAX_FRAME_BYTES),
@@ -236,9 +227,6 @@ export async function runNodeStreamTransport(params: {
             cancelCloseAck = () => clearTimeout(timer);
             return;
           }
-          // bufferedAmount === 0 only means the kernel accepted the bytes.
-          // Finish on the gateway close, not on a timer, or the receive stream
-          // is destroyed while those bytes are still downstream.
           let observedAmount = streamWs.bufferedAmount;
           let progressAt = Date.now();
           const closeAfterDrain = () => {
@@ -312,8 +300,6 @@ export async function runNodeStreamTransport(params: {
         ws.readyState === WEBSOCKET_CLOSING)
     ) {
       const closing = ws;
-      // A protocol error may already have called close(), which starts the
-      // library handshake timer. Otherwise start that same close.
       if (closing.readyState !== WEBSOCKET_CLOSING) {
         closing.close();
       }

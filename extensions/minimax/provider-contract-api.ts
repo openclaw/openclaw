@@ -1,7 +1,7 @@
 import type { ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import type { MiniMaxRegion } from "./oauth.js";
-import { resolveMinimaxThinkingProfile } from "./thinking.js";
+import { resolveThinkingProfile } from "./provider-policy-api.js";
 
 const noopAuth = async () => ({ profiles: [] });
 
@@ -36,7 +36,7 @@ function createMinimaxProviderContract(portal: boolean): ProviderPlugin {
     hookAliases: [portal ? "minimax-portal-cn" : "minimax-cn"],
     docsPath: "/providers/minimax",
     envVars: portal ? ["MINIMAX_OAUTH_TOKEN", "MINIMAX_API_KEY"] : ["MINIMAX_API_KEY"],
-    resolveThinkingProfile: ({ modelId }) => resolveMinimaxThinkingProfile(modelId),
+    resolveThinkingProfile,
     auth: (["global", "cn"] as const).map((region) =>
       Object.assign(minimaxAuthMethodMetadata(region, portal ? "device_code" : "api_key"), {
         run: noopAuth,

@@ -10,22 +10,18 @@ type AttributedRange<TStyle extends string> = {
   style: TStyle;
 };
 
-/** Renderer hooks for converting Markdown IR into text plus native style ranges. */
 export type AttributedRenderOptions<TStyle extends string> = {
   styleMap: Partial<Record<MarkdownStyle, TStyle>>;
   annotationStyleMap?: Partial<Record<MarkdownAnnotationSpan["type"], TStyle>>;
-  /** Returns text appended after a link label; appended text remains unstyled. */
   renderLink?: (
     link: MarkdownLinkSpan,
     text: string,
     context: { origin: "authored" | "linkify" },
   ) => string;
-  /** Line-oriented targets repeat this before each nonempty blockquote line; it remains unstyled. */
   blockquotePrefix?: string;
   trimEnd?: boolean;
 };
 
-/** Renders Markdown IR into text plus UTF-16 style ranges for attributed-text targets. */
 export function renderMarkdownWithAttributedRanges<TStyle extends string>(
   ir: MarkdownIR,
   options: AttributedRenderOptions<TStyle>,
@@ -52,7 +48,6 @@ export function renderMarkdownWithAttributedRanges<TStyle extends string>(
     for (const [pos, depth] of collectBlockquoteLineStarts(projected)) {
       insertions.push({ pos, text: options.blockquotePrefix.repeat(depth) });
     }
-    // Stable: a link suffix stays before a quote prefix at the same offset.
     insertions.sort((a, b) => a.pos - b.pos);
   }
   let rendered = "";
@@ -97,7 +92,6 @@ export function renderMarkdownWithAttributedRanges<TStyle extends string>(
   }
   ranges.sort((a, b) => a.start - b.start || a.length - b.length || a.style.localeCompare(b.style));
 
-  // Ranges are freshly owned, so compacting adjacent matches cannot mutate the IR.
   let retained = 0;
   for (const range of ranges) {
     const previous = ranges[retained - 1];

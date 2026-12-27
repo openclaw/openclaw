@@ -1,4 +1,3 @@
-// Vitest agents core isolated config separates suites with conflicting module mocks.
 import { agentVitestProjectOwners } from "./vitest.agents-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

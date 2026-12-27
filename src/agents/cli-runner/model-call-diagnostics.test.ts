@@ -14,7 +14,6 @@ const CONTENT_LIMIT_BYTES = 128 * 1024;
 function createContext(): PreparedCliRunContext {
   return {
     backendResolved: { id: "claude-cli", modelProvider: "anthropic" },
-    contextWindowInfo: undefined,
     normalizedModel: "claude-test",
     params: {
       config: {
@@ -105,7 +104,6 @@ describe("Claude CLI model-call diagnostics", () => {
   it("bounds JSON encoding of oversized prompts without splitting a surrogate pair", async () => {
     using stringify = vi.spyOn(JSON, "stringify");
     const marker = "...(truncated)";
-    // The escaped NUL and first emoji consume ten bytes, leaving two before the marker.
     const prefix = "\0😀" + "a".repeat(CONTENT_LIMIT_BYTES - marker.length - 12);
     const prompt = `${prefix}😀${"z".repeat(CONTENT_LIMIT_BYTES)}`;
     const { inputMessages } = await captureModelContent(() => {}, "done", prompt);

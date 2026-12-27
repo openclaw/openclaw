@@ -1,5 +1,3 @@
-// Shared xAI realtime provider test helpers. Test files must mock ./ws-runtime.js
-// with FakeWebSocket before importing this module.
 import { expect, vi } from "vitest";
 import { buildXaiRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 import { FakeWebSocket } from "./realtime-voice-socket.test-support.js";

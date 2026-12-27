@@ -4,7 +4,6 @@ type UsageQueryTerm = {
   raw: string;
 };
 
-// Double literal quotes inside quoted values so backslashes keep their handwritten meaning.
 export function formatUsageQueryToken(key: string, value: string): string {
   return /[\s"]/u.test(value) ? `${key}:"${value.replaceAll('"', '""')}"` : `${key}:${value}`;
 }

@@ -4,7 +4,6 @@ export async function withPendingWebPage(params: {
   close: () => void | Promise<void>;
   verify: () => Promise<void>;
 }) {
-  // Observe acquisition immediately; a launch failure cannot reach request readiness.
   const settled = params.opening.catch((error: unknown) => error);
   const failures: unknown[] = [];
   try {

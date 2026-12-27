@@ -117,7 +117,6 @@ it("reports pending work only when an interactive repair would enable Screen Sha
   await expect(checkHostDesktopRepairPending(hostConfig, prompter(true, true))).resolves.toBe(
     "work",
   );
-  // The confirmation refuses without a terminal, and plain Doctor only reports.
   await expect(checkHostDesktopRepairPending(hostConfig, prompter(true, false))).resolves.toBe(
     "none",
   );

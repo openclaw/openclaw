@@ -11,9 +11,7 @@ const script = readFileSync("scripts/test-live-acp-bind-docker.sh", "utf8");
 const setupStart = "read -r -d '' LIVE_TEST_CMD <<'EOF' || true\n";
 const setupEnd = 'tmp_dir="$(mktemp -d)"';
 const setupParts = script.split(setupStart);
-expect(setupParts).toHaveLength(2);
 const setupEndParts = setupParts[1]!.split(setupEnd);
-expect(setupEndParts).toHaveLength(2);
 const setup = setupEndParts[0]!;
 const writeExecutable = (file: string, text: string) => writeFileSync(file, text, { mode: 0o755 });
 

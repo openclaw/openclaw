@@ -23,7 +23,6 @@ const TELEGRAM_QA_SUT_FORWARDED_ENV_KEYS_ENV = "OPENCLAW_QA_TELEGRAM_SUT_FORWARD
 
 function parseSutId(env: NodeJS.ProcessEnv, key: string) {
   const value = env[key]?.trim();
-  // Match qa-lab CLI numeric flags: reject hex/exponent so UID/GID/timeouts stay decimal.
   const parsed = value ? parseStrictPositiveInteger(value) : undefined;
   if (parsed === undefined) {
     throw new Error(`${key} must be a positive integer.`);

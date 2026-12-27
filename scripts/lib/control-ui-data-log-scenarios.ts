@@ -82,7 +82,6 @@ async function bufferReady(page: Page) {
 
 async function holdNextTail(page: Page, gateway: MockGatewayControls) {
   await bufferReady(page);
-  // Retained-memory proof must not keep the fixture's consumed raw-tail arrays alive.
   await gateway.setMethodResponse("logs.tail", createDataLogTail(bufferLimit, 0));
   const after = await gateway.deferNext("logs.tail");
   await gateway.waitForRequest("logs.tail", { after });
@@ -234,7 +233,6 @@ export const dataLogScenarios: readonly InteractionScenario[] = [
     run: async (page, gateway) => {
       await gateway.setMethodResponse("logs.tail", {
         cases: [
-          // Polls before and after the reset must not append the replacement tail again.
           { match: { cursor: bufferLimit }, response: createDataLogTail(bufferLimit, 0) },
           { match: { cursor: 10_500 }, response: createDataLogTail(10_500, 0) },
           { response: createDataLogTail(10_000) },
@@ -267,7 +265,6 @@ export const dataLogScenarios: readonly InteractionScenario[] = [
       const stream = page.getByRole("region", { name: "Logs", exact: true });
       const mobile = page.viewportSize()!.width < 768;
       if (mobile) {
-        // Admit touch input before the native scrollport jump; this does not measure a swipe.
         await stream.tap();
         await stream.evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
       } else {
@@ -395,7 +392,6 @@ export const dataLogScenarios: readonly InteractionScenario[] = [
         ],
       });
       await gateway.resolveDeferred("logs.tail", createDataLogTail(bufferLimit));
-      // Native two-second polling is part of this endurance workload.
       await waitForLine(page, bufferLimit + batches * tailSize - 1, 60_000);
       const mountedLines = await retainedLines(page, bufferLimit);
       await gateway.setMethodResponse(

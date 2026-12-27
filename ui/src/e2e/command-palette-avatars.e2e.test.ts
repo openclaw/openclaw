@@ -81,7 +81,11 @@ suite.define(() => {
       const originalUrl = page.url();
       for (const [result, click, destination] of [
         [session, { button: "middle" }, "/chat/main/search-design"],
-        [message, { modifiers: ["ControlOrMeta"] }, "/chat/main/worker"],
+        [
+          message,
+          { modifiers: ["ControlOrMeta"] },
+          "/chat/main/worker?message=message-0&transcript=fixture-0#hit=entry",
+        ],
       ] satisfies [typeof session, Parameters<typeof session.click>[0], string][]) {
         expect(await result.getAttribute("href")).toBe(destination);
         const [tab] = await Promise.all([context.waitForEvent("page"), result.click(click)]);
@@ -160,8 +164,7 @@ suite.define(() => {
           .toBe(4);
         await waitForControlUiProofSurface(page.locator(".cmd-palette"), [results]);
         const transcriptRequests = await gateway.getRequests("sessions.search");
-        expect(transcriptRequests).toHaveLength(1);
-        expect(transcriptRequests[0]?.params).toEqual({
+        const request = {
           query: "missing errors",
           limit: 25,
           scope: {
@@ -173,7 +176,12 @@ suite.define(() => {
             excludeSystem: true,
             excludeDock: true,
           },
-        });
+        };
+        const expectedRequests = [
+          request,
+          { ...request, scope: { ...request.scope, archived: true } },
+        ];
+        expect(transcriptRequests.map(({ params }) => params)).toEqual(expectedRequests);
         expect(await results.locator(".cmd-palette__avatar").count()).toBe(3);
         expect(await results.locator(".cmd-palette__owner").count()).toBe(2);
         expect(await results.locator("mark").count()).toBeGreaterThan(0);
@@ -192,13 +200,10 @@ suite.define(() => {
           await filters.getByRole("button", { name }).click();
           await expect.poll(() => results.getByRole("option").count()).toBe(count);
         }
-        expect(await page.getByText("Search notices", { exact: false }).count()).toBe(0);
         expect(
-          await page
-            .getByRole("status")
-            .filter({ hasText: "Results may be incomplete" })
-            .isVisible(),
-        ).toBe(true);
+          await page.locator(".cmd-palette__search").getByRole("status").allTextContents(),
+        ).toEqual([]);
+        expect(await page.getByText(/Search notices|may be incomplete/).count()).toBe(0);
         expect(await input.isVisible()).toBe(true);
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.locator(".cmd-palette").screenshot({
@@ -212,13 +217,15 @@ suite.define(() => {
         });
         await input.fill("missing errors ");
         await expect
-          .poll(async () => (await gateway.getRequests("sessions.search")).length)
-          .toBe(2);
+          .poll(async () =>
+            (await gateway.getRequests("sessions.search")).map(({ params }) => params),
+          )
+          .toEqual([...expectedRequests, ...expectedRequests]);
         await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
         await expect.poll(() => results.getByRole("option").count()).toBe(3);
         expect(
           await page.locator(".cmd-palette__search").getByRole("status").allTextContents(),
-        ).toEqual([]);
+        ).toEqual(["More matches may exist. Refine your search."]);
         expect(await page.getByText(/Search notices|may be incomplete/).count()).toBe(0);
         await input.focus();
         await input.press("ArrowDown");

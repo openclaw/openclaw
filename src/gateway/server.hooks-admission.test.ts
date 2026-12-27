@@ -1,4 +1,3 @@
-/** Focused HTTP coverage for hook admission feedback and pending replay behavior. */
 import fs from "node:fs/promises";
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import path from "node:path";
@@ -106,7 +105,6 @@ function waitForGate(
 }
 
 function installHookReplyRuntime() {
-  // Admission, native session creation, and reload authority remain real.
   gatewayReplyMock.mockImplementation((ctx, options, config) =>
     getReplyFromConfig(ctx, options, withFullRuntimeReplyConfig(config ?? getRuntimeConfig())),
   );
@@ -457,8 +455,6 @@ describe("gateway hook admission", () => {
           await waitForGate(entered.promise, request, signal, `Gateway skipped ${boundary}`);
           if (boundary === "initial config reconcile") {
             expect(ready, "config reloader became ready during its initial reconcile").toBe(false);
-            // Change source identity without changing runtime values: startup must
-            // finish this no-op publication before the hook captures its authority.
             await fs.appendFile(process.env.OPENCLAW_CONFIG_PATH!, "\n", "utf8");
           } else {
             expect(await refreshActiveProviderAuthRuntimeSnapshot()).toBe(true);

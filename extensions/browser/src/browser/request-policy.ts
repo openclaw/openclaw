@@ -17,7 +17,6 @@ export function isManagedOnlyBrowserRequest(params: BrowserRequestProfileParams)
   );
 }
 
-/** Normalizes route paths so mutation-policy checks compare stable slash forms. */
 export function normalizeBrowserRequestPath(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -43,11 +42,6 @@ export function isPersistentBrowserProfileMutation(method: string, path: string)
   return method === "DELETE" && /^\/profiles\/[^/]+$/.test(normalizedPath);
 }
 
-/**
- * Returns true for routes that only make sense on the host that owns the local
- * Keychain and Chrome-family profiles: system-profile listing and import. These
- * must be dispatched host-local and never proxied to a browser node.
- */
 export function isBrowserHostLocalRoute(method: string, path: string): boolean {
   const normalizedPath = normalizeBrowserRequestPath(path);
   return (
