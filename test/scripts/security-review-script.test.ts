@@ -1346,6 +1346,34 @@ describe("combined security review entry point", () => {
         [],
       );
     });
+
+    it("keeps an approval-gated completed run pending through reconciliation", () => {
+      const result = evaluate(
+        {
+          ...listedRuns([gatedRun]),
+          [`GET ${actions}/runs/13`]: gatedRun,
+        },
+        "enforce",
+        undefined,
+        { id: gatedRun.id, number: gatedRun.run_number, attempt: 1 },
+      );
+      expectReview(result, "pending", 0, []);
+      expect(requestsFor(result, `GET ${actions}/runs/13/attempts/1/jobs`)).toHaveLength(0);
+    });
+
+    it("retries a stale approval-gated completion binding attempt", () => {
+      const result = evaluate(
+        {
+          ...listedRuns([gatedRun]),
+          [`GET ${actions}/runs/13`]: gatedRun,
+        },
+        "enforce",
+        undefined,
+        { id: gatedRun.id, number: gatedRun.run_number, attempt: 2 },
+      );
+      expectReview(result, "failure", 1);
+      expect(result.stderr).toContain("completed CI run is missing");
+    });
   });
 
   it("settles completed CI when the run list still reports its previous attempt in progress", () => {
@@ -2019,16 +2047,32 @@ describe("combined security review entry point", () => {
 
   it("hands approval-gated CI observations to enforcement as unevaluated", () => {
     const prepared = evaluate(
-      { [`GET ${actions}/runs/13`]: gatedRun, ...listedRuns([gatedRun]) },
+      {
+        [`GET ${actions}/runs/13`]: gatedRun,
+        ...listedRuns([gatedRun]),
+        [statusPath]: {
+          responses: [{}, {}, {}, {}, {}, { httpError: 500 }],
+        },
+      },
       "prepare",
     );
-    expectReview(prepared, ["pending", "pending"]);
-    expect(prepared.output).toContain("completed=true");
-
-    const serialized = JSON.stringify({
+    expectReview(
+      prepared,
+      ["pending", "pending", "pending", "pending", "pending"],
+      1,
+      [1_000, 2_000, 4_000],
+    );
+    expect(prepared.output).not.toContain("completed=true");
+    const observations = prepared.output
+      .split("\n")
+      .filter((line) => line.startsWith("ci_observations="));
+    expect(observations).toHaveLength(1);
+    const serialized = observations[0]!.slice("ci_observations=".length);
+    expect(JSON.parse(serialized)).toEqual({
       head,
       runs: [{ id: gatedRun.id, run_number: gatedRun.run_number, run_attempt: 1, skipped: true }],
     });
+
     const enforced = evaluate(
       { [`GET ${actions}/runs/13`]: gatedRun, ...listedRuns([gatedRun]) },
       "enforce",

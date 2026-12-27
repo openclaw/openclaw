@@ -306,6 +306,7 @@ async function ciState(review) {
   const candidates = observedCiRuns.size > 0 ? await readCiEvidence(discovery) : await discovery;
   // Delayed draft events can create wholly skipped PR runs after runnable CI.
   let run;
+  let completedRunUnevaluated = false;
   for (const candidate of candidates.toSorted(
     (left, right) => right.run_number - left.run_number,
   )) {
@@ -331,6 +332,17 @@ async function ciState(review) {
       run = current;
       break;
     }
+    // An approval-gated or skipped run can never supply gate evidence. When the
+    // completion binding names this exact run attempt it was still observed, so
+    // reconciliation must stay pending rather than treat it as a missing completion.
+    if (
+      completedRunId &&
+      current.id === completedRunId &&
+      current.run_number === completedRunNumber &&
+      current.run_attempt >= completedAttempt
+    ) {
+      completedRunUnevaluated = true;
+    }
   }
   const observed = run && observedCiRuns.get(run.id);
   if (observed && run.run_attempt < observed.run_attempt) {
@@ -338,7 +350,9 @@ async function ciState(review) {
     run = current;
   }
   observeCiRun(run);
-  assertCompletedRunObserved(run);
+  if (!(completedRunUnevaluated && !run)) {
+    assertCompletedRunObserved(run);
+  }
   if (!run || run.status !== "completed") {
     return "pending";
   }
