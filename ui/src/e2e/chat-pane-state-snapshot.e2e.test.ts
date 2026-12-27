@@ -918,9 +918,10 @@ suite.define(() => {
             fileName: "stable.txt",
             origin: "file",
           };
-          const open = (name: string, version: number) =>
+          const open = (name: string, version: number, upgrade?: (db: IDBDatabase) => void) =>
             new Promise<IDBDatabase>((resolve, reject) => {
               const request = indexedDB.open(name, version);
+              request.onupgradeneeded = () => upgrade?.(request.result);
               request.addEventListener("success", () => resolve(request.result), { once: true });
               request.addEventListener(
                 "error",
@@ -936,7 +937,23 @@ suite.define(() => {
               transaction.addEventListener("error", failed, { once: true });
             });
           // Source-conformant v2026.12.14 records; this fixture does not execute an old release binary.
-          const database = await open("openclaw-control-ui", 2);
+          await new Promise<void>((resolve, reject) => {
+            const reset = indexedDB.deleteDatabase("openclaw-control-ui");
+            reset.onsuccess = () => resolve();
+            reset.addEventListener("error", () =>
+              reject(reset.error ?? new Error("Fixture reset failed")),
+            );
+            reset.addEventListener("blocked", () =>
+              reject(new Error("Previous document still owns the fixture database")),
+            );
+          });
+          const database = await open("openclaw-control-ui", 2, (db) => {
+            db.createObjectStore("composerDrafts", { keyPath: "key" }).createIndex(
+              "ownerKey",
+              "ownerKey",
+            );
+            db.createObjectStore("outboxPayloads", { keyPath: "key" });
+          });
           try {
             const tx = database.transaction(["composerDrafts", "outboxPayloads"], "readwrite");
             const done = complete(tx);
@@ -1040,8 +1057,8 @@ suite.define(() => {
             scopeKey,
             runId,
             payloadKey,
-            controlDbVersion: 2,
-            snapshotDbVersion: 8,
+            controlDbVersion: database.version,
+            snapshotDbVersion: snapshots.version,
           };
         },
         {
@@ -1051,6 +1068,7 @@ suite.define(() => {
           settingsKey: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
         },
       );
+      expect(seed.controlDbVersion).toBe(2);
       await page.addInitScript(() => {
         let seen = false;
         const containsOldReply = (node: Node) =>
@@ -1122,7 +1140,7 @@ suite.define(() => {
         expect(await page.getByText("OLD V19 SENTINEL", { exact: true }).count()).toBe(0);
         expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
         expect(await readStableState()).toMatchObject({
-          controlDbVersion: 2,
+          controlDbVersion: 3,
           snapshotDbVersion: 8,
           draft: "Stable unsent draft",
           attachment: "Stable attachment bytes",
@@ -1174,7 +1192,7 @@ suite.define(() => {
         );
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         expect(await readStableState()).toMatchObject({
-          controlDbVersion: 2,
+          controlDbVersion: 3,
           snapshotDbVersion: 8,
           draft: "Stable unsent draft",
           attachment: "Stable attachment bytes",

@@ -1,8 +1,13 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listen } from "../reactive/listener.ts";
 import type { DurableComposerDraftScope } from "./chat-types.ts";
 
 const DATABASE_NAME = "openclaw-control-ui";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
+export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
+export const OUTBOX_USAGE_STORE = "outboxPayloadUsage";
+export const OUTBOX_TOTALS_KEY = "totals";
+export const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 const STORE_NAME = "composerDrafts";
 const OWNER_INDEX = "ownerKey";
 let databasePromise: Promise<IDBDatabase> | null = null;
@@ -45,6 +50,49 @@ export function transactionComplete(transaction: IDBTransaction): Promise<void> 
   });
 }
 
+function initializeOutboxUsage(database: IDBDatabase, payloads?: IDBObjectStore) {
+  const usage = database.createObjectStore(OUTBOX_USAGE_STORE);
+  const totals = { count: 0, bytes: 0n };
+  if (!payloads) {
+    usage.add(totals, OUTBOX_TOTALS_KEY);
+    return;
+  }
+  const request = payloads.openCursor();
+  listen(request, "success", () => {
+    try {
+      const cursor = request.result;
+      if (!cursor) {
+        usage.add(totals, OUTBOX_TOTALS_KEY);
+        return;
+      }
+      const row: unknown = cursor.value;
+      const charge =
+        isRecord(row) &&
+        typeof row.bytes === "number" &&
+        Number.isSafeInteger(row.bytes) &&
+        row.bytes >= 0
+          ? row.bytes
+          : MAX_RETAINED_BYTES;
+      const owner = isRecord(row) && isRecord(row.owner) ? row.owner : undefined;
+      usage.add(
+        {
+          bytes: charge,
+          tabId: typeof owner?.tabId === "string" ? owner.tabId : null,
+          recoveryScope: typeof owner?.recoveryScope === "string" ? owner.recoveryScope : null,
+        },
+        [cursor.primaryKey],
+      );
+      totals.count += 1;
+      totals.bytes += BigInt(charge);
+      cursor.continue();
+    } catch {
+      try {
+        usage.transaction.abort();
+      } catch {}
+    }
+  });
+}
+
 export function openControlUiDatabase(): Promise<IDBDatabase> {
   if (databasePromise) {
     return databasePromise;
@@ -59,13 +107,16 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
       }
     };
     const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
-    listen(
-      request,
+    request.addEventListener(
       "upgradeneeded",
-      () => {
+      (event) => {
         const database = request.result;
-        if (!database.objectStoreNames.contains("outboxPayloads")) {
-          database.createObjectStore("outboxPayloads", { keyPath: "key" });
+        const hadPayloads = database.objectStoreNames.contains(OUTBOX_PAYLOAD_STORE);
+        const payloads = hadPayloads
+          ? request.transaction!.objectStore(OUTBOX_PAYLOAD_STORE)
+          : database.createObjectStore(OUTBOX_PAYLOAD_STORE, { keyPath: "key" });
+        if (event.oldVersion < 3) {
+          initializeOutboxUsage(database, hadPayloads ? payloads : undefined);
         }
         const store = database.objectStoreNames.contains(STORE_NAME)
           ? request.transaction?.objectStore(STORE_NAME)

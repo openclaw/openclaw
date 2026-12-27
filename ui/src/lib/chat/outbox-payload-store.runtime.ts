@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { listen } from "../reactive/listener.ts";
 import { generateUUID } from "../uuid.ts";
 import {
   attachmentSize,
@@ -8,11 +7,18 @@ import {
   type StoredAttachment,
 } from "./attachment-storage.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
-import { openControlUiDatabase, transactionComplete } from "./control-ui-database.runtime.ts";
+import {
+  MAX_RETAINED_BYTES,
+  openControlUiDatabase,
+  OUTBOX_PAYLOAD_STORE,
+  OUTBOX_TOTALS_KEY,
+  OUTBOX_USAGE_STORE,
+  requestResult,
+  transactionComplete,
+} from "./control-ui-database.runtime.ts";
 
-export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
+export { OUTBOX_PAYLOAD_STORE };
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
-const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 const MAX_RETAINED_PAYLOADS = 1000;
 export type OutboxPayloadFailure = "capacity" | "unavailable" | "missing";
 export type PayloadReference = NonNullable<ChatQueueItem["attachmentPayload"]>;
@@ -45,39 +51,50 @@ export function outboxPayloadStorageFailure(error: unknown): {
   };
 }
 
-function readRetainedPayloadUsage(
-  store: IDBObjectStore,
-): Promise<{ count: number; bytes: number }> {
-  return new Promise((resolve, reject) => {
-    const request = store.openCursor();
-    let count = 0;
-    let bytes = 0;
-    // Quota accounting must not retain an array containing every queued attachment.
-    listen(request, "success", () => {
-      try {
-        const cursor = request.result;
-        if (!cursor) {
-          resolve({ count, bytes });
-          return;
-        }
-        const value: unknown = cursor.value;
-        count += 1;
-        bytes +=
-          isRecord(value) &&
-          typeof value.bytes === "number" &&
-          Number.isSafeInteger(value.bytes) &&
-          value.bytes >= 0
-            ? value.bytes
-            : MAX_RETAINED_BYTES;
-        cursor.continue();
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
+type PayloadTotals = { count: number; bytes: bigint };
+
+async function updatePayloadUsage<T>(
+  change: (
+    payloads: IDBObjectStore,
+    usage: IDBObjectStore,
+    totals: PayloadTotals,
+  ) => T | Promise<T>,
+  options?: IDBTransactionOptions,
+): Promise<T> {
+  const database = await openControlUiDatabase();
+  const transaction = database.transaction(
+    [OUTBOX_PAYLOAD_STORE, OUTBOX_USAGE_STORE],
+    "readwrite",
+    options,
+  );
+  const completed = transactionComplete(transaction);
+  try {
+    const usage = transaction.objectStore(OUTBOX_USAGE_STORE);
+    const totals: unknown = await requestResult(usage.get(OUTBOX_TOTALS_KEY));
+    if (
+      !isRecord(totals) ||
+      typeof totals.count !== "number" ||
+      !Number.isSafeInteger(totals.count) ||
+      totals.count < 0 ||
+      typeof totals.bytes !== "bigint" ||
+      totals.bytes < 0n ||
+      (totals.count === 0 && totals.bytes !== 0n)
+    ) {
+      throw new Error("Invalid outbox payload totals");
+    }
+    const result = await change(transaction.objectStore(OUTBOX_PAYLOAD_STORE), usage, {
+      count: totals.count,
+      bytes: totals.bytes,
     });
-    listen(request, "error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
-      once: true,
-    });
-  });
+    await completed;
+    return result;
+  } catch (error) {
+    try {
+      transaction.abort();
+    } catch {}
+    await completed.catch(() => {});
+    throw error;
+  }
 }
 
 export async function writeOutboxPayload(
@@ -98,38 +115,28 @@ export async function writeOutboxPayload(
             })),
           )
         : attachments;
-    const database = await openControlUiDatabase();
-    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
-      durability: "strict",
-    });
-    const completed = transactionComplete(transaction);
-    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-    const { count, bytes: retainedBytes } = await readRetainedPayloadUsage(store).catch(
-      async (error: unknown) => {
-        await completed;
-        throw error;
+    return await updatePayloadUsage<PayloadResult<PayloadReference>>(
+      (payloads, usage, totals) => {
+        const nextBytes = totals.bytes + BigInt(bytes);
+        if (totals.count >= MAX_RETAINED_PAYLOADS || nextBytes > MAX_RETAINED_BYTES) {
+          return { status: "failed", reason: "capacity" };
+        }
+        const key = JSON.stringify([
+          owner.gatewayOwner,
+          owner.recoveryScope,
+          owner.queueId,
+          generateUUID(),
+        ]);
+        payloads.add({ key, owner, bytes, attachments: stored } satisfies StoredPayload);
+        usage.add({ bytes, tabId: owner.tabId, recoveryScope: owner.recoveryScope }, [key]);
+        usage.put({ count: totals.count + 1, bytes: nextBytes }, OUTBOX_TOTALS_KEY);
+        return {
+          status: "ready",
+          value: { key, recoveryScope: owner.recoveryScope, tabId: owner.tabId },
+        };
       },
+      { durability: "strict" },
     );
-    if (count >= MAX_RETAINED_PAYLOADS || retainedBytes + bytes > MAX_RETAINED_BYTES) {
-      await completed;
-      return { status: "failed", reason: "capacity" };
-    }
-    const key = JSON.stringify([
-      owner.gatewayOwner,
-      owner.recoveryScope,
-      owner.queueId,
-      generateUUID(),
-    ]);
-    store.add({ key, owner, bytes, attachments: stored } satisfies StoredPayload);
-    await completed;
-    return {
-      status: "ready",
-      value: {
-        key,
-        recoveryScope: owner.recoveryScope,
-        tabId: owner.tabId,
-      },
-    };
   } catch (error) {
     return outboxPayloadStorageFailure(error);
   }
@@ -142,13 +149,37 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
     if (!owned.length) {
       return;
     }
-    const database = await openControlUiDatabase();
-    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
-    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-    for (const reference of owned) {
-      store.delete(reference.key);
-    }
-    await transactionComplete(transaction);
+    await updatePayloadUsage(async (payloads, usage, totals) => {
+      for (const { key, recoveryScope } of owned) {
+        const [present, charge]: [IDBValidKey | undefined, unknown] = await Promise.all([
+          requestResult(payloads.getKey(key)),
+          requestResult(usage.get([key])),
+        ]);
+        if (present === undefined && charge === undefined) {
+          continue;
+        }
+        if (
+          present === undefined ||
+          !isRecord(charge) ||
+          typeof charge.bytes !== "number" ||
+          !Number.isSafeInteger(charge.bytes) ||
+          charge.bytes < 0
+        ) {
+          throw new Error("Invalid outbox payload charge");
+        }
+        if (charge.tabId !== tabId || charge.recoveryScope !== recoveryScope) {
+          continue;
+        }
+        totals.count -= 1;
+        totals.bytes -= BigInt(charge.bytes);
+        if (totals.count < 0 || totals.bytes < 0n || (!totals.count && totals.bytes !== 0n)) {
+          throw new Error("Invalid outbox payload totals");
+        }
+        payloads.delete(key);
+        usage.delete([key]);
+      }
+      usage.put(totals, OUTBOX_TOTALS_KEY);
+    });
   } catch {}
 }
 
