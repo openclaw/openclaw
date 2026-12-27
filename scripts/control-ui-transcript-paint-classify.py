@@ -52,6 +52,7 @@ CAVEATS = [
     "Shifted mounted model or stored range overlap without physical coverage is D, not range lag. Raw model intersections conservatively use the full crop width and can include masked-edge/gutter ambiguity.",
     "All model slots use the captured block-to-first-active-model origin; older captures derive it from the first active row. This accounts for shared header/scrollMargin/reader shifts, not cumulative per-row size differences. Missing origin is D when coverage cannot otherwise be established.",
     "Rows sit in a sticky layer. Its recorded insets give the layer position at the decoded offset, so rows the browser holds in view count as covering it. Captures without that record assume rows scroll with the document.",
+    "The sticky layer's clip scrolls with the document. Text counts as visible only inside the clip box. A sticky capture without a recorded clip is D.",
     "Stored range extents use the live virtualizer's cached first/last models without invoking its calculations. A common model-to-document offset is not itself a layout fault.",
     "Ruler scanlines implying offsets outside the observed transcript extent are absent/corrupt reference pixels, not valid competing offsets; intact lines must still agree independently.",
     "The synthetic-fixture crop and control masks are fixed; different viewports/fixtures require inspected masks.",
@@ -146,11 +147,24 @@ def sticky_shift(sticky, offset):
     return max(down, 0) or min(up, 0)
 
 
+def clip_crops(clip, sample, offset, crop):
+    """Crop the browser may paint, and crop it paints whichever way it applies the clip margin."""
+    possible = (crop[0], clip["top"] - clip["margin"], crop[2], clip["bottom"] + clip["margin"])
+    certain = (crop[0], clip["top"], crop[2], clip["bottom"])
+    empty = (0, 0, 0, 0)
+    return (intersect(project(possible, sample, offset), crop) or empty,
+            intersect(project(certain, sample, offset, common=True), crop) or empty)
+
+
 def assess(sample, offset, crop):
     if not sample or not (sample.get("committed") or sample.get("activeKeys") is not None):
         return {"cause": "d", "reason": "missing committed owner snapshot"}
     sticky = sample.get("sticky")
+    possible_crop = certain_crop = crop
     if sticky:
+        if not sample.get("clip"):
+            return {"cause": "d", "reason": "sticky layer clip unavailable"}
+        possible_crop, certain_crop = clip_crops(sample["clip"], sample, offset, crop)
         if abs(sticky_shift(sticky, sample["scrollTop"]) - sticky["shift"]) > 1:
             return {"cause": "d", "reason": "sticky layer position disagrees with its recorded insets"}
         offset = tuple(value - sticky_shift(sticky, value) + sticky["shift"] for value in offset)
@@ -184,13 +198,13 @@ def assess(sample, offset, crop):
         if hidden(row["style"]):
             if row.get("prepared") and model and origin is not None:
                 slot = (crop[0], model["start"] + origin, crop[2], model["end"] + origin)
-                if unmasked(project(slot, sample, offset, common=True), crop):
+                if unmasked(project(slot, sample, offset, common=True), certain_crop):
                     intended.append(key)
             elif row.get("prepared") and origin is None:
                 uncertain.append("hidden prepared slot lacks an active origin")
             elif not row.get("prepared"):
                 body = (row["left"], row["top"], row["left"] + row["width"], row["top"] + row["height"])
-                if unmasked(project(body, sample, offset, common=True), crop):
+                if unmasked(project(body, sample, offset, common=True), certain_crop):
                     intended.append(key)
             continue
         body, error = clipped_body(row)
@@ -198,20 +212,20 @@ def assess(sample, offset, crop):
             uncertain.append(error or "unmodeled row clip-path")
         if not body:
             continue
-        if unmasked(project(body, sample, offset), crop):
+        if unmasked(project(body, sample, offset), possible_crop):
             physical.append(key)
             if row.get("textRects") is None:
                 uncertain.append("text geometry omitted outside sampled viewport")
         for text in row.get("textRects") or []:
             text_bounds = (text[0], text[1], text[0] + text[2], text[1] + text[3])
             glyph = intersect(body, text_bounds)
-            pieces = unmasked(project(glyph, sample, offset, common=True), crop) if glyph else []
+            pieces = unmasked(project(glyph, sample, offset, common=True), certain_crop) if glyph else []
             if pieces:
                 glyphs.append((key, tuple(round(value, 2) for value in glyph)))
                 area = sum((right - left) * (bottom - top) for left, top, right, bottom in pieces)
                 text_rect_area += area
                 possible = project(text_bounds, sample, offset)
-                if glyph == text_bounds and unmasked(possible, crop) == [possible]:
+                if glyph == text_bounds and unmasked(possible, certain_crop) == [possible]:
                     whole_text_rect_area += area
     evidence = {"physicalRows": physical, "hiddenPreparedSlots": intended,
                 "glyphRows": sorted(set(key for key, _ in glyphs)), "rawModelRows": raw_models,

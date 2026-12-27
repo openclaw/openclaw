@@ -166,6 +166,15 @@ export function observeTranscriptPaint() {
           thread.clientTop + thread.clientHeight - Number.parseFloat(threadStyle.paddingBottom),
         shift: layerTop - columnTop,
       };
+    const clipElement = thread.querySelector<HTMLElement>(".chat-virtual-clip");
+    const clipStyle = clipElement && getComputedStyle(clipElement);
+    const clipRect = clipElement?.getBoundingClientRect();
+    const clip = clipRect &&
+      clipStyle?.overflowY === "clip" && {
+        top: clipRect.top + offset - viewport.top,
+        bottom: clipRect.bottom + offset - viewport.top,
+        margin: Number.parseFloat(clipStyle.getPropertyValue("overflow-clip-margin")) || 0,
+      };
     const ancestors = [thread, inner, sampleBlock].map((element) => {
       const style = getComputedStyle(element);
       return {
@@ -277,6 +286,7 @@ export function observeTranscriptPaint() {
       modelOrigin,
       committed: view !== undefined,
       sticky,
+      clip,
       ownerOffset: view?.scrollOffset,
       viewport: {
         left: viewport.left,
