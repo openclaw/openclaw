@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { probePathCaseInsensitiveSync } from "@openclaw/fs-safe/advanced";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
 import {
   probePathSuffixAliasesSync,
@@ -34,30 +33,74 @@ function normalizeMirrorExcludedName(name: string, literalNames: boolean): strin
 const MIRROR_ALIAS_FOLD_IGNORED = /[\u200B-\u200D\uFEFF]/gu;
 
 export const MIRROR_ALIAS_LOOKUP_INCONCLUSIVE =
-  "OpenShell mirror creation alias lookup was inconclusive";
+  "OpenShell mirror creation alias lookup was inconclusive; use a destination directory with a case-varying sibling or remote mode";
 
 function mirrorAliasFold(name: string): string {
   return name.normalize("NFC").replace(MIRROR_ALIAS_FOLD_IGNORED, "").toUpperCase();
 }
 
-async function mirrorAliasCaseObservation(
-  existingDirectory: string,
-  name: string,
-): Promise<boolean> {
-  const observed = probePathCaseInsensitiveSync(path.join(existingDirectory, name), {
-    allowTemporaryProbe: false,
-  });
-  if (observed !== undefined) {
-    return observed;
-  }
+function mirrorCaseVariants(name: string): string[] {
+  const lower = name.toLowerCase();
+  const upper = name.toUpperCase();
+  return [...new Set([lower, upper])].filter((variant) => variant !== name);
+}
+
+async function observeMirrorDirectoryCase(directory: string): Promise<boolean | undefined> {
+  let names: string[];
   try {
-    if ((await fs.readdir(existingDirectory)).length === 0) {
-      return process.platform === "darwin" || process.platform === "win32";
-    }
+    names = await fs.readdir(directory);
   } catch {
-    // Unreadable destination directories remain an inconclusive observation.
+    return undefined;
   }
-  throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+  for (const entry of names) {
+    const variants = mirrorCaseVariants(entry);
+    if (variants.length === 0) {
+      continue;
+    }
+    const originalStats = await statShadowEntry(path.join(directory, entry));
+    if (!originalStats) {
+      continue;
+    }
+    for (const variant of variants) {
+      let alternateStats: Awaited<ReturnType<typeof statShadowEntry>>;
+      try {
+        alternateStats = await statShadowEntry(path.join(directory, variant));
+      } catch {
+        return undefined;
+      }
+      if (!alternateStats) {
+        return false;
+      }
+      return sameFileIdentity(originalStats, alternateStats);
+    }
+  }
+  return undefined;
+}
+
+async function mirrorAliasCaseObservation(existingDirectory: string): Promise<boolean> {
+  let current = existingDirectory;
+  for (;;) {
+    const observed = await observeMirrorDirectoryCase(current);
+    if (observed !== undefined) {
+      return observed;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+    }
+    let currentStats: Awaited<ReturnType<typeof statShadowEntry>>;
+    let parentStats: Awaited<ReturnType<typeof statShadowEntry>>;
+    try {
+      currentStats = await statShadowEntry(current);
+      parentStats = await statShadowEntry(parent);
+    } catch {
+      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+    }
+    if (!currentStats || !parentStats || currentStats.dev !== parentStats.dev) {
+      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+    }
+    current = parent;
+  }
 }
 
 function hasKnownMirrorIdentity(
@@ -234,7 +277,7 @@ async function matchesMirrorExcludedComponent(
       if (mirrorAliasFold(excluded) !== foldedName) {
         continue;
       }
-      if (await mirrorAliasCaseObservation(existingDirectory, name)) {
+      if (await mirrorAliasCaseObservation(existingDirectory)) {
         throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
       }
     }
@@ -245,12 +288,19 @@ async function matchesMirrorExcludedComponent(
     if (!excludedStats || !sameFileIdentity(candidateStats, excludedStats)) {
       continue;
     }
-    if (
-      hasKnownMirrorIdentity(candidateStats, excludedStats) &&
-      (candidateStats.isDirectory() || candidateStats.nlink === 1n)
-    ) {
+    if (!hasKnownMirrorIdentity(candidateStats, excludedStats)) {
+      continue;
+    }
+    let listed: string[];
+    try {
+      listed = await fs.readdir(parentDirectory);
+    } catch {
       return true;
     }
+    if (listed.includes(name) && listed.includes(excluded)) {
+      continue;
+    }
+    return true;
   }
   return false;
 }

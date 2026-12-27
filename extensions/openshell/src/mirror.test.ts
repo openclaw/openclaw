@@ -647,12 +647,10 @@ describe("mirror path exclusions", () => {
   );
 
   it.runIf(process.platform === "linux")(
-    "reports ambiguity when the destination has no usable case sample",
+    "allows a distinct literal name alongside non-ASCII siblings",
     async () => {
       await writeFiles(source, { é: "non-ascii" });
-      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
-        /creation alias lookup was inconclusive/u,
-      );
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).resolves.toBe(false);
     },
   );
 
