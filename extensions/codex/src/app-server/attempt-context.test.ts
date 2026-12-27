@@ -471,6 +471,7 @@ describe("Codex app-server attempt context", () => {
         workspaceDir,
         {
           effectiveWorkspace: path.join(workspaceDir, "sandbox"),
+          nativeFileTools: [],
           tools: [
             namespace(
               makeTool("knowledge_lookup", { description: "Look up memory", deferLoading: true }),
