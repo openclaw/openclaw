@@ -60,7 +60,7 @@ The `--clear-*` flags apply to `automations edit` and cannot be combined with th
 - Without `--tools` (or with `*`), each run uses the owner session's current tool policy. Policy changes apply from the next run.
 - Jobs from a `read-only` owner session stay `read-only` and cannot use exec.
 - Jobs that spawn subagents still count toward `agents.defaults.subagents.maxSpawnDepth`.
-- A job an agent creates cannot use more tools than the turn that created it. An entry that matches no available tool fails the save and is named in the error; fix the name or runtime, or remove it. Scripts reach MCP only through servers their list names.
+- Agent-created jobs can only use tools available in the creating turn. An unavailable tool blocks the save. Fix the name or runtime in the error, or remove the tool. Scripts can use only listed MCP servers.
 - If policy metadata is missing, reauthorize the job as a signed-in operator, or have its creator recreate it.
 - Scheduled turns can manage only their own job.
 - Starting a job manually does not give it the caller's extra permissions.
@@ -92,9 +92,9 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 #### Channel requesters and account-bound jobs
 
-A job created by a channel sender runs with that linked person's current role; a configured command owner keeps owner access. A sender without a linked profile gets `gateway.roles.default` and its sandbox.
+Channel jobs use the sender's current linked role. Configured command owners keep owner access. Unlinked senders get `gateway.roles.default` and its sandbox.
 
-If a job needs fresh authorization, `openclaw automations status` shows a `reauthorizationRequired` count and each blocked job has a flag. Save the `toolsAllow` list again from the creator's signed-in turn, or recreate the job from the intended account.
+OpenClaw rejects edits that drop an enabled job's required creator channel and renewals that fail to restore it. `openclaw automations status` counts jobs flagged `reauthorizationRequired`. In the creator's original signed-in conversation, ask the agent to save the same `toolsAllow` list again. Naming only available non-MCP tools skips MCP discovery for that renewal.
 
 ### Inference account continuity
 

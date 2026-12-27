@@ -708,20 +708,28 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     }
   });
 
-  it("offers explicit finite tools when inherited configured MCP discovery is incomplete", async () => {
+  it("keeps visible tools available before and after an inherited MCP discovery failure", async () => {
     const params = createMcpAuthorityParams(true);
     admitLocalOperatorCronAuthority(params);
     mcpMocks.staticDiagnosticNotice =
       "Configured MCP is incomplete for this scheduled run: fake: authentication required.";
 
     const { finish } = await startMcpAttempt(params);
-
-    await expect(mcpMocks.authorityResolvers[0]!()).rejects.toThrow(
-      "provide an explicit finite toolsAllow list containing only currently visible tools",
-    );
-    expect(mcpMocks.dispose).toHaveBeenCalledOnce();
-
-    await finish();
+    try {
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      const visible = () => resolve({ visibleToolsOnly: true });
+      const before = await visible();
+      expect(before.provenance.source).toBe("final-executable-surface");
+      expect(mcpMocks.staticCalls).toHaveLength(0);
+      await expect(resolve()).rejects.toThrow(
+        "provide an explicit finite toolsAllow list containing only currently visible tools",
+      );
+      await expect(visible()).resolves.toEqual(before);
+      expect(mcpMocks.staticCalls).toHaveLength(1);
+      expect(mcpMocks.dispose).toHaveBeenCalledOnce();
+    } finally {
+      await finish();
+    }
   });
 
   it("rematerializes after one cron operation aborts pending materialization", async () => {

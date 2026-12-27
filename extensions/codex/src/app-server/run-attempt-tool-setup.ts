@@ -268,11 +268,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     computerContextEpoch,
     ...(canResolveAnyScheduledCreatorAuthority
       ? {
-          resolveCronCreatorToolAuthority: (options?: { signal?: AbortSignal }) => {
+          resolveCronCreatorToolAuthority: (options?: Parameters<CreatorAuthorityResolver>[0]) => {
             if (!resolveCreatorAuthorityImpl) {
               throw new Error("configured MCP authority resolver was invoked before tool setup");
             }
             options?.signal?.throwIfAborted();
+            if (options?.visibleToolsOnly) {
+              return resolveCreatorAuthorityImpl(options);
+            }
             if (creatorAuthorityPromise) {
               return creatorAuthorityPromise;
             }
@@ -696,7 +699,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           | Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>>
           | undefined;
         try {
-          if (canResolveScheduledConfiguredMcpCreatorAuthority) {
+          if (canResolveScheduledConfiguredMcpCreatorAuthority && !options?.visibleToolsOnly) {
             try {
               materialized = await materializeStaticMcpToolsForHarnessRun({
                 ...mcpOptions,
@@ -719,7 +722,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           options?.signal?.throwIfAborted();
           if (materialized?.diagnosticNotice) {
             throw new Error(
-              `${materialized.diagnosticNotice} Sign in to the affected MCP server and retry, or provide an explicit finite toolsAllow list containing only currently visible tools. No automation changes were saved.`,
+              `${materialized.diagnosticNotice} Retry when the affected tools are available, or provide an explicit finite toolsAllow list containing only currently visible tools. No automation changes were saved.`,
             );
           }
           const configuredTools = materialized

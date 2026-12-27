@@ -278,6 +278,32 @@ describe("cron tool creator cap", () => {
     );
   });
 
+  it("only scopes owner renewals to visible names when every requested tool is covered", () => {
+    const creatorToolAllowlist = capture([
+      gatewayExecAlias(testTool("exec")),
+      testTool("read"),
+      testTool("notes__search"),
+    ]);
+    const renewal = (toolsAllow: string[], enableStream = false) =>
+      planCronJobUpdatePatch({
+        patch: { payload: { toolsAllow }, ...(enableStream ? { enabled: true } : {}) },
+        currentJob: { payload: agentPayload, schedule: { kind: "stream", command: ["events"] } },
+        creatorAuthorityComplete: false,
+        creatorToolAllowlist,
+        reauthorize: true,
+      });
+    expect(renewal(["read", "gateway_exec"])).toEqual({
+      kind: "needs-creator-authority",
+      visibleToolsOnly: true,
+    });
+    const full = { kind: "needs-creator-authority" };
+    expect(renewal(["read", "notes__search"])).toEqual(full);
+    expect(renewal(["read", "unavailable"])).toEqual(full);
+    expect(renewal(["group:fs"])).toEqual(full);
+    expect(renewal(["*"])).toEqual(full);
+    expect(renewal(["read"], true)).toEqual(full);
+  });
+
   it("treats an alias-name finite request as already covered by creator authority", () => {
     const alias = gatewayExecAlias(testTool("exec"));
     const creator = capture([alias]);

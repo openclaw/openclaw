@@ -165,6 +165,7 @@ export type CronRunErrorClassification =
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
+  | { kind: "missing-creator-channel" }
   | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }

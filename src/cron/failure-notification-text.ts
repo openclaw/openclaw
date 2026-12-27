@@ -156,6 +156,12 @@ export function cronFailureDetailLines(
       "Cause: invalid automation target. Update agentId or sessionTarget before re-enabling.",
     ];
   }
+  if (failureNotificationDetail.kind === "missing-creator-channel") {
+    return [
+      "The automation couldn't start because its creator's channel is missing.",
+      "In the creator's conversation, ask the agent to save the same tool list again.",
+    ];
+  }
   if (failureNotificationDetail.kind === "command-exit") {
     return [`Cause: command exited with code ${failureNotificationDetail.exitCode}`];
   }

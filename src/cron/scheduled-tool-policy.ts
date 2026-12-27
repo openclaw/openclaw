@@ -4,6 +4,14 @@ import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { snapshotOwnCronRecord } from "./own-record.js";
 
+export class MissingCronCreatorChannelError extends Error {
+  constructor(accountId: string) {
+    super(
+      `Scheduled account "${accountId}" is unavailable: the job has no recorded creator channel, so its scheduled authority cannot be resolved. Re-save the job's tool cap from the creator's authenticated turn to record it, or recreate the automation from the intended account.`,
+    );
+  }
+}
+
 export type CronScheduledToolCallerOrigin =
   | { kind: "external"; channel: string }
   | { kind: "local" }

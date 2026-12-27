@@ -5,6 +5,7 @@ import {
 } from "../../cron/stream-exec-authority.js";
 import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
 import { isRecord } from "../../utils.js";
+import { shouldCreateBundleMcpRuntimeForAttempt } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
 import { createToolPolicyMatcher } from "../tool-policy-match.js";
@@ -27,7 +28,7 @@ type CronCreatorCapCaptureOptions = {
 type CronJobUpdatePatchPlan =
   | { kind: "ready"; patch: Record<string, unknown> }
   | { kind: "needs-current-job" }
-  | { kind: "needs-creator-authority" };
+  | { kind: "needs-creator-authority"; visibleToolsOnly?: true };
 
 const NATIVE_CRON_CREATOR_CAPABILITIES: ReadonlySet<string> = new Set([
   "read",
@@ -391,6 +392,7 @@ export function planCronJobUpdatePatch(params: {
   patch: Record<string, unknown>;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   currentJob?: Record<string, unknown>;
+  reauthorize?: boolean;
   creatorAuthorityComplete?: boolean;
   creatorHoldsRuntimeAuthority?: boolean;
 }): CronJobUpdatePatchPlan {
@@ -428,6 +430,14 @@ export function planCronJobUpdatePatch(params: {
     explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist)
   ) {
     return { kind: "needs-creator-authority" };
+  }
+  if (params.reauthorize && explicitToolsAllow === "finite") {
+    const toolsAllow = payload?.toolsAllow;
+    return Array.isArray(toolsAllow) &&
+      toolsAllow.every((entry): entry is string => typeof entry === "string") &&
+      !shouldCreateBundleMcpRuntimeForAttempt({ toolsEnabled: true, toolsAllow })
+      ? { kind: "needs-creator-authority", visibleToolsOnly: true }
+      : { kind: "needs-creator-authority" };
   }
   if (
     params.creatorToolAllowlist &&

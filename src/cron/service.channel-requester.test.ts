@@ -239,6 +239,53 @@ it("keeps the requester of a job created disabled", async () => {
   expect(await readJob()).toMatchObject({ enabled: false, toolsAllowProvenance: nativeProvenance });
 });
 
+it("requires the creator channel before moving a running account job to its own session", async () => {
+  const sessionKey = "agent:ops:main:thread:report";
+  const owner = { ...requesterOwner, sessionKey };
+  const scheduledToolPolicy = { ...requesterPolicy, ownerSessionKey: sessionKey };
+  const toolsAllowProvenance = {
+    version: 1,
+    source: "authenticated-requester",
+    callerOrigin: { kind: "external", channel: "telegram" },
+  } satisfies CronToolsAllowProvenance;
+  const created = await cron.add(
+    requesterDeclaration({
+      declarationKey: undefined,
+      owner,
+      sessionKey,
+      sessionTarget: "session:agent:ops:dashboard:report",
+    }),
+    { scheduledToolPolicy, toolsAllowProvenance },
+  );
+  const before = await readJob();
+  expect(before).toMatchObject({ enabled: true, toolsAllowProvenance });
+  const patch = { sessionTarget: "isolated" } satisfies CronJobPatch;
+  await expect(cron.update(created.id, patch)).rejects.toThrow(/creator.s conversation/i);
+  expect(await readJob()).toEqual(before);
+  await cron.update(created.id, patch, { toolsAllowProvenance });
+  expect(await readJob()).toMatchObject({ ...patch, enabled: true, toolsAllowProvenance });
+  await cron.update(created.id, {
+    sessionTarget: "session:agent:ops:dashboard:report",
+    enabled: false,
+  });
+  await expect(cron.update(created.id, { enabled: true })).rejects.toThrow(
+    /creator.s conversation/i,
+  );
+  expect((await readJob())?.enabled).toBe(false);
+  await cron.update(
+    created.id,
+    { ...patch, enabled: true, payload: { kind: "agentTurn", toolsAllow: ["message"] } },
+    { toolsAllowProvenance },
+  );
+  expect(await readJob()).toMatchObject({
+    ...patch,
+    owner,
+    scheduledToolPolicy,
+    toolsAllowProvenance,
+    enabled: true,
+  });
+});
+
 it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
   ["model selection", { payload: { kind: "agentTurn", model: "openai/test-model" } }],
   ["schedule", { schedule: { kind: "every", everyMs: 120_000 } }],

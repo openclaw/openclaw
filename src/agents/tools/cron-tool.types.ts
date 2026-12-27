@@ -59,6 +59,7 @@ export type CronToolOptions = {
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
   resolveCreatorToolAuthority?: (options?: {
     signal?: AbortSignal;
+    visibleToolsOnly?: boolean;
   }) => Promise<CronCreatorToolAuthoritySnapshot>;
   creatorAuthorityUnavailableReason?: "queued-local-operator-configured-mcp";
   selfRemoveOnlyJobId?: string;

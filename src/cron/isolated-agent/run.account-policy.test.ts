@@ -60,7 +60,7 @@ type AccountCase = [
   accountId: string | undefined,
   toolsAllow: string[] | undefined,
   fails: boolean,
-  options?: { manual?: boolean; channel?: string },
+  options?: { manual?: boolean; channel?: string; privateTopic?: boolean },
 ];
 it.each<AccountCase>([
   ["removed named account", "removed", ["read"], true],
@@ -77,10 +77,13 @@ it.each<AccountCase>([
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
   ["DM account with malformed creator origin", "work", ["read"], true, { channel: "" }],
   ["DM no-tool job with malformed creator origin", "work", [], true, { channel: "" }],
+  ["private topic missing its creator channel", "work", ["read"], true, { privateTopic: true }],
 ])(
   "records %s through scheduler and history",
   async (name, accountId, toolsAllow, fails, options = {}) => {
-    const ownerSessionKey = `agent:main:whatsapp:${options.channel !== undefined ? "direct:sender" : "group:team"}`;
+    const ownerSessionKey = options.privateTopic
+      ? "agent:main:main:thread:report"
+      : `agent:main:whatsapp:${options.channel !== undefined ? "direct:sender" : "group:team"}`;
     const { storePath } = fixtures.makeStorePath();
     const sessionRoot = join(dirname(storePath), basename(storePath, ".jobs.json"));
     const sessionStorePath = join(sessionRoot, "sessions.json");
@@ -97,6 +100,12 @@ it.each<AccountCase>([
         nextRunAtMs: Date.now(),
       }),
       agentId: "main",
+      ...(options.privateTopic
+        ? {
+            delivery: { mode: "announce" as const, channel: "whatsapp", to: "team" },
+            failureAlert: { after: 1, channel: "whatsapp", to: "owner" },
+          }
+        : {}),
       owner: {
         agentId: "main",
         sessionKey: ownerSessionKey,
@@ -120,10 +129,14 @@ it.each<AccountCase>([
     };
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const events: CronEvent[] = [];
+    const alerts: string[] = [];
     const continuePayload = createDeferredCore();
     const state = createCronRegressionState({
       storePath,
       defaultAgentId: "main",
+      sendCronFailureAlert: async ({ payload }) => {
+        alerts.push(payload.text ?? "");
+      },
       onEvent: (event) => events.push(structuredClone(event)),
       runSchedulerOwned: createScheduledGatewayRunner(),
       admitScheduledOccurrence: ({ job: stored }) =>
@@ -178,6 +191,11 @@ it.each<AccountCase>([
         expect(history.entries[0]?.diagnostics?.summary).toContain(reason);
         expect(persisted?.state.lastDiagnosticSummary).toContain(reason);
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+        if (options.privateTopic) {
+          expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
+          expect(alerts).toEqual([expect.stringContaining("creator's conversation")]);
+          expect(alerts[0]).not.toContain("couldn't confirm");
+        }
       } else {
         expect(persisted?.state.lastError).toBeUndefined();
         expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(toolsAllow);

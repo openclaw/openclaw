@@ -37,6 +37,7 @@ import {
 } from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
+import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
@@ -528,6 +529,18 @@ export function planCronJobMutation(
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
     if (!options.requireOwnerReauthorization && !changedOwner) {
+      if (
+        previousJob &&
+        nextJob.enabled &&
+        cronJobNeedsCreatorReauthorization({ job: nextJob }) &&
+        (!previousJob.enabled ||
+          explicitlyMutatesToolsAllow ||
+          !cronJobNeedsCreatorReauthorization({ job: previousJob }))
+      ) {
+        throw new TypeError(
+          "This automation needs its creator channel. In the creator's conversation, retry this edit from the original signed-in account with an explicit toolsAllow list. No changes were saved.",
+        );
+      }
       if (
         previousJob?.ownerTransferPending &&
         options.operatorSourceCaptured &&

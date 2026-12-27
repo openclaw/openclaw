@@ -11,10 +11,9 @@ import {
 
 const mcpMocks = vi.hoisted(() => ({
   authorityResolvers: [] as Array<
-    (options?: { signal?: AbortSignal }) => Promise<{
-      tools: readonly (string | { name: string; pluginId?: string })[];
-      provenance: { version: 1; source: "final-executable-surface" };
-    }>
+    Parameters<
+      typeof import("openclaw/plugin-sdk/codex-mcp-projection").runWithCronCreatorAuthorityCapabilityResolver
+    >[0]["resolve"]
   >,
   captureCalls: [] as Array<{
     storedNames: string[];

@@ -306,7 +306,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           ) {
             return undefined;
           }
-          const target = await callGateway("cron.get", gatewayOpts, { id });
+          const target = await callGateway<CronJob & { configRevision: string }>(
+            "cron.get",
+            gatewayOpts,
+            { id },
+          );
           operationSignal?.throwIfAborted();
           getGatewayToolCallerIdentity()?.receiptAuthority?.();
           if (!isRecord(target) || typeof target.configRevision !== "string") {
@@ -316,7 +320,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           }
           return { job: target, configRevision: target.configRevision };
         };
-        const readTargetRevision = async (id: string) => (await readTarget(id))?.configRevision;
         const noticeChat = async (
           job: unknown,
           id: string,
@@ -614,50 +617,46 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               if (recoveredFlatPatch && isEmptyRecoveredCronPatch(patch)) {
                 throw new Error("job required");
               }
-              let creatorOptions = managementAuthority ? undefined : opts;
-              if (
+              const checkOwner =
                 managementAuthority &&
+                callerIdentity &&
                 opts?.resolveCreatorToolAuthority &&
                 isRecord(patch.payload) &&
-                Object.hasOwn(patch.payload, "toolsAllow")
-              ) {
-                const current = await callGateway<CronJob>("cron.get", gatewayOpts, { id });
-                if (
-                  current.owner?.sessionKey === callerIdentity?.sessionKey &&
-                  normalizeAccountId(current.owner?.accountId) ===
-                    normalizeAccountId(opts?.agentAccountId)
-                ) {
-                  creatorOptions = { ...opts, creatorToolAllowlist: undefined };
-                }
-              }
-              const update = async (expectedConfigRevision?: string) =>
-                await updateCronJobFromAgentTool({
-                  id,
-                  expectedConfigRevision,
-                  patch,
-                  assertCommandEdit,
-                  creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
-                  creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
-                  resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,
-                  withCreatorAuthorityProvenance,
-                  gatewayOpts,
-                  callGateway,
-                  operationSignal,
-                  creatorAuthorityUnavailableReason:
-                    creatorOptions?.creatorAuthorityUnavailableReason,
-                  prepareStreamExecAuthority: async (creatorTools) => {
-                    assertCronCreatorAuthorityResolutionAvailable({
-                      required: creatorOptions === undefined,
-                      creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
-                      unavailableReason: opts?.creatorAuthorityUnavailableReason,
-                    });
-                    await prepareStreamExecAuthority(creatorTools ?? opts?.creatorToolAllowlist);
-                  },
-                });
-              const saved =
-                patch.enabled === false
-                  ? await update(await readTargetRevision(id))
-                  : await update();
+                Object.hasOwn(patch.payload, "toolsAllow");
+              const target =
+                checkOwner || patch.enabled === false ? await readTarget(id) : undefined;
+              const ownerJob =
+                checkOwner &&
+                target?.job.owner?.sessionKey === callerIdentity.sessionKey &&
+                normalizeAccountId(target.job.owner.accountId) ===
+                  normalizeAccountId(opts.agentAccountId)
+                  ? target.job
+                  : undefined;
+              const creatorOptions = !managementAuthority || ownerJob ? opts : undefined;
+              const saved = await updateCronJobFromAgentTool({
+                id,
+                ownerJob,
+                expectedConfigRevision: target?.configRevision,
+                patch,
+                assertCommandEdit,
+                creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
+                creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
+                resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,
+                withCreatorAuthorityProvenance,
+                gatewayOpts,
+                callGateway,
+                operationSignal,
+                creatorAuthorityUnavailableReason:
+                  creatorOptions?.creatorAuthorityUnavailableReason,
+                prepareStreamExecAuthority: async (creatorTools) => {
+                  assertCronCreatorAuthorityResolutionAvailable({
+                    required: creatorOptions === undefined,
+                    creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
+                    unavailableReason: opts?.creatorAuthorityUnavailableReason,
+                  });
+                  await prepareStreamExecAuthority(creatorTools ?? opts?.creatorToolAllowlist);
+                },
+              });
               await noticeChat(saved, id, patch.enabled === false ? "off" : "changed");
               return mutationResult(saved);
             }

@@ -5,9 +5,11 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import {
+  bindActiveCronCreatorAuthorityResolver,
   bindCronManagementGrant,
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityResolver,
 } from "../../agents/cron-creator-authority-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import {
@@ -497,7 +499,7 @@ it.each(["telegram", "discord", "slack"] as const)(
   },
 );
 
-it("reauthorizes a Telegram owner's unchanged tool cap without widening its account policy", async () => {
+it.each([false, true])("renews the Telegram owner's tool list (MCP=%s)", async (configuredMcp) => {
   const parentSessionKey = "agent:main:main:thread:policy-recovery";
   replaceSessionEntrySync(
     { sessionKey: parentSessionKey },
@@ -506,22 +508,28 @@ it("reauthorizes a Telegram owner's unchanged tool cap without widening its acco
   const { storePath, service, context, makeJob } = createFixture();
   const owner = { agentId: "main", sessionKey: parentSessionKey, accountId };
   const policy = cronAccountPolicy(parentSessionKey, accountId);
-  const toolsAllow = ["read"];
+  const toolsAllow = configuredMcp ? ["read", "exec", "skills_read", "message"] : ["read"];
   const created = await service.add(
     makeJob({
       owner,
       sessionKey: parentSessionKey,
-      sessionTarget: `session:${parentSessionKey}`,
+      sessionTarget: configuredMcp ? "isolated" : `session:${parentSessionKey}`,
       payload: { kind: "agentTurn", message: "Read the saved checkpoint", toolsAllow },
     }),
     { scheduledToolPolicy: policy },
   );
   expect((await loadCronStore(storePath)).jobs[0]?.toolsAllowProvenance).toBeUndefined();
+  if (configuredMcp) {
+    await expect(
+      service.update(created.id, { payload: { kind: "agentTurn", toolsAllow } }),
+    ).rejects.toThrow(/creator.s conversation/i);
+  }
 
   await withAgentManagement(
     async (identity) => {
-      vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(
-        async <T>(method: string, _options: unknown, params: unknown) => {
+      const gateway = vi
+        .spyOn(gatewayModule, "callGatewayTool")
+        .mockImplementation(async <T>(method: string, _options: unknown, params: unknown) => {
           const client = createSyntheticPluginRuntimeClient();
           client.internal = {
             ...client.internal,
@@ -535,21 +543,46 @@ it("reauthorizes a Telegram owner's unchanged tool cap without widening its acco
             throw new Error(error?.message);
           }
           return result as T;
-        },
-      );
+        });
+      const runId = identity.operationalRunInstance.runId;
+      const resolveCreatorToolAuthority = configuredMcp
+        ? runWithCronCreatorAuthorityResolver({
+            runId,
+            resolve: async (options) => {
+              if (!options?.visibleToolsOnly) {
+                throw new Error("Unrelated MCP server requires sign-in after an uncertain refresh");
+              }
+              return {
+                tools: [...toolsAllow, "write"].map((name) =>
+                  name === "exec" ? { name, execTarget: { host: "gateway", ask: "always" } } : name,
+                ),
+                provenance: { version: 1, source: "final-executable-surface" },
+              };
+            },
+            run: () => expectDefined(bindActiveCronCreatorAuthorityResolver(runId), "resolver"),
+          })
+        : undefined;
       const tool = createCronTool({
-        runId: identity.operationalRunInstance.runId,
+        runId,
         agentSessionKey: parentSessionKey,
         agentAccountId: accountId,
         creatorToolAllowlist: toolsAllow,
+        resolveCreatorToolAuthority,
       });
       await expect(
         tool.execute("reauthorize", {
           action: "update",
           jobId: created.id,
+          ...(configuredMcp ? { toolsAllowMode: "exact" } : {}),
           job: { payload: { toolsAllow } },
         }),
-      ).resolves.toMatchObject({ details: { id: created.id } });
+      ).resolves.toMatchObject({ details: { id: created.id, reauthorizationRequired: false } });
+      if (configuredMcp) {
+        expect(gateway.mock.calls.map(([method]) => method)).toEqual(["cron.get", "cron.update"]);
+        expect(gateway.mock.calls[1]?.[2]).toMatchObject({
+          expectedConfigRevision: expect.any(String),
+        });
+      }
     },
     {
       origin: { kind: "external", channel: "telegram" },
@@ -562,9 +595,10 @@ it("reauthorizes a Telegram owner's unchanged tool cap without widening its acco
     owner,
     scheduledToolPolicy: policy,
     payload: { toolsAllow },
+    ...(configuredMcp ? { toolsAllowExecTarget: { host: "gateway", ask: "always" } } : {}),
     toolsAllowProvenance: {
       version: 1,
-      source: "authenticated-requester",
+      source: configuredMcp ? "final-executable-surface" : "authenticated-requester",
       callerOrigin: { kind: "external", channel: "telegram" },
     },
   });
