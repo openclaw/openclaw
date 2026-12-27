@@ -127,12 +127,15 @@ export function resolveCliAssistantRows(params: {
       if (remainingCovered.length === 0) {
         persistedText = "";
       } else {
+        const stripLineBreaks = (value: string) => value.replace(/^(?:[ \t]*\r?\n)+/, "");
+        const stripFragmentSeparator = (value: string) =>
+          /^[ \t]*\r?\n/.test(value) ? stripLineBreaks(value) : value.trimStart();
         let remainder = persistedText;
         let matchedAll = true;
         for (const [, text] of flushedCovered) {
-          const trimmed = text.trim();
+          const trimmed = text.trimEnd();
           if (trimmed && remainder.startsWith(trimmed)) {
-            remainder = remainder.slice(trimmed.length).trimStart();
+            remainder = stripFragmentSeparator(remainder.slice(trimmed.length));
           } else {
             matchedAll = false;
             break;
@@ -141,7 +144,7 @@ export function resolveCliAssistantRows(params: {
         persistedText = matchedAll
           ? remainder
           : remainingCovered
-              .map(([, text]) => text.trim())
+              .map(([, text]) => stripLineBreaks(text).trimEnd())
               .filter(Boolean)
               .join("\n\n");
       }

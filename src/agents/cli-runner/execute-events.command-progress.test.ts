@@ -302,14 +302,20 @@ it("resetLiveAssistantText emits empty replace projection after completed reply 
   try {
     handlers.emitCliAssistantDelta({ text: "NOTE-ONE", delta: "NOTE-ONE" });
     handlers.emitCliCompletedReply("NOTE-ONE", 0);
-    handlers.resetLiveAssistantText(handlers.getRawTextLength());
-    handlers.emitCliAssistantDelta({ text: "NOTE-ONE\n\nNOTE-TWO", delta: "\n\nNOTE-TWO" });
+    handlers.emitCliAssistantDelta({ text: "NOTE-ONE\n\nUNSETTLED", delta: "\n\nUNSETTLED" });
+    handlers.resetLiveAssistantText(["COMMENTARY", "NOTE-ONE"]);
+    handlers.resetLiveAssistantText(["\n\nUNSETTLED"]);
+    handlers.emitCliAssistantDelta({
+      text: "NOTE-ONE\n\nUNSETTLED\n\nNOTE-TWO",
+      delta: "\n\nNOTE-TWO",
+    });
   } finally {
     off();
   }
-  expect(events[2]?.data).toMatchObject({ text: "NOTE-ONE", delta: "" });
-  expect(events[2]?.data.replace).toBeUndefined();
-  expect(events[2]?.projection).toMatchObject({ text: "", replace: true });
-  expect(events[3]?.data).toMatchObject({ text: "NOTE-ONE\n\nNOTE-TWO" });
-  expect(events[3]?.projection).toMatchObject({ text: "NOTE-TWO", replace: false });
+  expect(events[3]?.data).toMatchObject({ text: "NOTE-ONE\n\nUNSETTLED", delta: "" });
+  expect(events[3]?.data.replace).toBeUndefined();
+  expect(events[3]?.projection).toMatchObject({ text: "UNSETTLED", replace: true });
+  expect(events[4]?.projection).toMatchObject({ text: "", replace: true });
+  expect(events[5]?.data).toMatchObject({ text: "NOTE-ONE\n\nUNSETTLED\n\nNOTE-TWO" });
+  expect(events[5]?.projection).toMatchObject({ text: "NOTE-TWO", replace: false });
 });

@@ -102,6 +102,7 @@ export function collectCliNativeReplies(
 ) {
   const replies = new Map<string, CliNativeReply>();
   const flushed = new Map<string, CliNativeReply>();
+  const rawTexts = new Map<string, string>();
   let flushing: Promise<unknown> | undefined;
   return {
     replies,
@@ -109,12 +110,16 @@ export function collectCliNativeReplies(
     waitForFlushes: () => flushing,
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
+        rawTexts.set(reply.externalId, reply.sourceText ?? reply.text);
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
         const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
-      onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
+      onNativeReplyRejected: (externalId: string) => {
+        rawTexts.delete(externalId);
+        replies.delete(externalId);
+      },
       onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
         for (const id of externalIds) {
           const reply = replies.get(id);
@@ -123,9 +128,20 @@ export function collectCliNativeReplies(
           }
         }
       },
-      flushNativeRepliesBeforeSteer: async (mirrored?: ReadonlySet<string | undefined>) => {
+      capturePreSteerReplies: () => [...replies.keys()],
+      flushNativeRepliesBeforeSteer: async (
+        mirrored?: ReadonlySet<string | undefined>,
+        replyIds?: readonly string[],
+      ): Promise<readonly string[]> => {
+        const ids = replyIds ?? [...replies.keys()];
+        const candidateIds: string[] = [];
         const pending: CliNativeReply[] = [];
-        for (const [id, reply] of replies) {
+        for (const id of ids) {
+          const reply = replies.get(id);
+          if (!reply) {
+            continue;
+          }
+          candidateIds.push(id);
           if (mirrored?.has(reply.text.trim())) {
             flushed.set(id, reply);
             replies.delete(id);
@@ -133,8 +149,19 @@ export function collectCliNativeReplies(
             pending.push(reply);
           }
         }
+        const collectSettled = () => {
+          const settledTexts: string[] = [];
+          for (const id of candidateIds) {
+            const entry = flushed.get(id);
+            if (!entry) {
+              break;
+            }
+            settledTexts.push(rawTexts.get(id) ?? entry.text);
+          }
+          return settledTexts;
+        };
         if (!pending.length) {
-          return false;
+          return collectSettled();
         }
         const save = persistCliAssistantTranscript({
           runParams,
@@ -153,7 +180,7 @@ export function collectCliNativeReplies(
               }
             }
           }
-          return settled.size > 0;
+          return collectSettled();
         });
         flushing = save.catch(() => undefined);
         return save;

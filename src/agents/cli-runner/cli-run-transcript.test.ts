@@ -815,7 +815,9 @@ it("flushes pre-steer native replies before steered user input and does not dupl
     timestamp: 1_000,
     phase: "commentary",
   });
-  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toBe(true);
+  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toEqual([
+    "Checking the first item",
+  ]);
   expect(collector.flushed.has("note-1")).toBe(true);
   const firstPreSteer = (await transcriptMessages(target))[0];
   const preSteerBlock =
@@ -845,28 +847,44 @@ it("flushes pre-steer native replies before steered user input and does not dupl
     externalId: "note-overlap",
     timestamp: 2_500,
   });
-  const overlap = resolveRows(
-    {
-      text: "Checking the first item done",
-      resumeCheckpointId: "note-overlap",
-      coveredNativeReplies: [
+  for (const [text, resumeCheckpointId, coveredNativeReplies, expected] of [
+    [
+      "Checking the first item done",
+      "note-overlap",
+      [
         ["note-1", "Checking the first item"],
         ["note-overlap", " done"],
       ],
-    },
-    "Checking the first item done",
-  );
-  expect(overlap).toMatchObject({ text: "done", nativeReplies: [] });
-  collector.callbacks.onNativeReplyRejected("note-overlap");
-  const allCoveredFlushed = resolveRows(
-    {
-      text: "Checking the first item",
-      resumeCheckpointId: "thinking-tail",
-      coveredNativeReplies: [["note-1", "Checking the first item"]],
-    },
-    "Checking the first item",
-  );
-  expect(allCoveredFlushed).toMatchObject({ text: "", nativeReplies: [] });
+      "done",
+    ],
+    [
+      "Checking the first item\n\n    const x = 1;",
+      "note-overlap",
+      [
+        ["note-1", "Checking the first item"],
+        ["note-overlap", "    const x = 1;"],
+      ],
+      "    const x = 1;",
+    ],
+    ["Checking the first item", "thinking-tail", [["note-1", "Checking the first item"]], ""],
+  ] as const) {
+    if (resumeCheckpointId === "thinking-tail") {
+      collector.callbacks.onNativeReplyRejected("note-overlap");
+    }
+    expect(
+      resolveRows(
+        {
+          text,
+          resumeCheckpointId,
+          coveredNativeReplies: coveredNativeReplies.map(([id, s]) => [id, s]),
+        },
+        text,
+      ),
+    ).toMatchObject({
+      text: expected,
+      nativeReplies: [],
+    });
+  }
   await persist(
     resolveRows({
       text: "Checking the first item",
@@ -932,7 +950,7 @@ it("does not re-save a pre-steer reply blocked by before_message_write on turn e
     externalId: "blocked-1",
     timestamp: 1_000,
   });
-  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toBe(true);
+  expect(await collector.callbacks.flushNativeRepliesBeforeSteer()).toEqual(["SECRET note"]);
   expect(collector.flushed.has("blocked-1")).toBe(true);
   await collector.persistFailed(new Error("aborted"));
   await persist(

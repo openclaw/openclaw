@@ -57,7 +57,8 @@ it.each([true, false])("keeps private steering context on admission (hook=%s)", 
 });
 
 it("records messages read together in the order they were sent, even when one between them is dropped", async () => {
-  const acknowledgements: ((externalId: string | Error) => void)[] = [];
+  const acknowledgements: ((read: string | Error) => void)[] = [];
+  const availableReplies = ["note-1"];
   const injection = createSteeredCliMessageInjection({
     getInjection: () => ({
       isAvailable: () => true,
@@ -65,15 +66,17 @@ it("records messages read together in the order they were sent, even when one be
         await withCurrent(() => {});
         options?.onInputWritten?.();
         return await new Promise((resolve, reject) => {
-          acknowledgements.push((read) =>
-            read instanceof Error
-              ? reject(read)
-              : resolve({
-                  cliSessionId: "native",
-                  externalId: read,
-                  ...(read === "fourth-id" ? {} : { placementKnown: true }),
-                }),
-          );
+          acknowledgements.push((read) => {
+            if (read instanceof Error) {
+              reject(read);
+              return;
+            }
+            if (read !== "fourth-id") {
+              options?.onInputBoundary?.();
+              options?.onInputStarted?.(undefined);
+            }
+            resolve({ cliSessionId: "native", externalId: read });
+          });
         });
       },
     }),
@@ -82,8 +85,9 @@ it("records messages read together in the order they were sent, even when one be
       params: { runId: "run", cwd: process.cwd(), workspaceDir: process.cwd() },
       backendResolved: { id: "claude-cli" },
     },
-    beforePersistSteeredInput: async () => {
-      records.push("flush");
+    capturePreSteerReplies: () => [...availableReplies],
+    beforePersistSteeredInput: async (replyIds) => {
+      records.push(`flush:${(replyIds ?? []).join(",")}`);
       if (records.length === 1) {
         throw new Error("flush-boom");
       }
@@ -124,7 +128,9 @@ it("records messages read together in the order they were sent, even when one be
 
   acknowledgements[1]?.(new Error("discarded"));
   await expect(second).rejects.toThrow("discarded");
+  availableReplies.push("note-2");
   acknowledgements[2]?.("third-id");
+  availableReplies.push("note-3");
   await new Promise(setImmediate);
   acknowledgements[0]?.("first-id");
   await Promise.all([first, third]);
@@ -135,10 +141,10 @@ it("records messages read together in the order they were sent, even when one be
   await fourth;
 
   expect(records).toEqual([
-    "flush",
+    "flush:note-1,note-2,note-3",
     "first",
     "first-id",
-    "flush",
+    "flush:note-1,note-2",
     "third",
     "third-id",
     "fourth",

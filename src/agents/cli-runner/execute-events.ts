@@ -703,9 +703,23 @@ export function createCliEventHandlers(params: {
     emitLiveEvents,
     assistantSource,
     getLiveTextOffset: () => liveTextOffset,
-    getRawTextLength: () => lastRawText.length,
-    resetLiveAssistantText: (offset: number) => {
-      const shift = Math.max(0, offset - liveTextOffset);
+    resetLiveAssistantText: (settledTexts: readonly string[]) => {
+      let pos = liveTextOffset;
+      for (const settledText of settledTexts) {
+        const trimmed = settledText.trim();
+        if (!trimmed) {
+          continue;
+        }
+        const ws = /^\s*/.exec(lastRawText.slice(pos))?.[0].length ?? 0;
+        const nextPos = pos + ws;
+        if (lastRawText.startsWith(trimmed, nextPos)) {
+          pos = nextPos + trimmed.length;
+        }
+      }
+      const shift = Math.max(0, pos - liveTextOffset);
+      if (shift === 0) {
+        return;
+      }
       liveTextOffset += shift;
       assistantSource.nativeReplies = new Map(
         [...(assistantSource.nativeReplies ?? [])]

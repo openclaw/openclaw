@@ -150,7 +150,11 @@ export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
   onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
-  flushNativeRepliesBeforeSteer?: (mirrored?: ReadonlySet<string | undefined>) => Promise<boolean>;
+  capturePreSteerReplies?: () => readonly string[];
+  flushNativeRepliesBeforeSteer?: (
+    mirrored?: ReadonlySet<string | undefined>,
+    replyIds?: readonly string[],
+  ) => Promise<readonly string[]>;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {

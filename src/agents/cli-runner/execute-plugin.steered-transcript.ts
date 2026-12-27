@@ -37,7 +37,8 @@ export function createSteeredCliMessageInjection(params: {
     submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
-  beforePersistSteeredInput?: () => Promise<void>;
+  capturePreSteerReplies?: () => readonly string[];
+  beforePersistSteeredInput?: (replyIds?: readonly string[]) => Promise<void>;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   let lastInput: Promise<void> = Promise.resolve();
@@ -110,6 +111,9 @@ export function createSteeredCliMessageInjection(params: {
       const readPromptContext = () =>
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
       const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
+      let sawInputStarted = false;
+      let beforePersist: Promise<void> | undefined;
+      let capturedReplyIds: readonly string[] | undefined;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -148,6 +152,13 @@ export function createSteeredCliMessageInjection(params: {
               markInputRead ??= endLoopbackToolWaitsUntilRead(params.context.params.runId);
             }
           },
+          onInputBoundary: () => {
+            capturedReplyIds = params.capturePreSteerReplies?.();
+          },
+          onInputStarted: (barrier) => {
+            sawInputStarted = true;
+            beforePersist = barrier;
+          },
         },
       );
       markInputRead?.();
@@ -155,10 +166,10 @@ export function createSteeredCliMessageInjection(params: {
       accepted = true;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
-        if (nativeInput?.placementKnown === true) {
+        if (sawInputStarted) {
           try {
-            await nativeInput?.beforePersist;
-            await params.beforePersistSteeredInput?.();
+            await beforePersist;
+            await params.beforePersistSteeredInput?.(capturedReplyIds);
           } catch (flushError) {
             cliBackendLog.warn(
               `pre-steer assistant flush failed: ${formatErrorMessage(flushError)}`,
@@ -174,7 +185,7 @@ export function createSteeredCliMessageInjection(params: {
           };
         }
       }
-      if (nativeInput?.cliSessionId && nativeInput.externalId && recorder?.hasPersisted()) {
+      if (nativeInput && recorder?.hasPersisted()) {
         options?.onNativeInputCommitted?.({
           importedFrom: params.context.backendResolved.id,
           cliSessionId: nativeInput.cliSessionId,

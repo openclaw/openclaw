@@ -530,11 +530,15 @@ export async function executeCliProcess(params: {
           terminalInterruption = { reason };
           return true;
         },
-        beforePersistSteeredInput: async () => {
-          const offset = params.events.getRawTextLength();
+        capturePreSteerReplies: () => params.options?.capturePreSteerReplies?.() ?? [],
+        beforePersistSteeredInput: async (replyIds) => {
           const mirrored = params.toolTracking.getMirroredSourceReplyTexts();
-          if (await params.options?.flushNativeRepliesBeforeSteer?.(mirrored)) {
-            params.events.resetLiveAssistantText(offset);
+          const settledTexts = await params.options?.flushNativeRepliesBeforeSteer?.(
+            mirrored,
+            replyIds,
+          );
+          if (settledTexts?.length) {
+            params.events.resetLiveAssistantText(settledTexts);
           }
         },
         mcpCapture: {

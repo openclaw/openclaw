@@ -307,7 +307,8 @@ export async function executePluginOwnedProcess(params: {
   setOnActiveLoopbackAskUserDeadlineChange?: (listener: (() => void) | undefined) => void;
   onNoOutputTimeout?: (error: FailoverError) => void;
   onInterrupted?: (reason: CliTerminalInterruption["reason"]) => boolean;
-  beforePersistSteeredInput?: () => Promise<void>;
+  capturePreSteerReplies?: () => readonly string[];
+  beforePersistSteeredInput?: (replyIds?: readonly string[]) => Promise<void>;
   mcpCapture?: {
     captureKey?: string;
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
@@ -379,6 +380,7 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
+        capturePreSteerReplies: params.capturePreSteerReplies,
         beforePersistSteeredInput: params.beforePersistSteeredInput,
         onInputSubmitted: (recorder) => {
           if (run.senderIsOwner) {

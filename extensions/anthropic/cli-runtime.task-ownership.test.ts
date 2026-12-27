@@ -415,67 +415,58 @@ for await (const line of createInterface({input:process.stdin})) {
   });
 });
 
-it("marks completion-only steer receipts as unknown placement and preserves started acceptance on abort", async () => {
+it("skips onInputStarted on completion-only steer receipts and preserves started acceptance on abort", async () => {
   const fixture = String.raw`
 import { createInterface } from "node:readline";
-const send = frame => process.stdout.write(JSON.stringify(frame)+"\n");
-let hooks, input = 0;
+const send = f => process.stdout.write(JSON.stringify(f)+"\n");
+let hooks, n = 0;
 for await (const line of createInterface({input:process.stdin})) {
   const m = JSON.parse(line);
   if (m.type === "control_request") {
     hooks = m.request.hooks;
     send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
     send({type:"system",subtype:"init",session_id:"sess-receipt",capabilities:["msg_lifecycle_v1"]});
+  } else if (m.type === "user" && ++n === 1) {
+    send({type:"command_lifecycle",state:"started",command_uuid:m.uuid});
+    send({type:"control_request",request_id:"p1",request:{subtype:"hook_callback",callback_id:hooks.UserPromptSubmit[0].hookCallbackIds[0],input:{hook_event_name:"UserPromptSubmit",prompt:m.message.content}}});
+  } else if (m.type === "user" && n === 2) {
+    send({type:"assistant",uuid:"r2",message:{id:"m2",role:"assistant",content:[{type:"text",text:"answer"}]}});
+    send({type:"command_lifecycle",state:"completed",command_uuid:m.uuid});
+    send({type:"system",subtype:"ready_2"});
   } else if (m.type === "user") {
-    input++;
-    if (input === 1) {
-      send({type:"command_lifecycle",state:"started",command_uuid:m.uuid});
-      send({type:"control_request",request_id:"prompt-1",request:{
-        subtype:"hook_callback",callback_id:hooks.UserPromptSubmit[0].hookCallbackIds[0],
-        input:{hook_event_name:"UserPromptSubmit",prompt:m.message.content},
-      }});
-    } else if (input === 2) {
-      send({type:"assistant",uuid:"reply-after-steer",message:{id:"m2",role:"assistant",content:[{type:"text",text:"answer"}]}});
-      send({type:"command_lifecycle",state:"completed",command_uuid:m.uuid});
-      send({type:"system",subtype:"ready_2"});
-    } else {
-      send({type:"assistant",uuid:"queued-before-stop",message:{id:"m3",role:"assistant",content:[{type:"text",text:"queued"}]}});
-      send({type:"command_lifecycle",state:"started",command_uuid:m.uuid});
-    }
-  } else if (m.type === "control_response" && m.response?.request_id === "prompt-1") {
+    send({type:"assistant",uuid:"r3",message:{id:"m3",role:"assistant",content:[{type:"text",text:"queued"}]}});
+    send({type:"command_lifecycle",state:"started",command_uuid:m.uuid});
+  } else if (m.type === "control_response" && m.response?.request_id === "p1") {
     send({type:"system",subtype:"ready_1"});
   }
-}
-`;
-  const context = await harness.context(fixture, { liveSession: createLiveSession() });
+}`;
   const abortController = new AbortController();
   let injection: CliBackendMessageInjection | undefined;
   const iter = executeClaudeCli(
     withClaudeCliTestDeadline({
-      ...context,
+      ...(await harness.context(fixture, { liveSession: createLiveSession() })),
       abortSignal: abortController.signal,
-      registerMessageInjection: (value) => {
-        injection = value;
+      registerMessageInjection: (v) => {
+        injection = v;
       },
     }),
   )[Symbol.asyncIterator]();
-  let completionReceipt:
-    | Awaited<ReturnType<CliBackendMessageInjection["queueMessage"]>>
-    | undefined;
-  let stopReceipt: Awaited<ReturnType<CliBackendMessageInjection["queueMessage"]>> | undefined;
+  const seen = { cStarted: false, cBoundary: false, sStarted: false, sBoundary: false };
+  let completionReceipt, stopReceipt, stopBeforePersist: Promise<void> | undefined;
   try {
-    for (;;) {
-      const next = await iter.next();
-      if (next.done) {
-        break;
-      }
+    for (let next = await iter.next(); !next.done; next = await iter.next()) {
       if (next.value.subtype === "ready_1") {
-        completionReceipt = await injection!.queueMessage("completion-only", async (submit) => {
-          submit();
+        completionReceipt = await injection!.queueMessage("c", async (s) => s(), {
+          onInputBoundary: () => (seen.cBoundary = true),
+          onInputStarted: () => (seen.cStarted = true),
         });
       } else if (next.value.subtype === "ready_2") {
-        stopReceipt = await injection!.queueMessage("stop-while-queued", async (submit) => {
-          submit();
+        stopReceipt = await injection!.queueMessage("s", async (s) => s(), {
+          onInputBoundary: () => (seen.sBoundary = true),
+          onInputStarted: (b) => {
+            seen.sStarted = true;
+            stopBeforePersist = b;
+          },
         });
         abortController.abort(new Error("user-stop"));
         break;
@@ -484,10 +475,9 @@ for await (const line of createInterface({input:process.stdin})) {
   } finally {
     await iter.return?.().catch(() => {});
   }
-  expect(completionReceipt).toEqual({
-    cliSessionId: "sess-receipt",
-    externalId: expect.any(String),
-  });
-  expect(stopReceipt).toMatchObject({ cliSessionId: "sess-receipt", placementKnown: true });
-  await expect(stopReceipt?.beforePersist).resolves.toBeUndefined();
+  const shape = { cliSessionId: "sess-receipt", externalId: expect.any(String) };
+  expect(completionReceipt).toEqual(shape);
+  expect(stopReceipt).toEqual(shape);
+  await expect(stopBeforePersist).resolves.toBeUndefined();
+  expect(seen).toEqual({ cStarted: false, cBoundary: false, sStarted: true, sBoundary: true });
 });

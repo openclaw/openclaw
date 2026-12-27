@@ -55,9 +55,9 @@ type ClaudeCliTurn = {
     {
       text: string;
       promptContext?: CliBackendExecuteContextV2["promptContext"];
-      started: ReturnType<
-        typeof createDeferred<{ placementKnown: boolean; beforePersist?: Promise<void> }>
-      >;
+      started: ReturnType<typeof createDeferred<void>>;
+      onInputBoundary?: () => void;
+      onInputStarted?: (beforePersist?: Promise<void>) => void;
     }
   >;
   heldResult?: Record<string, unknown>;
@@ -307,14 +307,20 @@ async function injectInput(
   options?: Parameters<CliBackendMessageInjection["queueMessage"]>[2],
 ) {
   const uuid = randomUUID();
-  const started = createDeferred<{ placementKnown: boolean; beforePersist?: Promise<void> }>();
+  const started = createDeferred<void>();
   void started.promise.catch(() => {});
   let written: Promise<void> | undefined;
   await withCurrent(() => {
     if (!session.transport || !canInjectInput(session, turn)) {
       throw new Error("The Claude CLI turn cannot accept more input.");
     }
-    turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
+    turn.injectedInputs.set(uuid, {
+      text,
+      started,
+      promptContext: options?.promptContext,
+      onInputBoundary: options?.onInputBoundary,
+      onInputStarted: options?.onInputStarted,
+    });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
       createClaudeUserInput({
@@ -337,21 +343,9 @@ async function injectInput(
     throw error;
   }
   options?.onInputWritten?.();
-  const receipt = await started.promise;
+  await started.promise;
   const { nativeSessionId: cliSessionId } = session;
-  return cliSessionId
-    ? {
-        cliSessionId,
-        externalId: uuid,
-        ...(receipt.placementKnown ? { placementKnown: true } : {}),
-        ...(receipt.beforePersist ? { beforePersist: receipt.beforePersist } : {}),
-      }
-    : receipt.placementKnown
-      ? {
-          placementKnown: true,
-          ...(receipt.beforePersist ? { beforePersist: receipt.beforePersist } : {}),
-        }
-      : undefined;
+  return cliSessionId ? { cliSessionId, externalId: uuid } : undefined;
 }
 
 function closeSession(session: ClaudeCliSession, error?: unknown) {
@@ -462,21 +456,30 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     if (message.state === "started" && message.command_uuid === turn.inputUuid) {
       turn.inputStarted = true;
     }
-    const enqueueBarrier = (): Promise<void> | undefined => {
-      if (turn.events.readableLength === 0) {
-        return undefined;
-      }
-      const barrier = createDeferred<void>();
-      (turn.pendingInputBarriers ??= []).push(barrier.resolve);
-      turn.events.write({ [INPUT_STARTED_BARRIER]: barrier.resolve });
-      return barrier.promise;
-    };
     const injectedUuid =
       typeof message.command_uuid === "string" ? message.command_uuid : undefined;
     const injected = injectedUuid ? turn.injectedInputs.get(injectedUuid) : undefined;
     if (injected && injectedUuid && message.state === "started") {
       turn.promptInputUuid = injectedUuid;
-      injected.started.resolve({ placementKnown: true, beforePersist: enqueueBarrier() });
+      if (turn.events.readableLength === 0) {
+        injected.onInputBoundary?.();
+        injected.onInputStarted?.(undefined);
+      } else {
+        const barrier = createDeferred<void>();
+        let ran = false;
+        const run = () => {
+          if (ran) {
+            return;
+          }
+          ran = true;
+          injected.onInputBoundary?.();
+          barrier.resolve();
+        };
+        (turn.pendingInputBarriers ??= []).push(run);
+        turn.events.write({ [INPUT_STARTED_BARRIER]: run });
+        injected.onInputStarted?.(barrier.promise);
+      }
+      injected.started.resolve();
       await emitHeldInterimResult(turn);
     } else if (
       injected &&
@@ -487,7 +490,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         message.state === "refused")
     ) {
       if (message.state === "completed") {
-        injected.started.resolve({ placementKnown: false });
+        injected.started.resolve();
       } else {
         injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
       }
