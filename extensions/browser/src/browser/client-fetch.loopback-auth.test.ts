@@ -338,6 +338,23 @@ describe("fetchBrowserJson loopback auth", () => {
     expect(error).toMatchObject({ name: "BrowserServiceError", code: body.code, status: 500 });
   });
 
+  it("returns a malformed selector error without outage advice over HTTP", async () => {
+    const body = {
+      error:
+        'Invalid selector "#timeout{": locator.innerText: Unsupported token "{" while ' +
+        'parsing css selector "#timeout{". Did you mean to CSS.escape it? Fix the ' +
+        "selector syntax or take a fresh snapshot to pick another selector.",
+      code: "ACT_OPERATION_FAILED",
+    };
+    stubHttpError(body, 500);
+    const error = await expectThrownBrowserFetchError("http://127.0.0.1:18888/text", {
+      contains: [body.error],
+      omits: ["Retry the browser tool", "browser is currently unavailable", "Restart"],
+    });
+    expect(error.message).toBe(body.error);
+    expect(error).toMatchObject({ name: "BrowserServiceError", code: body.code, status: 500 });
+  });
+
   it("keeps authentication failure advice even with operation metadata", async () => {
     dispatchError(401, { error: "Unauthorized", code: "ACT_OPERATION_FAILED" });
     await expectThrownBrowserFetchError("/act", {

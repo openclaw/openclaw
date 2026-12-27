@@ -2,6 +2,7 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import { BrowserActionError } from "./errors.js";
 import { withPageDocumentRead } from "./pw-document-policy.js";
 import {
   filterBrowserObservations,
@@ -36,9 +37,40 @@ export async function getPageTextViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
+  let phase: "attach" | "document-check" | "default-lookup" | "selector" = "attach";
+  const deadlineError = () => {
+    if (phase === "selector") {
+      return new BrowserActionError(
+        `Page text extraction timed out after ${timeout}ms${
+          opts.selector ? ` waiting for selector ${JSON.stringify(opts.selector)}` : ""
+        }. Take a fresh snapshot${opts.selector ? " or try another selector" : ""}.`,
+      );
+    }
+    if (phase === "attach") {
+      return new Error(
+        `Page text extraction timed out after ${timeout}ms while attaching to the browser page ` +
+          "(Playwright attach did not complete). Check that the browser/CDP endpoint is running " +
+          "and reachable; if this is a sandboxed session, check that the sandbox browser is running.",
+      );
+    }
+    if (phase === "default-lookup") {
+      return new Error(
+        `Page text extraction timed out after ${timeout}ms while looking up the default ` +
+          "text element (the article/main lookup did not complete). Check that the " +
+          "browser/CDP endpoint is running and reachable; if this is a sandboxed " +
+          "session, check that the sandbox browser is running.",
+      );
+    }
+    return new Error(
+      `Page text extraction timed out after ${timeout}ms while checking the current document ` +
+        "(the committed-document check did not complete). Retry the read; if it keeps timing " +
+        "out, check that the browser/CDP endpoint is running and reachable.",
+    );
+  };
   const read = async () => {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
+    phase = "document-check";
     return await withPageDocumentRead(
       page,
       { ...opts, signal },
@@ -50,6 +82,7 @@ export async function getPageTextViaPlaywright(
           run: async (assertCurrent) => {
             let locator = page.locator(opts.selector ?? "body").first();
             if (!opts.selector) {
+              phase = "default-lookup";
               for (const selector of ["article", "main"]) {
                 const candidate = page.locator(selector).first();
                 const count = await candidate.count();
@@ -60,11 +93,42 @@ export async function getPageTextViaPlaywright(
                 }
               }
             }
-            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
-            const text = await locator.innerText({
-              timeout: Math.max(1, deadline - performance.now()),
-              signal,
-            });
+            phase = "selector";
+            let text: string;
+            try {
+              // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
+              text = await locator.innerText({
+                timeout: Math.max(1, deadline - performance.now()),
+                signal,
+              });
+            } catch (error) {
+              const timedOut = error instanceof Error && error.name === "TimeoutError";
+              if (timedOut && !opts.signal?.aborted) {
+                throw deadlineError();
+              }
+              const primary =
+                error instanceof Error
+                  ? (error.message.split("\nCall log:", 1)[0]?.trim() ?? "")
+                  : "";
+              const detail = primary.replaceAll("\n", " ");
+              if (
+                opts.selector &&
+                (/\b(?:unsupported|unexpected) token\b[\s\S]*\bwhile parsing (?:css )?selector\b/i.test(
+                  primary,
+                ) ||
+                  /^(?:[^\n:]+:\s*)?Error while parsing css selector "[\s\S]*"\. Did you mean to CSS\.escape it\?$/.test(
+                    primary,
+                  ))
+              ) {
+                const separator = /[.!?]$/.test(detail) ? " " : ". ";
+                throw new BrowserActionError(
+                  `Invalid selector ${JSON.stringify(opts.selector)}: ${detail}${separator}` +
+                    "Fix the selector syntax or take a fresh snapshot to pick another selector.",
+                );
+              }
+              throw error;
+            }
+            phase = "document-check";
             assertCurrent();
             return text;
           },
@@ -73,7 +137,7 @@ export async function getPageTextViaPlaywright(
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {
-      const error = new Error(`Page text extraction timed out after ${timeout}ms`);
+      const error = deadlineError();
       controller.abort(error);
       return error;
     },
