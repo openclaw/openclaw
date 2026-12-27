@@ -126,6 +126,20 @@ it.each([
   },
 );
 
+it.each(["", "   "])(
+  "rejects blank --provider %j before routing models auth list to the Gateway",
+  async (provider) => {
+    await expect(runAuth(["auth", "list", "--provider", provider, "--json"])).rejects.toMatchObject(
+      {
+        name: "ExpectedCliError",
+        message: "--provider must not be blank",
+      },
+    );
+    expect(mocks.gateway).not.toHaveBeenCalled();
+    expectNoLocalAdmission();
+  },
+);
+
 it.each([
   ["list", { profiles: [] }],
   ["order get", { order: null }],
