@@ -325,35 +325,6 @@ it.each([{ ids: [] as string[] }, { ids: ["ultra"] }])(
   },
 );
 
-it.each([undefined, { agentRuntime: { id: "auto", source: "implicit" as const } }])(
-  "promotes levels of the inherited runtime, not the primary one, for session %j",
-  (session) => {
-    const levels = (ids: string[]) => ids.map((id) => ({ id, label: id }));
-    const entry = model({
-      agentRuntime: { id: "primary", source: "model" },
-      thinkingLevels: levels(["low", "high"]),
-      runtimeChoices: [
-        {
-          agentRuntime: { id: "alternative", source: "model" },
-          thinkingLevels: levels(["low", "medium"]),
-        },
-      ],
-    });
-    const profile = resolveThinkingProfileForSession(
-      session,
-      {
-        modelProvider: entry.provider,
-        model: entry.id,
-        contextTokens: null,
-        agentRuntime: { id: "alternative", source: "defaults" },
-        thinkingLevels: [{ id: "high", label: "high", fallback: true }],
-      },
-      [entry],
-    );
-    expect(profile?.thinkingLevels?.map(({ id }) => id)).toEqual(["low", "medium"]);
-  },
-);
-
 it.each([
   { configured: "high", expected: "high" },
   { configured: "xhigh", expected: "medium" },
@@ -379,3 +350,37 @@ it.each([
     expect(state.inherited.value).toBe(expected);
   },
 );
+
+it("keeps the roster profile for submission and commands while the slider recovers", () => {
+  const entry = model({
+    agentRuntime: { id: "harness", source: "implicit" },
+    thinkingLevels: ["low", "medium", "high"].map((id) => ({ id, label: id })),
+    thinkingDefault: "medium",
+  });
+  const session = {
+    ...sessionFor(entry),
+    agentRuntime: { id: "auto", source: "implicit" as const },
+    thinkingLevels: [{ id: "high", label: "high", fallback: true }],
+  };
+  expect(resolveThinkingProfileForSession(session, undefined, [entry])?.thinkingLevels).toEqual(
+    session.thinkingLevels,
+  );
+  expect(isThinkingLevelOptionForSession(session, undefined, "low", [entry])).toBe(false);
+  expect(select({ session, catalog: [entry] }).options.map(({ value }) => value)).toEqual([
+    "low",
+    "medium",
+    "high",
+  ]);
+});
+
+it("does not recover levels of a conflicting concrete runtime", () => {
+  const entry = model({ thinkingLevels: [{ id: "low", label: "low" }] });
+  const session = {
+    ...sessionFor(entry),
+    agentRuntime: { id: "codex", source: "implicit" as const },
+    thinkingLevels: [{ id: "high", label: "high", fallback: true }],
+  };
+  expect(select({ session, catalog: [entry] }).options.map(({ value }) => value)).not.toContain(
+    "low",
+  );
+});

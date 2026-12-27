@@ -23,11 +23,11 @@ import {
 } from "../../lib/chat/model-select-state.ts";
 import {
   normalizeThinkingOptionValue,
+  resolveThinkingDisplayProfile,
   resolveThinkingProfileForSession,
   type ChatThinkingTarget,
 } from "../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
-import { resolveModelRuntimeEntry } from "../../lib/model-runtime-choice.ts";
 import { draftCloudProfileSupportsExecutionMode, type DraftCloudProfile } from "./discovery.ts";
 
 registerNewSessionSetupEnglish();
@@ -55,62 +55,6 @@ type DraftModelControlSelection = {
   thinkingLevel: string;
   fastMode?: FastMode;
 };
-
-function resolveDraftInheritedRuntime(
-  target: DraftModelTarget | null,
-  agent?: GatewayAgentRow,
-  defaults?: SessionsListResult["defaults"],
-) {
-  const model = target?.model ?? agent?.model?.primary;
-  const matchingDefaults =
-    defaults?.model === model && defaults?.modelProvider === (target?.provider ?? undefined)
-      ? defaults
-      : undefined;
-  return {
-    matchingDefaults,
-    agentRuntime:
-      agent?.agentRuntime ?? matchingDefaults?.agentRuntime ?? target?.entry?.agentRuntime,
-  };
-}
-
-function hasDraftRuntimeRow(
-  entry: ModelCatalogEntry | undefined,
-  runtime: string | undefined,
-): boolean {
-  if (!entry) {
-    return false;
-  }
-  if (!runtime || runtime === "auto" || runtime === "default") {
-    return true;
-  }
-  return (
-    (!entry.agentRuntime?.id && !entry.runtimeChoices?.length) ||
-    resolveModelRuntimeEntry(entry, runtime) !== undefined
-  );
-}
-
-export function isDraftCatalogAnswered(
-  metadata: NewSessionModelMetadata,
-  target: DraftModelTarget | null,
-  agent?: GatewayAgentRow,
-  defaults?: SessionsListResult["defaults"],
-): boolean {
-  const pending = metadata.pendingProviders ?? [];
-  if (!metadata.hasSnapshot || metadata.displayOnly) {
-    return false;
-  }
-  if (!metadata.catalog.length && (metadata.refreshFailed || pending.length)) {
-    return false;
-  }
-  const runtime = resolveDraftInheritedRuntime(target, agent, defaults).agentRuntime?.id;
-  if (!target || hasDraftRuntimeRow(target.entry, runtime)) {
-    return true;
-  }
-  return (
-    !metadata.refreshFailed &&
-    !pending.some((provider) => normalizeChatModelProviderId(provider) === target.provider)
-  );
-}
 
 export function resolveDraftDefaultModelTarget(params: {
   agent?: GatewayAgentRow;
@@ -175,21 +119,9 @@ export function resolveDraftModelControls(params: {
   );
   const entry = selectedTarget?.entry ?? defaultTarget?.entry;
   const contextWindow = selection.contextWindow || entry?.contextWindowDefault;
-  const inherited = resolveDraftInheritedThinking(
-    defaultTarget,
-    metadata.catalog,
-    isDraftCatalogAnswered(
-      metadata,
-      defaultTarget,
-      policy?.restricted ? undefined : agent,
-      policy?.restricted ? undefined : defaults,
-    ),
-    policy?.restricted ? undefined : agent,
+  const thinkingProfile = resolveThinkingDisplayProfile(
+    resolveDraftThinkingTarget(defaultTarget, policy?.restricted ? undefined : agent),
     policy?.restricted ? undefined : defaults,
-  );
-  const thinkingProfile = resolveThinkingProfileForSession(
-    inherited.session,
-    inherited.defaults,
     metadata.catalog,
   );
   const modelCatalogState: ChatModelCatalogState = {
@@ -226,7 +158,7 @@ export function resolveDraftModelControls(params: {
       modelProvider: defaultTarget?.provider ?? null,
       model: defaultTarget?.model ?? null,
       contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
-      agentRuntime: thinkingProfile?.agentRuntime ?? inherited.session.agentRuntime,
+      agentRuntime: thinkingProfile?.agentRuntime,
       thinkingLevels: thinkingProfile?.thinkingLevels,
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
@@ -248,49 +180,6 @@ function resolveDraftThinkingTarget(
     thinkingOptions: agent?.thinkingOptions,
     thinkingDefault: agent?.thinkingDefault ?? runtimeEntry?.thinkingDefault,
     thinkingLevel: selection?.thinkingLevel || undefined,
-  };
-}
-
-function resolveDraftInheritedThinking(
-  target: DraftModelTarget | null,
-  catalog: ModelCatalogEntry[],
-  catalogAnswered: boolean,
-  agent?: GatewayAgentRow,
-  defaults?: SessionsListResult["defaults"],
-) {
-  const roster = resolveDraftThinkingTarget(target, agent);
-  if (!catalogAnswered) {
-    return { session: roster, defaults };
-  }
-  const { matchingDefaults, agentRuntime } = resolveDraftInheritedRuntime(target, agent, defaults);
-  const row = resolveThinkingProfileForSession(
-    {
-      model: roster.model,
-      modelProvider: roster.modelProvider,
-      agentRuntime,
-    },
-    undefined,
-    catalog,
-  );
-  if (!row?.thinkingLevels) {
-    return {
-      session: { model: roster.model, modelProvider: roster.modelProvider, agentRuntime },
-      defaults: undefined,
-    };
-  }
-  const rosterDefault = agent?.thinkingDefault ?? matchingDefaults?.thinkingDefault;
-  const confirmed = row.thinkingLevels.some(
-    (level) => !level.fallback && level.id === rosterDefault,
-  );
-  return {
-    session: {
-      ...roster,
-      agentRuntime,
-      thinkingLevels: row.thinkingLevels,
-      thinkingOptions: undefined,
-      thinkingDefault: confirmed ? rosterDefault : row.thinkingDefault,
-    },
-    defaults: undefined,
   };
 }
 
@@ -428,12 +317,10 @@ export function resolveDraftAgentRuntime(params: {
 export function reconcileDraftModelSelection(params: {
   model: string;
   linkedModel?: string;
-  keepUnlisted?: boolean;
   agentRuntime?: string;
   thinkingLevel: string;
   fastMode?: FastMode;
   modelSwitch?: boolean;
-  confirmedThinkingOnly?: boolean;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
@@ -455,15 +342,11 @@ export function reconcileDraftModelSelection(params: {
       selectedTarget.entry.available === false ||
       selectedTarget.entry.manualSelectionAllowed === false)
   ) {
-    if (
-      params.linkedModel ||
-      (params.keepUnlisted && !selectedTarget?.entry) ||
-      (params.agentRuntime && params.agentRuntime !== "openclaw")
-    ) {
+    if (params.linkedModel || (params.agentRuntime && params.agentRuntime !== "openclaw")) {
       return {
         model: requestedModel,
         agentRuntime: params.agentRuntime,
-        thinkingLevel: params.confirmedThinkingOnly ? "" : params.thinkingLevel,
+        thinkingLevel: params.thinkingLevel,
         fastMode: params.fastMode,
         repaired: false,
       };
@@ -497,36 +380,20 @@ export function reconcileDraftModelSelection(params: {
   if (!params.thinkingLevel) {
     return { ...selection, thinkingLevel: "", repaired };
   }
-  const inherited = selected
-    ? undefined
-    : resolveDraftInheritedThinking(
-        defaultTarget,
-        params.catalog,
-        Boolean(params.confirmedThinkingOnly),
-        agent,
-        defaults,
-      );
   const thinkingProfile = resolveThinkingProfileForSession(
-    inherited?.session ??
-      resolveDraftThinkingTarget(selectedTarget, undefined, {
-        agentRuntime: params.agentRuntime,
-      }),
-    inherited?.defaults,
+    resolveDraftThinkingTarget(selectedTarget ?? defaultTarget, selected ? undefined : agent, {
+      agentRuntime: params.agentRuntime,
+    }),
+    selected ? undefined : defaults,
     params.catalog,
   );
   const authoritativeLevels = thinkingProfile?.thinkingLevels;
   const normalizedThinking = normalizeThinkingOptionValue(params.thinkingLevel);
   const supported = authoritativeLevels?.some(
-    (level) =>
-      !(params.confirmedThinkingOnly && level.fallback) &&
-      normalizeThinkingOptionValue(level.id) === normalizedThinking,
+    (level) => normalizeThinkingOptionValue(level.id) === normalizedThinking,
   );
-  const rejected =
-    authoritativeLevels !== undefined || params.confirmedThinkingOnly
-      ? !supported
-      : targetEntry?.reasoning === false;
-  if (rejected) {
-    return { ...selection, thinkingLevel: "", repaired };
+  if (targetEntry?.reasoning === false || (authoritativeLevels !== undefined && !supported)) {
+    return { ...selection, thinkingLevel: "", repaired: true };
   }
   return {
     ...selection,
