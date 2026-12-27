@@ -588,48 +588,59 @@ describe("Gateway config selection before migration admission", () => {
     75_000,
   );
 
-  it("reports plugin settings hidden behind a repairable legacy roster", async () => {
-    const { root, configPath, env, options } = createFixture(
-      "openclaw-startup-repair-diagnostics-",
-    );
-    const pluginDir = path.join(root, "plugins", "schema-probe");
-    fs.mkdirSync(pluginDir, { recursive: true });
-    writeJson(path.join(pluginDir, "package.json"), {
-      name: "@openclaw/schema-probe",
-      version: "1.0.0",
-      openclaw: { extensions: ["./index.js"] },
-    });
-    fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n");
-    writeJson(path.join(pluginDir, "openclaw.plugin.json"), {
-      id: "schema-probe",
-      configSchema: {
-        type: "object",
-        additionalProperties: false,
-        required: ["endpoint"],
-        properties: { endpoint: { type: "string" } },
-      },
-    });
-    writeJson(configPath, {
-      gateway: { mode: "local" },
-      agents: { entries: { main: {}, helper: {} } },
-      plugins: {
-        load: { paths: [pluginDir] },
-        entries: { "schema-probe": { config: {} } },
-      },
-    });
-    const before = fs.readFileSync(configPath);
-    const invocation = runIsolatedModuleScript(
-      cliEnv(root, env),
-      gatewayRunCliScript(["--port", "18736"]),
-      options,
-    );
-    await expect(invocation).rejects.toMatchObject({
-      code: 78,
-      stderr: expect.stringMatching(/agents\.ownership/),
-    });
-    await expect(invocation).rejects.toMatchObject({
-      stderr: expect.stringMatching(/plugins\.entries\.schema-probe\.config\S*: .*endpoint/),
-    });
-    expect(fs.readFileSync(configPath)).toEqual(before);
-  }, 75_000);
+  it.each([false, true])(
+    "reports plugin settings hidden behind a repairable legacy roster (include=%s)",
+    async (withInclude) => {
+      const { root, configPath, env, options } = createFixture(
+        "openclaw-startup-repair-diagnostics-",
+      );
+      const pluginDir = path.join(root, "plugins", "schema-probe");
+      fs.mkdirSync(pluginDir, { recursive: true });
+      writeJson(path.join(pluginDir, "package.json"), {
+        name: "@openclaw/schema-probe",
+        version: "1.0.0",
+        openclaw: { extensions: ["./index.js"] },
+      });
+      fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n");
+      writeJson(path.join(pluginDir, "openclaw.plugin.json"), {
+        id: "schema-probe",
+        configSchema: {
+          type: "object",
+          additionalProperties: false,
+          required: ["endpoint"],
+          properties: { endpoint: { type: "string" } },
+        },
+      });
+      const gatewayPath = path.join(path.dirname(configPath), "gateway.json");
+      if (withInclude) {
+        writeJson(gatewayPath, { mode: "local" });
+      }
+      writeJson(configPath, {
+        gateway: withInclude ? { $include: "gateway.json" } : { mode: "local" },
+        agents: { entries: { main: {}, helper: {} } },
+        plugins: {
+          load: { paths: [pluginDir] },
+          entries: { "schema-probe": { config: {} } },
+        },
+      });
+      const before = fs.readFileSync(configPath);
+      const invocation = runIsolatedModuleScript(
+        cliEnv(root, env),
+        gatewayRunCliScript(["--port", "18736"]),
+        options,
+      );
+      await expect(invocation).rejects.toMatchObject({
+        code: 78,
+        stderr: expect.stringMatching(/agents\.ownership/),
+      });
+      await expect(invocation).rejects.toMatchObject({
+        stderr: expect.stringMatching(/plugins\.entries\.schema-probe\.config\S*: .*endpoint/),
+      });
+      expect(fs.readFileSync(configPath)).toEqual(before);
+      if (withInclude) {
+        expect(fs.readFileSync(gatewayPath, "utf8")).toBe(JSON.stringify({ mode: "local" }));
+      }
+    },
+    75_000,
+  );
 });

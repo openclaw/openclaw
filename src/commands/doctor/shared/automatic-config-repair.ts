@@ -208,9 +208,6 @@ async function planConfigRepair(
   });
   if (!validation) {
     if (pluginContracts && candidateIssues.length > 0) {
-      // The refused candidate is never persisted, but its validation issues are
-      // the diagnostics startup needs (e.g. a plugin setting hidden behind a
-      // repairable core error), so carry them on the snapshot being refused.
       snapshot.issues = dedupeByKey([...snapshot.issues, ...candidateIssues], (issue) =>
         JSON.stringify([issue.path, issue.message]),
       );

@@ -194,9 +194,7 @@ async function readConfigPreflightSnapshot(
               heartbeatMigration,
               env,
             );
-            if (!repair) {
-              // Planning ran on the captured write snapshot; carry any candidate
-              // validation issues it recorded onto the snapshot startup reports.
+            const mergeCapturedIssues = () => {
               const seen = new Set(
                 result.snapshot.issues.map((issue) => JSON.stringify([issue.path, issue.message])),
               );
@@ -212,6 +210,9 @@ async function readConfigPreflightSnapshot(
                   },
                 };
               }
+            };
+            if (!repair) {
+              mergeCapturedIssues();
             }
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
@@ -227,6 +228,9 @@ async function readConfigPreflightSnapshot(
                     captured.writeOptions,
                   )
                 : undefined;
+            if (!repair && !includeRepair) {
+              mergeCapturedIssues();
+            }
             const projected =
               repair?.snapshot ??
               (includeRepair?.changes.length

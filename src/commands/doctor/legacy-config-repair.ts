@@ -67,6 +67,13 @@ export function planLegacyConfigWithPluginContracts(
       ? { ok: true as const, config: migrated.config }
       : validateConfigObjectRawWithPlugins(migrated.config ?? nextConfig, { semanticValidation });
   if (!validated.ok) {
+    const seen = new Set(
+      configSnapshot.issues.map((issue) => JSON.stringify([issue.path, issue.message])),
+    );
+    configSnapshot.issues = [
+      ...configSnapshot.issues,
+      ...validated.issues.filter((issue) => !seen.has(JSON.stringify([issue.path, issue.message]))),
+    ];
     return undefined;
   }
 
