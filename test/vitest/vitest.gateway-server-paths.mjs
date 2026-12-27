@@ -411,6 +411,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/talk/relay/index.test.ts",
   "src/gateway/talk/relay/transcript-readiness.test.ts",
   "src/gateway/talk/relay/unannounced-response.test.ts",
+  "src/gateway/talk/relay/xai-interruption.test.ts",
   "src/gateway/test-helpers.acquisition.test.ts",
   "src/gateway/tool-resolution.cron-capture.test.ts",
   "src/gateway/tool-resolution.swarm-collector.test.ts",

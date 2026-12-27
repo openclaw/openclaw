@@ -80,7 +80,7 @@ export function createTalkRealtimeRelaySession(
     params.connId,
     "realtime relay",
   );
-  const { publicModel, publicError, voice, ...voiceSelection } =
+  const { publicModel, publicError, reconnectFailureMessage, voice, ...voiceSelection } =
     resolveTalkRealtimeRelayPresentation(params);
   const relaySessionId = randomUUID();
   const expiresAtMs = Date.now() + RELAY_SESSION_TTL_MS;
@@ -351,6 +351,14 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       if (event.direction !== "server") {
+        if (
+          !failureEmitted &&
+          (event.type === "session.reconnect.blocked" ||
+            event.type === "session.reconnect.exhausted")
+        ) {
+          failureEmitted = true;
+          emitError(realtimeRelayIssue(reconnectFailureMessage(event.detail), "stream"));
+        }
         return;
       }
       if (event.type === "response.created") {
