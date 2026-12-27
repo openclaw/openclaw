@@ -235,21 +235,21 @@ export function preparePluginToolExecutionCapabilities(params: {
                   token: spec.finalizeToken,
                 });
               });
+              if (!spec.launch && input !== undefined && spec.stdinMode !== "pipe-open") {
+                throw new Error("This sandbox backend does not support piped command input.");
+              }
+              await spec.prepareCurrent?.();
+              for (const assertInstallation of checks) {
+                await assertInstallation(spec);
+              }
+              assertCurrent();
+              spec.assertCurrent?.();
               resources.defer(async () => {
                 if (!completed) {
                   await runOutsideCommandProcessScope(() => cleanup.terminate());
                 }
               });
-              const prepareCommand = async () => {
-                await spec.prepareCurrent?.();
-                for (const assertInstallation of checks) {
-                  await assertInstallation(spec);
-                }
-                assertCurrent();
-                spec.assertCurrent?.();
-              };
               if (spec.launch) {
-                await prepareCommand();
                 const remote = await spec.launch(combined);
                 resources.defer(() => remote.dispose());
                 const output = { stdout: "", stderr: "" };
@@ -296,10 +296,6 @@ export function preparePluginToolExecutionCapabilities(params: {
                 }
                 return { ...output, code: exit.code ?? 1 };
               }
-              if (input !== undefined && spec.stdinMode !== "pipe-open") {
-                throw new Error("This sandbox backend does not support piped command input.");
-              }
-              await prepareCommand();
               const result = await runCommandWithTimeout(spec.argv, {
                 executionIntent: "agent-tool",
                 executionScopeKey: params.sessionKey,

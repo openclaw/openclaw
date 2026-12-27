@@ -154,10 +154,12 @@ it("retains selected installation identity after sandbox prompt remapping and bu
 });
 
 it("checks a native attestation before launching a command for the selected source", async () => {
-  const { sandbox, snapshot, installedRoots, finalize } = sandboxFixture();
+  const { sandbox, snapshot, installedRoots, finalize, terminate } = sandboxFixture();
   const sourceRoot = { realPath: "/managed/autoreview", dev: "1", ino: "2" };
   snapshot.resolvedSkills![0]!.resourceRootIdentity = sourceRoot;
-  const assertCommand = vi.fn().mockRejectedValue(new Error("Installation changed"));
+  const changed = new Error("Installation changed");
+  const assertCommand = vi.fn().mockRejectedValue(changed);
+  terminate.mockRejectedValue(new Error("No launched process"));
   const attest = vi.fn(async () => ({ assertCommand }));
   sandbox.backend!.capabilities = {};
   sandbox.backend!.attestInstalledSkill = attest;
@@ -180,9 +182,8 @@ it("checks a native attestation before launching a command for the selected sour
     stdout: "ordinary",
   });
   expect(assertCommand).not.toHaveBeenCalled();
-  await expect(consumer.run({ argv: ["installed-helper"] })).rejects.toThrow(
-    "Installation changed",
-  );
+  await expect(consumer.run({ argv: ["installed-helper"] })).rejects.toBe(changed);
+  expect(terminate).not.toHaveBeenCalled();
   expect(assertCommand).toHaveBeenCalledOnce();
   expect(run).toHaveBeenCalledOnce();
   expect(finalize).toHaveBeenCalledTimes(2);
@@ -289,11 +290,33 @@ it.each([
   if (kind !== "cancelled") {
     expect(run).not.toHaveBeenCalled();
   }
-  if (kind !== "stdin") {
-    expect(fixture.terminate).toHaveBeenCalledOnce();
-  }
+  expect(fixture.terminate).toHaveBeenCalledTimes(kind === "cancelled" ? 1 : 0);
   expect(fixture.finalize).toHaveBeenCalledOnce();
 });
+
+it.each(["local", "backend"] as const)(
+  "reaps an attempted %s launch that rejects before returning a process",
+  async (route) => {
+    const fixture = sandboxFixture();
+    const error = new Error("Launch did not return a process");
+    const launch = vi.fn().mockRejectedValue(error);
+    if (route === "backend") {
+      fixture.sandbox.backend!.buildExecSpec = async () => ({
+        argv: [],
+        env: {},
+        stdinMode: "pipe-closed",
+        launch,
+      });
+    } else {
+      run.mockRejectedValue(error);
+    }
+    const command = fixture.capabilities().sandbox!;
+    await expect(command.run({ argv: ["helper"] })).rejects.toBe(error);
+    expect(route === "backend" ? launch : run).toHaveBeenCalledOnce();
+    expect(fixture.terminate).toHaveBeenCalledOnce();
+    expect(fixture.finalize).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }));
+  },
+);
 
 it("releases managed workspace admission while the helper waits for exchange commands", async () => {
   const fixture = sandboxFixture();
