@@ -109,7 +109,19 @@ export function mcpStdioTraceTarget(
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;
     } else if (env.PATH !== undefined) {
-      executable = resolveExecutableFromPathEnv(command, env.PATH, env, { cwd, useCache: false });
+      const search =
+        process.platform === "linux" ? [env.PATH] : new Set(env.PATH.split(path.delimiter));
+      for (const entry of search) {
+        const match = resolveExecutableFromPathEnv(command, entry, env, { cwd, useCache: false });
+        if (!match) {
+          continue;
+        }
+        const file = fs.realpathSync.native(match);
+        if (executable && executable !== file) {
+          return undefined;
+        }
+        executable = file;
+      }
     }
     if (!executable || !isExecutableFile(executable) || !fs.statSync(cwd).isDirectory()) {
       return undefined;

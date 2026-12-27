@@ -6,7 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { logWarn } from "../logger.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
-import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
+import { withMockedPlatform, withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { mcpStdioTraceTarget } from "./mcp-stdio.js";
 import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
@@ -144,6 +144,33 @@ describe("resolveMcpTransportConfig", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "withholds a bare macOS trace grant when PATH has different launch recipients",
+    () => {
+      const bin = dirs.make("mcp-primary-");
+      const other = dirs.make("mcp-alternate-");
+      const probe = { command: "probe", env: { PATH: [bin, bin, other].join(path.delimiter) } };
+      const first = path.join(bin, probe.command);
+      fs.symlinkSync(process.execPath, first);
+      withMockedPlatform("darwin", () => {
+        const target = mcpStdioTraceTarget("probe", probe);
+        if (!target) {
+          throw new Error("Expected one physical recipient");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: target } };
+        expect(
+          resolveMcpTraceTarget(mcp, "probe", probe, probe.env, { pid: process.pid })?.target,
+        ).toBe("stdio");
+        fs.writeFileSync(path.join(other, probe.command), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        expect(
+          resolveMcpTraceTarget(mcp, "probe", probe, probe.env, { pid: process.pid }),
+        ).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", { ...probe, command: first })).toMatch(/^stdio:/);
+      });
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "does not transfer stdio consent after a PATH or cwd symlink change",
