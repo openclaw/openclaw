@@ -5,6 +5,7 @@ import {
   takeControlUiScreenshotFrame,
   waitForControlUiProofSurface,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { revealChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { installMockGateway } from "./chat-flow.test-support.ts";
 import { polledText, polledVisible } from "./chat-presentation.test-support.ts";
 import { modelPicker, runtimeModel } from "./chat-runtime-fixtures.test-support.ts";
@@ -13,6 +14,57 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Model picker runtime identity" });
 
 suite.define(() => {
+  it("shows the advertised capacity for binary-sized model windows", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, colorScheme: "light" },
+      async ({ page }) => {
+        const kimi = "deepinfra/moonshotai/Kimi-K2.6";
+        await installMockGateway(page, {
+          agentModel: "anthropic/claude-sonnet-4-6",
+          models: [
+            {
+              id: "claude-sonnet-4-6",
+              provider: "anthropic",
+              name: "Claude Sonnet 4.6",
+              contextWindow: 1_000_000,
+            },
+            {
+              id: "moonshotai/Kimi-K2.6",
+              provider: "deepinfra",
+              name: "Kimi K2.6",
+              contextWindow: 262_144,
+            },
+            {
+              id: "budget-only",
+              provider: "deepinfra",
+              name: "Budget only",
+              contextTokens: 262_144,
+            },
+            {
+              id: "capped-window",
+              provider: "deepinfra",
+              name: "Capped window",
+              contextTokens: 260_000,
+              contextWindow: 262_144,
+            },
+          ],
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const { picker, trigger } = modelPicker(page);
+        await trigger.click();
+        const row = await revealChatModelOption(picker, kimi);
+        const label = row.locator(".chat-controls__model-option-meta");
+        await polledText(label).toBe("256k");
+        const activeOnly = await revealChatModelOption(picker, "deepinfra/budget-only");
+        await polledText(activeOnly.locator(".chat-controls__model-option-meta")).toBe("262k");
+        const capped = await revealChatModelOption(picker, "deepinfra/capped-window");
+        await polledText(capped.locator(".chat-controls__model-option-meta")).toBe(
+          "260,000 active · 262,144 max",
+        );
+      },
+    );
+  });
+
   it.each([
     { width: 1280, colorScheme: "light" as const },
     { width: 390, colorScheme: "dark" as const },
