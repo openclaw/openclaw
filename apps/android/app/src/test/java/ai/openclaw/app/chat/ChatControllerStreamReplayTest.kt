@@ -266,6 +266,24 @@ class ChatControllerStreamReplayTest {
             .notes
             .getValue("edit-1")
             .message.id
+        controller.onDisconnected("link lost")
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","defaults":{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}},"inFlightRun":{"runId":"first","text":${JsonPrimitive("$full\n\nHalfway.")}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+            {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
+            {"role":"user","content":"followup","idempotencyKey":"followup:user","timestamp":1002}
+          ]}""",
+        )
+        controller.onGatewayConnected()
+        runCurrent()
+        assertEquals(listOf("first", full, "followup", "Halfway."), visible())
+        assertEquals(
+          noteId,
+          controller.streamingAssistant.value!!
+            .visibleNotes
+            .single()
+            .message.id,
+        )
         refresh(full, "$full\n\nHalfway.", source = null)
         assertEquals(listOf("first", full, "followup", "Halfway."), visible())
         refresh(preview, "\n\nHalfway.")
@@ -398,7 +416,9 @@ class ChatControllerStreamReplayTest {
         assertEquals(ids, withStreamingNotes(listOf(later), notes).map { it.id })
         assertEquals(ids, withStreamingNotes(listOf(earlier, later), notes).map { it.id })
         val second = later.copy(idempotencyKey = "cli-assistant:a:narration:11")
-        assertEquals(ids[1], withStreamingNotes(listOf(second), notes, includePending = false).single().id)
+        val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("foreign", "edit", null, null, false))
+        val tool = later.copy(id = "tool", runId = "b", idempotencyKey = null, content = listOf(call))
+        assertEquals(listOf(ids[1], "tool"), withStreamingNotes(listOf(second, tool), notes, includePending = false).map { it.id })
         terminal("a", "lifecycle-end")
         runCurrent()
         assertEquals(
