@@ -90,14 +90,17 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
       ? result + (result.endsWith("\n") ? "" : "\n") + close.closeLine
       : result;
   };
-  const fits = (frame: DiscordFrame, payload = render(frame)) =>
-    payload !== undefined &&
-    payload.length <= maxChars &&
-    countLines(payload) <=
-      Math.max(
-        maxLines,
-        ranges.fenceAt(frame.start)?.reopenLine || ranges.fenceAt(frame.end)?.reopenLine ? 3 : 1,
-      );
+  const fits = (frame: DiscordFrame, payload = render(frame)) => {
+    if (payload === undefined || payload.length > maxChars) {
+      return false;
+    }
+    const lines = countLines(payload);
+    return (
+      lines <= maxLines ||
+      (lines <= 3 &&
+        Boolean(ranges.fenceAt(frame.start)?.reopenLine || ranges.fenceAt(frame.end)?.reopenLine))
+    );
+  };
   const flush = (frame: DiscordFrame) => {
     let end = ranges.overlaps(frame.start, frame.end)
       ? ranges.cutBoundary(frame.start, frame.end)
