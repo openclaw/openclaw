@@ -199,6 +199,7 @@ describe("mime detection", () => {
   it.each([
     ["fix.diff", Buffer.from("diff --git a/a.ts b/a.ts\n"), "text/x-diff"],
     ["long.patch", Buffer.from(`a${"\u00e9".repeat(5000)}`), "text/x-diff"],
+    ["tail.patch", Buffer.concat([Buffer.from("+".repeat(9000)), Buffer.from([0xff])]), undefined],
     ["name-only.patch", undefined, "text/x-diff"],
     ["binary.patch", Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]), undefined],
     ["latin1.diff", Buffer.from("caf\u00e9\n", "latin1"), undefined],

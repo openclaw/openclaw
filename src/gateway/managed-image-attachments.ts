@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import timers from "node:timers/promises";
 import { maxBytesForKind, mediaKindFromMime } from "@openclaw/media-core/constants";
-import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import { mimeRequiresTextBytes, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -1135,7 +1135,9 @@ export async function createManagedOutgoingMediaBlocks(params: {
               ),
             });
         savedOriginalPath = savedOriginal.path;
-        let savedOriginalContentType = savedOriginal.contentType ?? item.mimeType;
+        let savedOriginalContentType =
+          savedOriginal.contentType ??
+          (mimeRequiresTextBytes(item.mimeType) ? undefined : item.mimeType);
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
         }

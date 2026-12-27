@@ -172,8 +172,8 @@ export function assertHostReadMediaAllowed(params: {
     throw new HostReadMediaTypeError(HOST_READ_DECLARED_TEXT_ERROR);
   }
   if (
-    declaredMime &&
-    HOST_READ_SNIFF_FIRST_TEXT_MIMES.has(declaredMime) &&
+    normalizedMime &&
+    HOST_READ_SNIFF_FIRST_TEXT_MIMES.has(normalizedMime) &&
     !params.sniffedContentType &&
     params.buffer &&
     getValidatedHostReadText(params.buffer) !== undefined

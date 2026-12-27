@@ -107,27 +107,20 @@ const MIME_BY_EXT = /* @__PURE__ */ buildMimeByExtension({
   ".yml": "application/yaml",
 });
 
-// A .diff or .patch name is not proof of text: byte detection keeps these types only for UTF-8 text.
 const TEXT_BYTES_REQUIRED_MIMES = new Set(["text/x-diff"]);
 const TEXT_CONTROL_BYTES = new Set([0x09, 0x0a, 0x0c, 0x0d, 0x1b]);
 
-function isUtf8TextSample(buffer: Buffer): boolean {
-  let sample = buffer.subarray(0, 8192);
-  if (buffer.length > sample.length) {
-    // Drop a UTF-8 sequence cut at the sample end.
-    for (let i = sample.length - 1; i >= sample.length - 4; i--) {
-      const byte = sample[i] ?? 0;
-      if ((byte & 0xc0) !== 0x80) {
-        const width = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
-        sample = i + width > sample.length ? sample.subarray(0, i) : sample;
-        break;
-      }
-    }
-  }
+function isUtf8Text(buffer: Buffer): boolean {
   return (
-    isUtf8(sample) &&
-    !sample.some((byte) => byte === 0x7f || (byte < 0x20 && !TEXT_CONTROL_BYTES.has(byte)))
+    isUtf8(buffer) &&
+    !buffer.some((byte) => byte === 0x7f || (byte < 0x20 && !TEXT_CONTROL_BYTES.has(byte)))
   );
+}
+
+/** True when a name or metadata hint alone may not grant this type: the bytes must prove it. */
+export function mimeRequiresTextBytes(mime?: string | null): boolean {
+  const normalized = normalizeMimeType(mime);
+  return normalized !== undefined && TEXT_BYTES_REQUIRED_MIMES.has(normalized);
 }
 
 const AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME: Readonly<Record<string, string>> = {
@@ -253,12 +246,6 @@ export function mimeTypeFromFilePath(filePath?: string | null): string | undefin
   return MIME_BY_EXT[ext];
 }
 
-/** Name-only fallback after byte detection found no type; .diff and .patch need text bytes. */
-export function fallbackMimeTypeFromFilePath(filePath?: string | null): string | undefined {
-  const mime = mimeTypeFromFilePath(filePath);
-  return mime && TEXT_BYTES_REQUIRED_MIMES.has(mime) ? undefined : mime;
-}
-
 export function isAudioFileName(fileName?: string | null): boolean {
   return mediaKindFromMime(mimeTypeFromFilePath(fileName)) === "audio";
 }
@@ -280,7 +267,7 @@ export async function detectMimeWithSniff(
   const nameMime = MIME_BY_EXT[getFileExtension(opts.filePath) ?? ""];
   const extMime =
     nameMime && TEXT_BYTES_REQUIRED_MIMES.has(nameMime) && opts.buffer
-      ? isUtf8TextSample(opts.buffer)
+      ? isUtf8Text(opts.buffer)
         ? nameMime
         : undefined
       : nameMime;

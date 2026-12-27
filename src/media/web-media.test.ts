@@ -447,6 +447,7 @@ describe("loadWebMedia", () => {
     ["debug.log", "plain text\n"],
     ["secret.pdf", "secret"],
     ["binary.patch", Buffer.concat([Buffer.from(GIT_DIFF), Buffer.from([0x00, 0xff, 0x10, 0x80])])],
+    ["latin1.diff", Buffer.from(`${GIT_DIFF}+caf\u00e9\n`, "latin1")],
     ["report.html", "status,value\nok,1\n"],
     [
       "prefix-tail.csv",

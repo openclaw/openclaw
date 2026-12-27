@@ -551,6 +551,7 @@ describe("WebChat message tool internal source reply", () => {
         "0001-fix.patch": `From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fix\n\n---\n${diff}`,
         "debug.log": "plain text\n",
         "binary.patch": Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]),
+        "tail.patch": Buffer.concat([Buffer.from(diff.repeat(200)), Buffer.from([0xff])]),
       };
       await fs.mkdir(workspaceDir, { recursive: true });
       for (const [name, body] of Object.entries(files)) {
@@ -579,9 +580,9 @@ describe("WebChat message tool internal source reply", () => {
       await expect(send(outside, true)).rejects.toThrow(
         "Current-source media could not be staged.",
       );
-      await expect(send(path.join(workspaceDir, "binary.patch"), true)).rejects.toThrow(
-        "binary.patch",
-      );
+      for (const name of ["binary.patch", "tail.patch"]) {
+        await expect(send(path.join(workspaceDir, name), true)).rejects.toThrow(name);
+      }
 
       const attachments = (await loadTranscriptEvents(scope))
         .map(readTranscriptEventMessage)

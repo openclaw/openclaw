@@ -749,6 +749,28 @@ describe("createManagedOutgoingImageBlocks", () => {
     await expectPathMissing(originalsDir);
   });
 
+  it("publishes a text/x-diff hint only when the saved bytes are text", async () => {
+    const dir = path.join(stateDir, "workspace");
+    const binaryPath = path.join(dir, "cached.patch");
+    const textPath = path.join(dir, "fix.patch");
+    await writeSource(binaryPath, Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]));
+    await writeSource(textPath, Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"));
+    const create = (url: string) =>
+      createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url, mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        continueOnPrepareError: true,
+      });
+
+    expect(await create(binaryPath)).toMatchObject([{ type: "attachment_error" }]);
+    expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+    expect(await create(textPath)).toMatchObject([
+      { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } },
+    ]);
+  });
+
   it("does not serve legacy SVG records over GET", async () => {
     const body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>');
     const { attachmentId, sessionKey } = await createFixture(stateDir, {
