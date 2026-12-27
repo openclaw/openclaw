@@ -364,9 +364,7 @@ export function MembershipPanel(props: {
         heading: (element) => {
           heading = element;
         },
-        row: (key, element) => {
-          rows.set(key, element);
-        },
+        row: () => {},
       }}
     >
       <div class={["access-page", { "access-page--detail": Boolean(explicit()) }]}>
@@ -393,7 +391,16 @@ export function MembershipPanel(props: {
           </Show>
         </div>
         <div class="access-page__list" ref={(element) => (list = element)}>
-          <AccessList page={page} selected={shownParams()} preview={!explicit()} />
+          <AccessFocusContext
+            value={{
+              heading: () => {},
+              row: (key, element) => {
+                rows.set(key, element);
+              },
+            }}
+          >
+            <AccessList page={page} selected={shownParams()} preview={!explicit()} />
+          </AccessFocusContext>
         </div>
         <div class="access-page__detail" ref={(element) => (detail = element)}>
           <Show when={parent()}>

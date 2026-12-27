@@ -7,7 +7,14 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { AccessParams } from "./access-location.ts";
 import { ChoiceText } from "./access-parts.tsx";
-import { button, hostFor, linked, mountRouted, rolePicker } from "./people-page.test-support.tsx";
+import {
+  button,
+  hostFor,
+  link,
+  linked,
+  mountRouted,
+  rolePicker,
+} from "./people-page.test-support.tsx";
 
 // mock-isolation: the Control UI picker's menu is replaced by a select with the same selection contract.
 vi.mock("../../components/solid/select-picker.tsx", async () => ({
@@ -633,3 +640,42 @@ it("bolds only the button name after the sentence around it changes", () => {
   expect(container.textContent).toBe("Get a recovery kit");
   expect(container.querySelector("strong")).toBeNull();
 });
+
+it.each([false, true])(
+  "returns the keyboard to the device in the list after Back, visited through help=%s",
+  async (help) => {
+    const { container, open } = setup(true);
+    document.body.append(container);
+    const page = () => container.querySelector(".access-page");
+    // The phone layout: details replace the list.
+    Object.defineProperty(HTMLElement.prototype, "checkVisibility", {
+      configurable: true,
+      value(this: HTMLElement) {
+        const detail = page()?.classList.contains("access-page--detail") ?? false;
+        return Boolean(this.closest(".access-page__detail")) === detail;
+      },
+    });
+    try {
+      await waitForSolid(() => expect(container.textContent).toContain("Other browser"));
+      const row = () => link(container.querySelector(".access-page__list")!, "Other browser")!;
+      const detail = () => container.querySelector<HTMLElement>(".access-page__detail")!;
+      if (help) {
+        await open("Something wrong?");
+        link(detail(), "I lost a device")!.click();
+        flush();
+        link(detail(), "Other browser")!.click();
+        flush();
+      } else {
+        row().click();
+        flush();
+      }
+      expect(detail().textContent).toContain("Remove this device");
+      container.querySelector<HTMLElement>(".access-back")!.click();
+      flush();
+      await waitForSolid(() => expect(document.activeElement).toBe(row()));
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "checkVisibility");
+      container.remove();
+    }
+  },
+);
