@@ -761,7 +761,7 @@
     {"surface":"ui","key":"ui.chat.pdf-dispose","unit":"ms","fallback":1000,"locations":["ui/src/pages/chat/components/chat-pdf-worker.ts:35"]},
     {"surface":"ui","key":"ui.chat.pdf-fetch","unit":"ms","fallback":10000,"locations":["ui/src/pages/chat/components/chat-pdf-preview.tsx:94"]},
     {"surface":"ui","key":"ui.chat.pdf-worker","unit":"ms","fallback":10000,"locations":["ui/src/pages/chat/components/chat-pdf-worker.ts:128","ui/src/pages/chat/components/chat-pdf-worker.ts:69","ui/src/pages/chat/components/chat-pdf-worker.ts:86"]},
-    {"surface":"ui","key":"ui.chat.snapshot-prewarm","unit":"ms","fallback":100,"locations":["ui/src/pages/chat/session-snapshot-store.ts:99"]},
+    {"surface":"ui","key":"ui.chat.snapshot-prewarm","unit":"ms","fallback":100,"locations":["ui/src/pages/chat/session-snapshot-store.ts:98"]},
     {"surface":"ui","key":"ui.chat.subscription-retry","unit":"ms","fallback":60000,"locations":["ui/src/pages/chat/chat-history-subscription.ts:198"]},
     {"surface":"ui","key":"ui.chat.svg-fetch","unit":"ms","fallback":10000,"locations":["ui/src/pages/chat/components/chat-svg-attachment.tsx:100"]},
     {"surface":"ui","key":"ui.chat.video-transcode-idle","unit":"ms","fallback":120000,"locations":["ui/src/pages/chat/components/chat-attachment-video.ts:48"]},
