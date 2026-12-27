@@ -59,6 +59,7 @@ import { buildAfterTurnRuntimeContext } from "./attempt-prompt-helpers.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { requestImagePressure } from "./request-image-pressure.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
@@ -530,6 +531,13 @@ export async function prepareEmbeddedAttemptHistory(
   }
 
   const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
+  const compactedRetry =
+    attempt.preserveActiveTurn === "compacted" && activeContextEngine?.info.ownsCompaction
+      ? {
+          estimateMessage: requestImagePressure(attempt.model).message,
+          tools: activeSession.agent.state.tools,
+        }
+      : undefined;
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
@@ -547,15 +555,14 @@ export async function prepareEmbeddedAttemptHistory(
         attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
       reserveTokens: settingsManager.getCompactionReserveTokens(),
       systemPrompt: systemPromptText,
-      model: attempt.model,
-      tools: activeSession.agent.state.tools,
+      compactedRetry,
       inputTokens:
         activeTurn &&
         !(
           activeContextEngine?.info.ownsCompaction &&
           activeContextEngine.info.activeTurnProjection === "tool-results"
         )
-          ? estimateVariableRequestTokens(activeTurn, "")
+          ? estimateVariableRequestTokens(activeTurn, "", compactedRetry?.estimateMessage)
           : undefined,
       prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
     },

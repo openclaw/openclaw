@@ -34,7 +34,6 @@ import {
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
-import { requestImagePressure } from "../embedded-agent-runner/run/request-image-pressure.js";
 import { resolveAssembledRetryTurn } from "../embedded-agent-runner/tool-result-context-guard.js";
 import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -213,8 +212,10 @@ type HarnessContextEngineAssemblyParams = Omit<
     reserveTokens: number;
     inputTokens?: number;
     systemPrompt: string;
-    model?: Parameters<typeof requestImagePressure>[0];
-    tools?: Parameters<typeof createFreshLlmBoundaryTokenEstimator>[0]["tools"];
+    compactedRetry?: Pick<
+      Parameters<typeof createFreshLlmBoundaryTokenEstimator>[0],
+      "estimateMessage" | "tools"
+    >;
     prompt: string;
   };
 };
@@ -274,16 +275,16 @@ function resolveAssemblyHistoryTokenBudget(
     Math.max(1, budget - Math.max(0, Math.floor(reserveTokens))) -
       estimateRenderedLlmBoundaryTokenPressure({ systemPrompt, prompt, fixedTokenPressure }),
   );
-  const needsCompactedTurn =
-    params.contextEngine?.info.ownsCompaction &&
-    params.transcriptReadFence &&
-    inputTokens >= available;
-  const historyBudget = needsCompactedTurn
+  const compactedRetry =
+    params.transcriptReadFence && inputTokens >= available
+      ? params.promptBudget.compactedRetry
+      : undefined;
+  const historyBudget = compactedRetry
     ? available
     : Math.max(1, available - Math.max(0, Math.floor(inputTokens)));
   return {
     tokenBudget: tokenBudget === undefined ? historyBudget : Math.min(tokenBudget, historyBudget),
-    needsCompactedTurn,
+    compactedRetry,
   };
 }
 
@@ -382,7 +383,7 @@ export async function prepareHarnessContextEnginePrompt(
   }
   let snapshot: ContextEngineAssemblySnapshot | undefined;
   const prepared = await runWithHarnessSourceFence(params, async () => {
-    const { tokenBudget, needsCompactedTurn } = resolveAssemblyHistoryTokenBudget(
+    const { tokenBudget, compactedRetry } = resolveAssemblyHistoryTokenBudget(
       params,
       initial.estimateFixedRequest({ systemPrompt: params.promptBudget.systemPrompt }),
     );
@@ -393,21 +394,21 @@ export async function prepareHarnessContextEnginePrompt(
       const { start, compacted } = resolveAssembledRetryTurn(
         assembled.messages,
         params.transcriptReadFence,
-        needsCompactedTurn ? activeTurn : undefined,
+        compactedRetry ? activeTurn : undefined,
       );
       const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
       const turn = compacted ? repair(compacted) : activeTurn;
       let cut = 0;
-      if (needsCompactedTurn && turn && history.length) {
+      if (compactedRetry && turn && history.length) {
         const { systemPrompt, prompt, contextTokens } = params.promptBudget;
-        const estimateMessage = requestImagePressure(params.promptBudget.model).message;
+        const { estimateMessage, tools } = compactedRetry;
         const estimate = createFreshLlmBoundaryTokenEstimator({
           estimateMessage,
           systemPrompt: prependSystemPromptAdditionAfterCacheBoundary({
             systemPrompt,
             systemPromptAddition: assembled.systemPromptAddition,
           }),
-          tools: params.promptBudget.tools,
+          tools,
           retainCompletionUsage: true,
           safetyMargin: 1,
         });

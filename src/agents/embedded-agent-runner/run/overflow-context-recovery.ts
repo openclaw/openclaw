@@ -90,7 +90,7 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   };
   attemptCompactionCount: number;
   prepareCurrentTranscriptRetry: () => void;
-  markOwnedTranscriptRetry: () => void;
+  markOwnedTranscriptRetry: (reason?: "compacted") => void;
 };
 
 const REJECTED_HISTORY_NOTICE =
@@ -354,7 +354,7 @@ export async function recoverEmbeddedRunOverflow(
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
   input.state.overflowRecoveryAttempted = true;
-  const retry = () => retryFromTranscript(input);
+  const retry = () => retryFromTranscript(input, "compacted");
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,
@@ -410,14 +410,15 @@ export async function recoverEmbeddedRunOverflow(
 
 async function retryFromTranscript(
   input: EmbeddedRunOverflowRecoveryInput,
+  reason?: "compacted",
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
-  input.markOwnedTranscriptRetry();
   if (!isCurrentAttemptReplaySafe(input.attempt)) {
     input.prepareCurrentTranscriptRetry();
   } else {
     await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
     input.assertRecoveryActive();
   }
+  input.markOwnedTranscriptRetry(reason);
   return { action: "retry" };
 }
 

@@ -372,8 +372,12 @@ export function createLlmBoundaryTokenEstimatorFromFacts(params: RequestEstimato
   };
 }
 
-export function estimateVariableRequestTokens(messages: AgentMessage[], prompt: string): number {
-  const estimateTokens = createFreshLlmBoundaryTokenEstimator({});
+export function estimateVariableRequestTokens(
+  messages: AgentMessage[],
+  prompt: string,
+  estimateMessage = estimateMessageTokenPressure,
+): number {
+  const estimateTokens = createFreshLlmBoundaryTokenEstimator({ estimateMessage });
   return estimateTokens({ messages, prompt }) - estimateTokens({ messages: [], prompt: "" });
 }
 

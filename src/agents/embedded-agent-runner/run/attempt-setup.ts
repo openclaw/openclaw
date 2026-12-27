@@ -354,6 +354,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
+      compactedRetry: attempt.preserveActiveTurn === "compacted",
       retryAdmission: attempt.preserveActiveTurn
         ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
         : undefined,

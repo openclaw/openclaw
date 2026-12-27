@@ -220,13 +220,22 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
   });
 }
 
-function matchesRetryInput(original: AgentMessage, imported: AgentMessage) {
+function transcriptEntryId(message: AgentMessage) {
+  const entry: unknown = Reflect.get(message, Symbol.for("lossless-claw.transcriptEntryMeta"));
+  return isRecord(entry) ? entry.entryId : undefined;
+}
+
+function matchesRetryInput(original: AgentMessage, imported: AgentMessage, entryId?: string) {
   if (original.role !== "user" || imported.role !== "user") {
     return false;
   }
   const key = Reflect.get(imported, "idempotencyKey");
   if (key) {
     return key === Reflect.get(original, "idempotencyKey");
+  }
+  const recorded = entryId && transcriptEntryId(imported);
+  if (recorded) {
+    return recorded === entryId;
   }
   const source = extractTextFromChatContent(original.content);
   const text = extractTextFromChatContent(imported.content);
@@ -252,21 +261,21 @@ export function resolveAssembledRetryTurn(
   if (!admission?.idempotencyKey) {
     return { start: messages.length };
   }
-  let keyed = historyLengthBeforeUser(messages, admission.idempotencyKey);
-  if (keyed === messages.length && admission.entryId) {
-    const anchor = messages.findLastIndex((message) => {
-      const entry: unknown = Reflect.get(message, Symbol.for("lossless-claw.transcriptEntryMeta"));
-      return message.role === "user" && isRecord(entry) && entry.entryId === admission.entryId;
-    });
-    if (anchor >= 0) {
-      keyed = anchor;
-    }
-  }
+  const anchor = messages.findLastIndex(
+    (message) =>
+      message.role === "user" &&
+      (Reflect.get(message, "idempotencyKey") === admission.idempotencyKey ||
+        (admission.entryId && transcriptEntryId(message) === admission.entryId)),
+  );
+  const keyed = anchor < 0 ? messages.length : anchor;
   const last = messages.at(-1);
-  if (!activeTurn || last?.role !== "toolResult" || activeTurn.at(-1)?.role !== "toolResult") {
+  if (!activeTurn || last?.role !== "toolResult") {
     return { start: keyed };
   }
-  const matchesLast = (message: AgentMessage) => matchesRecordedToolResult(message, last);
+  const args = callArguments(messages.at(-2));
+  const matchesLast = (message: AgentMessage, index: number) =>
+    matchesRecordedToolResult(message, last) &&
+    isDeepStrictEqual(callArguments(activeTurn[index - 1]), args);
   const tail = activeTurn.findLastIndex(matchesLast);
   if (tail < 0 || activeTurn.findIndex(matchesLast) !== tail) {
     return { start: keyed };
@@ -313,12 +322,12 @@ export function resolveAssembledRetryTurn(
         reversed.push(resume ? call : messages[i]!);
       }
     } else if (message.role === "user") {
-      if (i === keyed) {
-        index = 0;
-      } else {
-        while (index >= 0 && !matchesRetryInput(activeTurn[index]!, message)) {
-          index--;
+      while (index >= 0) {
+        const entryId = index === 0 ? admission.entryId : undefined;
+        if (matchesRetryInput(activeTurn[index]!, message, entryId)) {
+          break;
         }
+        index--;
       }
       if (index < 0) {
         reversed.push(message);
@@ -354,6 +363,7 @@ export function installContextEngineLoopHook(params: {
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
+  compactedRetry?: boolean;
   retryAdmission?: UserTurnTranscriptAdmissionReceipt;
   getCurrentUserIdempotencyKey?: () => string | undefined;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
@@ -537,7 +547,7 @@ export function installContextEngineLoopHook(params: {
         const { start } = resolveAssembledRetryTurn(
           history,
           params.retryAdmission,
-          providerMessages.slice(retryStart, restoredCount),
+          params.compactedRetry ? providerMessages.slice(retryStart, restoredCount) : undefined,
         );
         history = history.slice(0, start);
         history = boundContextEngineAssembly(

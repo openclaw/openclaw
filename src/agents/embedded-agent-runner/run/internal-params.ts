@@ -128,7 +128,7 @@ export type EmbeddedRunAttemptInternalParams<
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     fullAccessConsentSessionId?: string;
-    preserveActiveTurn?: true;
+    preserveActiveTurn?: true | "compacted";
     summaryFallback?: SummaryFallback;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;

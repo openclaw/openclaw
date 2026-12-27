@@ -1164,13 +1164,18 @@ function completedRead(
   return [call, makeTextToolResult(id, "read", output, false, 2)] as const;
 }
 
-function retryFixture(requested = true) {
+function retryFixture(requested: boolean | "compacted" = true) {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const { input } = fixture;
   input.resolveActiveContextEnginePluginId = () => "probe-plugin";
+  if (requested === "compacted") {
+    mocks.rewriteCallIds.on = true;
+    const { settingsManager } = input.prepared.sessionRuntime.agentSession;
+    input.attempt.contextTokenBudget = settingsManager.getCompactionReserveTokens() + 3_000;
+  }
   Object.assign(input.attempt, {
-    preserveActiveTurn: requested ? true : undefined,
+    preserveActiveTurn: requested || undefined,
     replayCurrentTranscript: true,
     onContextEngineTurnCandidate: vi.fn(),
     userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
@@ -1230,31 +1235,26 @@ it.each([true, false])("retains the active turn only on an engine retry (%s)", c
 it.each([true, false])(
   "uses the compacted tool turn when results exceed the retry budget (key retained: %s)",
   async (keyed) => {
-    mocks.rewriteCallIds.on = true;
-    const { input, agent, messages, assertActive } = retryFixture();
-    const task = {
-      role: "user" as const,
-      content: `Compare the logs\n${"service healthy\n".repeat(keyed ? 4_500 : 20)}Return a table.`,
-      idempotencyKey: "turn",
-      timestamp: 1,
-    };
-    const summary = {
-      role: "compactionSummary" as const,
-      summary: "The first log had no errors.",
-      tokensBefore: 4_000,
-      timestamp: 2,
-    };
+    const { input, agent, messages, assertActive } = retryFixture("compacted");
+    const user = { role: "user" as const, timestamp: 1 };
+    const content = `Compare logs\n${"service healthy\n".repeat(keyed ? 4_500 : 20)}Return a table.`;
+    const task = { ...user, content, idempotencyKey: "turn" };
+    const summary = { ...user, content: "The first log had no errors." };
     const latest = completedRead("call_2", "One failure");
     const first = completedRead("first", "log ".repeat(4_000));
     const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
     const caption = { type: "text" as const, text: "Include warnings too." };
-    const steer = { role: "user" as const, content: [caption, image], timestamp: 3 };
+    const steer = { ...user, content: [caption, image], timestamp: 3 };
     const update = { ...steer, content: [image], idempotencyKey: "update" };
     const before = completedRead("call_2", "No errors");
     const after = completedRead("after_1");
     const edit = { ...steer, content: "Skip warnings." };
     const followUp = keyed ? [...before, ...after] : [...before, update, ...after, steer, edit];
+    const repaired = completedRead("call_2", "Repaired");
     messages.splice(0, messages.length, task, ...first, ...followUp, ...latest);
+    if (!keyed) {
+      messages.push(...repaired);
+    }
     const prior = { ...steer, content: "Compare the logs. The first log passed. Return a table." };
     const imported = { ...steer, content: "Include warnings too. [file]" };
     const earlier = { ...steer, content: "old ".repeat(1_000) };
@@ -1267,54 +1267,36 @@ it.each([true, false])(
     const estimatedTokens = estimateVariableRequestTokens(compacted, "");
     input.activeContextEngine = createContextEngine({
       info: { id: "summary", name: "Summary", ownsCompaction: true },
-      assemble: async ({ tokenBudget }) => ({
-        messages: tokenBudget && tokenBudget >= estimatedTokens ? compacted : [summary],
+      assemble: async ({ tokenBudget = Infinity }) => ({
+        messages: tokenBudget >= estimatedTokens ? compacted : [summary],
         estimatedTokens,
       }),
     });
-    input.attempt.contextTokenBudget =
-      input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() +
-      3_000;
     await prepareEmbeddedAttemptHistory(input, assertActive);
-    expect(agent.state.messages).toEqual(
-      keyed ? [task, summary, ...before, ...latest] : [prior, task, ...followUp, ...latest],
-    );
+    const restored = agent.state.messages;
+    if (keyed) {
+      expect(restored).toEqual([task, summary, ...before, ...latest]);
+      return;
+    }
+    expect(restored.slice(0, -4)).toEqual([prior, task, ...followUp]);
+    const reads = restored.slice(-4).filter((message) => message.role === "toolResult");
+    expect(reads.map((result) => result.content)).toEqual([latest[1].content, repaired[1].content]);
+    const loop = makeGuardableAgent();
+    installContextEngineLoopHook({
+      ...sessionParams,
+      agent: loop,
+      contextEngine: input.activeContextEngine,
+      modelId: model.id,
+      getPrePromptMessageCount: () => restored.length,
+      compactedRetry: true,
+      retryAdmission: input.attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+      deferredTurn: { prompt: task.content, availableTools: new Set(["read"]) },
+    });
+    const next = [...restored, ...completedRead("verify")];
+    assert(loop.transformContext);
+    expect(await loop.transformContext(next)).toEqual(next);
   },
 );
-
-it("keeps one restored turn when replay rewrites a reused call ID", async () => {
-  mocks.rewriteCallIds.on = true;
-  const { input, agent, messages, assertActive } = retryFixture();
-  const task = { role: "user" as const, content: "Verify the repair", timestamp: 1 };
-  const admitted = { ...task, idempotencyKey: "turn" };
-  const read = completedRead("call_1", "Error");
-  const latest = completedRead("call_1", "Repaired");
-  messages.push(admitted, ...completedRead("log", "log ".repeat(4_000)), ...read, ...latest);
-  const engine = createContextEngine({
-    info: { id: "summary", name: "Summary", ownsCompaction: true },
-    assemble: async () => ({ messages: [task, ...read], estimatedTokens: 20 }),
-  });
-  input.activeContextEngine = engine;
-  input.attempt.contextTokenBudget =
-    input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() + 3_000;
-  await prepareEmbeddedAttemptHistory(input, assertActive);
-  expect(agent.state.messages).toHaveLength(5);
-  const reads = agent.state.messages.filter((message) => message.role === "toolResult");
-  expect(reads.map((result) => result.content)).toEqual([read[1].content, latest[1].content]);
-  const loop = makeGuardableAgent();
-  installContextEngineLoopHook({
-    ...sessionParams,
-    agent: loop,
-    contextEngine: engine,
-    modelId: model.id,
-    getPrePromptMessageCount: () => agent.state.messages.length,
-    retryAdmission: input.attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
-    deferredTurn: { prompt: task.content, availableTools: new Set(["read"]) },
-  });
-  const next = [...agent.state.messages, ...completedRead("verify")];
-  assert(loop.transformContext);
-  expect(await loop.transformContext(next)).toEqual(next);
-});
 
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
