@@ -592,7 +592,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             throw new Error(t("memoryPage.upgrade.failed"));
           }
           return client.request<{
-            blocked: "restart" | "notes" | "sessions" | null;
+            blocked: "restart" | "notes" | null;
           }>("memory.knowledgeImport.start", { baseHash: snapshot.hash });
         },
         { canDispatch: () => upgrade === connection && canDispatchPluginMutation(connection) },

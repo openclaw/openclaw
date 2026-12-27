@@ -28,6 +28,67 @@ vi.mock("./sidebar-agent-roster.tsx", async (importOriginal) => {
 setupSidebarTest();
 beforeAll(installRunAnimationSync);
 
+it.each(["pointermove", "pointerdown"])(
+  "keeps the hit target through live activity after %s without retaining removed sessions",
+  async (start) => {
+    const keys = ["agent:main:alpha", "agent:main:beta", "agent:main:gamma"];
+    const harness = createSessionsHarness("main", keys);
+    const { sidebar } = await mountSidebar(
+      createGateway(createTestGatewayClient(async () => ({}))),
+      harness.sessions,
+    );
+    sizeSidebar(sidebar, 600);
+    sidebar.setSessionSortMode("updated");
+    const links = () => [
+      ...sidebar.querySelectorAll<HTMLAnchorElement>(".sidebar-recent-session__link"),
+    ];
+    await waitForSolid(() => expect(links()).toHaveLength(3));
+    const [target, middle, neighbor] = links();
+    const clickLink = (link: HTMLAnchorElement, init: MouseEventInit) =>
+      link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+    clickLink(target!, { altKey: true });
+    const pointer = (type: string) =>
+      target!.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1 }),
+      );
+    pointer(start);
+    const next = createSessionState("main", keys);
+    const key = neighbor!.closest<HTMLElement>("[data-session-key]")!.dataset.sessionKey;
+    Object.assign(
+      next.result!.sessions.find((row) => row.key === key)!,
+      {
+        lastActivityAt: Date.now(),
+        displayName: "New activity",
+      },
+    );
+    harness.publishList(next);
+    await waitForSolid(() => expect(neighbor!.textContent).toContain("New activity"));
+    expect(links()[0]).toBe(target);
+    if (start === "pointerdown") {
+      clickLink(neighbor!, { shiftKey: true });
+      await waitForSolid(() =>
+        expect(middle!.closest(".sidebar-recent-session--selected")).not.toBeNull(),
+      );
+      expect(sidebar.selectedSessionKeys.size).toBe(3);
+    } else {
+      pointer("pointercancel");
+    }
+    await waitForSolid(() => expect(links()[0]).toBe(neighbor));
+    target!.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    harness.publishList(createSessionState("main", [key!]));
+    await waitForSolid(() => expect(target!.isConnected).toBe(false));
+    expect(links()).toEqual([neighbor]);
+    const activate = vi.fn();
+    neighbor!.addEventListener("click", activate);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    neighbor!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(activate).not.toHaveBeenCalled();
+  },
+);
+
 it("windows operator-shaped categories without mounting overscan in offscreen sections", async () => {
   const groups = Array.from({ length: 97 }, (_, index) => `Category ${index}`);
   const harness = createSessionsHarness("main", []);
@@ -237,6 +298,206 @@ it.each([32, 44])(
     await waitForSolid(() => expect(row(0)).not.toBeNull());
   },
 );
+
+it("keeps nested chats and the scroll position still while a chat below them is pressed", async () => {
+  const parent = "agent:main:run-0";
+  const child = (id: number) => `agent:main:child-${id}`;
+  const publication = (hiddenActivity: number) => {
+    const state = runState(
+      (index) => ({
+        hasActiveRun: false,
+        status: "done",
+        lastActivityAt: 1000 - index,
+        ...(index === 0 && { childSessions: [1, 2, 3, 4, 5].map(child) }),
+      }),
+      30,
+    );
+    state.result!.sessions.push(
+      ...[1, 2, 3, 4, 5].map((id) => ({
+        key: child(id),
+        kind: "direct" as const,
+        spawnedBy: parent,
+        updatedAt: 1,
+        lastActivityAt: id === 5 ? hiddenActivity : 100 - id,
+        lastMessagePreview: id === 5 ? "Two lines tall" : undefined,
+      })),
+    );
+    return state;
+  };
+  const harness = createSessionsHarness("main", []);
+  const { sidebar } = await mountSidebar(
+    createGateway(createTestGatewayClient(async () => ({}))),
+    harness.sessions,
+  );
+  sidebar.sessionsShowPreview = true;
+  sidebar.setSessionSortMode("updated");
+  const scroller = sizeSidebar(sidebar, 240);
+  scroller.style.height = "360px";
+  harness.publishList(publication(1));
+  await settleRoster(sidebar);
+  const row = (key: string) => sidebar.querySelector<HTMLElement>(`[data-session-key="${key}"]`);
+  await waitForSolid(() => expect(row(parent)).not.toBeNull());
+  sidebar.querySelector<HTMLButtonElement>(`[data-child-session-toggle="${parent}"]`)!.click();
+  const pointer = (type: string) =>
+    row("agent:main:run-3")!.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, isPrimary: true }),
+    );
+  const pressThroughActivity = async () => {
+    await waitForSolid(() => expect(row("agent:main:run-3")).not.toBeNull());
+    await settleRoster(sidebar);
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+    pointer("pointerdown");
+    const position = () => [
+      scroller.scrollTop,
+      row("agent:main:run-3")!.getBoundingClientRect().top,
+    ];
+    const before = position();
+    harness.publishList(publication(5000));
+    await settleRoster(sidebar);
+    expect(position()).toEqual(before);
+  };
+  await waitForSolid(() => expect(row(child(4))).not.toBeNull());
+  await pressThroughActivity();
+  expect(row(child(4))).not.toBeNull();
+  expect(row(child(5))).toBeNull();
+  pointer("pointercancel");
+  await waitForSolid(() => expect(row(child(5))).not.toBeNull());
+  expect(row(child(4))).toBeNull();
+  harness.publishList(publication(1));
+  await waitForSolid(() => expect(row(child(4))).not.toBeNull());
+  scroller.scrollTop = 270;
+  await waitForSolid(() => expect(row(parent)).toBeNull());
+  await pressThroughActivity();
+});
+
+it("keeps a pressed chat still when another group above it changes order", async () => {
+  const publication = (active: Partial<Record<number, number>>, preview?: string) => {
+    const state = runState(
+      (index) => ({
+        category: index < 15 ? "Near" : "Far",
+        hasActiveRun: false,
+        status: "done",
+        lastActivityAt: active[index] ?? 1000 - index,
+        lastMessagePreview: index === 2 ? preview : undefined,
+      }),
+      30,
+    );
+    state.groups = ["Near", "Far"];
+    state.sectionOrder = ["category:Near", "category:Far"];
+    return state;
+  };
+  const harness = createSessionsHarness("main", []);
+  const { sidebar } = await mountSidebar(
+    createGateway(createTestGatewayClient(async () => ({}))),
+    harness.sessions,
+  );
+  sidebar.sessionsShowPreview = true;
+  sidebar.setSessionSortMode("updated");
+  sidebar.sessionsGrouping = "category";
+  const scroller = sizeSidebar(sidebar, 240);
+  scroller.style.height = "360px";
+  harness.publishList(publication({}));
+  await settleRoster(sidebar);
+  const target = () => sidebar.querySelector<HTMLElement>('[data-session-key="agent:main:run-16"]');
+  const position = () => target()!.getBoundingClientRect().top;
+  scroller.scrollTop = 270;
+  await waitForSolid(() => expect(target()).not.toBeNull());
+  await settleRoster(sidebar);
+  await new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+  const pointer = (type: string) =>
+    target()!.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true }));
+  pointer("pointerdown");
+  const before = position();
+  for (const next of [
+    publication({ 12: 5000 }),
+    publication({ 12: 5000 }, "Two lines tall"),
+    publication({ 12: 5000, 20: 6000 }, "Two lines tall"),
+  ]) {
+    harness.publishList(next);
+    await settleRoster(sidebar);
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+    expect(position()).toBe(before);
+  }
+  pointer("pointercancel");
+  await waitForSolid(() => expect(position()).not.toBe(before));
+});
+
+async function mountTwoGroups(near: number, far: number, scrollTop: number, pressed: string) {
+  const publication = (nearCount: number, farCount: number, preview?: string) => {
+    const state = createSessionState("main", [
+      ...Array.from({ length: nearCount }, (_, index) => `agent:main:near-${index}`),
+      ...Array.from({ length: farCount }, (_, index) => `agent:main:far-${index}`),
+    ]);
+    state.result!.sessions.forEach((row, index) => {
+      Object.assign(row, {
+        category: index < nearCount ? "Near" : "Far",
+        lastActivityAt: 1000 - index,
+        lastMessagePreview: row.key === "agent:main:near-2" ? preview : undefined,
+      });
+    });
+    state.groups = ["Near", "Far"];
+    state.sectionOrder = ["category:Near", "category:Far"];
+    return state;
+  };
+  const harness = createSessionsHarness("main", []);
+  const { sidebar } = await mountSidebar(
+    createGateway(createTestGatewayClient(async () => ({}))),
+    harness.sessions,
+  );
+  sidebar.sessionsShowPreview = true;
+  sidebar.setSessionSortMode("updated");
+  sidebar.sessionsGrouping = "category";
+  const scroller = sizeSidebar(sidebar, 240);
+  scroller.style.height = "360px";
+  const publish = async (...state: Parameters<typeof publication>) => {
+    harness.publishList(publication(...state));
+    await settleRoster(sidebar);
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+  };
+  await publish(near, far);
+  const target = () =>
+    sidebar.querySelector<HTMLElement>(`[data-session-key="agent:main:${pressed}"]`);
+  scroller.scrollTop = scrollTop;
+  await waitForSolid(() => expect(target()).not.toBeNull());
+  await publish(near, far);
+  target()!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+  return { publish, scroller, target };
+}
+
+it.each([
+  { change: "a group above the viewport loses a chat", at: 560, near: 14 },
+  { change: "a group above ends in view and loses a chat", at: 1000, far: 6, near: 14 },
+  { change: "a group above in view gains a chat", at: 330, near: 16 },
+  {
+    change: "a chat above it in its own group gains a preview",
+    at: 270,
+    pressed: "near-12",
+    preview: "Two lines tall",
+  },
+])("keeps a pressed chat still when $change", async (options) => {
+  const { at, near = 15, far = 25, pressed = "far-3", preview } = options;
+  const { publish, scroller, target } = await mountTwoGroups(15, far, at, pressed);
+  const { scrollHeight } = scroller;
+  const { top } = target()!.getBoundingClientRect();
+  await publish(near, far, preview);
+  expect(scroller.scrollHeight).not.toBe(scrollHeight);
+  expect(target()!.getBoundingClientRect().top).toBe(top);
+});
+
+it("does not jump when the pressed chat was the only one in its group", async () => {
+  const { publish, scroller, target } = await mountTwoGroups(25, 1, 1000, "far-0");
+  await publish(25, 0);
+  expect(target()).toBeNull();
+  expect(scroller.scrollTop).toBeCloseTo(scroller.scrollHeight - scroller.clientHeight, 0);
+});
 
 it("omits offscreen categories while retaining selected rows across scrolling", async () => {
   const harness = createSessionsHarness("main", []);
