@@ -92,9 +92,11 @@ export function describeGatewayLockHolder(
       ? `The holder ${holder.pid} is alive on this host, stop it first`
       : localState === "unknown"
         ? "Stop the holder before retrying"
-        : localState === "unverifiable"
-          ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
-          : "Run this command inside the Gateway container or with a shared PID namespace";
+        : localState === undefined && namespace?.platform === "linux"
+          ? "Run this command inside the Gateway container or with a shared PID namespace"
+          : process.platform === "win32"
+            ? "Check whether that process still runs. If it does, for example as a Gateway in another Windows session or account, stop it there or run this command there"
+            : "Confirm that no Gateway, Doctor or other OpenClaw command is using this state on any host or in any container sharing it";
   return `holder ${holder.pid ?? "unknown"} at ${location}, last renewed ${ageMs === undefined ? "at an unknown time" : `${Math.max(0, Math.floor(ageMs / 1000))} s ago`}. ${action}.`;
 }
 
@@ -103,17 +105,19 @@ export class GatewayLockNamespaceError extends Error {
   readonly legacyLock: boolean;
 
   constructor(holder: GatewayLockHolder, lockPath?: string) {
+    const owner = GatewayProcessNamespaceSchema.safeParse(holder.processNamespace).data;
+    const recovery =
+      "If the holder has stopped but the lock remains, use a current OpenClaw CLI with the same account, state and profile as the holder. Inspect it with `openclaw gateway recover-lock --json`. Only after verifying that every listed holder has stopped, on its recorded host or on every host sharing this state if none is recorded, run `openclaw gateway recover-lock --confirm <confirmation> --json` with the returned confirmation. If that is refused, follow the reason given. After recovery, retry the original command.";
     const legacyLock = process.platform === "linux" && holder.processNamespace === undefined;
     super(
       `cannot verify Gateway ownership from this process${lockPath ? ` at ${lockPath}` : ""}. ${
         legacyLock
-          ? `Legacy holder ${holder.pid ?? "unknown"} has no PID namespace evidence. It may already have stopped. Independently verify that no Gateway using this state is running on this host or in any sharing container. If the lock remains, use a current OpenClaw CLI with the same state and profile. Run \`openclaw gateway recover-lock --json\`, then \`openclaw gateway recover-lock --confirm <confirmation> --json\` with the returned confirmation. Retry the original command afterward.`
-          : describeGatewayLockHolder(holder, lockPath)
+          ? `Legacy holder ${holder.pid ?? "unknown"} has no PID namespace evidence. It may already have stopped. Confirm that no Gateway, Doctor or other OpenClaw command is using this state on any host or in any container sharing it. ${recovery}`
+          : `${describeGatewayLockHolder(holder, lockPath)}${owner?.platform === "linux" ? "" : ` ${recovery}`}`
       }`,
     );
     this.name = "GatewayLockNamespaceError";
     this.legacyLock = legacyLock;
-    const owner = GatewayProcessNamespaceSchema.safeParse(holder.processNamespace).data;
     if (isForeignLinuxNamespace(owner, readGatewayLockProcessNamespace())) {
       const heartbeatAt = lockPath ? readLockHeartbeat(lockPath) : holder.heartbeatAt;
       if (heartbeatAt !== undefined) {

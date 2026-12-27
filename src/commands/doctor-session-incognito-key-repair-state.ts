@@ -25,7 +25,7 @@ type SessionKeyColumn = {
 };
 
 type SharedStateSchemaDatabase = {
-  sqlite_schema: { name: string; type: string };
+  pragma_table_list: { name: string; schema: string; type: string };
 };
 
 type DynamicSharedStateDatabase = Record<string, Record<string, unknown>>;
@@ -55,8 +55,9 @@ export function listSessionKeyColumns(database: EngineConnection): SessionKeyCol
     : executeSqliteQuerySync(
         database,
         db
-          .selectFrom("sqlite_schema")
+          .selectFrom("pragma_table_list")
           .select("name")
+          .where("schema", "=", "main")
           .where("type", "=", "table")
           .where("name", "not like", "sqlite_%"),
       ).rows;

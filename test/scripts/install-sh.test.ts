@@ -2308,7 +2308,14 @@ EOF
       expect(output).not.toContain("unexpected-system-install");
       expect(output).not.toContain("unexpected-homebrew");
       expect(result.status, output).toBe(expected === "refuse" ? 1 : 0);
-      if (expected === "refuse") {
+      if (location === "hook") {
+        expect(output).toContain("could not load nvm");
+        expect(output).toContain(join(home, ".bashrc"));
+        expect(output).toContain(join(home, ".zshrc"));
+        expect(output).toContain("export NVM_DIR");
+        expect(output).toContain("resume Node.js setup");
+        expect(output).not.toMatch(/nvm (?:install|use) /);
+      } else if (expected === "refuse") {
         expect(output).toContain("nvm install 26");
       } else {
         const selectedBin =
@@ -2659,14 +2666,59 @@ EOF
     expect(result.stdout).toContain(`node=${installedNode}`);
   });
 
-  it("preserves nvm when a system npm prefix is not writable", () => {
-    const result = runSuccessfulInstall(
-      `
-      source "${SCRIPT_PATH}"
-      OS=linux
-      NVM_DETECTED=1
+  it("stops cleanly when only a cached nvm command was detected", () => {
+    const result = runInstallShell(
+      `${strictInstaller}
       NO_PROMPT=1
-      printf 'fund=false\\n' > "$HOME/.npmrc"
+      unset -f nvm || :
+      hash -p /usr/bin/true nvm
+      load_nvm_for_node_detection
+      [[ "$NVM_DETECTED" == 1 ]] || exit 97
+      if command -v nvm >/dev/null 2>&1; then exit 98; fi
+      install_node_with_existing_nvm`,
+      { PATH: "/usr/bin:/bin", NVM_DIR: undefined },
+    );
+    const output = result.stdout + result.stderr;
+    expect(result.status, output).toBe(1);
+    expect(output).toContain("The nvm command is no longer available");
+    expect(output).toContain("Rerun the installer to resume Node.js setup.");
+    expect(output).toContain("Installation stopped without changing Node.js or npm settings");
+    expect(output).not.toMatch(/unbound variable|settings listed below|unset NVM_DIR/);
+  });
+
+  it("preserves an unused nvm directory and reports the detected profiles without sourcing them", () => {
+    const home = tempDirs.make("openclaw-install-nvm-traces-");
+    const zdot = join(home, "zsh config");
+    mkdirSync(join(home, ".nvm"));
+    mkdirSync(zdot);
+    const profile = join(zdot, ".zprofile");
+    const hook = 'export NVM_DIR="$HOME/.nvm"\nexit 93\n';
+    writeFileSync(profile, hook);
+    writeFileSync(join(home, ".bashrc"), "# source nvm.sh\n");
+    const result = runInstallShell(
+      `${strictInstaller}
+      NO_PROMPT=1
+      load_nvm_for_node_detection
+      install_node_with_existing_nvm`,
+      { HOME: home, PATH: "/usr/bin:/bin", NVM_DIR: "", ZDOTDIR: zdot },
+    );
+    const output = result.stdout + result.stderr;
+    expect(result.status, output).toBe(1);
+    expect(output).toContain("~/.nvm");
+    expect(output).toContain(profile);
+    expect(output).not.toContain(".bashrc");
+    expect(output).not.toMatch(/unset NVM_DIR|nvm (?:install|use) /);
+    expect(readFileSync(profile, "utf8")).toBe(hook);
+    expect(readdirSync(join(home, ".nvm"))).toEqual([]);
+  });
+
+  it("preserves npm settings until a stale nvm export is cleared", () => {
+    const home = tempDirs.make("openclaw-install-nvm-prefix-");
+    const npmrc = join(home, ".npmrc");
+    writeFileSync(npmrc, "fund=false\n");
+    const prefixScript = `${strictInstaller}
+      OS=linux
+      NO_PROMPT=1
       npm() {
         case "$*" in
           'config get prefix --global') printf '%s' "$HOME/missing-system-prefix" ;;
@@ -2674,16 +2726,22 @@ EOF
           *) return 1 ;;
         esac
       }
-      fix_npm_permissions || result=$?
-      printf 'result=%s\\n' "\${result:-0}"
-      cat "$HOME/.npmrc"
-    `,
-      { NVM_DIR: "" },
-    );
-    expect(result.stdout).toContain("result=1");
-    expect(result.stdout).toContain("nvm install 26");
-    expect(result.stdout).not.toContain("prefix=");
-    expect(result.stdout).toContain("fund=false");
+      load_nvm_for_node_detection
+      fix_npm_permissions`;
+    const env = { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash" };
+    const stale = runInstallShell(prefixScript, { ...env, NVM_DIR: join(home, "removed-nvm") });
+    const output = stale.stdout + stale.stderr;
+    expect(stale.status, output).toBe(1);
+    expect(output).toContain("the active npm prefix is not writable");
+    expect(output).toContain("unset NVM_DIR");
+    expect(output).toContain("~/.npm-global");
+    expect(output).not.toMatch(/nvm (?:install|use) |resume Node.js setup/);
+    expect(readFileSync(npmrc, "utf8")).toBe("fund=false\n");
+    expect(existsSync(join(home, ".npm-global"))).toBe(false);
+
+    const retry = runSuccessfulInstall(prefixScript, { ...env, NVM_DIR: undefined });
+    expect(retry.stdout).toContain("npm configured for user installs");
+    expect(readFileSync(npmrc, "utf8")).toBe(`fund=false\nprefix=${join(home, ".npm-global")}\n`);
   });
 
   it.each(["success", "mkdir", "config"] as const)(
