@@ -20,6 +20,16 @@ type NavDrawerHistoryOwner = {
   dismiss: (restoreFocus: boolean) => void;
 };
 
+type NavigationEntrySnapshot = {
+  key: string;
+  index: number;
+};
+
+type PendingReturn = {
+  key: string;
+  location: RouteLocation;
+};
+
 type QueuedHistoryAction = {
   mode: "push" | "replace";
   location: RouteLocation;
@@ -78,9 +88,15 @@ function nativeEmbedHistoryDepth(): number {
   return 0;
 }
 
-function navigationEntryIndex(): number | null {
+function currentNavigationEntry(): NavigationEntrySnapshot | null {
   const entry = window.navigation?.currentEntry;
-  return entry && typeof entry.index === "number" && entry.index >= 0 ? entry.index : null;
+  return entry &&
+    typeof entry.key === "string" &&
+    entry.key.length > 0 &&
+    typeof entry.index === "number" &&
+    entry.index >= 0
+    ? { key: entry.key, index: entry.index }
+    : null;
 }
 
 function usesDrawerHistory(): boolean {
@@ -96,9 +112,9 @@ export function createBrowserHistory(): RouterHistory {
   const listeners = new Set<(location: RouteLocation) => void>();
   let stopCurrentEntryChange: (() => void) | undefined;
   let stopPopState: (() => void) | undefined;
-  let lastIndex = navigationEntryIndex();
+  let lastEntry = currentNavigationEntry();
   let lastLocation = readLocation();
-  let pendingReturn: { index: number; location: RouteLocation } | null = null;
+  let pendingReturn: PendingReturn | null = null;
   let pendingAction: QueuedHistoryAction | null = null;
 
   const commitWrite = (mode: "push" | "replace", location: RouteLocation) => {
@@ -109,7 +125,7 @@ export function createBrowserHistory(): RouterHistory {
       "",
       writeLocation(location),
     );
-    lastIndex = navigationEntryIndex();
+    lastEntry = currentNavigationEntry();
     lastLocation = { ...location };
   };
 
@@ -124,6 +140,22 @@ export function createBrowserHistory(): RouterHistory {
     commitWrite(mode, location);
   };
 
+  const settleFailedReturn = (pending: PendingReturn) => {
+    if (pendingReturn !== pending) {
+      return;
+    }
+    const action = pendingAction;
+    pendingReturn = null;
+    pendingAction = null;
+    const location = readLocation();
+    lastEntry = currentNavigationEntry();
+    lastLocation = location;
+    listeners.forEach((subscriber) => subscriber(location));
+    if (action) {
+      commitWrite(action.mode, action.location);
+    }
+  };
+
   return {
     location: () => ({ ...(pendingAction?.location ?? pendingReturn?.location ?? readLocation()) }),
     push: (location) => write("push", location),
@@ -134,14 +166,14 @@ export function createBrowserHistory(): RouterHistory {
         const navigation = window.navigation;
         if (navigation) {
           stopCurrentEntryChange = listen(navigation, "currententrychange", (event) => {
-            const index = navigationEntryIndex();
-            if (index === null || lastIndex === null) {
+            const entry = currentNavigationEntry();
+            if (!entry || !lastEntry) {
               return;
             }
             if (
               pendingReturn
-                ? index === pendingReturn.index
-                : navDrawerOwner?.isOpen() && usesDrawerHistory() && index < lastIndex
+                ? entry.key === pendingReturn.key
+                : navDrawerOwner?.isOpen() && usesDrawerHistory() && entry.index < lastEntry.index
             ) {
               event.stopImmediatePropagation();
             }
@@ -149,14 +181,14 @@ export function createBrowserHistory(): RouterHistory {
         }
         stopPopState = listen(window, "popstate", (event) => {
           const location = readLocation();
-          const index = navigationEntryIndex();
+          const entry = currentNavigationEntry();
           if (pendingReturn) {
-            if (index !== null && index === pendingReturn.index) {
+            if (entry && entry.key === pendingReturn.key) {
               event.stopImmediatePropagation();
               const action = pendingAction;
               pendingReturn = null;
               pendingAction = null;
-              lastIndex = index;
+              lastEntry = entry;
               lastLocation = location;
               if (action) {
                 commitWrite(action.mode, action.location);
@@ -166,22 +198,33 @@ export function createBrowserHistory(): RouterHistory {
             pendingReturn = null;
             pendingAction = null;
           } else if (
-            index !== null &&
-            lastIndex !== null &&
+            navigation &&
+            entry &&
+            lastEntry &&
             navDrawerOwner?.isOpen() &&
             usesDrawerHistory()
           ) {
-            const delta = lastIndex - index;
-            if (delta > 0) {
+            if (entry.index < lastEntry.index) {
               event.stopImmediatePropagation();
-              pendingReturn = { index: lastIndex, location: lastLocation };
+              const pending: PendingReturn = {
+                key: lastEntry.key,
+                location: lastLocation,
+              };
+              pendingReturn = pending;
               navDrawerOwner.dismiss(true);
-              window.history.go(delta);
+              try {
+                const result = navigation.traverseTo(pending.key);
+                const onReject = () => settleFailedReturn(pending);
+                void result.committed?.catch(onReject);
+                void result.finished?.catch(onReject);
+              } catch {
+                settleFailedReturn(pending);
+              }
               return;
             }
             navDrawerOwner.dismiss(false);
           }
-          lastIndex = index;
+          lastEntry = entry;
           lastLocation = location;
           listeners.forEach((subscriber) => subscriber(location));
         });

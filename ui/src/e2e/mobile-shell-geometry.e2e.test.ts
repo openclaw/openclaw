@@ -771,4 +771,87 @@ suite.define(() => {
       await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
     });
   });
+
+  it("returns to the current chat and keeps routing after Back jumps across an iframe history step", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      const frameOneUrl = suite.server.baseUrl + "__proof/frame-1";
+      const frameTwoUrl = suite.server.baseUrl + "__proof/frame-2";
+      await page.route(suite.server.baseUrl + "__proof/frame-*", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><title>Frame</title><body>Frame</body>",
+        }),
+      );
+      await openSessionAFromSessions(page);
+      const historyBeforeFrame = await page.evaluate(() => ({
+        length: window.history.length,
+        topLevel: window.navigation?.entries().length ?? 0,
+      }));
+      await page.evaluate(
+        ({ firstUrl, secondUrl }) =>
+          new Promise<void>((resolve, reject) => {
+            const frame = document.createElement("iframe");
+            frame.setAttribute("data-proof-frame", "1");
+            frame.addEventListener(
+              "load",
+              () => {
+                frame.addEventListener("load", () => resolve(), { once: true });
+                frame.addEventListener("error", () => reject(new Error("frame 2 failed")), {
+                  once: true,
+                });
+                window.setTimeout(() => frame.contentWindow?.location.assign(secondUrl), 0);
+              },
+              { once: true },
+            );
+            frame.addEventListener("error", () => reject(new Error("frame 1 failed")), {
+              once: true,
+            });
+            frame.src = firstUrl;
+            document.body.append(frame);
+          }),
+        { firstUrl: frameOneUrl, secondUrl: frameTwoUrl },
+      );
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            length: window.history.length,
+            topLevel: window.navigation?.entries().length ?? 0,
+          })),
+        )
+        .toEqual({
+          length: historyBeforeFrame.length + 1,
+          topLevel: historyBeforeFrame.topLevel,
+        });
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
+        )
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page.evaluate(() => {
+        window.history.go(-2);
+      });
+
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+      expect(new URL(page.url()).pathname).toBe("/chat/main/session-b");
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-a"] a.sidebar-recent-session__link',
+        )
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      expect(new URL(page.url()).pathname).toBe("/chat/main/session-a");
+    });
+  });
 });

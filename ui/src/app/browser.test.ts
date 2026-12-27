@@ -46,10 +46,16 @@ describe("Control UI route and resource bases", () => {
 });
 
 describe("Mobile drawer browser history", () => {
-  type FakeEntry = {
-    index: number;
+  type JointEntry = {
+    key: string;
     url: string;
     state: unknown;
+    childFrame?: boolean;
+  };
+
+  type TraverseResult = {
+    committed: Promise<unknown>;
+    finished: Promise<unknown>;
   };
 
   function stubMobileLayout(matches: boolean) {
@@ -61,31 +67,54 @@ describe("Mobile drawer browser history", () => {
   }
 
   function installFakeNavigation(initialUrl: string) {
-    const entries: FakeEntry[] = [{ index: 0, url: initialUrl, state: null }];
-    let currentIndex = 0;
+    let nextKey = 1;
+    const makeKey = () => `entry-${nextKey++}`;
+    const jointEntries: JointEntry[] = [{ key: makeKey(), url: initialUrl, state: null }];
+    let jointIndex = 0;
     const navTarget = new EventTarget();
     const originalNavigation = window.navigation;
     const originalPushState = window.history.pushState.bind(window.history);
     const originalReplaceState = window.history.replaceState.bind(window.history);
     const historyCalls: number[] = [];
+    const traverseCalls: string[] = [];
     const seenCurrentEntryChanges: string[] = [];
+    let nextTraverseOverride: ((key: string) => TraverseResult) | null = null;
 
     const toUrlString = (url?: string | URL | null) =>
       url === undefined || url === null
         ? window.location.href
         : new URL(String(url), window.location.href).href;
 
-    const traverse = (delta: number) => {
-      const target = currentIndex + delta;
-      if (target < 0 || target >= entries.length) {
+    const activeTopLevel = () => {
+      let topIndex = -1;
+      for (let i = 0; i <= jointIndex; i += 1) {
+        if (!jointEntries[i]!.childFrame) {
+          topIndex += 1;
+        }
+      }
+      for (let i = jointIndex; i >= 0; i -= 1) {
+        const entry = jointEntries[i]!;
+        if (!entry.childFrame) {
+          return { key: entry.key, index: topIndex, url: entry.url, state: entry.state };
+        }
+      }
+      return null;
+    };
+
+    const traverseToJointIndex = (targetJointIndex: number) => {
+      if (targetJointIndex < 0 || targetJointIndex >= jointEntries.length) {
         return;
       }
+      const previousTop = activeTopLevel();
       queueMicrotask(() => {
-        currentIndex = target;
-        const entry = entries[currentIndex]!;
-        originalReplaceState(entry.state, "", entry.url);
+        jointIndex = targetJointIndex;
+        const nextTop = activeTopLevel();
+        if (!nextTop || nextTop.key === previousTop?.key) {
+          return;
+        }
+        originalReplaceState(nextTop.state, "", nextTop.url);
         navTarget.dispatchEvent(new Event("currententrychange"));
-        window.dispatchEvent(new PopStateEvent("popstate", { state: entry.state }));
+        window.dispatchEvent(new PopStateEvent("popstate", { state: nextTop.state }));
       });
     };
 
@@ -93,7 +122,42 @@ describe("Mobile drawer browser history", () => {
       currentEntry: {
         enumerable: true,
         get() {
-          return entries[currentIndex] ?? null;
+          return activeTopLevel();
+        },
+      },
+      traverseTo: {
+        enumerable: true,
+        value(key: string): TraverseResult {
+          traverseCalls.push(key);
+          if (nextTraverseOverride) {
+            const override = nextTraverseOverride;
+            nextTraverseOverride = null;
+            return override(key);
+          }
+          const targetJointIndex = jointEntries.findIndex(
+            (entry) => !entry.childFrame && entry.key === key,
+          );
+          if (targetJointIndex === -1) {
+            const error = new Error("missing entry");
+            return {
+              committed: Promise.reject(error),
+              finished: Promise.reject(error),
+            };
+          }
+          const committed = new Promise<void>((resolve) => {
+            const previousTop = activeTopLevel();
+            queueMicrotask(() => {
+              jointIndex = targetJointIndex;
+              const nextTop = activeTopLevel();
+              if (nextTop && nextTop.key !== previousTop?.key) {
+                originalReplaceState(nextTop.state, "", nextTop.url);
+                navTarget.dispatchEvent(new Event("currententrychange"));
+                window.dispatchEvent(new PopStateEvent("popstate", { state: nextTop.state }));
+              }
+              resolve();
+            });
+          });
+          return { committed, finished: committed };
         },
       },
     });
@@ -107,9 +171,9 @@ describe("Mobile drawer browser history", () => {
       .spyOn(window.history, "pushState")
       .mockImplementation((state, title, url) => {
         const href = toUrlString(url);
-        entries.splice(currentIndex + 1);
-        currentIndex += 1;
-        entries.push({ index: currentIndex, url: href, state });
+        jointEntries.splice(jointIndex + 1);
+        jointIndex += 1;
+        jointEntries.push({ key: makeKey(), url: href, state });
         originalPushState(state, title, url);
       });
 
@@ -117,7 +181,12 @@ describe("Mobile drawer browser history", () => {
       .spyOn(window.history, "replaceState")
       .mockImplementation((state, title, url) => {
         const href = toUrlString(url);
-        entries[currentIndex] = { index: currentIndex, url: href, state };
+        for (let i = jointIndex; i >= 0; i -= 1) {
+          if (!jointEntries[i]!.childFrame) {
+            jointEntries[i] = { ...jointEntries[i]!, url: href, state };
+            break;
+          }
+        }
         originalReplaceState(state, title, url);
       });
 
@@ -126,15 +195,15 @@ describe("Mobile drawer browser history", () => {
       if (delta === 0) {
         return;
       }
-      traverse(delta);
+      traverseToJointIndex(jointIndex + delta);
     });
 
     vi.spyOn(window.history, "back").mockImplementation(() => {
-      traverse(-1);
+      traverseToJointIndex(jointIndex - 1);
     });
 
     vi.spyOn(window.history, "forward").mockImplementation(() => {
-      traverse(1);
+      traverseToJointIndex(jointIndex + 1);
     });
 
     onTestFinished(() => {
@@ -146,9 +215,25 @@ describe("Mobile drawer browser history", () => {
 
     return {
       historyCalls,
+      traverseCalls,
       pushState,
       replaceState,
       seenCurrentEntryChanges,
+      currentKey: () => activeTopLevel()?.key ?? "",
+      pushChildFrameStep() {
+        const top = activeTopLevel();
+        jointEntries.splice(jointIndex + 1);
+        jointIndex += 1;
+        jointEntries.push({
+          key: makeKey(),
+          url: top?.url ?? window.location.href,
+          state: top?.state ?? null,
+          childFrame: true,
+        });
+      },
+      overrideNextTraverseTo(handler: (key: string) => TraverseResult) {
+        nextTraverseOverride = handler;
+      },
       trackCurrentEntryChange() {
         const onChange = () => {
           seenCurrentEntryChanges.push(window.location.pathname);
@@ -193,9 +278,14 @@ describe("Mobile drawer browser history", () => {
       dismissCalls,
       seenLocations,
       historyCalls: nav?.historyCalls ?? [],
+      traverseCalls: nav?.traverseCalls ?? [],
       pushState: nav?.pushState,
       replaceState: nav?.replaceState,
       seenCurrentEntryChanges: nav?.seenCurrentEntryChanges ?? [],
+      currentKey: () => nav?.currentKey() ?? "",
+      pushChildFrameStep: () => nav?.pushChildFrameStep(),
+      overrideNextTraverseTo: (handler: (key: string) => TraverseResult) =>
+        nav?.overrideNextTraverseTo(handler),
       get open() {
         return open;
       },
@@ -219,8 +309,9 @@ describe("Mobile drawer browser history", () => {
     });
   }
 
-  it("closes the drawer and steps back to the current entry on first Back, then leaves on second Back", async () => {
+  it("closes the drawer and returns to the current entry key on first Back, then leaves on second Back", async () => {
     const controller = setupDrawerHistory();
+    const entryAKey = controller.currentKey();
     controller.pushState?.mockClear();
     controller.replaceState?.mockClear();
 
@@ -229,7 +320,8 @@ describe("Mobile drawer browser history", () => {
     const bounced = waitForPopState(2);
     window.history.back();
     await bounced;
-    expect(controller.historyCalls).toEqual([1]);
+    expect(controller.traverseCalls).toEqual([entryAKey]);
+    expect(controller.historyCalls).toEqual([]);
     expect(controller.open).toBe(false);
     expect(controller.dismissCalls).toEqual([true]);
     expect(controller.pushState).not.toHaveBeenCalled();
@@ -246,19 +338,91 @@ describe("Mobile drawer browser history", () => {
     expect(controller.seenCurrentEntryChanges).toEqual(["/sessions"]);
   });
 
-  it("steps back by the real distance when history jumps back multiple entries", async () => {
+  it("restores the current top-level entry when Back jumps across a child-frame history step", async () => {
     const controller = setupDrawerHistory();
+    controller.pushChildFrameStep();
     controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    const entryBKey = controller.currentKey();
     controller.setOpen(true);
 
     const bounced = waitForPopState(2);
     window.history.go(-2);
     await bounced;
-    expect(controller.historyCalls).toEqual([-2, 2]);
+    expect(controller.historyCalls).toEqual([-2]);
+    expect(controller.traverseCalls).toEqual([entryBKey]);
     expect(controller.open).toBe(false);
     expect(window.location.pathname).toBe("/chat/main/b");
     expect(controller.seenLocations).toEqual([]);
     expect(controller.seenCurrentEntryChanges).toEqual([]);
+
+    controller.history.push({ pathname: "/usage", search: "", hash: "" });
+    expect(window.location.pathname).toBe("/usage");
+  });
+
+  it("resyncs listeners and applies a queued push when traverseTo rejects", async () => {
+    const controller = setupDrawerHistory();
+    controller.setOpen(true);
+    let rejectCommitted!: (reason?: unknown) => void;
+    let rejectFinished!: (reason?: unknown) => void;
+    controller.overrideNextTraverseTo(() => ({
+      committed: new Promise((_resolve, reject) => {
+        rejectCommitted = reject;
+      }),
+      finished: new Promise((_resolve, reject) => {
+        rejectFinished = reject;
+      }),
+    }));
+
+    const firstPop = waitForPopState(1);
+    window.history.back();
+    await firstPop;
+    expect(window.location.pathname).toBe("/sessions");
+
+    controller.history.push({ pathname: "/usage", search: "", hash: "" });
+    expect(window.location.pathname).toBe("/sessions");
+
+    const err = new Error("blocked");
+    rejectCommitted(err);
+    rejectFinished(err);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.seenLocations).toEqual(["/sessions"]);
+    expect(window.location.pathname).toBe("/usage");
+    expect(controller.history.location().pathname).toBe("/usage");
+  });
+
+  it("ignores a stale traverseTo rejection after a second Back cancels the pending return", async () => {
+    const controller = setupDrawerHistory();
+    controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    controller.setOpen(true);
+    let rejectFirst!: (reason?: unknown) => void;
+    controller.overrideNextTraverseTo(() => ({
+      committed: new Promise((_resolve, reject) => {
+        rejectFirst = reject;
+      }),
+      finished: new Promise((_resolve, reject) => {
+        rejectFirst = reject;
+      }),
+    }));
+
+    const firstPop = waitForPopState(1);
+    window.history.back();
+    await firstPop;
+    expect(window.location.pathname).toBe("/chat/main/a");
+
+    const secondPop = waitForPopState(1);
+    window.history.back();
+    await secondPop;
+    expect(window.location.pathname).toBe("/sessions");
+
+    controller.history.push({ pathname: "/usage", search: "", hash: "" });
+    rejectFirst(new Error("stale"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.seenLocations).toEqual(["/sessions"]);
+    expect(window.location.pathname).toBe("/usage");
   });
 
   it("preserves the Forward branch when Back closes the drawer", async () => {
