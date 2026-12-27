@@ -7,6 +7,7 @@ import { captureEnv } from "../../test-utils/env.js";
 import { createNonExitingRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { isConfigSetJsonParseOnly } from "../config-output-mode.js";
+import { checkCliGatewayStateDir } from "../state-dir-gateway-check.js";
 import { setCommandJsonMode } from "./json-mode.js";
 import {
   registerPreActionCommandFixtures,
@@ -42,10 +43,8 @@ vi.mock("../../plugins/runtime/runtime-registry-loader.js", async (importOrigina
   ensurePluginRegistryLoaded: loadPluginsMock,
 }));
 
-const checkStateDirMock = vi.hoisted(() => vi.fn(async () => ({ kind: "allow" as const })));
-
 vi.mock("../state-dir-gateway-check.js", () => ({
-  checkCliGatewayStateDir: checkStateDirMock,
+  checkCliGatewayStateDir: vi.fn(async () => ({ kind: "allow" })),
 }));
 
 // mock-isolation: Observe bootstrap ordering without selecting live Gateway state.
@@ -244,18 +243,18 @@ describe("registerPreActionHooks", () => {
         message: "--provider must not be blank",
       });
 
-      expectNoCalls(checkStateDirMock, configReadyMock);
+      expectNoCalls(vi.mocked(checkCliGatewayStateDir), configReadyMock);
     },
   );
 
   it("keeps startup for models auth list with an omitted or named provider", async () => {
     await parse(["models", "auth", "list", "--json"]);
-    expect(checkStateDirMock).toHaveBeenCalledOnce();
+    expect(vi.mocked(checkCliGatewayStateDir)).toHaveBeenCalledOnce();
     expectConfig(["models", "auth", "list"], { suppressDoctorStdout: true });
 
     vi.clearAllMocks();
     await parse(["models", "auth", "list", "--provider", "openai", "--json"]);
-    expect(checkStateDirMock).toHaveBeenCalledOnce();
+    expect(vi.mocked(checkCliGatewayStateDir)).toHaveBeenCalledOnce();
     expectConfig(["models", "auth", "list"], { suppressDoctorStdout: true });
   });
 
