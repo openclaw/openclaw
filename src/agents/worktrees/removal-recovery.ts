@@ -31,7 +31,7 @@ import { createRemovalRecoveryInventory } from "./removal-recovery-inventory.js"
 import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
-import { worktreeSnapshotBase } from "./snapshot-ref.js";
+import { gitlinkSnapshotPrefix, worktreeSnapshotBase } from "./snapshot-ref.js";
 import type { WorktreeWorkerAuthority } from "./types.js";
 
 const preserved = (reason: string) =>
@@ -70,6 +70,7 @@ async function recoverRemovalWithAllocation(params: {
     ![
       `refs/openclaw/snapshots/${params.id}`,
       `refs/openclaw/snapshots/clean-v1/${params.id}`,
+      `${gitlinkSnapshotPrefix}${params.id}`,
     ].includes(record.snapshotRef ?? "")
   ) {
     throw preserved("Recovery requires an ordinary removal snapshot");

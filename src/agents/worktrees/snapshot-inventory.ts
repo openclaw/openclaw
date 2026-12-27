@@ -29,6 +29,7 @@ import {
   exactSnapshotPrefix,
   writeExactStateCommit,
 } from "./snapshot-exact-state.js";
+import { gitlinkSnapshotPrefix } from "./snapshot-ref.js";
 
 type SnapshotIndexEnvironment = NodeJS.ProcessEnv & { GIT_INDEX_FILE: string };
 
@@ -36,6 +37,7 @@ type SnapshotInput = GitWorktreeOperations["worktree.snapshot"]["input"];
 type SnapshotInventory = {
   head: string;
   headPaths?: GitTreePath[];
+  index: GitIndexPath[];
   paths: Map<string, Buffer>;
   changed: Set<string>;
 };
@@ -158,6 +160,85 @@ function unstattedIndexPaths(index: readonly GitIndexPath[]): Buffer[] {
     .map((entry) => entry.path);
 }
 
+async function hasGitlinkCheckoutContents(
+  checkoutPath: string,
+  gitlinks: readonly GitIndexPath[],
+): Promise<boolean> {
+  for (let offset = 0; offset < gitlinks.length; offset += 64) {
+    const batch = gitlinks.slice(offset, offset + 64);
+    const stats = await Promise.allSettled(
+      batch.map((entry) => rawPathStat(checkoutPathFromGitBytes(checkoutPath, entry.path))),
+    );
+    for (const [batchIndex, result] of stats.entries()) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+      const stat = result.value;
+      if (!stat) {
+        continue;
+      }
+      if (!stat.isDirectory()) {
+        return true;
+      }
+      const entries = await fs.readdir(
+        checkoutPathFromGitBytes(checkoutPath, batch[batchIndex]!.path),
+        { encoding: "buffer" },
+      );
+      if (entries.length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function hasRetainedSubmoduleGitStorage(
+  checkoutPath: string,
+  gitlinks: readonly GitIndexPath[],
+): Promise<boolean> {
+  if (gitlinks.length === 0) {
+    return false;
+  }
+  const modulesRoot = path.resolve(
+    checkoutPath,
+    await requireGitPath(checkoutPath, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-path",
+      "modules",
+    ]),
+  );
+  const hasRetainedModuleStorage = async () => {
+    try {
+      return (await fs.readdir(modulesRoot)).length > 0;
+    } catch (error) {
+      if (isMissingPathError(error)) {
+        return false;
+      }
+      throw error;
+    }
+  };
+  return await hasRetainedModuleStorage();
+}
+
+async function hasGitlinkNestedRepositoryData(
+  checkoutPath: string,
+  index: readonly GitIndexPath[],
+): Promise<boolean> {
+  const gitlinks = index.filter((entry) => entry.mode === "160000");
+  if (await hasGitlinkCheckoutContents(checkoutPath, gitlinks)) {
+    return true;
+  }
+  return await hasRetainedSubmoduleGitStorage(checkoutPath, gitlinks);
+}
+
+/**
+ * Inspect untracked and ignored paths without buffering every filename through Git.
+ * Resolves true when a nested repository marker is found; ignored paths nested in
+ * untracked trees stay out of the untracked visit so ignore semantics are preserved.
+ * `unstattedIndexPaths` carries the index entries Git will not compare against the
+ * filesystem, whose replacements only a direct stat can discover.
+ */
 async function inspectOtherPaths(
   checkoutPath: string,
   options: {
@@ -211,6 +292,16 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
   const index = parseGitIndexPaths(
     await requireGitBuffer(input.checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
+  if (index.some((entry) => entry.mode === "160000" && entry.stage !== 0)) {
+    throw new WorktreePreservationError(
+      "nested-repository",
+      "nested git repositories cannot be snapshotted losslessly",
+    );
+  }
+  const gitlinkHasNestedRepositoryData = await hasGitlinkNestedRepositoryData(
+    input.checkoutPath,
+    index,
+  );
   const provisioned = new Set(
     input.provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))),
   );
@@ -260,6 +351,7 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     },
   });
   if (
+    gitlinkHasNestedRepositoryData ||
     otherNested ||
     (await containsGitMarker(
       input.checkoutPath,
@@ -275,17 +367,19 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     type: "worktree.snapshot-inventory",
     input: { tracked: index.length, untracked },
   });
+  // Status uses Git's cached index once. Hidden flags need the full capture
+  // path; ignored provisioned bytes retain their separate owner.
   if (
     !input.exactState &&
     status.length === 0 &&
     untracked === 0 &&
     paths.size === 0 &&
-    index.every((entry) => !entry.assumeUnchanged && !entry.skipWorktree && entry.mode !== "160000")
+    index.every((entry) => !entry.assumeUnchanged && !entry.skipWorktree)
   ) {
     if (input.provisionedPaths.length > 0) {
       assertNoProvisionedTreePaths(index, input.provisionedPaths);
     }
-    return { head, paths, changed: new Set() };
+    return { head, index, paths, changed: new Set() };
   }
   const headPaths = parseGitTreePaths(
     await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", head]),
@@ -343,7 +437,7 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
       changed.add(gitPathKey(entry));
     }
   }
-  return { head, headPaths, paths, changed };
+  return { head, headPaths, index, paths, changed };
 }
 
 const snapshotIndexArgs = [
@@ -384,8 +478,19 @@ async function prepareSnapshotIndex(
   const provisioned = new Set(
     input.provisionedPaths.map((value) => gitPathKey(Buffer.from(value))),
   );
+  const stagedGitlinkPaths = new Set(
+    inventory.index
+      .filter((entry) => entry.mode === "160000" && entry.stage === 0)
+      .map((entry) => gitPathKey(entry.path)),
+  );
+  const indexedPaths = new Set(inventory.index.map((entry) => gitPathKey(entry.path)));
+  const deletedGitlinks = inventory.headPaths.filter(
+    (entry) => entry.mode === "160000" && !indexedPaths.has(gitPathKey(entry.path)),
+  );
+  const deletedGitlinkPaths = new Set(deletedGitlinks.map((entry) => gitPathKey(entry.path)));
   let gitBytes = 0;
   let provisionedBytes = 0;
+  const replacementFiles = new Set<string>();
   const candidates = [...unique];
   const missing = new Set<string>();
   for (let offset = 0; offset < candidates.length; offset += 64) {
@@ -399,6 +504,12 @@ async function prepareSnapshotIndex(
         throw result.reason;
       }
       if (result.value) {
+        if (
+          deletedGitlinkPaths.has(key) &&
+          (result.value.isFile() || result.value.isSymbolicLink())
+        ) {
+          replacementFiles.add(key);
+        }
         if (provisioned.has(key)) {
           provisionedBytes += result.value.size;
         } else {
@@ -421,14 +532,24 @@ async function prepareSnapshotIndex(
       purpose: "worktree safety snapshot",
     },
   });
-  const paths = candidates.filter(([key]) => !provisioned.has(key)).map(([, entry]) => entry);
+  const paths = candidates
+    .filter(
+      ([key]) =>
+        !provisioned.has(key) &&
+        !stagedGitlinkPaths.has(key) &&
+        (!deletedGitlinkPaths.has(key) || replacementFiles.has(key)),
+    )
+    .map(([, entry]) => entry);
   const rank = (entry: Buffer) =>
     missing.has(gitPathKey(entry)) ? 0 : tracked.has(gitPathKey(entry)) ? 1 : 2;
   paths.sort(
     (left, right) =>
       rank(left) - rank(right) || (rank(left) === 0 ? Buffer.compare(right, left) : 0),
   );
-  if (paths.length > 0) {
+  const hasGitlinkEntries = inventory.index.some(
+    (entry) => entry.mode === "160000" && entry.stage === 0,
+  );
+  if (paths.length > 0 || hasGitlinkEntries || deletedGitlinks.length > 0) {
     await requireGit(
       input.checkoutPath,
       [...snapshotIndexArgs, "read-tree", "--reset", inventory.head],
@@ -437,7 +558,42 @@ async function prepareSnapshotIndex(
       },
     );
   }
-  return { paths, changed: paths.length > 0 };
+  if (deletedGitlinks.length > 0) {
+    await requireGit(
+      input.checkoutPath,
+      [...snapshotIndexArgs, "update-index", "--force-remove", "-z", "--stdin"],
+      {
+        env: indexEnv,
+        input: Buffer.concat(deletedGitlinks.flatMap((entry) => [entry.path, Buffer.from([0])])),
+      },
+    );
+  }
+  return { paths, changed: paths.length > 0 || hasGitlinkEntries || deletedGitlinks.length > 0 };
+}
+
+async function restoreGitlinkIndexEntries(
+  input: SnapshotInput,
+  inventory: SnapshotInventory,
+  env: SnapshotIndexEnvironment,
+): Promise<void> {
+  const gitlinks = inventory.index.filter((entry) => entry.mode === "160000" && entry.stage === 0);
+  if (gitlinks.length === 0) {
+    return;
+  }
+  const indexInfo = Buffer.concat(
+    gitlinks.map((entry) =>
+      Buffer.concat([
+        Buffer.from(`${entry.mode} ${entry.oid} ${entry.stage}\t`),
+        entry.path,
+        Buffer.from([0]),
+      ]),
+    ),
+  );
+  await requireGit(
+    input.checkoutPath,
+    [...snapshotIndexArgs, "update-index", "--add", "-z", "--index-info"],
+    { env, input: indexInfo },
+  );
 }
 
 function assertNoProvisionedTreePaths(
@@ -446,12 +602,6 @@ function assertNoProvisionedTreePaths(
 ) {
   const provisioned = new Set(provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))));
   for (const entry of tree) {
-    if (entry.mode === "160000") {
-      throw new WorktreePreservationError(
-        "nested-repository",
-        "nested git repositories cannot be snapshotted losslessly",
-      );
-    }
     for (let end = entry.path.length; end >= 0; end = entry.path.lastIndexOf(47, end - 1)) {
       const prefix = entry.path.subarray(0, end);
       if (provisioned.has(gitPathKey(prefix))) {
@@ -484,9 +634,20 @@ export async function snapshotWorktree(
   const inventory = await collectSnapshotInventory(input);
   await assertCurrent();
   const clean = inventory.headPaths === undefined;
+  const hasStagedGitlinkState =
+    !input.exactState &&
+    !clean &&
+    (inventory.index.some((entry) => entry.mode === "160000" && entry.stage === 0) ||
+      inventory.headPaths?.some(
+        (entry) =>
+          entry.mode === "160000" &&
+          !inventory.index.some((indexed) => gitPathKey(indexed.path) === gitPathKey(entry.path)),
+      ) === true);
   const snapshotRef = input.exactState
     ? `${exactSnapshotPrefix}${input.worktreeId}`
-    : `refs/openclaw/snapshots/${clean ? "clean-v1/" : ""}${input.worktreeId}`;
+    : hasStagedGitlinkState
+      ? `${gitlinkSnapshotPrefix}${input.worktreeId}`
+      : `refs/openclaw/snapshots/${clean ? "clean-v1/" : ""}${input.worktreeId}`;
   const prepared =
     input.exactState || (clean && input.provisionedPaths.length === 0)
       ? undefined
@@ -533,6 +694,7 @@ export async function snapshotWorktree(
         input: Buffer.concat(prepared.paths.flatMap((entry) => [entry, Buffer.from([0])])),
       },
     );
+    await restoreGitlinkIndexEntries(input, inventory, env);
     await assertCurrent();
   }
   if (exact) {
@@ -611,9 +773,20 @@ export async function snapshotWorktree(
     );
   }
   await assertHeadCurrent();
+  const supersededSnapshotRefs = input.exactState
+    ? []
+    : hasStagedGitlinkState
+      ? [
+          `refs/openclaw/snapshots/${input.worktreeId}`,
+          `refs/openclaw/snapshots/clean-v1/${input.worktreeId}`,
+        ]
+      : [
+          `refs/openclaw/snapshots/${clean ? "" : "clean-v1/"}${input.worktreeId}`,
+          `${gitlinkSnapshotPrefix}${input.worktreeId}`,
+        ];
   await requireGit(input.checkoutPath, ["update-ref", "--stdin", "-z"], {
     input: Buffer.from(
-      `start\0verify HEAD\0${inventory.head}\0${input.exactState ? `verify refs/heads/${input.exactState.branch}\0${input.exactState.expected.branchHead}\0` : ""}update ${snapshotRef}\0${commit}\0\0${input.exactState ? "" : `delete refs/openclaw/snapshots/${clean ? "" : "clean-v1/"}${input.worktreeId}\0\0`}prepare\0commit\0`,
+      `start\0verify HEAD\0${inventory.head}\0${input.exactState ? `verify refs/heads/${input.exactState.branch}\0${input.exactState.expected.branchHead}\0` : ""}update ${snapshotRef}\0${commit}\0\0${supersededSnapshotRefs.map((ref) => `delete ${ref}\0\0`).join("")}prepare\0commit\0`,
     ),
   });
   return { snapshotRef, provisionedState, ...(exact ? { exactStateDigest: exact.digest } : {}) };
@@ -647,7 +820,9 @@ export async function inspectNestedRepository(checkoutPath: string): Promise<boo
   const index = parseGitIndexPaths(
     await requireGitBuffer(checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
-  if (index.some((entry) => entry.mode === "160000")) {
+  // A gitlink can exist in the index without a checkout. Preserve any on-disk
+  // entry at that path, but allow an absent or empty checkout directory.
+  if (await hasGitlinkNestedRepositoryData(checkoutPath, index)) {
     return true;
   }
   return (
