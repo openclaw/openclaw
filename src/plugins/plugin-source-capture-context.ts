@@ -14,6 +14,7 @@ import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.ty
 export const pluginSourceCaptureDirectory = new AsyncLocalStorage<{
   directory: string;
   managedRoot?: string;
+  purpose?: "module-preparation";
 }>();
 
 export const pluginSourceCaptureOwnedRoots = resolveGlobalSingleton(

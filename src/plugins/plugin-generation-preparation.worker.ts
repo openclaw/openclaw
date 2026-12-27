@@ -258,6 +258,7 @@ function createPreparationSession(
                 current.scratch,
                 () => (current.readOnly ? withArtifactPreservingStateReads(run) : run()),
                 current.managedRoot,
+                "module-preparation",
               ),
             ),
           ),

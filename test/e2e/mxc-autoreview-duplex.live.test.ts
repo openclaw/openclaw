@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
@@ -34,6 +35,76 @@ const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
 const marker = "private workspace instructions must stay out of the reviewer";
 const enabled = parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) === true;
 const installBudgetMs = 420_000;
+
+// The registry fixture owns removal in afterEach. A Windows recursive rm error reports
+// only its top directory, so classify survivors after that failure and keep the original error.
+afterAll(async () => {
+  if (!enabled || !state.root) {
+    return;
+  }
+  const stats = await fs.lstat(state.root).catch((error: unknown) => {
+    if (!isMissingPathError(error)) {
+      console.error("[mxc-autoreview] fixture cleanup residual root unreadable");
+    }
+  });
+  if (!stats) {
+    return;
+  }
+  const counts = {
+    directories: 0,
+    files: 0,
+    links: 0,
+    nativeImages: 0,
+    sqlite: 0,
+    cachedNativeModules: 0,
+    unreadable: 0,
+    capped: false,
+  };
+  const loaded = createRequire(import.meta.url).cache;
+  const queue = [state.root];
+  let inspected = 0;
+  for (const dir of queue) {
+    if (inspected >= 256) {
+      break;
+    }
+    try {
+      if (
+        (await fs.lstat(dir)).isSymbolicLink() ||
+        path.relative(dir, await fs.realpath(dir)) !== ""
+      ) {
+        counts.links++;
+        continue;
+      }
+      const handle = await fs.opendir(dir);
+      for await (const entry of handle) {
+        if (++inspected >= 256) {
+          counts.capped = true;
+          break;
+        }
+        const filename = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          counts.links++;
+        } else if (entry.isDirectory()) {
+          counts.directories++;
+          queue.push(filename);
+        } else if (entry.isFile()) {
+          counts.files++;
+          if (/\.(?:node|dll|exe)$/iu.test(entry.name)) {
+            counts.nativeImages++;
+            if (Object.hasOwn(loaded, filename)) {
+              counts.cachedNativeModules++;
+            }
+          } else if (/\.sqlite(?:-shm|-wal|-journal)?$/iu.test(entry.name)) {
+            counts.sqlite++;
+          }
+        }
+      }
+    } catch {
+      counts.unreadable++;
+    }
+  }
+  console.error("[mxc-autoreview] fixture cleanup residuals", JSON.stringify(counts));
+});
 let prepared: {
   external: string;
   workspace: string;

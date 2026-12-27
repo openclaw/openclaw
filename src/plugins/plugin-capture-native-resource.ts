@@ -92,6 +92,7 @@ export function createNativeWorkerResource(
               copyInput.directory.directory,
               createPluginSourceCapture,
               copyInput.directory.managedRoot,
+              copyInput.directory.purpose,
             )
           : createPluginSourceCapture(),
       );

@@ -6,7 +6,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { escapeRegExp } from "../shared/regexp.js";
-import { PLUGIN_SOURCE_CAPTURE_PREFIX } from "./plugin-source-capture-path.js";
+import { PLUGIN_SOURCE_BUILD_JSX_PATH } from "./plugin-source-capture-path.js";
 
 export function useNodeModuleHooks(): boolean {
   return !process.versions.bun;
@@ -200,10 +200,7 @@ function installCapturedPluginModuleLoader(bun: BunPluginRuntime): void {
     setup(builder) {
       builder.onLoad(
         {
-          filter: new RegExp(
-            `${PLUGIN_SOURCE_CAPTURE_PREFIX}[^/\\\\]+[/\\\\].*\\.[cm]?[jt]sx$`,
-            "u",
-          ),
+          filter: PLUGIN_SOURCE_BUILD_JSX_PATH,
           namespace: "file",
         },
         ({ path: modulePath }) =>

@@ -21,7 +21,10 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { createWindowsAllowEntry } from "../test-utils/windows-acl.test-support.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { retainGatewayPluginMetadata } from "./plugin-metadata-lifecycle.js";
-import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
+import {
+  createPluginSourceCapture,
+  withPluginSourceCaptureDirectory,
+} from "./plugin-package-metadata-capture.js";
 import { resolvePluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import {
   createPluginNativeCaptureRoot,
@@ -174,7 +177,7 @@ it.each(["generation-first", "native-first"] as const)(
       state,
       "plugin-preparation-",
       "state",
-      "generation",
+      "module-preparation",
     );
     sourceOwner.defer(() => source.release());
     const admission = first ?? native();
@@ -197,6 +200,25 @@ it.each(["generation-first", "native-first"] as const)(
       );
     }
     expect(fs.statSync(path.join(instance, "owner.sqlite")).isFile()).toBe(true);
+    const allocateBuild = () =>
+      withPluginSourceCaptureDirectory(
+        source.directory,
+        createPluginSourceCapture,
+        source.managedRoot,
+        "module-preparation",
+      );
+    const firstBuild = allocateBuild();
+    sourceOwner.defer(() => firstBuild.disposeAsync());
+    const otherBuild = allocateBuild();
+    sourceOwner.defer(() => otherBuild.disposeAsync());
+    const expectedLeaf =
+      process.platform === "win32" ? /^ocb-[a-zA-Z0-9]{6}$/u : /^openclaw-plugin-build-/u;
+    expect(path.basename(firstBuild.directory)).toMatch(expectedLeaf);
+    expect(path.dirname(firstBuild.directory)).toBe(source.directory);
+    expect(firstBuild.directory).not.toBe(otherBuild.directory);
+    await firstBuild.disposeAsync();
+    expect(fs.existsSync(firstBuild.directory)).toBe(false);
+    expect(fs.statSync(otherBuild.directory).isDirectory()).toBe(true);
     await sourceOwner.disposeAsync();
     expect(fs.statSync(admission.directory).isDirectory()).toBe(true);
   },

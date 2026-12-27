@@ -13,6 +13,30 @@ import { assertTrustedWindowsStagingAcl } from "../infra/windows-staging-acl.js"
 import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
+const compactBuildPrefix = "ocb-";
+const compactBuildPath = String.raw`[/\\]captures[/\\]p-[a-zA-Z0-9]{6}[/\\]${compactBuildPrefix}[a-zA-Z0-9]{6}`;
+const compactBuildDirectory = new RegExp(String.raw`${compactBuildPath}(?:[/\\]|$)`, "u");
+
+// JSX loading and process diagnostics recognize the scoped leaf. A bare short name must
+// never authorize cleanup of an unrelated legacy directory.
+export const PLUGIN_SOURCE_BUILD_JSX_PATH = new RegExp(
+  String.raw`(?:${PLUGIN_SOURCE_CAPTURE_PREFIX}[^/\\]+|${compactBuildPath})[/\\].*\.[cm]?[jt]sx$`,
+  "u",
+);
+
+export function isCompactPluginSourceBuildPath(filename: string): boolean {
+  return compactBuildDirectory.test(filename);
+}
+
+export function pluginSourceBuildDirectoryPrefix(
+  purpose?: "module-preparation",
+  platform = process.platform,
+): string {
+  return purpose === "module-preparation" && platform === "win32"
+    ? compactBuildPrefix
+    : PLUGIN_SOURCE_CAPTURE_PREFIX;
+}
+
 export const PLUGIN_SOURCE_SNAPSHOT_PREFIX = "snapshot-v1-";
 export const PLUGIN_SOURCE_SNAPSHOT_STAGING_PREFIX = `${PLUGIN_SOURCE_SNAPSHOT_PREFIX}staging-`;
 
