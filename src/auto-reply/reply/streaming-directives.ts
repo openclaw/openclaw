@@ -89,6 +89,8 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
   let pendingProtocol = "";
   let releasedProtocol = 0;
   let protocolResolved = false;
+  let protocolParser: ReasoningTagTextPartitioner | undefined;
+  let reasoningHold = false;
   let probeEnvelope = true;
   let envelopeParser: ReasoningTagTextPartitioner | undefined;
   let envelopeSource = "";
@@ -109,6 +111,8 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     pendingProtocol = "";
     releasedProtocol = 0;
     protocolResolved = false;
+    protocolParser = undefined;
+    reasoningHold = false;
     probeEnvelope = true;
     envelopeParser = undefined;
     envelopeSource = "";
@@ -168,6 +172,24 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     }
     if (!protocolResolved) {
       pendingProtocol += prepared;
+      // Defer batch silence checks while the incremental partitioner shows
+      // an unclosed reasoning block is still the only content; they would
+      // otherwise rescan the whole pending protocol on every delta.
+      let heldReasoning = false;
+      if (!insideFinalEnvelope) {
+        protocolParser ??= createReasoningTagTextPartitioner();
+        const deltas = protocolParser.pushVisible(prepared);
+        heldReasoning =
+          reasoningHold &&
+          !options?.final &&
+          protocolParser.isInsideReasoning() &&
+          !deltas.some((delta) => delta.kind === "text" && delta.text.trim());
+        if (heldReasoning) {
+          releasedProtocol = pendingProtocol.length;
+        } else {
+          reasoningHold = false;
+        }
+      }
       let close = -1;
       if (insideFinalEnvelope) {
         const trimmed = pendingProtocol.trimEnd();
@@ -193,11 +215,15 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         (!options?.final || closingTail === "</final>")
           ? pendingProtocol.slice(0, close)
           : pendingProtocol;
-      const body = insideFinalEnvelope
-        ? candidateText
-        : stripReasoningForSilenceCheck(candidateText);
-      const stripped = stripMixedSilentReplyTokens(pendingProtocol);
-      if (stripped !== null) {
+      const body = heldReasoning
+        ? ""
+        : insideFinalEnvelope
+          ? candidateText
+          : stripReasoningForSilenceCheck(candidateText);
+      const stripped = heldReasoning ? null : stripMixedSilentReplyTokens(pendingProtocol);
+      if (heldReasoning) {
+        // Release this chunk downstream; protocol stays unresolved.
+      } else if (stripped !== null) {
         prepared = stripped;
         protocolResolved = true;
       } else if (options?.final) {
@@ -248,6 +274,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
               pendingProtocol.slice(0, openerEnd) + pendingProtocol.slice(tailStart);
           }
           releasedProtocol = pendingProtocol.length;
+          reasoningHold = protocolParser?.isInsideReasoning() === true;
         } else {
           prepared = pendingProtocol.slice(releasedProtocol);
           protocolResolved = true;
@@ -256,6 +283,8 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
       if (protocolResolved) {
         pendingProtocol = "";
         releasedProtocol = 0;
+        protocolParser = undefined;
+        reasoningHold = false;
       }
     }
     sourceAppend = sourceAppend === "" && prepared === raw ? raw : undefined;

@@ -356,6 +356,28 @@ it("keeps repeated final-tag examples in reasoning without leaking or rescanning
   expect(stream.sourceText).toBe("<think>" + sample.repeat(3_000) + "</think><final></final>");
 });
 
+it("keeps a long private internal block from rescanning the reply", () => {
+  const stream = createStreamingDirectiveAccumulator();
+  const sample = "x".repeat(32);
+  stream.consume("<internal>");
+  const started = performance.now();
+  for (let index = 0; index < 3_000; index++) {
+    stream.consume(sample);
+  }
+  expect(stream.consume("</internal><channel|>NO_REPLY", { final: true })).toBeNull();
+  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(stream.sourceText).toBe("<internal>" + sample.repeat(3_000));
+});
+
+it("releases visible text after a private internal block closes", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["<internal>", "secret", "</internal>Hello", " visible"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(
+    chunks.join(""),
+  );
+});
+
 it("reports the appended source only for chunks appended verbatim", () => {
   const held = createStreamingDirectiveAccumulator();
   held.consume("N");
