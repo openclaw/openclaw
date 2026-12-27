@@ -228,7 +228,8 @@ export function createSqliteWorkerLifecycle({
     ensureSqliteLibrarySelected();
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
-    const { carrierUrl } = options;
+    // Slot callbacks outlive the open. Do not capture its authority in their closure.
+    const { carrierUrl, postgresWriter } = options;
     const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
     const hostedKey =
       options.carrierClass !== "external"
@@ -254,8 +255,7 @@ export function createSqliteWorkerLifecycle({
               workerData: {
                 postgresPool,
                 dedicatedPostgresWriter:
-                  !explicitSqliteCloseReleasesNativeResources &&
-                  options.postgresWriter !== undefined,
+                  !explicitSqliteCloseReleasesNativeResources && postgresWriter !== undefined,
               },
               transferList: postgresPoolTransferList(postgresPool),
             },
@@ -269,7 +269,7 @@ export function createSqliteWorkerLifecycle({
     }
     const slot: Slot = {
       postgresStore: explicitSqliteCloseReleasesNativeResources ? undefined : options.postgresStore,
-      postgresWriter: options.postgresWriter,
+      postgresWriter,
       carrierClass: options.carrierClass,
       postgresPoolSent: postgresPool !== undefined,
       custody: new SqliteWorkerSlotCustody(),
