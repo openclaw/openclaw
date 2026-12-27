@@ -113,12 +113,12 @@ export async function runCliWithExitFinalization(params: {
     throw finalizationFailure.error;
   }
   if (params.supervisor && runtime === defaultRuntime) {
-    const drained = await new Promise<boolean>((resolve) =>
+    const drained = await new Promise<boolean>((resolve) => {
       drainProcessOutput(
         () => resolve(true),
         () => resolve(false),
-      ),
-    );
+      );
+    });
     await params.supervisor.terminal(resolveProcessExitCode(), drained);
   }
 }

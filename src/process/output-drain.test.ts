@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { drainProcessOutput } from "./output-drain.js";
 
@@ -29,11 +30,11 @@ it("waits for stderr to finish after stdout reports a write error", async () => 
     out.mockRestore();
     err.mockRestore();
   }
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await nextTurn();
   expect(unconfirmed).not.toHaveBeenCalled();
   expect(finishStderr).toBeDefined();
   finishStderr?.();
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await nextTurn();
   expect(confirmed).not.toHaveBeenCalled();
   expect(unconfirmed).toHaveBeenCalledOnce();
 });
