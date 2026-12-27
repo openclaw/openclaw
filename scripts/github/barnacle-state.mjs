@@ -623,6 +623,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
       return result;
     }
     let released = result.released;
+    let protection = result.protection;
     const approvalIntervals = [...(execution?.approvalIntervals ?? [])];
     if (result.approvalSince && result.released) {
       approvalIntervals.push({ since: result.approvalSince, through: result.released });
@@ -630,7 +631,9 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     for (const { since, through, replacement } of ci.approvalIntervals) {
       if (!singleSkip(replacement) && !unexecuted.has(replacement)) {
         const outcome = await forkRunOutcome(io, replacement, checkOverlap, since);
-        if (checkRelease && outcome.released > released) {
+        if (checkRelease && !outcome.released && !outcome.unexecuted) {
+          protection = "unknown-ci-authorization";
+        } else if (checkRelease && outcome.released > released) {
           released = outcome.released;
         }
         approvalIntervals.push(...(outcome.approvalIntervals ?? []));
@@ -643,7 +646,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
         approvalIntervals.push({ since, through });
       }
     }
-    return { ...result, released, approvalSince: 0, approvalIntervals };
+    return { ...result, released, protection, approvalSince: 0, approvalIntervals };
   }
 }
 
