@@ -82,11 +82,11 @@ With this config:
 
 By default, startup checks only that the plugin and its tools are installed. It does not prove that the desktop bridge answers.
 
-| To                                                       | Do                               |
-| -------------------------------------------------------- | -------------------------------- |
-| Test live desktop access once                            | Run `/codex computer-use status` |
-| Test it periodically                                     | Set `healthCheckEnabled: true`   |
-| Require a successful live test before each thread starts | Set `strictReadiness: true`      |
+| To                                                       | Do                                                 |
+| -------------------------------------------------------- | -------------------------------------------------- |
+| Test live desktop access once                            | Run `/codex computer-use status`                   |
+| Test it periodically                                     | Set `enabled: true` and `healthCheckEnabled: true` |
+| Require a successful live test before each thread starts | Set `strictReadiness: true`                        |
 
 Live checks call `list_apps`, or `await cua.listApps();` on newer servers that expose `js`. A strict readiness failure is not retried on other Codex models; a fallback that uses another harness can still run.
 
@@ -165,9 +165,11 @@ By default (`pluginCacheMode: "independent"`), OpenClaw does not manage the Code
 
 Set these under `plugins.entries.codex.config.computerUse`. Each environment variable applies only when its config key is unset and starts with `OPENCLAW_CODEX_COMPUTER_USE`.
 
+If you omit `enabled` and leave `OPENCLAW_CODEX_COMPUTER_USE` unset, OpenClaw turns on Computer Use when you set `autoInstall: true` or specify `marketplaceSource`, `marketplacePath`, `marketplaceName`, `pluginName` or `mcpServerName`. Setting `healthCheckEnabled: true` alone doesn't turn it on.
+
 | Field                           | Default        | Meaning                                                                        |
 | ------------------------------- | -------------- | ------------------------------------------------------------------------------ |
-| `enabled`                       | inferred       | Require Computer Use. Defaults to true when another Computer Use field is set. |
+| `enabled`                       | inferred       | Set `enabled: true` to turn on Computer Use.                                   |
 | `autoInstall`                   | false          | Provision the native client and install or re-enable the plugin at turn start. |
 | `marketplaceDiscoveryTimeoutMs` | 60000          | How long install waits for marketplace discovery.                              |
 | `liveTestTimeoutMs`             | 60000          | Timeout for the temporary readiness thread and its cleanup.                    |
@@ -208,7 +210,7 @@ Chat output shows the plugin and MCP server state, marketplace, available tools,
 | Reason                 | Meaning                                                                              | Next step                                                               |
 | ---------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
 | `ready`                | Plugin and MCP tools are available.                                                  | Start the Codex-mode turn.                                              |
-| `disabled`             | `computerUse.enabled` resolved to false.                                             | Set `enabled` or another Computer Use field.                            |
+| `disabled`             | `computerUse.enabled` resolved to false.                                             | Set `enabled: true` under `computerUse`.                                |
 | `marketplace_missing`  | No matching marketplace.                                                             | Configure source, path, or marketplace name.                            |
 | `plugin_not_installed` | The plugin is not installed.                                                         | Run install or enable `autoInstall`.                                    |
 | `plugin_disabled`      | Native policy disables the plugin or its replacement. Installation may be unchecked. | Have an owner run install, or enable the legacy plugin in Codex config. |

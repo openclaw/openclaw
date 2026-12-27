@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   applyArtifactSummaryWorkerSync,
   isCacheableArtifactSummaryListQuery,
+  lookupCachedArtifactDownloadHint,
   prepareArtifactSummaryWorkerSeed,
 } from "../../gateway/session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
@@ -24,6 +25,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { prepareSessionTranscriptReadTargetCore } from "./session-accessor.transcript-read-target.js";
+import { retainSessionActorAccounting } from "./session-actor-replica.js";
 import { readRestoredSessionTranscript } from "./session-cold-storage-read.js";
 import { observeSessionHistoryRead } from "./session-history-read-spans.js";
 import type {
@@ -59,7 +61,7 @@ type ForegroundHistoryResult = SessionHistoryWorkerResult | SessionColdMetadataW
 type QueuedHistoryRead = {
   promise: Promise<ForegroundHistoryResult>;
   remainingReaders: number;
-  timed: boolean;
+  observer?: ReturnType<typeof observeSessionHistoryRead>;
   timing?: SessionHistoryReadTiming;
 };
 type AdmittedSessionHistoryDelta = SessionHistoryDelta & { assertCurrent: () => void };
@@ -75,7 +77,7 @@ function receivePage(
   queued.remainingReaders++;
   return queued.promise.then(
     (page) => {
-      observation?.finish("ok", queued.timing);
+      observation?.finish("ok", queued.timing, observation === queued.observer);
       queued.remainingReaders--;
       signal?.throwIfAborted();
       if (queued.remainingReaders === 0) {
@@ -107,7 +109,7 @@ function receivePage(
       return structuredClone(page);
     },
     (error: unknown) => {
-      observation?.finish("error", queued.timing);
+      observation?.finish("error", queued.timing, observation === queued.observer);
       queued.remainingReaders--;
       if (error instanceof SessionHistoryDeltaPreparationError) {
         signal?.throwIfAborted();
@@ -128,16 +130,11 @@ function readQueuedHistory(
 ): Promise<ForegroundHistoryResult> {
   signal?.throwIfAborted();
   const observation =
-    input.kind === "history-page" &&
-    (input.request.kind === "rpc" ||
-      input.request.kind === "delta" ||
-      input.request.kind === "transcript-binding")
-      ? observeSessionHistoryRead(input.request.kind)
-      : undefined;
+    input.kind === "history-page" ? observeSessionHistoryRead(input.request.kind) : undefined;
   const existing = queuedHistoryReads.get(key);
   if (existing) {
-    if (observation) {
-      existing.timed = true;
+    if (observation && !existing.observer?.postgresTrace) {
+      existing.observer = observation;
     }
     return receivePage(existing, signal, observation);
   }
@@ -145,7 +142,7 @@ function readQueuedHistory(
   const queued: QueuedHistoryRead = {
     promise: pending.promise,
     remainingReaders: 0,
-    timed: observation !== undefined,
+    observer: observation,
   };
   queuedHistoryReads.set(key, queued);
   const forget = () => {
@@ -159,7 +156,9 @@ function readQueuedHistory(
       : owner.run(
           () => {
             forget();
-            return queued.timed ? { ...input, timed: true } : input;
+            return queued.observer
+              ? { ...input, timed: true, postgresTrace: queued.observer.postgresTrace }
+              : input;
           },
           key.length * 2,
           (timing) => {
@@ -322,13 +321,17 @@ export async function readSessionHistoryPageInWorker(
       agentId: databaseOptions.agentId,
       path: resolveOpenClawAgentSqlitePath(databaseOptions),
     };
-    if (capturedRequest.kind === "active-accounting" && !admission && normalizedSessionKey) {
+    const accountingTarget =
+      capturedRequest.kind === "active-accounting" && !admission && normalizedSessionKey
+        ? {
+            path: currentSource.path,
+            sessionKey: normalizedSessionKey,
+            sessionId: resolved.sessionId,
+          }
+        : undefined;
+    if (capturedRequest.kind === "active-accounting" && accountingTarget) {
       const accounting = readSessionTranscriptAccountingFromReplica(
-        {
-          path: currentSource.path,
-          sessionKey: normalizedSessionKey,
-          sessionId: resolved.sessionId,
-        },
+        accountingTarget,
         capturedRequest.params.options,
       );
       if (accounting) {
@@ -360,6 +363,21 @@ export async function readSessionHistoryPageInWorker(
       if (preparedArtifactSeed.derivedFromFiles) {
         capturedRequest.params.assistantFallback = true;
       }
+    } else if (
+      capturedRequest.kind === "artifacts" &&
+      !admission &&
+      (capturedRequest.params.query.kind === "download-grant" ||
+        capturedRequest.params.query.kind === "download-response") &&
+      !capturedRequest.params.query.hint
+    ) {
+      capturedRequest.params.query.hint = lookupCachedArtifactDownloadHint(
+        {
+          databasePath: currentSource.path,
+          agentId: preparedTarget.agentId,
+          sessionId: preparedTarget.sessionId,
+        },
+        capturedRequest.params.query,
+      );
     }
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
       const sourceReads =
@@ -570,6 +588,9 @@ export async function readSessionHistoryPageInWorker(
         result.summarySync,
         preparedArtifactSeed,
       );
+    }
+    if (accountingTarget && result.kind === "active-accounting" && result.seed) {
+      retainSessionActorAccounting(accountingTarget, result.seed);
     }
     if ("result" in result) {
       return result.result;

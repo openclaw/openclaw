@@ -3,6 +3,7 @@ import {
   formatErrorMessage,
   readErrorName,
 } from "@openclaw/normalization-core/error-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
@@ -81,6 +82,9 @@ function buildToolExecutionErrorResult(params: {
     tool: params.toolName,
     error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
     ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
+    ...(execDenied && isRecord(params.cause) && params.cause.timedOut === true
+      ? { timedOut: true }
+      : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }

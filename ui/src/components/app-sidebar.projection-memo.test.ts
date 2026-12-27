@@ -215,8 +215,8 @@ it("reuses live roster IDs while admitting restored cards separately", async () 
   const { sidebar } = await mountRoster();
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   const roster = owner.sessionData.rosterSnapshot!;
   const readId = vi.fn((id: string) => id);
   const cards = roster.cards.map((card) => ({
@@ -247,8 +247,8 @@ it("retains membership across reorders and drops agents replaced by duplicate ca
   const { sidebar } = await mountRoster();
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
   const live = owner.rosterSessionSource!;
   const reversed = live.agentIds.toReversed();
   const cards = reversed.map((id) => ({ id, name: id, mainKey: `agent:${id}:main` }));
@@ -418,8 +418,8 @@ it("shares one navigation read across roster Homes per publication", async () =>
   ]);
   sidebar.sidebarAgentsMode = "roster";
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
-  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
   await settleRoster(sidebar);
+  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
   owner.shouldPublishSessionData();
   const homes = vi.spyOn(owner, "projectHomeSession");
   const navigation = vi.spyOn(owner, "getSessionNavigationState");

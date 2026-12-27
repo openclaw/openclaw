@@ -362,8 +362,14 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         return result
     }
 
+    public typealias WithdrawPendingInput = @Sendable (
+        _ sessionKey: String,
+        _ agentID: String?,
+        _ runID: String) async throws -> Bool
+
     private let sendTargetedMessageImpl: SendTargetedMessage
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
+    private let withdrawPendingInputImpl: WithdrawPendingInput?
     public let sessionRoutingContract: String?
     public let supportsSessionSettingsCAS: Bool
     public let supportsInputCustody: Bool
@@ -375,15 +381,23 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         supportsSessionSettingsCAS: Bool = false,
         supportsInputCustody: Bool = false,
         inlineLimit: Int? = nil,
-        prepareVideo: PrepareVideo? = nil)
+        prepareVideo: PrepareVideo? = nil,
+        withdrawPendingInput: WithdrawPendingInput? = nil)
     {
         self.sendTargetedMessageImpl = sendTargetedMessage
         self.requestTargetedHistoryImpl = requestHistoryWithReceipts
+        self.withdrawPendingInputImpl = withdrawPendingInput
         self.inlineLimit = inlineLimit
         self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
+    }
+
+    /// Withdraws a queued input on this route's Gateway only. Nil when the route can't.
+    public func withdrawPendingInput(sessionKey: String, agentID: String?, runID: String) async throws -> Bool? {
+        guard let withdraw = self.withdrawPendingInputImpl else { return nil }
+        return try await withdraw(sessionKey, agentID, runID)
     }
 
     public func sendMessage(
@@ -1064,6 +1078,9 @@ public protocol OpenClawChatTransport: Sendable {
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
+    func subscribeWithOpeningPage(sessionKey: String, cursor: String?) async throws -> OpenClawChatOpeningPage?
+    func subscriptionCanReturnHistory(sessionKey: String) async -> Bool
+    func hasLiveConnection() async -> Bool?
     func resetSession(sessionKey: String) async throws
     func compactSession(sessionKey: String) async throws
 }
@@ -1338,7 +1355,25 @@ extension OpenClawChatTransport {
         return nil
     }
 
+    public func subscribeWithOpeningPage(
+        sessionKey: String,
+        cursor: String?) async throws -> OpenClawChatOpeningPage?
+    {
+        guard cursor != nil else { return try await self.subscribeWithOpeningPage(sessionKey: sessionKey) }
+        try await self.setActiveSessionKey(sessionKey)
+        return nil
+    }
+
+    public func subscriptionCanReturnHistory(sessionKey _: String) async -> Bool {
+        false
+    }
+
     public func setActiveSessionKey(_: String) async throws {}
+
+    public func hasLiveConnection() async -> Bool? {
+        nil
+    }
+
     public func releaseActiveSessionSubscription() async {}
 
     public func waitForRunCompletion(runId _: String, timeoutMs _: Int) async -> OpenClawChatRunObservation {

@@ -21,6 +21,7 @@ import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
+import { suspendSession } from "../../agents/session-suspension.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -196,6 +197,7 @@ async function executeAgentTurnInternalLoop(
       sessionEventRequesterSteerEligible:
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
+      resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -421,6 +423,7 @@ async function executeAgentTurnInternalLoop(
 
   let subagentContinuationPrepared = false;
   while (true) {
+    fallbackCycleState.cliSlotSuspension = undefined;
     try {
       await prepareChildSessionPublication(params.followupRun.run);
       if (!subagentContinuationPrepared) {
@@ -488,6 +491,9 @@ async function executeAgentTurnInternalLoop(
       });
       if (action.kind !== "retry") {
         cycle = action;
+        if (action.kind === "final" && fallbackCycleState.cliSlotSuspension) {
+          void suspendSession(fallbackCycleState.cliSlotSuspension);
+        }
       } else {
         if (action.liveModelSwitchError) {
           for (const run of new Set([params.followupRun.run, runnableRun, effectiveRun])) {

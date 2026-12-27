@@ -486,7 +486,7 @@ struct ChatMediaImageAttachment: View {
             switch update {
             case let .image(pixels, _): self.displayDecodedImage(UIImage(cgImage: pixels))
             case .removed: self.state = .removed
-            case .unavailable: if !self.isLoaded { self.state = .unavailable }
+            case .unavailable: if !self.isLoaded, self.resolverReady { self.state = .unavailable }
             }
         }) { return }
         if case .loaded = self.state { return }

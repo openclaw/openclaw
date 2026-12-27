@@ -34,14 +34,22 @@ const enOpenClawIdDialogs = {
       "Keep this address and upgrade its security. When you switch, remote sessions end, old invitations and kits stop working, and devices must reconnect. Local access stays available.",
     remoteNew: "Choose an address and save a recovery kit so you can connect from other devices.",
     remoteSign: "Sign in to confirm your account.",
-    remoteUnsupported:
-      "This browser can’t make a recovery kit here. Open this page over HTTPS, or on the computer that runs this claw, in Chrome 160 or later.",
-    remoteOwnerTitle: "Is this your OpenClaw ID?",
-    remoteOwnerBody:
-      "OpenClaw can’t match account ID {id} to your sign-in here. It will own remote access to this claw and can unlink it. Continue only if it’s yours.",
-    remoteOwnerEmail: "You signed in as {email}.",
-    remoteOwnerUnverified: "You signed in as {email}, but that email isn’t verified.",
-    remoteOwnerConfirm: "It’s mine",
+    remoteKitLoading: "Getting this browser ready…",
+    remoteKitInsecure:
+      "Open this page over HTTPS, or on the computer that runs this claw, to make a recovery kit.",
+    remoteKitBrowser:
+      "This browser is too old to make a recovery kit. Update it, or use another browser.",
+    remoteKitModule:
+      "Couldn’t load what this browser needs to make a recovery kit. Reload the page and try again.",
+    remoteOwnerTitle: "Use {account} for this claw?",
+    remoteOwnerTitleUnnamed: "Use this OpenClaw ID for this claw?",
+    remoteOwnerDifferent: "You’re signed in here with a different email, {email}.",
+    remoteOwnerUnverified: "This account’s email isn’t verified.",
+    remoteOwnerNoEmail: "This account has no email to compare with your sign-in here.",
+    remoteOwnerNoSignInEmail: "Your sign-in here has no email to compare.",
+    remoteOwnerBody: "The account you choose will own this claw’s remote access.",
+    remoteOwnerConfirm: "Use this account",
+    remoteOwnerOther: "Use another account",
     remoteAccountElsewhere:
       "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
     remoteAccountLinked:
@@ -50,6 +58,9 @@ const enOpenClawIdDialogs = {
       "Your devices will appear as the shared owner here, not as you, because OpenClaw couldn’t match this OpenClaw ID to your profile. Remote access still works.",
     remoteResumeAccount:
       "A different OpenClaw ID started this setup. Sign in with that one to finish.",
+    remoteUpgradeAccount: "This OpenClaw ID doesn’t own this claw. Sign in with the one that does.",
+    remoteUpgradeProfile:
+      "This OpenClaw ID doesn’t match your profile here. Upgrade on the computer that runs this claw instead.",
     remoteProfilesChanged:
       "A profile on this Gateway changed during setup, so nothing was saved. Start again and save the new recovery kit.",
     remoteAddress: "Your address",
@@ -100,11 +111,13 @@ const enOpenClawIdDialogs = {
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
+    remoteKitHelp: "To approve people, the claw’s owner connects with their recovery kit.",
+    remoteOpenAddress: "Open your address",
     remoteInvite: "Invite again",
     remotePair: "Pair again",
     remoteUnassigned: "Unassigned",
     remoteAssignLater:
-      "For members without an eligible role, choose a role in Reconnect people after the switch.",
+      "For members without an eligible role, choose a role when you invite them after the switch.",
     remoteChooseRole: "Choose role",
     remoteRoleFor: "Role for {name}",
     remoteRole: "This role isn’t available. Review roles in Access.",

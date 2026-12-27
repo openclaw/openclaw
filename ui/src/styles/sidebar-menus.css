@@ -7,7 +7,7 @@
   background: var(--popover);
 }
 
-.oc-menu > .people-menu__search:first-child {
+.oc-menu > * > .people-menu__search:first-child {
   top: calc(-1 * var(--menu-padding));
   margin-block-start: calc(-1 * var(--menu-padding));
   margin-inline: calc(-1 * var(--menu-padding));
