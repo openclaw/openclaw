@@ -62,6 +62,7 @@ import {
   hasRunEntryGoalUsage,
   type RunEntryGoalUsage,
 } from "./embedded-agent-runner/run-entry-goal-usage.js";
+import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { createInternalSessionEffectsCleanup } from "./internal-session-effects.js";
 import {
   isAgentRunDirectAbortReason,
@@ -522,16 +523,15 @@ async function agentCommandInternalOwned(
         attemptPrepared.transcriptBody === opts.message
       ) {
         const { resolveContinuedUserMessage } = await import("../gateway/agent-prompt.js");
-        const current = await resolveContinuedUserMessage(
-          opts.clientConversation,
+        const { SessionManager } = await import("./sessions/session-manager.js");
+        const session = await SessionManager.openModelContextAsync(
           { agentId: sessionAgentId, sessionId: attemptPrepared.sessionId, sessionKey, storePath },
-          cfg,
-          opts.abortSignal,
+          { limits: resolveEmbeddedSessionContextLimits({}), signal: opts.abortSignal },
         );
-        if (current !== undefined) {
-          attemptPrepared.body = current;
-          attemptPrepared.transcriptBody = current;
-        }
+        const messages = session.buildSessionContext().messages;
+        attemptPrepared.transcriptBody =
+          resolveContinuedUserMessage(opts.clientConversation, messages) ??
+          attemptPrepared.transcriptBody;
       }
       const admittedGoalBudget =
         suppressVisibleSessionEffects || opts.bootstrapContextRunKind === "cron"

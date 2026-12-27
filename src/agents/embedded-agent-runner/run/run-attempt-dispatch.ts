@@ -578,6 +578,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     images: promptMedia.images,
     imageOrder: promptMedia.imageOrder,
     media: promptMedia.media,
+    clientConversation: params.clientConversation,
     clientTools: params.clientTools,
     disableTools: params.disableTools,
     provider,

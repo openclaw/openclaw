@@ -25,6 +25,10 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
+import {
+  injectTimestamp,
+  timestampOptsFromConfig,
+} from "../../gateway/server-methods/agent-timestamp.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
@@ -1660,6 +1664,20 @@ async function prepareCliRunContextWithinReadFence(
     let promptContext: CliBackendPromptContext | undefined;
     let admitsModelProfile = false;
     let promptForHooks: string | undefined;
+    if (
+      params.clientConversation &&
+      params.transcriptPrompt &&
+      reusableCliSessionId &&
+      !sessionPromptContext?.sessionGapContext
+    ) {
+      params = {
+        ...params,
+        prompt: injectTimestamp(
+          params.transcriptPrompt,
+          timestampOptsFromConfig(runConfig, params.userTurnTranscriptRecorder?.message),
+        ),
+      };
+    }
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
     if (skipsTurnPreparation && !skipsSystemPromptBuild) {

@@ -15,6 +15,7 @@ import {
   registerAgentCommandCompactionTestHooks,
   requireCompactionStorePath,
 } from "../agent-command.compaction.test-support.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 const { appendTranscriptMessage, loadSessionEntry, loadTranscriptEvents, replaceSessionEntry } =
   compactionTestRuntime;
@@ -137,6 +138,7 @@ it.each([
     storePath: requireCompactionStorePath(),
   };
   await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: Date.now() });
+  const session = await SessionManager.openAsync(target);
   for (const message of [
     makeUserMessage("Name a fruit.", Date.now()),
     makeAgentAssistantMessage({
@@ -146,7 +148,7 @@ it.each([
     makeTextToolResult("lookup", "read", "Mango, Apple", false, Date.now()),
     makeAgentAssistantMessage({ content: [{ type: "text", text: "Mango." }] }),
   ]) {
-    await appendTranscriptMessage(target, { message });
+    await session.appendMessageAsync(message);
   }
 
   const clientConversation = [
@@ -154,14 +156,11 @@ it.each([
     { role: "assistant", entry: { sender: "Assistant", body: "Mango." } },
     { role: "user", entry: { sender: "User", body: "Name another." } },
   ] satisfies ConversationEntry[];
-  await agentCommand({
-    sessionKey: target.sessionKey,
-    message: buildAgentMessageFromConversationEntries(clientConversation),
-    clientConversation,
-  });
+  const message = buildAgentMessageFromConversationEntries(clientConversation);
+  await agentCommand({ sessionKey: target.sessionKey, message, clientConversation });
 
   expect(state.runAgentAttemptMock.mock.calls[0]?.[0]).toMatchObject({
-    body: expected,
+    body: message,
     transcriptBody: expected,
   });
 });

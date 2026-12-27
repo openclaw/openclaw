@@ -29,7 +29,10 @@ import {
   buildAgentInternalEventContext,
   resolveInternalEventPromptBody,
 } from "../../internal-events.js";
-import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
+import {
+  historyLengthBeforeUser,
+  type RuntimeContextFragment,
+} from "../../internal-runtime-context.js";
 import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
@@ -132,6 +135,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     systemPromptText = next;
     input.setActiveSessionSystemPrompt(next);
   };
+  const promptBuildMessages = input.activeSession.messages;
   let effectivePrompt = preserveExactPrompt
     ? attempt.prompt
     : resolveInternalEventPromptBody(
@@ -139,6 +143,16 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.internalEvents,
         attempt.inputProvenance,
       );
+  if (!preserveExactPrompt && attempt.clientConversation && effectivePrompt === attempt.prompt) {
+    const { resolveContinuedUserMessage } = await import("../../../gateway/agent-prompt.js");
+    const end = historyLengthBeforeUser(
+      promptBuildMessages,
+      attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey,
+    );
+    effectivePrompt =
+      resolveContinuedUserMessage(attempt.clientConversation, promptBuildMessages.slice(0, end)) ??
+      effectivePrompt;
+  }
   const interSession = attempt.inputProvenance?.kind === "inter_session";
   const envelope = interSession ? readInterSessionPromptEnvelope(effectivePrompt) : undefined;
   const relayedPrompt = effectivePrompt.slice(envelope?.length ?? 0);
@@ -158,7 +172,6 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     contextTokenBudget: attempt.contextTokenBudget ?? attempt.model.contextWindow,
     inputProvenance: attempt.inputProvenance,
   };
-  const promptBuildMessages = input.activeSession.messages;
   const promptEvent = {
     prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,

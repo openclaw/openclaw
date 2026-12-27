@@ -1,8 +1,9 @@
-import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
-import { resolveEmbeddedSessionContextLimits } from "../agents/embedded-agent-runner/run/session-context-limits.js";
+import {
+  resolveFailedAssistantReplay,
+  STREAM_ERROR_FALLBACK_TEXT,
+} from "@openclaw/ai/internal/shared";
+import type { AgentMessage } from "../agents/runtime/index.js";
 import { buildHistoryContext, type HistoryEntry } from "../auto-reply/reply/history.js";
-import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 
@@ -66,23 +67,11 @@ export function buildAgentMessageFromConversationEntries(entries: ConversationEn
   });
 }
 
-export async function resolveContinuedUserMessage(
+export function resolveContinuedUserMessage(
   entries: ConversationEntry[],
-  target: SessionTranscriptRuntimeTarget,
-  cfg: OpenClawConfig,
-  signal?: AbortSignal,
-): Promise<string | undefined> {
-  const { SessionManager } = await import("../agents/sessions/session-manager.js");
-  const { getHistoryLimitFromSessionKey, limitHistoryTurns } =
-    await import("../agents/embedded-agent-runner/history.js");
-  const session = await SessionManager.openModelContextAsync(target, {
-    limits: resolveEmbeddedSessionContextLimits({}),
-    signal,
-  });
-  const history = limitHistoryTurns(
-    session.buildSessionContext().messages,
-    getHistoryLimitFromSessionKey(target.sessionKey, cfg),
-  ).filter(
+  messages: readonly AgentMessage[],
+): string | undefined {
+  const history = messages.filter(
     (message) =>
       message.role === "user" || (message.role === "assistant" && message.stopReason !== "toolUse"),
   );
@@ -92,7 +81,10 @@ export async function resolveContinuedUserMessage(
     const previous = history[--cursor];
     const supplied = entries[i]!;
     const role = supplied.role === "tool" ? "user" : supplied.role;
-    if (previous?.role !== role) {
+    if (
+      previous?.role !== role ||
+      resolveFailedAssistantReplay(previous, { pairingAware: false }) !== "keep"
+    ) {
       return undefined;
     }
     const text =
