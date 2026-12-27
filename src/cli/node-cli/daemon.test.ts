@@ -649,16 +649,21 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline"],
-    ["clears the saved URL", "inline", "", undefined, "inline"],
-    ["leaves the file alone", "file", undefined, undefined, undefined],
-    ["replaces the URL in the file", "file", "http://new.local", "http://new.local", "file"],
-    ["clears the URL in the file", "file", "", undefined, "file"],
+    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline", "linux"],
+    ["clears the saved URL", "inline", "", undefined, "inline", "linux"],
+    ["leaves the file alone", "file", undefined, undefined, undefined, "linux"],
+    ["replaces the file URL", "file", "http://new.local", "http://new.local", "file", "linux"],
+    ["clears the URL in the file", "file", "", undefined, "file", "linux"],
+    ["rotates a LaunchAgent copy", "file", undefined, "http://gateway.local", "file", "darwin"],
+    ["honors Windows casing", "inline", undefined, "http://gateway.local", "inline", "win32"],
   ] as const)(
     "node proxy on reinstall: %s",
-    async (_case, source, shell, expected, expectedSource) => {
-      useLinuxPlatform();
-      vi.stubEnv("OPENCLAW_PROXY_URL", shell ?? "http://gateway.local");
+    async (_case, source, shell, expected, expectedSource, platform) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      vi.stubEnv(
+        platform === "win32" ? "OpenClaw_Proxy_Url" : "OPENCLAW_PROXY_URL",
+        shell ?? "http://gateway.local",
+      );
       mocks.service.readCommand.mockResolvedValue({
         programArguments: [NODE_RUNTIME_PATH, "node", "run"],
         environment: { OPENCLAW_PROXY_URL: "http://proxy.local" },
@@ -669,7 +674,9 @@ describe("runNodeDaemonInstall", () => {
 
       const plan = installedPlan();
       expect(plan.environment?.OPENCLAW_PROXY_URL).toBe(expected);
-      expect(plan.environmentValueSources?.OPENCLAW_PROXY_URL).toBe(expectedSource);
+      if (platform === "linux") {
+        expect(plan.environmentValueSources?.OPENCLAW_PROXY_URL).toBe(expectedSource);
+      }
     },
   );
 

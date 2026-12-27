@@ -415,9 +415,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
-  const keepProxyFile =
-    proxyFromFile && process.platform === "linux" && opts.shellProxyUrl === undefined;
-  const proxyUrl = opts.shellProxyUrl ?? installedEnv.OPENCLAW_PROXY_URL;
+  const systemd = process.platform === "linux";
+  const currentProxyUrl = systemd
+    ? opts.shellProxyUrl
+    : resolveEnvironmentValue(installEnv, "OPENCLAW_PROXY_URL");
+  const keepProxyFile = systemd && proxyFromFile && currentProxyUrl === undefined;
+  const proxyUrl = currentProxyUrl ?? installedEnv.OPENCLAW_PROXY_URL;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
