@@ -211,14 +211,18 @@ The patch owns these temporary invariants and removal gates:
   keys; lock transitions rewrite metadata. Clearing the cache retires loaded
   manifests, pending entries, roots, keys and temporary transform paths so the
   next write cannot restore deleted targets. Invalidation covers the root and
-  selected projects. Remove these hunks when stock Vitest passes the five cache-generation
-  and invalidation regressions in `test/vitest-performance-config.test.ts`.
+  selected projects. When testing a release with [separate caches per lockfile](https://github.com/vitest-dev/vitest/pull/12186),
+  check that clearing a cache also discards pending writes. Remove these hunks
+  when stock Vitest passes the five cache-generation and invalidation regressions
+  in `test/vitest-performance-config.test.ts`.
 - **Graceful fork shutdown (`index.6pLw0FLK.js`,
   `init-forks.q4IoGYZe.js`, `plugin.d.Bx2wJglX.d.ts`, `dist/node.d.ts`):**
   built-in fork workers flush a `willExit` response, exit explicitly, and are
   joined before run completion. Deadline and abnormal-exit paths still fail and
   terminate the worker; custom transports remain parent-owned unless they opt
-  into the contract. Remove these hunks when stock Vitest passes
+  into the contract. The [upstream timeout fix](https://github.com/vitest-dev/vitest/pull/12249)
+  stops an unresponsive worker. Also check that the parent waits for a healthy
+  worker to exit. Remove these hunks when stock Vitest passes
   `test/scripts/vitest-fork-shutdown.test.ts`,
   `test/scripts/run-vitest-state-cleanup.test.ts`, and
   `test/scripts/run-vitest-profile.test.ts`.
@@ -249,8 +253,8 @@ dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
 the recorded patch hash to the published integrity and reproduce every patched
 target hash above.
 
-`baileys@7.0.0-rc14` contains four independent repairs. Remove the patch and its
-registration only after all four work in the same release on supported runtimes.
+`baileys@7.0.1` still needs three media repairs. Remove the patch and its
+registration when one release passes all three checks on supported runtimes.
 
 The adapter for `audio-decode@3.12.0` must
 read the first decoded channel from `channelData[0]` and require the matching
@@ -260,7 +264,7 @@ omits voice-note waveforms. The existing Baileys owner retains waveform
 normalization, media preparation, and best-effort decoding errors.
 
 The patch SHA-256 is
-`4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069`.
+`76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd`.
 The regression in `extensions/whatsapp/src/baileys-audio.test.ts` prepares a
 real Baileys voice-note payload from deterministic PCM and checks its complete
 64-byte waveform. Isolated dependency proof also covered Buffer, file, and
@@ -281,17 +285,27 @@ stream. A truncated body must fail the download and leave the Gateway running.
 Retire it when the unpatched release passes the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
-The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958) processes
-and acknowledges `CB:status` so subsequent messages keep flowing. Verify that a
-receiving socket acknowledges a status and delivers the next message. Keep the
-separate directory-only socket check in `extensions/whatsapp/src/session.test.ts`,
-which verifies that the listener is removed.
+Baileys now supplies the [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
+in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
+Run `extensions/whatsapp/src/baileys-status.test.ts` to check that a receiving
+socket acknowledges an empty status and delivers the next message, both live
+and after reconnecting. The directory-only check in
+`extensions/whatsapp/src/session.test.ts` verifies that the listener is removed.
+
+Before upgrading, check that the candidate connects to the
+[Crabline test server](https://github.com/openclaw/crabline/pull/410#issuecomment-7904250535).
+Crabline reported connection failures with 7.0.2 through 7.2.1. Check
+`extensions/whatsapp/src/creds-files.ts` and the account migration tests against
+the candidate’s file layout. Baileys 7.1.0 introduced
+[per-file backups](https://github.com/WhiskeySockets/Baileys/blob/v7.1.0/packages/baileys/src/Utils/use-multi-file-auth-state.ts#L143-L154).
+Version 7.2.0 added the
+[`message-secret` category](https://github.com/WhiskeySockets/Baileys/blob/v7.2.0/packages/baileys/src/Types/Auth.ts#L120).
 
 `ghostty-web@0.4.0` releases the selection manager’s document mousedown
 listener and retained target on disposal. It also adds an optional terminal
 `onCopy` callback after clipboard writing succeeds, including the fallback path.
-The Control UI uses that success notification for copy feedback; selection
-changes alone do not prove that anything reached the clipboard. The input
+The Control UI waits for [copy confirmation](https://github.com/coder/ghostty-web/issues/239).
+Selection changes alone cannot confirm a clipboard write. The input
 repair also forwards committed mobile text exactly once, including multiline
 input with bracketed paste enabled. Check that shortcuts, composition and
 paste do not duplicate input. Read-only and disposed terminals must send
@@ -338,9 +352,9 @@ The same Playwright patch removes graceful-fs's obsolete process-wide `cwd` and
 `chdir` cache. Importing the browser runtime leaves those functions owned by the
 host, and relative filesystem access continues to use the native implementation.
 Other graceful-fs behavior is unchanged.
-Upstream follow-up: [graceful-fs](https://github.com/isaacs/node-graceful-fs) should
-remove this historical process polyfill, then
-[Playwright](https://github.com/microsoft/playwright) can refresh its bundled copy.
+[Playwright declined to patch its bundled copy](https://github.com/microsoft/playwright/issues/44648#issuecomment-7569972569).
+Track the directory cache in [graceful-fs](https://github.com/isaacs/node-graceful-fs)
+and check which version Playwright bundles.
 Remove this hunk when `extensions/browser/src/browser/playwright-import.test.ts`
 passes with the published dependency.
 
@@ -352,13 +366,12 @@ unchanged. Bonjour uses this entry and its existing plugin logger instead of
 replacing process-wide console functions. The published JavaScript, declarations,
 and source maps were regenerated from the upstream v1.3.12 TypeScript source.
 
-Upstream follow-up: offer the native-source-map entry and per-responder logger to
-[homebridge/ciao](https://github.com/homebridge/ciao). Remove the patch and its
-registration when an upstream release supports both contracts and passes
-`extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts` without the
-patch. The root and Bonjour packages bundle the patched dependency so npm installs
-and installed plugin artifacts retain the same entry and logger behavior as source
-installs.
+Track the [proposal for a separate Ciao entry point and per-responder logging](https://github.com/homebridge/ciao/issues/87).
+Remove the patch and its registration when an upstream release supports both
+and passes `extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
+without the patch. The root and Bonjour packages bundle the patched dependency
+so npm installs and installed plugin artifacts retain the same entry and logger
+behavior as source installs.
 
 `proper-lockfile@4.1.2` protects Crabline recorder writes and the CLI ready file.
 The patch uses native `node:fs` and installs exit and signal listeners only while
@@ -367,11 +380,10 @@ wrappers unloaded. Cleanup preserves application signal handlers, signal-exit
 v3/v4 observers and vetoes, separately installed lockfile copies, and the
 original termination signal. Release and compromise remove listeners when the last lock is gone.
 
-Upstream follow-up: submit the native-fs default and owned cleanup to
-`moxystudio/node-proper-lockfile`; keep the existing custom `fs` option. Remove
-this patch and its registration when an upstream version passes
-`extensions/qa-lab/src/proper-lockfile-runtime.test.ts`, including Crabline
-recorder writes, import identity, contention, stale recovery, compromise,
+Track the [proposal for native `node:fs` and cleanup after the last lock](https://github.com/moxystudio/node-proper-lockfile/issues/125).
+Keep the custom `fs` option. Remove this patch and its registration when an
+upstream version passes `extensions/qa-lab/src/proper-lockfile-runtime.test.ts`,
+including Crabline recorder writes, import identity, contention, stale recovery, compromise,
 normal exit, and signal cleanup. Its package file list explicitly retains the
 published changelog during patch regeneration. The upstream proposal to
 [defer signal listeners](https://github.com/moxystudio/node-proper-lockfile/pull/112)

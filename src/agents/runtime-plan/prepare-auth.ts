@@ -240,6 +240,58 @@ function resolvePreparedProviderEntryApiKeyProfileReference(
 export function prepareAgentRuntimeAuth(
   input: PrepareAgentRuntimeAuthPlanParams,
 ): PreparedAgentRuntimeAuth {
+  const rotation = input.rateLimitRotation;
+  if (
+    !rotation ||
+    rotation.provider !== input.provider ||
+    rotation.modelId !== input.modelId ||
+    input.allowAuthProfileFallback === false
+  ) {
+    return prepareAuthCandidates(input);
+  }
+  const attemptedProfile =
+    !rotation.profileId &&
+    rotation.source?.kind === "direct" &&
+    rotation.source.authorization === "declared"
+      ? rotation.previousProfileId
+      : undefined;
+  const { attempts } = prepareAuthCandidates(input, attemptedProfile);
+  const index = attempts.findIndex((attempt) => {
+    if (rotation.profileId) {
+      return attempt.profileId === rotation.profileId;
+    }
+    const source = attempt.plan.credentialSource;
+    return (
+      attemptedProfile !== undefined &&
+      attempt.kind === "direct" &&
+      rotation.source?.kind === "direct" &&
+      source?.kind === "direct" &&
+      source.authorization === "declared" &&
+      source.evidence === rotation.source.evidence
+    );
+  });
+  const selected = attempts[index];
+  const priorProfileAttempted = Boolean(
+    rotation.previousProfileId &&
+    attempts.some((attempt, i) => i < index && attempt.profileId === rotation.previousProfileId),
+  );
+  if (!selected || (selected.kind === "direct" && !priorProfileAttempted)) {
+    throw new FailoverError(
+      "The account selected for rate-limit recovery is no longer available.",
+      { reason: "rate_limit", provider: input.provider, model: input.modelId },
+    );
+  }
+  return {
+    plan: selected.plan,
+    attempts: attempts.slice(index),
+    resumedRotation: { priorProfileAttempted },
+  };
+}
+
+function prepareAuthCandidates(
+  input: PrepareAgentRuntimeAuthPlanParams,
+  attemptedProfile?: string,
+): PreparedAgentRuntimeAuth {
   const harnessOwnsOpenAIAuth =
     input.harnessId?.trim().toLowerCase() === "codex" ||
     input.harnessRuntime?.trim().toLowerCase() === "codex";
@@ -508,9 +560,11 @@ export function prepareAgentRuntimeAuth(
             source: directSource(selectedConfiguredAuthMode),
           }
         : undefined;
+  const resolveCandidate = (profileId: string) =>
+    resolveProfile(params, profileId, { ignoreCooldown: profileId === attemptedProfile });
   let sourcePlan = buildProviderModelAuthSourcePlan({
     ...(ownership ? { ownership } : {}),
-    profiles: resolvedOrderedProfileIds.map((profileId) => resolveProfile(params, profileId)),
+    profiles: resolvedOrderedProfileIds.map(resolveCandidate),
     ...(lockedProfileId || providerPreferredProfileId
       ? { preferredProfileId: lockedProfileId ?? providerPreferredProfileId }
       : {}),
@@ -565,7 +619,7 @@ export function prepareAgentRuntimeAuth(
     config: params.config,
     store,
     authAliasLookupParams: params,
-    resolveProfile: (profileId) => resolveProfile(params, profileId),
+    resolveProfile: resolveCandidate,
   });
   const authPlanParams = {
     provider: params.provider,
