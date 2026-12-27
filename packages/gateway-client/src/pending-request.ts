@@ -67,6 +67,7 @@ type GatewayPendingRequestsOptions = Pick<
 
 export class GatewayPendingRequests {
   settleCursor?: (error?: GatewayProtocolRequestError) => void;
+  helloAt?: number;
   maxPayloadBytes: number | undefined = MAX_PREAUTH_PAYLOAD_BYTES;
   #pending = new Map<string, GatewayPendingRequest>();
   #requestSequence = 0;
@@ -84,6 +85,15 @@ export class GatewayPendingRequests {
 
   nowMs(): number {
     return this.opts.nowMs?.() ?? Date.now();
+  }
+
+  deadlineNow = () => this.opts.nowMs?.() ?? performance.now();
+
+  receiveHello(frame: ResponseFrame, at: number) {
+    if (frame.ok && this.#pending.get(frame.id)?.method === "connect") {
+      this.helloAt = at;
+      this.settleCursor?.();
+    }
   }
 
   setSuspensionPhase(phase: unknown): void {
@@ -185,7 +195,6 @@ export class GatewayPendingRequests {
       let startupRetry: ReturnType<typeof setTimeout> | undefined;
       let startupRetryDelayMs = 0;
       let requestSent = false;
-      let inFlight = false;
       const pending: GatewayPendingRequest = {
         resolve: (value) => resolve(value as T),
         reject,
@@ -195,7 +204,6 @@ export class GatewayPendingRequests {
         method,
         startedAtMs: this.nowMs(),
         prepareRetry: () => {
-          inFlight = false;
           requestSent = false;
           if (signal?.aborted) {
             onAbort();
@@ -229,7 +237,7 @@ export class GatewayPendingRequests {
             new Error(`gateway request aborted for ${method}`),
         );
       const onAbort = () => {
-        if (options?.retainSentResultOnAbort && inFlight) {
+        if (options?.retainSentResultOnAbort && requestSent) {
           return;
         }
         if (!retire("CLIENT_ABORTED")) {
@@ -242,9 +250,10 @@ export class GatewayPendingRequests {
         return;
       }
       pending.cleanup = cleanup;
-      const responseWindow = deferUntilHello && options?.initialHistoryResponseWindow;
+      const mode = options?.initialHistoryResponseWindow;
+      const separate = mode === "afterHello" || typeof mode === "object";
       let deadline: number | undefined;
-      const armTimeout = (start: number, timeoutMs = requestMs) => {
+      const armTimeout = (start = this.deadlineNow(), timeoutMs = requestMs) => {
         clearTimeout(timeout);
         if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
           deadline = undefined;
@@ -261,10 +270,10 @@ export class GatewayPendingRequests {
           );
           return true;
         };
-        if (responseWindow === "afterHello" || typeof responseWindow === "object") {
+        if (separate) {
           pending.expireIfDue = (now) => now >= (deadline ?? Infinity) && expire();
         }
-        timeout = setTimeout(expire, timeoutMs);
+        timeout = setTimeout(expire, Math.ceil(deadline - this.deadlineNow()));
         timeout.unref?.();
       };
       if (deferUntilHello === "cursor") {
@@ -274,19 +283,15 @@ export class GatewayPendingRequests {
             if (retire(error.code)) {
               reject(error);
             }
-          } else if (isPending() && responseWindow !== false) {
-            armTimeout(this.nowMs());
+          } else if (isPending() && mode !== false) {
+            armTimeout(this.helloAt);
           }
         };
       }
-      if (typeof responseWindow === "object") {
-        const waitMs = resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 });
-        armTimeout(pending.startedAtMs, waitMs);
-      } else if (
-        responseWindow !== "afterHello" &&
-        (deferUntilHello !== "cursor" || responseWindow === false)
-      ) {
-        armTimeout(pending.startedAtMs);
+      if (deferUntilHello && typeof mode === "object") {
+        armTimeout(undefined, resolveSafeTimeoutDelayMs(mode.beforeHelloMs, { minMs: 0 }));
+      } else if (!separate && (deferUntilHello !== "cursor" || mode === false)) {
+        armTimeout();
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
@@ -308,7 +313,7 @@ export class GatewayPendingRequests {
           if (
             !isPending() ||
             signal?.aborted ||
-            (deadline !== undefined && this.nowMs() >= deadline)
+            (deadline !== undefined && this.deadlineNow() >= deadline)
           ) {
             return;
           }
@@ -329,17 +334,16 @@ export class GatewayPendingRequests {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
             if (startInitialHistoryWindow) {
-              armTimeout(this.nowMs());
+              armTimeout();
             }
-            if (!isPending() || pending.expireIfDue?.(this.nowMs())) {
+            if (!isPending() || pending.expireIfDue?.(this.deadlineNow())) {
               return;
             }
-            inFlight = true;
+            requestSent = true;
             sender.send(frame);
             if (!isPending()) {
               return;
             }
-            requestSent = inFlight;
             this.#invoke("sent", () => options?.onSent?.(id));
           } catch (error) {
             failSend(error);
@@ -367,7 +371,7 @@ export class GatewayPendingRequests {
         if (deferUntilHello === true) {
           pending.afterHello = options?.initialHistoryResponseWindow ? () => send(true) : send;
         } else {
-          send();
+          send(!deferUntilHello && separate);
         }
       } catch (error) {
         failSend(error);
@@ -375,7 +379,7 @@ export class GatewayPendingRequests {
     });
   }
 
-  handleResponse(frame: ResponseFrame, receivedAt = this.nowMs()): void {
+  handleResponse(frame: ResponseFrame, receivedAt = this.deadlineNow()): void {
     const pending = this.#pending.get(frame.id);
     if (!pending || pending.expireIfDue?.(receivedAt)) {
       return;
@@ -456,6 +460,7 @@ export class GatewayPendingRequests {
   }
 
   flush(error: Error): void {
+    this.helloAt = undefined;
     this.settleCursor = undefined;
     this.maxPayloadBytes = MAX_PREAUTH_PAYLOAD_BYTES;
     clearTimeout(this.#bootstrapPause?.timer);

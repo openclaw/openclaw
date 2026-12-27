@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ClientRequest, IncomingMessage } from "node:http";
 import {
-  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
   type GatewayClientMode,
@@ -218,7 +217,6 @@ export class GatewayClient {
   private connectionStoredToken?: DeviceAuthTokenObservation & { generation: number };
   private transportValidated = false;
   private suppressedTransientPreHelloCleanCloses = 0;
-  private readonly observerOrder: { active: boolean; revision?: string } = { active: false };
 
   constructor(opts: GatewayClientOptions) {
     this.deps = resolveHostDeps(opts.hostDeps);
@@ -520,19 +518,6 @@ export class GatewayClient {
             this.protocol.closeSocket(1012, "gateway protocol upgraded");
             return;
           }
-          const { role: requestedRole, caps } = assembled.params;
-          const { catalogRevision: revision, capabilities } = helloOk.features ?? {};
-          const catalog = GATEWAY_CLIENT_CAPS.HELLO_FEATURE_CATALOG;
-          this.observerOrder.active =
-            requestedRole === "operator" &&
-            (helloOk.auth?.role ?? requestedRole) === "operator" &&
-            (helloOk.features?.catalogUnchanged
-              ? Boolean(revision) &&
-                revision === this.observerOrder.revision &&
-                caps?.includes(catalog) === true &&
-                caps.find((cap) => cap.startsWith(`${catalog}:`)) === `${catalog}:${revision}`
-              : capabilities?.includes(GATEWAY_SERVER_CAPS.SESSION_MESSAGE_ORDER) === true);
-          this.observerOrder.revision = this.observerOrder.active ? revision : undefined;
           this.recordActivity();
           this.startTickWatch();
         };
@@ -565,7 +550,6 @@ export class GatewayClient {
       },
       resolveClose: (context) => this.resolveClose(context),
       onClose: (context, decision) => {
-        this.observerOrder.active = false;
         clearInterval(this.tickTimer ?? undefined);
         this.tickTimer = null;
         if (decision.notify) {
@@ -618,10 +602,6 @@ export class GatewayClient {
 
   get connected(): boolean {
     return !this.stopped && this.protocol.connected;
-  }
-
-  get orderedSessionMessages() {
-    return this.connected && this.observerOrder.active;
   }
 
   getConnectionMetadata(): GatewayClientConnectionMetadata {

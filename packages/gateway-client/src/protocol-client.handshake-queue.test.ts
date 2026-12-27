@@ -200,27 +200,37 @@ function startCursorWindow(supported = true, beforeHelloMs?: number, replyMs: nu
     .catch((error: unknown) => error);
   return { acceptance, client, connection, result, controller, method, timing };
 }
-it.each([5, 9, 10, 11])("times reply receipt after sign-in (%i ms)", async (elapsed) => {
+const parse = JSON.parse;
+function receiveAfter(ms: number, skew = 0) {
+  const at = performance.now() + ms;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(at);
+  vi.setSystemTime(Date.now() + ms + skew);
+  vi.spyOn(JSON, "parse").mockImplementationOnce((text) => {
+    clock.mockReturnValue(at + 2);
+    vi.setSystemTime(Date.now() + 2);
+    return parse(text);
+  });
+}
+it.each([5, 9, 10, 11])("times queued and ready replies by receipt (%i ms)", async (ms) => {
   const { client, connection } = startProtocolHarness({ connectTimeoutMs: 200 });
   connection.handlers.open();
   const options = { timeoutMs: 10, initialHistoryResponseWindow: "afterHello" } as const;
-  const result = client
-    .request("sessions.messages.subscribe", { key: "main" }, options)
-    .catch((err: unknown) => err);
+  const request = () => client.request("sessions.messages.subscribe", { key: "main" }, options);
+  const held = request();
   await vi.advanceTimersByTimeAsync(90);
   receive(connection, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
   await vi.advanceTimersByTimeAsync(150);
   receiveHello(connection);
   await vi.advanceTimersByTimeAsync(0);
-  vi.setSystemTime(Date.now() + elapsed);
-  const parse = JSON.parse;
-  vi.spyOn(JSON, "parse").mockImplementationOnce((text) => {
-    vi.setSystemTime(Date.now() + 10);
-    return parse(text);
-  });
-  respond(connection, lastFrame(connection).id, "history");
-  const expected = elapsed < 10 ? "history" : expect.objectContaining({ code: "CLIENT_TIMEOUT" });
-  await expect(result).resolves.toEqual(expected);
+  const expected = { code: "CLIENT_TIMEOUT", requestSent: true };
+  for (const queued of [true, false]) {
+    const result = queued ? held : request();
+    receiveAfter(ms, ms === 5 ? 1_000 : ms === 11 ? -1_000 : 0);
+    respond(connection, lastFrame(connection).id, "history");
+    await (ms < 10
+      ? expect(result).resolves.toBe("history")
+      : expect(result).rejects.toMatchObject(expected));
+  }
 });
 it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
   const late = startCursorWindow(pipeline, 20, null);
@@ -235,26 +245,27 @@ it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
   const timeout = { code: "CLIENT_TIMEOUT", requestSent: pipeline, timeoutMs: 20 };
   await expect(late.result).resolves.toMatchObject(timeout);
 });
-it.each([19, 20, "now", "microtask"])("bounds a pipelined cursor at hello: %s", async (when) => {
+it.each([19, 20, "now", "microtask", "decoded"])("cursor at hello: %s", async (when) => {
   const { connection, result, acceptance, timing, method } = startCursorWindow(true, 20);
   if (typeof when === "number") {
     await vi.advanceTimersByTimeAsync(when);
   } else {
-    vi.setSystemTime(Date.now() + 21);
+    receiveAfter(when === "decoded" ? 19 : 21);
   }
   receiveHello(connection);
   if (when === "microtask") {
     await Promise.resolve();
   }
   if (typeof when === "string") {
-    respond(connection, lastFrame(connection).id, "late");
+    respond(connection, lastFrame(connection).id, "history");
   }
   await vi.advanceTimersByTimeAsync(9);
   const calls = timing.mock.calls.filter(([event]) => event.method === method);
   expect(calls).toHaveLength(when === 19 ? 0 : 1);
   await vi.advanceTimersByTimeAsync(1);
-  const expiry = { code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: when === 19 ? 10 : 20 };
-  await expect(result).resolves.toMatchObject(expiry);
+  const timeout = { code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: when === 19 ? 10 : 20 };
+  const expected = when === "decoded" ? "history" : expect.objectContaining(timeout);
+  await expect(result).resolves.toEqual(expected);
   acceptance.resolve();
 });
 it.each(["reply", "timeout"])(

@@ -155,6 +155,7 @@ export class GatewayProtocolClient<TPlan> {
     let defer: boolean | "cursor" = this.#handshake !== Handshake.Ready;
     if (
       this.#handshake === Handshake.ConnectSent &&
+      this.#requests.helloAt === undefined &&
       method === "sessions.messages.subscribe" &&
       this.#challenge?.capabilities.includes(CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
       typeof asRecord(asRecord(params).initialHistory).cursor === "string"
@@ -421,7 +422,6 @@ export class GatewayProtocolClient<TPlan> {
           return;
         }
         this.#handshake = Handshake.Hello;
-        this.#requests.settleCursor?.();
         this.#requests.maxPayloadBytes = hello.policy?.maxPayload;
         this.#requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
         this.#clearHandshakeTimer();
@@ -486,7 +486,7 @@ export class GatewayProtocolClient<TPlan> {
     if (!this.#canDeliver(socket, generation)) {
       return;
     }
-    const receivedAt = this.#requests.nowMs();
+    const receivedAt = this.#requests.deadlineNow();
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -546,6 +546,12 @@ export class GatewayProtocolClient<TPlan> {
     }
     if (!isGatewayResponseFrame(parsed)) {
       return;
+    }
+    if (this.#handshake < Handshake.Hello && socket.isOpen()) {
+      this.#requests.receiveHello(parsed, receivedAt);
+      if (!this.#canDeliver(socket, generation)) {
+        return;
+      }
     }
     this.opts.onActivity?.(parsed.id);
     this.#requests.handleResponse(parsed, receivedAt);
