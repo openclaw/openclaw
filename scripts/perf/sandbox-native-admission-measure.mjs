@@ -502,6 +502,12 @@ async function turn(sessionKey, useSandbox = false) {
   assert.equal(settled.status, "ok", `${sessionKey}: ${JSON.stringify(settled)}`);
   if (useSandbox) {
     assert(settled.terminalReceipt?.successfulToolNames?.includes("exec"), "Sandbox exec failed");
+  } else {
+    assert.deepEqual(
+      settled.terminalReceipt?.successfulToolNames ?? [],
+      [],
+      "Text-only turn used a tool",
+    );
   }
   return marker;
 }
@@ -519,7 +525,7 @@ async function verifyTurn(sessionKey, marker) {
 }
 async function admitFixtureSession(sessionKey) {
   if (sessionKey.startsWith("agent:main:")) {
-    await verifyTurn(sessionKey, await turn(sessionKey));
+    await verifyTurn(sessionKey, await turn(sessionKey, true));
   } else {
     assert.equal((await rpc("projects.moveSessionOptions", { sessionKey })).available, true);
   }
@@ -538,6 +544,14 @@ const dockerOrphanChecks = (rows) =>
       row.code === 0 &&
       row.args.some((arg) => arg.startsWith("label=openclaw.streamStore=")),
   ).length;
+const sandboxExecSucceeded = (rows, id) =>
+  rows.some(
+    (command) =>
+      command.operation === "exec" &&
+      command.code === 0 &&
+      command.args.includes(id) &&
+      command.args.includes("--env-file"),
+  );
 async function measuredFiles(sessionKey, expected) {
   const startedAtMs = Date.now();
   const began = performance.now();
@@ -600,10 +614,6 @@ async function measured(name, sessionKey, expected) {
     "Managed-worktree registration missing",
   );
   assertSandboxUpgradeRegistration(row, expected);
-  assert(
-    row.lastUsedAtMs >= startedAtMs,
-    "Turn did not admit the selected managed-worktree runtime",
-  );
   assert.equal(inspect(expected.name).Id, expected.id);
   assert(
     commands().some((command) => command.trace === gatewayTrace),
@@ -615,6 +625,7 @@ async function measured(name, sessionKey, expected) {
     startedAtMs,
     finishedAtMs,
     ms: elapsedMs,
+    runtimeRefreshed: row.lastUsedAtMs >= startedAtMs,
     ...(afterResources && {
       processCpuMs: afterResources.processCpuMs - beforeResources.processCpuMs,
       mainThreadCpuMs: afterResources.mainThreadCpuMs - beforeResources.mainThreadCpuMs,
@@ -720,6 +731,7 @@ try {
     },
     update: { checkOnStart: false },
     browser: { enabled: false },
+    tools: { codeMode: false },
     agents: {
       ownership: "explicit",
       entries: {
@@ -1110,7 +1122,6 @@ for line in sys.stdin:
     config.agents.entries.shared = {
       workspace: path.join(data, "workspace-shared"),
       sandbox: { scope: "shared" },
-      tools: { codeMode: false },
     };
     await fs.writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
     const sharedKey = "agent:shared:dashboard:shared-upgrade";
@@ -1239,6 +1250,25 @@ for line in sys.stdin:
     const offset = commands().filter((command) => command.trace === gatewayTrace).length;
     const first = await measured("shared-upgrade-first", key(0), original);
     const warm = await measured("shared-upgrade-warm", key(0), original);
+    const privateToolStarted = Date.now();
+    const privateToolOffset = commands().filter((command) => command.trace === gatewayTrace).length;
+    await verifyTurn(key(0), await turn(key(0), true));
+    const privateRegistration = (await list()).find((row) => row.containerName === original.name);
+    assert(
+      privateRegistration?.lastUsedAtMs >= privateToolStarted,
+      "Private sandbox tool did not refresh its runtime",
+    );
+    assertSandboxUpgradeRegistration(privateRegistration, original);
+    assert.equal(inspect(original.name).Id, original.id);
+    assert(
+      sandboxExecSucceeded(
+        commands()
+          .filter((command) => command.trace === gatewayTrace)
+          .slice(privateToolOffset),
+        original.id,
+      ),
+      "The sandbox tool did not run in the original private runtime",
+    );
     const sharedTurnStarted = Date.now();
     const sharedTurnOffset = commands().filter((command) => command.trace === gatewayTrace).length;
     await verifyTurn(sharedKey, await turn(sharedKey));
@@ -1264,13 +1294,7 @@ for line in sys.stdin:
       "The candidate did not start the replacement runtime",
     );
     assert(
-      sharedTurnCommands.some(
-        (command) =>
-          command.operation === "exec" &&
-          command.code === 0 &&
-          command.args.includes(current.Id) &&
-          command.args.includes("--env-file"),
-      ),
+      sandboxExecSucceeded(sharedTurnCommands, current.Id),
       "The sandbox tool did not run in the replacement runtime",
     );
     assert.match(current.Config.Labels["openclaw.configHash"], /^shared-workspace-v1:/u);
@@ -1316,6 +1340,7 @@ for line in sys.stdin:
       publishedStable: values.stable,
       previousReadPrivate: true,
       replacementCannotReadPrivate: true,
+      privateToolSucceeded: true,
       sandboxToolSucceeded: true,
       ...(backend === "podman" && { alternateStoreRequiredRecovery: true }),
       retained: true,
