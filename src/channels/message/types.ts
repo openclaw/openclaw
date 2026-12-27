@@ -70,6 +70,8 @@ export type MessageReceiptPartKind =
 export type MessageReceiptPart = {
   platformMessageId: string;
   kind: MessageReceiptPartKind;
+  /** File actually uploaded with this part, including a file embedded in a card. */
+  uploadedFilename?: string;
   index: number;
   threadId?: string;
   replyToId?: string;

@@ -473,7 +473,10 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       result: results.at(-1),
       deliveryStatus: send.status,
       mediaDelivered: results.reduce((count, { receipt }) => {
-        const parts = receipt?.parts.filter(({ kind }) => kind === "media" || kind === "voice");
+        const parts = receipt?.parts.filter(
+          ({ kind, uploadedFilename }) =>
+            kind === "media" || kind === "voice" || Boolean(uploadedFilename?.trim()),
+        );
         const mediaCount = parts?.length ?? 0;
         return (
           count + (plugin.outbound?.sendPayloadGroupsMedia ? mediaCount : Math.min(1, mediaCount))

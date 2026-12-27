@@ -401,10 +401,6 @@ export function bindOwnedSessionTranscriptWrites<TArgs extends unknown[], TResul
 
 export const sentPayloadScope = new AsyncLocalStorage<ReplyPayload[]>();
 
-export function ownedTranscriptAppendTarget(sessionKey: string, expectedSessionId: string) {
-  return { sessionKey, expectedSessionId, ...getOwnedSessionTranscriptWriterFence({ sessionKey }) };
-}
-
 export function getOwnedSessionTranscriptWriterFence(
   params: SessionTranscriptWriteRequest = {},
 ): SessionTranscriptWriterFence | undefined {

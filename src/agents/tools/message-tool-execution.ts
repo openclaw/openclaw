@@ -25,7 +25,6 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-mirror.js";
 import * as transcriptWrite from "../../config/sessions/transcript-write-context.js";
-import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
 import {
@@ -48,7 +47,6 @@ import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-to
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import { isCronSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
-import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import * as sessionRoute from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -815,12 +813,15 @@ function* createMessageToolSteps(
               const sent = asOptionalRecord(result.payload);
               const receipt = asOptionalRecord(asOptionalRecord(sent?.result)?.receipt);
               const parts = Array.isArray(receipt?.parts) ? receipt.parts : [];
-              const kinds = parts.map((part) => asOptionalRecord(part)?.kind);
+              const confirmed = parts.map((part) => asOptionalRecord(part));
               const media = payloads.flatMap(resolveOutboundMediaUrls);
               const refused =
-                kinds.some((kind) => kind !== "unknown") &&
+                confirmed.some((part) => part?.kind !== "unknown") &&
                 Number(sent?.mediaDelivered) < media.length;
-              const uploadName = normalizeOptionalString(actionParams.filename);
+              const uploadName =
+                normalizeOptionalString(
+                  confirmed.find((part) => part?.uploadedFilename)?.uploadedFilename,
+                ) ?? normalizeOptionalString(actionParams.filename);
               const names = refused
                 ? []
                 : media.length === 1 && uploadName
@@ -834,20 +835,18 @@ function* createMessageToolSteps(
                 ? escapeChatMarkdownText(recipient.replace(/\s+/gu, " "))
                 : "another chat";
               const body = [text, names.join(", ")].filter(Boolean).join("\n");
-              const saved = await appendAssistantMessageToSessionTranscript({
-                ...store,
-                config: cfg,
-                ...transcriptWrite.ownedTranscriptAppendTarget(sessionKey, sessionId),
-                idempotencyKey: actionIdempotencyKey,
-                deliveryMirror: { kind: "message-tool-source-reply", final: false, toolCallId },
-                text: [`**To ${to} · ${via}**`, body].filter(Boolean).join("\n\n"),
-                beforeMessageWrite: ({ message }) =>
-                  attachSessionTranscriptRunId(
-                    { ...message, provenance: { kind: "internal_system", sourceTool: "message" } },
-                    options?.runId,
-                  ),
-              }).catch(() => undefined);
-              if (!saved?.ok) {
+              try {
+                const { appendSentMessageReceipt } =
+                  await import("../sessions/agent-session-transcript.js");
+                await appendSentMessageReceipt({
+                  target: { ...store, sessionKey, sessionId },
+                  config: cfg,
+                  runId: options?.runId,
+                  toolCallId,
+                  idempotencyKey: actionIdempotencyKey,
+                  text: [`**To ${to} · ${via}**`, body].filter(Boolean).join("\n\n"),
+                });
+              } catch {
                 logWarn("[message] Sent, but could not save the private transcript row.");
               }
             }

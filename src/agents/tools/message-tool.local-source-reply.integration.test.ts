@@ -26,7 +26,6 @@ import {
   readTranscriptEventMessage,
 } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
-import * as transcript from "../../config/sessions/transcript.js";
 import { readRecentUserAssistantTurnsForSession } from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectPublicSessionItems } from "../../gateway/control-ui-public-session-project.js";
@@ -583,7 +582,7 @@ it("uses only progress still visible on this input and route for the automatic f
 
 it.each([
   ["card", { message: "Draft" }, "Draft"],
-  ["card", { media: "https://example.test/report.pdf", filename: "Card.pdf" }, "Card.pdf"],
+  ["card", { media: "https://example.test/report.pdf", filename: "Card.pdf" }, ""],
   [
     "media",
     { media: "https://example.test/report.pdf", filename: "folder/Review.pdf" },
@@ -601,10 +600,6 @@ it.each([
           results: [{ channel: "discord", ...sent }],
           kind,
         });
-        if (kind === "card" && "media" in args) {
-          receipt.parts.push({ kind: "media", index: 1, platformMessageId: "file" });
-          receipt.platformMessageIds.push("file");
-        }
         const result = { ...sent, receipt };
         sendDiscord.mockResolvedValueOnce(result);
         await tool.execute("post", { action: "send", target: sent.channelId, ...args });
@@ -618,6 +613,49 @@ it.each([
     );
   },
 );
+
+it("shows the uploaded filename from a Discord component card, not the source name", async () => {
+  await withLocalSource(
+    "automatic",
+    async ({ scope, tool, sendDiscord, workspaceDir }) => {
+      const { sendDiscordComponentMessage } = await loadBundledPluginFacade<{
+        sendDiscordComponentMessage: (
+          to: string,
+          spec: unknown,
+          options: unknown,
+        ) => Promise<{ messageId: string; channelId: string }>;
+      }>({ pluginId: "discord", artifactBasename: "runtime-api.ts" });
+      const media = path.join(workspaceDir, "source.pdf");
+      await fs.writeFile(media, "%PDF-1.7");
+      const post = vi.fn(async () => ({ id: "sent", channel_id: "99999" }));
+      sendDiscord.mockImplementationOnce((to, _text, options) =>
+        sendDiscordComponentMessage(
+          to,
+          { container: {}, blocks: [{ type: "file", file: "attachment://report.pdf" }] },
+          {
+            ...(options as object),
+            token: "test",
+            rest: { get: async () => ({ type: 0 }), post },
+            mediaLocalRoots: [workspaceDir],
+          },
+        ),
+      );
+      await tool.execute("post", { action: "send", target: "99999", media });
+      expect(post).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          body: expect.objectContaining({
+            files: [expect.objectContaining({ name: "report.pdf" })],
+          }),
+        }),
+      );
+      expect(await assistantMessages(scope)).toMatchObject([
+        { content: [{ text: "**To another chat · Discord**\n\nreport.pdf" }] },
+      ]);
+    },
+    { prepared: true, coreMedia: true },
+  );
+});
 
 const chartMarkdown = "![chart](https://example.test/chart.png)";
 it.each([
@@ -708,15 +746,58 @@ it.each([
   });
 });
 
+it("awaits the session owner's receipt append and follows the latest parent", async () => {
+  await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
+    handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "sent", channelId: "99999" }));
+    const writer = await SessionManager.openAsync(scope);
+    const append = vi.spyOn(SessionManager.prototype, "appendMessageAsync");
+    let committed: string | undefined;
+    let parent: string | undefined;
+    append.mockImplementationOnce(async function (this: SessionManager, message, options) {
+      append.mockRestore();
+      parent = await writer.appendMessageAsync(textAssistant("Progress"));
+      committed = await this.appendMessageAsync(message, options);
+      return committed;
+    });
+    await tool.execute("note", { action: "send", target: "99999", message: "sent" });
+    expect(committed).toBeTruthy();
+    const reopened = await SessionManager.openAsync(scope);
+    expect(reopened.getEntry(committed!)).toMatchObject({
+      parentId: parent,
+      message: { role: "assistant" },
+    });
+  });
+});
+
+it("saves a private receipt with a large pending background result", async () => {
+  await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
+    const writer = await SessionManager.openAsync(scope);
+    const pending = {
+      ...textAssistant("x".repeat(65 * 1024)),
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true,
+      openclawModelPlacement: "pending",
+    };
+    await writer.appendMessageAsync(pending);
+    handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "sent", channelId: "99999" }));
+    await tool.execute("note", { action: "send", target: "99999", message: "sent" });
+    const rows = await assistantMessages(scope);
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({
+      content: [{ text: "**To another chat · Discord**\n\nsent" }],
+    });
+  });
+});
+
 it("keeps the send result when the private row write fails", async () => {
   await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
     const receipt = { ok: true, messageId: "sent", channelId: "99999" };
     handleAction.mockResolvedValue(jsonResult(receipt));
     const warning = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
-    vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript").mockResolvedValueOnce({
-      ok: false,
-      reason: "Private note for Ivan at 99999",
-    });
+    vi.spyOn(SessionManager.prototype, "appendMessageAsync").mockRejectedValueOnce(
+      new Error("Private note for Ivan at 99999"),
+    );
     const result = await tool.execute("note", { action: "send", target: "99999", message: "sent" });
     expect(result.details).toMatchObject(receipt);
     expect(handleAction).toHaveBeenCalledOnce();

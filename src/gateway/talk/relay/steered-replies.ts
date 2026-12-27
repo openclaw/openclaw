@@ -3,6 +3,7 @@ import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
+import { isSentElsewhereMessage } from "../../../shared/transcript-only-openclaw-assistant.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT,
   REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
@@ -156,7 +157,8 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         agentId === session.sessionTarget.agentId &&
         sessionKey === session.sessionTarget.canonicalKey &&
         mirror?.kind === "message-tool-source-reply" &&
-        mirror.final === false
+        mirror.final === false &&
+        !isSentElsewhereMessage(message)
       ) {
         flush();
         deliver(extractAssistantPhaseText(message) ?? "", true);

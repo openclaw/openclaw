@@ -321,24 +321,35 @@ export async function appendAssistantMessageToSessionTranscript(
     ...params,
     sessionKey,
     expectedWriterRunId: params.expectedWriterRunId || undefined,
-    message: {
-      ...recordAssistantManagedMediaUrls(
-        { role: "assistant" as const, openclawDelivery: { mediaUrls: [] } },
-        params.mediaUrls,
-      ),
-      content,
-      ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
-      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-      provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-      model: params.command ? "command" : OPENCLAW_DELIVERY_MIRROR_MODEL,
-      usage: makeZeroUsageSnapshot(),
-      stopReason: "stop" as const,
-      timestamp: Date.now(),
-      ...(!params.command && params.deliveryMirror
-        ? { openclawDeliveryMirror: params.deliveryMirror }
-        : {}),
-    },
+    message: createTranscriptMirrorMessage({ ...params, content, displayContent }),
   });
+}
+
+export function createTranscriptMirrorMessage(params: {
+  content: SessionTranscriptAssistantMessage["content"];
+  mediaUrls?: string[];
+  displayContent?: Array<Record<string, unknown>>;
+  command?: SessionTranscriptAssistantAppendOptions["command"];
+  deliveryMirror?: InternalSessionTranscriptDeliveryMirror;
+}): SessionTranscriptAssistantMessage {
+  const { content, displayContent } = params;
+  return {
+    ...recordAssistantManagedMediaUrls(
+      { role: "assistant" as const, openclawDelivery: { mediaUrls: [] } },
+      params.mediaUrls,
+    ),
+    content,
+    ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
+    api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+    provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+    model: params.command ? "command" : OPENCLAW_DELIVERY_MIRROR_MODEL,
+    usage: makeZeroUsageSnapshot(),
+    stopReason: "stop" as const,
+    timestamp: Date.now(),
+    ...(!params.command && params.deliveryMirror
+      ? { openclawDeliveryMirror: params.deliveryMirror }
+      : {}),
+  };
 }
 
 export async function appendExactAssistantMessageToSessionTranscript(
