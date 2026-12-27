@@ -325,18 +325,18 @@ describe("chat transcript full-message recovery", () => {
         const block = (text: string) => ({ type: "text", text });
         const message = { ...base, content: [block(commentary), block(final)] };
         const combined = { ...base, content: [...message.content, block("more")] };
-        for (const group of [messages, [...messages, ...messages]]) {
+        for (const group of [messages, [...messages, ...messages], [...messages, parts[1]]]) {
           request.mockReturnValueOnce({ sessionId, messages: group });
           request.mockReturnValueOnce({ ok: true, message: combined });
           expect((await read())?.message).toEqual(combined);
         }
-        for (const first of [parts[0], messages[0]]) {
-          state.chatDisplayedLeafEntryId = first === parts[0] ? "next" : "both";
-          request.mockReturnValueOnce({ sessionId, messages: [first, messages[0]] });
-          request.mockReturnValueOnce({ ok: true, message });
-          const restored = first === parts[0] ? first : { ...base, content: [block(commentary)] };
-          expect((await read())?.message).toEqual([restored, { ...base, content: [block(final)] }]);
-        }
+        request.mockReturnValueOnce({ sessionId, messages: [parts[0], messages[0]] });
+        request.mockReturnValueOnce({ ok: true, message });
+        expect((await read())?.message).toEqual([parts[0], { ...base, content: [block(final)] }]);
+        const sessionInfo = { sessionId: "successor", activeLeafEntryId: "successor-leaf" };
+        state.sessionsResult.sessions[0]!.sessionId = sessionInfo.sessionId;
+        request.mockReturnValueOnce({ sessionId, sessionInfo, messages: parts });
+        expect((await read())?.message).toEqual(parts);
       }
     },
   );

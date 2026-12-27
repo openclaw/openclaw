@@ -7,11 +7,16 @@ import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
-import { historySessionId } from "./chat-history-snapshot.ts";
-import { isOversized, resolveCappedMessageId, savedReplyKey } from "./chat-message-recovery.ts";
+import {
+  isOversized,
+  resolveCappedMessageId,
+  resolveSourceMessageId,
+  savedReplyIdentity,
+} from "./chat-message-recovery.ts";
 import type { FullMessageCache } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import type { SidebarFullMessageLoader } from "./components/chat-sidebar-content-types.ts";
 import type { projectTranscriptRecovery } from "./components/chat-transcript-recovery.ts";
 
@@ -20,17 +25,17 @@ const cappedId = (row: unknown) =>
 
 export async function loadFullMessage(
   state: ChatPageHost,
-  client: NonNullable<ChatPageHost["client"]>,
   scope: FullMessageCache,
   isCurrent: () => boolean,
   { source, ...params }: Parameters<SidebarFullMessageLoader>[0],
 ): ReturnType<SidebarFullMessageLoader> {
   const { sessionKey, agentId, messageId, maxChars = 500_000 } = params;
+  const client = state.client;
   const leaf = state.chatDisplayedLeafEntryId;
   const current = () =>
     isCurrent() &&
     (!source || (state.chatMessages.includes(source) && state.chatDisplayedLeafEntryId === leaf));
-  if (!current()) {
+  if (!client || !state.connected || !current()) {
     return null;
   }
   const owned =
@@ -40,7 +45,7 @@ export async function loadFullMessage(
   const sessionId =
     params.sessionId ??
     (owned && (source || !sameTranscript) ? scope.displayedSessionId : undefined);
-  const identity = savedReplyKey(source);
+  const identity = savedReplyIdentity(source);
   const key =
     (!source || (identity && !params.sessionId)) &&
     owned &&
@@ -67,16 +72,16 @@ export async function loadFullMessage(
   if (owned && sessionId && !params.sessionId && identity) {
     const anchor = { sessionId, messageId, maxChars: 500_000 };
     const result = await requestOlderChatHistoryPage(client, sessionKey, agentId, anchor, current);
-    const rows = result.messages;
+    const { messages: rows, sessionInfo } = result;
+    const pageLeaf =
+      sessionInfo?.sessionId === sessionId ? sessionInfo.activeLeafEntryId : undefined;
     if (
       !current() ||
       result.windowReset ||
-      historySessionId(result) !== sessionId ||
-      (leaf !== undefined &&
-        Object.hasOwn(result.sessionInfo ?? {}, "activeLeafEntryId") &&
-        (result.sessionInfo?.activeLeafEntryId ?? null) !== leaf) ||
+      result.sessionId !== sessionId ||
+      (leaf !== undefined && pageLeaf !== undefined && pageLeaf !== leaf) ||
       !rows?.length ||
-      !rows.every((row) => savedReplyKey(row) === identity)
+      !rows.every((row) => savedReplyIdentity(row) === identity)
     ) {
       return null;
     }
@@ -93,35 +98,21 @@ export async function loadFullMessage(
     return null;
   }
   const message = result?.ok ? asOptionalRecord(result.message) : undefined;
-  if (partial && partial.length > 1 && message) {
-    const blocks = message.content;
-    if (!Array.isArray(blocks) || message.role !== "assistant" || cappedId(message)) {
-      return null;
-    }
-    const widths = partial.map((row) =>
-      cappedId(row) ? null : [asOptionalRecord(row)?.content ?? []].flat().length,
-    );
-    const count = widths.filter((width) => width === null).length;
-    const missing =
-      (blocks.length - widths.reduce<number>((sum, width) => sum + (width ?? 0), 0)) / count;
-    if (missing < 1 || (count > 1 && missing !== 1)) {
+  if (partial && partial.length > 1 && message?.role === "assistant") {
+    if (!Array.isArray(message.content) || cappedId(message)) {
       return result;
     }
-    let offset = 0;
-    for (const [i, row] of partial.entries()) {
-      const start = offset;
-      offset += widths[i] ?? missing;
-      if (widths[i] !== null) {
-        continue;
-      }
-      const entry = asOptionalRecord(row);
-      const meta = { ...asOptionalRecord(entry?.["__openclaw"]) };
+    const prefix = partial.slice(0, -1);
+    if (prefix.every((row) => isKeyedAssistantStreamFallbackMessage(row) && !cappedId(row))) {
+      const offset = prefix.flatMap((row) => asOptionalRecord(row)?.content ?? []).length;
+      const content = message.content.slice(offset);
+      const meta = { ...asOptionalRecord(asOptionalRecord(partial.at(-1))?.["__openclaw"]) };
       delete meta.truncated;
       delete meta.reason;
-      const original = i === partial.length - 1 ? message : entry;
-      partial[i] = { ...original, content: blocks.slice(start, offset), __openclaw: meta };
+      if (content.length) {
+        return accept([...prefix, { ...message, content, __openclaw: meta }]);
+      }
     }
-    return accept(partial);
   }
   return message && !source ? accept(message) : result;
 }
@@ -146,12 +137,14 @@ export async function recoverTranscriptMessage(
   if (!props.loadFullAssistantMessage || !current()) {
     return;
   }
-  const candidates = props.messages.filter((row) => cappedId(row) === messageId);
+  const candidates = props.messages.filter(
+    (row) => resolveSourceMessageId(row) === messageId && cappedId(row),
+  );
   const oversized = candidates.find(isOversized);
   const source = oversized ?? candidates[0];
   const role = asOptionalRecord(source)?.role;
   const persisted = persistedMessageEntryId(source) === messageId;
-  const anchored = oversized && persisted && savedReplyKey(source);
+  const anchored = oversized && persisted && savedReplyIdentity(source);
   const result = await props.loadFullAssistantMessage({
     sessionKey: props.sessionKey,
     ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
