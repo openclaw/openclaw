@@ -1,3 +1,19 @@
+import {
+  markModelPayloadObserver,
+  modelRequestBodyState,
+} from "@openclaw/ai/internal/model-request-body";
+import { projectOpenAITools } from "@openclaw/ai/internal/openai";
+import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
+import { isContextOverflow } from "@openclaw/ai/internal/runtime";
+import {
+  matchesContextOverflowMessage,
+  projectProviderError,
+  resolveFailedAssistantReplay,
+} from "@openclaw/ai/internal/shared";
+import {
+  PROVIDER_DEFERRED_TOOL_NAMES,
+  type ProviderStreamOptions,
+} from "@openclaw/ai/provider-types";
 import type {
   AssistantMessage,
   Message,
@@ -6,7 +22,10 @@ import type {
   StreamFn,
   Tool,
 } from "@openclaw/llm-core";
+import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -23,16 +42,30 @@ import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../../packages/agent-core/src/harness/session/session.js";
+import {
+  classifyToolPairingFacts,
+  resolveLegacyToolResultId,
+} from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import {
+  collectToolPairingMessageFact,
+  isStoppedRunToolResultText,
+  isSyntheticMissingToolResult,
+} from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
+import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { dropStaleOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
+import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
+import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
   hasNonzeroUsage,
   hasRecordedUsageCost,
   normalizeUsage,
   type UsageLike,
 } from "../../usage.js";
-import { estimateMessageTokenPressure } from "../context-token-pressure.js";
+import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
@@ -52,10 +85,30 @@ export const CHECKPOINT_SECTIONS = [
 
 export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
 
+const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`).join("\n");
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
+
+function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
+  return tools.has("sessions_search") && tools.has("sessions_history");
+}
+
+// A held checkpoint can be shared across turns. Add guidance only after
+// resolving the current tools, and never displace the checkpoint to fit it.
+export function withCheckpointRecovery(
+  result: CompactionResult,
+  tools: ReadonlySet<string>,
+  fits: (candidate: CompactionResult) => boolean,
+): CompactionResult {
+  if (!hasCheckpointRecoveryTools(tools)) {
+    return result;
+  }
+  const guided = { ...result, summary: `${result.summary}\n\n${RECOVERY_FOOTER}` };
+  return fits(guided) ? guided : result;
+}
+
 const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
 const CONTINUATION = "  ";
@@ -77,7 +130,12 @@ export type CheckpointSource = {
   historyDropped?: boolean;
 };
 
-export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+export type CheckpointReply = Pick<
+  AssistantMessage,
+  "content" | "stopReason" | "errorMessage" | "errorBody" | "errorCode" | "errorType"
+> & {
+  api?: AssistantMessage["api"];
+  requestKey?: string;
   usage?: UsageLike;
   historyDropped?: boolean;
 };
@@ -208,7 +266,7 @@ function buildCheckpointInstruction(params: {
     `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
-      ...CHECKPOINT_SECTIONS.map((section) => `## ${section}`),
+      CHECKPOINT_HEADINGS,
     ].join("\n"),
     [
       "Rules:",
@@ -244,6 +302,10 @@ function buildCheckpointInstruction(params: {
   return parts.join("\n\n");
 }
 
+function checkpointReplyLimit(budgetTokens: number) {
+  return Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+}
+
 function validateCheckpoint(
   text: string,
   refs: ReadonlySet<number>,
@@ -266,7 +328,7 @@ function validateCheckpoint(
     );
   }
   const tokens = estimateTokens(text);
-  const oversized = tokens > Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+  const oversized = tokens > checkpointReplyLimit(budgetTokens);
   if (oversized) {
     problems.push(
       `the checkpoint is about ${tokens} tokens; keep it within the ${budgetTokens}-token budget`,
@@ -338,6 +400,20 @@ function renderCheckpointSummary(params: {
       ? QUOTES_MAX_TOKENS
       : params.summaryContentBudget - estimateTokens(params.checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
+  const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
+    `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
+  const opening = params.index.find((message) => message.origin === "User");
+  const openingCited =
+    opening !== undefined &&
+    [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => Number(match[1]) === opening.ref);
+  const openingQuote =
+    opening &&
+    renderQuote(
+      opening,
+      historyTools,
+      allowance,
+      openingCited ? citedQuoteLines(opening) : recentQuoteLines(opening),
+    );
   let omitted = 0;
   const quoted = new Set<number>();
   const lines: string[] = [];
@@ -348,7 +424,10 @@ function renderCheckpointSummary(params: {
       const message = params.messages.get(ref);
       if (message && !quoted.has(ref)) {
         quoted.add(ref);
-        const quote = renderQuote(message, historyTools, allowance, citedQuoteLines(message));
+        const quote =
+          message === opening
+            ? openingQuote
+            : renderQuote(message, historyTools, allowance, citedQuoteLines(message));
         if (quote === undefined) {
           omitted += 1;
         } else {
@@ -358,23 +437,24 @@ function renderCheckpointSummary(params: {
     }
   }
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
+  const recentOpening = openingCited ? undefined : openingQuote;
+  if (opening && recentOpening !== undefined) {
+    rendered.add(opening.text);
+  }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
     if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
-      const quote = renderQuote(
-        message,
-        historyTools,
-        allowance,
-        (text) =>
-          `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`,
-      );
+      const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
       if (quote === undefined) {
         omitted += 1;
       } else {
         recent.push(quote);
       }
     }
+  }
+  if (recentOpening !== undefined) {
+    recent.push(recentOpening);
   }
   if (omitted > 0) {
     recent.push(omittedQuotesLine(omitted));
@@ -399,10 +479,16 @@ export function fitColdHistory(
   maxTokens: number,
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
-  let tokens = messages.reduce(
-    (total, message) => total + estimateMessageTokenPressure(message),
-    0,
-  );
+  const costs = messages.map((message) => estimateMessageTokenPressure(message));
+  const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
+  let tokens = totalCost();
+  const replaceMessage = (index: number, message: AgentMessage) => {
+    const cost = estimateMessageTokenPressure(message);
+    const delta = cost - costs[index]!;
+    costs[index] = cost;
+    messages[index] = message;
+    return delta;
+  };
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -414,28 +500,74 @@ export function fitColdHistory(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    tokens += estimateMessageTokenPressure(stub) - estimateMessageTokenPressure(message);
-    messages[index] = stub;
+    tokens += replaceMessage(index, stub);
   }
   const leadTokens = estimateMessageTokenPressure({
     role: "user",
     content: EARLIER_OMITTED,
     timestamp: 0,
   });
+  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
+  for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
+    const message = messages[index]!;
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      continue;
+    }
+    let changed = false;
+    const content = message.content.map((block) => {
+      if (block.type !== "toolCall" || JSON.stringify(block.arguments ?? {}).length <= 512) {
+        return block;
+      }
+      changed = true;
+      return { ...block, arguments: { omitted: "[arguments omitted for compaction]" } };
+    });
+    if (changed) {
+      tokens += replaceMessage(index, { ...message, content });
+    }
+  }
+  const needsCut = (index: number) =>
+    index < messages.length &&
+    (messages[index]!.role === "toolResult" ||
+      tokens + (messages[index]!.role === "assistant" ? leadTokens : 0) > maxTokens);
+  const owners = new Map<number, number>();
+  const trimResults = needsCut(0) && messages.some((message) => message.role === "toolResult");
+  if (trimResults) {
+    // Match the original messages so stubs cannot obscure synthetic replacements. A delayed
+    // result belongs to its call even if a new user turn arrived between them.
+    const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
+    for (const frame of classifyToolPairingFacts(facts)) {
+      for (const { result } of frame.occurrences) {
+        if (result) {
+          owners.set(result.index, frame.startIndex);
+          costs[frame.startIndex]! += costs[result.index]!;
+        }
+      }
+    }
+    // Release the whole pair at the call. Superseded placeholders cost nothing.
+    for (const [index, message] of messages.entries()) {
+      if (message.role === "toolResult") {
+        costs[index] = 0;
+      }
+    }
+    tokens = totalCost();
+  }
   let start = 0;
-  while (
-    start < messages.length &&
-    (messages[start]!.role === "toolResult" ||
-      tokens + (messages[start]!.role === "assistant" ? leadTokens : 0) > maxTokens)
-  ) {
-    tokens -= estimateMessageTokenPressure(messages[start]!);
+  while (needsCut(start)) {
+    tokens -= costs[start]!;
     start += 1;
   }
-  const fitted = start > 0 ? messages.slice(start) : messages;
+  const fitted =
+    start > 0 || trimResults
+      ? messages.filter(
+          (message, index) =>
+            index >= start && (message.role !== "toolResult" || (owners.get(index) ?? -1) >= start),
+        )
+      : messages;
+  const dropped = fitted.length < messages.length;
   if (fitted[0]?.role === "assistant") {
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
-  return { messages: fitted, dropped: start > 0 };
+  return { messages: fitted, dropped };
 }
 
 function withoutImages(message: AgentMessage, id: string): AgentMessage {
@@ -456,6 +588,179 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
   };
 }
 
+type HistoryEntry = { id: string; message: AgentMessage };
+type NativeToolReplay = (
+  name: string,
+  assistant: Extract<AgentMessage, { role: "assistant" }>,
+) => boolean;
+
+function isPlaceholderResult(message: AgentMessage): boolean {
+  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
+    return false;
+  }
+  const [block] = message.content;
+  return !(
+    message.content.length === 1 &&
+    block?.type === "text" &&
+    isStoppedRunToolResultText(block.text)
+  );
+}
+
+function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeToolReplay) {
+  const facts = messages.map((message) => collectToolPairingMessageFact(message));
+  return classifyToolPairingFacts(facts).map((frame) => {
+    const call = messages[frame.startIndex];
+    const content = call?.role === "assistant" && Array.isArray(call.content) ? call.content : [];
+    return {
+      frame,
+      results: frame.occurrences.flatMap((occurrence) => {
+        const block = content[occurrence.contentIndex];
+        return occurrence.result &&
+          !occurrence.result.synthetic &&
+          block?.type === "toolCall" &&
+          !block.async &&
+          call?.role === "assistant" &&
+          isNative(block.name, call)
+          ? [{ index: occurrence.result.index, id: occurrence.id }]
+          : [];
+      }),
+    };
+  });
+}
+
+// A result recorded after a delivery message must still follow its call on native replay;
+// otherwise the transport adds a placeholder and strict endpoints reject both. Before
+// fitting, drop only placeholders that a real result for the same call occurrence
+// supersedes, so fitting cannot shorten one into something that looks real and so
+// results keep their recorded priority. Calls the transport quotes keep recorded order.
+function dropSupersededPlaceholders(
+  history: readonly HistoryEntry[],
+  isNative: NativeToolReplay,
+): readonly HistoryEntry[] {
+  const messages = history.map(({ message }) => message);
+  const frames = nativeResultFrames(messages, isNative);
+  const selected = new Set(
+    frames.flatMap(({ frame }) => frame.occurrences.flatMap((item) => item.result?.index ?? [])),
+  );
+  const settled = new Set(frames.flatMap(({ results }) => results.map(({ id }) => id)));
+  const kept = history.filter(({ message }, index) => {
+    if (selected.has(index) || !isPlaceholderResult(message)) {
+      return true;
+    }
+    const fact = collectToolPairingMessageFact(message);
+    if (fact?.role !== "toolResult") {
+      return true;
+    }
+    const frame = fact.id
+      ? undefined
+      : frames.find(
+          ({ frame: candidate }) => candidate.startIndex < index && index < candidate.endIndex,
+        )?.frame;
+    const id = resolveLegacyToolResultId(fact.id, fact.name, frame?.occurrences ?? []);
+    return !id || !settled.has(id);
+  });
+  return kept.length === history.length ? history : kept;
+}
+
+// After fitting, move each natively replayed call's result next to that call occurrence,
+// after any results already beside it, in recorded order.
+function pairNativeToolResults(
+  messages: AgentMessage[],
+  isNative: NativeToolReplay,
+): AgentMessage[] {
+  let paired = messages;
+  const moved = new Set<number>();
+  const placed = new Map<number, number[]>();
+  for (const { frame, results } of nativeResultFrames(messages, isNative)) {
+    let adjacent = frame.startIndex + 1;
+    while (messages[adjacent]?.role === "toolResult") {
+      adjacent += 1;
+    }
+    for (const { index, id } of results) {
+      const result = paired[index];
+      if (result?.role === "toolResult" && result.toolCallId !== id) {
+        if (paired === messages) {
+          paired = [...messages];
+        }
+        paired[index] = { ...result, toolCallId: id };
+      }
+      if (index >= adjacent) {
+        moved.add(index);
+        placed.set(adjacent - 1, [...(placed.get(adjacent - 1) ?? []), index]);
+      }
+    }
+  }
+  if (!moved.size) {
+    return paired;
+  }
+  return paired.flatMap((message, index) => {
+    const results = (placed.get(index) ?? [])
+      .toSorted((a, b) => a - b)
+      .map((result) => paired[result]!);
+    if (!moved.has(index)) {
+      results.unshift(message);
+    }
+    return results;
+  });
+}
+
+function nativeToolNames(
+  model: Pick<Model, "api" | "compat">,
+  tools: readonly Tool[] | undefined,
+  deferred: ReadonlySet<string> | undefined,
+): NativeToolReplay | undefined {
+  if (!canReplayCompletionsTools(model)) {
+    return undefined;
+  }
+  const projection = tools?.length ? projectOpenAITools(tools) : undefined;
+  const declared = projection?.inputToolCount
+    ? new Set([...projection.tools.map((tool) => tool.name), ...(deferred ?? [])])
+    : undefined;
+  return (name, assistant) =>
+    (!declared || declared.has(name)) &&
+    resolveFailedAssistantReplay(assistant, { pairingAware: false }) === "keep";
+}
+
+function readSentReasoning(payload: unknown): Set<unknown> {
+  const input = isRecord(payload) && Array.isArray(payload.input) ? payload.input : [];
+  return new Set(
+    input.flatMap((item: unknown) =>
+      isRecord(item) && item.type === "reasoning" && typeof item.encrypted_content === "string"
+        ? [item.encrypted_content]
+        : [],
+    ),
+  );
+}
+
+function sentReasoningTokens(message: AgentMessage, sent: ReadonlySet<unknown>): number {
+  return message.role === "assistant" &&
+    Array.isArray(message.content) &&
+    message.content.some(
+      (block) =>
+        block.type === "thinking" &&
+        sent.has(safeParseJsonRecord(block.thinkingSignature ?? "")?.encrypted_content),
+    )
+    ? (normalizeUsage(message.usage)?.reasoningTokens ?? 0)
+    : 0;
+}
+
+function shortenSentReasoning(
+  messages: AgentMessage[],
+  sent: ReadonlySet<unknown>,
+): AgentMessage[] {
+  const costs = messages.map((message) => sentReasoningTokens(message, sent));
+  let tokens = costs.reduce((sum, cost) => sum + cost, 0);
+  const maxTokens = tokens / SAFETY_MARGIN;
+  return messages.flatMap((message, index) => {
+    const cost = costs[index]!;
+    if (cost === 0 || tokens <= maxTokens) {
+      return [message];
+    }
+    tokens -= cost;
+    return dropStaleOpenAIReasoning([message], Number.POSITIVE_INFINITY);
+  });
+}
+
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -464,8 +769,11 @@ export function createColdCheckpointRequest(params: {
   systemPrompt: string;
   tools?: Tool[];
   options: SimpleStreamOptions;
+  getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
+  largerReply?: { maxTokens: number; promptTokens: number };
   onResponse?: (response: AssistantMessage) => void;
+  rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
@@ -475,22 +783,73 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  let { largerReply } = params;
+  let retryHistoryLimit = Number.POSITIVE_INFINITY;
+  let refusedReasoning: ReadonlySet<unknown> | undefined;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const { messages, dropped } = fitColdHistory(
-      history,
-      params.promptTokens - estimateMessageTokenPressure(request),
-    );
-    if (messages.length === 0 && history.length > 0) {
+    const deferred =
+      // SAFETY: Provider options may carry the optional pinned catalog symbol; otherwise use the checkpoint callback.
+      (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
+      params.getDeferredToolNames?.();
+    const isNative = nativeToolNames(params.model, params.tools, deferred);
+    const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
+    const requestTokens = estimateMessageTokenPressure(request);
+    const fitBeside = (promptTokens: number) => {
+      const fit = fitColdHistory(paired, Math.min(retryHistoryLimit, promptTokens - requestTokens));
+      const kept = fit.messages.slice(-paired.length);
+      return { ...fit, complete: paired.every(({ message }, index) => kept[index] === message) };
+    };
+    const original = fitBeside(params.promptTokens);
+    const larger = largerReply && { ...largerReply, ...fitBeside(largerReply.promptTokens) };
+    const useLarger =
+      larger && (larger.complete || (!original.complete && larger.messages.length > 0));
+    const { messages: fitted, dropped } = useLarger ? larger : original;
+    const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    const messages = refusedReasoning
+      ? shortenSentReasoning(shortened, refusedReasoning)
+      : shortened;
+    if (messages.length === 0 && paired.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
-    const options = { ...params.options, signal, toolChoice: "none" as const };
+    const options = {
+      ...params.options,
+      ...(useLarger ? { maxTokens: larger.maxTokens } : {}),
+      signal,
+      toolChoice: "none" as const,
+      ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
+    };
+    let requestKey: string | undefined;
+    let requestApi: string | undefined;
+    let sentReasoning: ReadonlySet<unknown> | undefined;
+    const onPayload = options.onPayload;
+    options.onPayload = markModelPayloadObserver((payload, target) => {
+      requestApi = target.api;
+      sentReasoning = readSentReasoning(payload);
+      return onPayload?.(payload, target);
+    }, onPayload);
+    const { rejectedRequests } = params;
+    if (rejectedRequests) {
+      modelRequestBodyState(options).onRequestDigest = (digest) => {
+        requestKey = undefined;
+        if (!digest || !requestApi) {
+          return;
+        }
+        signal.throwIfAborted();
+        const key = requestApi + "/" + digest;
+        const rejection = rejectedRequests.get(key);
+        if (rejection) {
+          throw rejection;
+        }
+        requestKey = key;
+      };
+    }
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
@@ -505,24 +864,56 @@ export function createColdCheckpointRequest(params: {
       onProgress,
     );
     params.onResponse?.(response);
-    return dropped ? { ...response, historyDropped: true } : response;
+    if (
+      response.stopReason === "error" &&
+      !isProviderRefusalAssistantError(response) &&
+      !isRateLimitErrorMessage(response.errorMessage ?? "") &&
+      (isContextOverflow(response) ||
+        isContextOverflowErrorFromTables(response.errorMessage) ||
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large"))
+    ) {
+      largerReply = undefined;
+      if (extractObservedOverflowTokenCount(response.errorMessage) === undefined) {
+        const sentHistory = messages.reduce(
+          (sum, message) => sum + estimateMessageTokenPressure(message),
+          0,
+        );
+        retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+        refusedReasoning = sentReasoning;
+      }
+    }
+    const reply = dropped ? { ...response, historyDropped: true } : response;
+    return requestKey && response.stopReason === "error" && response.api === requestApi
+      ? { ...reply, requestKey }
+      : reply;
   };
 }
+
+type CheckpointRequestFailure = ApiRejection & {
+  aborted?: boolean;
+  responseApi?: string;
+  requestKey?: string;
+  errorBody?: string;
+};
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
 
   constructor(
     message: string,
-    readonly hasRequestFailure: boolean,
+    readonly requestFailures: readonly CheckpointRequestFailure[] = [],
   ) {
     super(message);
+  }
+
+  get hasRequestFailure() {
+    return this.requestFailures.length > 0;
   }
 }
 
 type Attempt =
   | { text: string; historyDropped: boolean }
-  | { failure: string; requestFailed: boolean };
+  | { failure: string; requestFailure?: CheckpointRequestFailure };
 
 async function ask(
   request: CheckpointRequest,
@@ -534,19 +925,34 @@ async function ask(
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { failure: formatErrorMessage(error), requestFailed: true };
+    const failure = formatErrorMessage(error);
+    return {
+      failure,
+      requestFailure: captureApiRejection(failure, error, projectProviderError(error)),
+    };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
+    const failure = `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`;
     return {
-      failure: `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`,
-      requestFailed: reply.stopReason === "error" || reply.stopReason === "aborted",
+      failure,
+      requestFailure:
+        reply.stopReason === "error" || reply.stopReason === "aborted"
+          ? {
+              ...captureApiRejection(reply.errorMessage ?? failure, reply),
+              ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
+              responseApi: reply.api,
+              ...(reply.requestKey
+                ? { requestKey: reply.requestKey, errorBody: reply.errorBody }
+                : {}),
+            }
+          : undefined,
     };
   }
   const text = readCheckpointReplyText(reply);
   return text
     ? { text, historyDropped: reply.historyDropped === true }
-    : { failure: "the reply was empty", requestFailed: false };
+    : { failure: "the reply was empty" };
 }
 
 export function readCheckpointReplyText(reply: CheckpointReply): string | undefined {
@@ -568,6 +974,7 @@ export async function runCheckpointCompaction(params: {
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
+  signal.throwIfAborted();
   const previous =
     source.previousSummary === undefined
       ? undefined
@@ -593,8 +1000,7 @@ export async function runCheckpointCompaction(params: {
     messages.set(message.ref, message);
   }
   const refs = new Set([...messages.keys(), ...previousCited]);
-  const historyTools =
-    params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
+  const historyTools = hasCheckpointRecoveryTools(params.toolNames);
   const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
   const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
   const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
@@ -610,6 +1016,12 @@ export async function runCheckpointCompaction(params: {
     summaryContentBudget === undefined
       ? CHECKPOINT_BUDGET_TOKENS
       : Math.min(CHECKPOINT_BUDGET_TOKENS, Math.floor(summaryContentBudget / CHECKPOINT_TOLERANCE));
+  // Even a rewrite must include every heading. Both request paths use the same reply limit.
+  if (checkpointReplyLimit(budgetTokens) < estimateTokens(CHECKPOINT_HEADINGS)) {
+    throw new CheckpointSummaryError(
+      "The checkpoint headings cannot fit in the remaining context. Shorten the request or select a larger context window.",
+    );
+  }
   const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
   const instruction = buildCheckpointInstruction({
     index,
@@ -637,11 +1049,14 @@ export async function runCheckpointCompaction(params: {
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
+        ...(source.historyDropped ? { historyDropped: true } : {}),
       },
     };
   };
   const failures: string[] = [];
-  let hasRequestFailure = false;
+  // Warm and cold requests can use different APIs. Keep each error paired
+  // with its own route, without retaining the full provider response.
+  const requestFailures: CheckpointRequestFailure[] = [];
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -665,7 +1080,9 @@ export async function runCheckpointCompaction(params: {
     };
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
-      hasRequestFailure ||= attempt.requestFailed;
+      if (attempt.requestFailure) {
+        requestFailures.push(attempt.requestFailure);
+      }
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
@@ -679,7 +1096,9 @@ export async function runCheckpointCompaction(params: {
       signal,
     );
     if ("failure" in attempt) {
-      hasRequestFailure ||= attempt.requestFailed;
+      if (attempt.requestFailure) {
+        requestFailures.push(attempt.requestFailure);
+      }
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
@@ -691,6 +1110,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
-    hasRequestFailure,
+    requestFailures,
   );
 }

@@ -348,7 +348,7 @@ final class ChatMediaVideoPlayer: ChatMediaPlayer {
 
     private func updatePlaybackStatus() {
         guard self.timeObserver != nil, !self.isUnavailable else { return }
-        let playing = self.player.timeControlStatus == .playing
+        let playing = self.player.timeControlStatus == .playing && self.player.rate != 0
         let ownsPlayback = self.playbackCoordinator.isActive(self)
         if playing || ownsPlayback, !self.playbackAllowed() {
             self.player.pause()

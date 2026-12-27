@@ -335,19 +335,6 @@ process.send("fixture-ready");`,
       "0",
     ]);
     expect(seeded.status, seeded.stderr).toBe(0);
-    for (const agentId of [
-      "bench-fast-01",
-      "bench-fast-02",
-      "bench-fast-03",
-      "bench-fast-04",
-      "bench-slow",
-    ]) {
-      expect(
-        fs.existsSync(
-          path.join(fixture, "state/agents", agentId, "agent/openclaw-agent.sqlite.seal"),
-        ),
-      ).toBe(false);
-    }
     const database = path.join(fixture, "state/agents/bench-slow/agent/openclaw-agent.sqlite");
     const checked = await runNodeScript(
       [

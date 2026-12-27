@@ -3,17 +3,8 @@ import {
   normalizeUniqueStringEntries,
 } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import {
-  createTranscriptSpeakerLabels,
-  formatTranscriptTurn,
-  presentTranscriptTurns,
-  type TranscriptDisplayTurn,
-} from "./speaker-labels.js";
-import type {
-  TranscriptSessionDescriptor,
-  TranscriptUtterance,
-  TranscriptsSummary,
-} from "./types.js";
+import { formatTranscriptTurn, type TranscriptDisplayTurn } from "./speaker-labels.js";
+import type { TranscriptSessionDescriptor, TranscriptsSummary } from "./types.js";
 
 const ACTION_PATTERNS =
   /\b(todo|action|follow up|follow-up|assign|owner|next step|ship|fix|send|schedule)\b/i;
@@ -42,20 +33,6 @@ function collectMatches(utterances: TranscriptDisplayTurn[], pattern: RegExp): s
     return matches.length >= 12;
   });
   return matches;
-}
-
-export function summarizeTranscripts(
-  params: { session: TranscriptSessionDescriptor; utterances: TranscriptUtterance[] },
-  speakerLabel = createTranscriptSpeakerLabels(),
-): TranscriptsSummary {
-  const turns = presentTranscriptTurns(
-    params.utterances.map((row) => ({
-      text: row.text,
-      startedAt: row.startedAt,
-      speakerLabel: speakerLabel(row.speaker?.id, row.speaker?.label),
-    })),
-  );
-  return summarizeTranscriptTurns(params.session, turns, params.utterances.length);
 }
 
 export function summarizeTranscriptTurns(

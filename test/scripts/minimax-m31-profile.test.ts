@@ -15,6 +15,7 @@ import {
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
 import type { ProviderPlugin } from "../../src/plugins/types.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 
 const flashId = "MiniMax-M3.1-Flash";
 const previewId = "MiniMax-M3.1-Flash-Preview";
@@ -173,6 +174,12 @@ it("carries the actual Flash profile through catalog, host selection, and both r
         preparedModelProfile,
         providerPolicySource,
       };
+      expect(
+        resolveThinkingSelectionForModel({ ...params, preparedModelProfile: undefined }),
+      ).toStrictEqual(expectedThinking("max", "max", true));
+      expect(resolveThinkingSelectionForModel({ ...params, level: "adaptive" })).toStrictEqual(
+        expectedThinking("adaptive", "max", false),
+      );
       const selected = resolveThinkingSelectionForModel(params);
       expect(selected).toEqual({
         requestedLevel: "max",

@@ -12,6 +12,7 @@ import {
   isCodexAppServerPrewriteRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
+import { isCodexThreadHeldByRetainedCommands } from "./native-process-authority.js";
 import { assertCodexThreadAcceptsDirectInput } from "./protocol-validators.js";
 import type { CodexThread } from "./protocol.js";
 import {
@@ -19,7 +20,11 @@ import {
   requestCodexAppServerClientJson,
 } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
-import { CodexAdoptedThreadActiveError, CodexThreadBusyError } from "./thread-lifecycle-errors.js";
+import {
+  CodexAdoptedThreadActiveError,
+  CodexThreadBackgroundCommandError,
+  CodexThreadBusyError,
+} from "./thread-lifecycle-errors.js";
 import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import type { CodexStartOrResumeThreadParams } from "./thread-lifecycle-types.js";
 
@@ -89,12 +94,16 @@ export function assertCodexNativeContextFallbackAllowed(
   stage?: "before-thread-write",
 ): void {
   if (turnContext && threadId && isCodexAppServerLiveThreadProtected(client, threadId)) {
+    const message =
+      "Protected Codex continuation requires a current parent-local inference relay; the native thread is claimed by active work.";
+    if (isCodexThreadHeldByRetainedCommands(client, threadId)) {
+      throw new CodexThreadBackgroundCommandError(message);
+    }
     const Refusal =
       stage === "before-thread-write" ? CodexThreadBusyError : AgentHarnessPreflightError;
-    throw new Refusal(
-      "Protected Codex continuation requires a current parent-local inference relay; the native thread is claimed by active work.",
-      { userMessage: "Codex preserved your active work. Wait for it to finish, then try again." },
-    );
+    throw new Refusal(message, {
+      userMessage: "Codex preserved your active work. Wait for it to finish, then try again.",
+    });
   }
 }
 

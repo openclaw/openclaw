@@ -1,7 +1,7 @@
 import { createContext, useContext } from "solid-js";
 import { elementRef } from "../lib/reactive/element-ref.ts";
 
-export type HovercardControls = {
+type HovercardControls = {
   registerSource: (read: () => readonly HTMLElement[]) => () => void;
   read: () => HTMLElement[];
 };

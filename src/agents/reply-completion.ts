@@ -35,12 +35,18 @@ export function isRequiredReplyExpectation(expectation: ReplyExpectation | undef
 export type ReplyDeliveryState = "delivered" | "pending" | "missing";
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
+  refusedAssistantMessageIndex?: number,
 ) => Promise<ReplyDeliveryState>;
-export type ReplyDeliveryFactsObserver = (minimumAssistantMessageIndex?: number) => Promise<{
+export type ReplyDeliveryFactsObserver = (
+  minimumAssistantMessageIndex?: number,
+  refusedAssistantMessageIndex?: number,
+) => Promise<{
   source: ReplyDeliveryState;
   terminal: ReplyDeliveryState;
 }>;
 
+export const CUT_OFF_SUMMARY_NOTICE_TEXT =
+  "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
 export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
 
@@ -106,7 +112,7 @@ export function resolveCommandReplyExpectation(params: {
     return "result-required";
   }
   if (isExecCompletionInputProvenance(provenance)) {
-    return "optional";
+    return provenance?.mcpTask ? "result-required" : "optional";
   }
   const peerSend =
     provenance?.kind === "inter_session" &&
@@ -247,9 +253,12 @@ export async function observeReplyDelivery(
   observer: ReplyDeliveryObserver | undefined,
   minimumAssistantMessageIndex: number,
   onError: (error: unknown) => void,
+  refusedAssistantMessageIndex?: number,
 ): Promise<ReplyDeliveryState> {
   try {
-    return (await observer?.(minimumAssistantMessageIndex)) ?? "missing";
+    return (
+      (await observer?.(minimumAssistantMessageIndex, refusedAssistantMessageIndex)) ?? "missing"
+    );
   } catch (error) {
     onError(error);
     return "pending";

@@ -50,6 +50,7 @@ import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const [candidateArg, artifactsArg, driverTag = "latest", observation] = process.argv.slice(2);
 const differential = observation === "differential";
+const stockCron = observation === "stock-cron";
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
 const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
@@ -140,6 +141,7 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
   const deadline = diagnostic ? cellDeadline - 5_000 : workDeadline;
   const cap = name === "recorded-run" ? 20_000 : name === "stop-service" ? 5_000 : Infinity;
   const timeoutMs = Math.min(cap, deadline - started - (diagnostic ? 10_000 : 0));
+  const elapsedStart = performance.now();
   fs.writeFileSync(path.join(artifacts, "phase.txt"), `${name}\n`);
   const out = fs.openSync(path.join(artifacts, `${name}.stdout`), "w");
   const err = fs.openSync(path.join(artifacts, `${name}.stderr`), "w");
@@ -178,10 +180,11 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
     fs.closeSync(err);
   }
   const exitCode = failure?.code === "ETIMEDOUT" ? 124 : result.exitCode || 1;
-  console.log(`${name}: exit=${result.status} durationMs=${Date.now() - started}`);
+  const durationMs = Math.round(performance.now() - elapsedStart);
+  console.log(`${name}: exit=${result.status} durationMs=${durationMs}`);
   writeJson(`${name}-exit`, {
     ...result,
-    durationMs: Date.now() - started,
+    durationMs,
     error: failure ? String(failure) : undefined,
     code: failure?.code,
     processTreeState: hasUnjoinedWork(failure) ? "unjoined" : "terminated",
@@ -473,7 +476,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
       return target;
     };
-    const config = {
+    let config = {
       gateway: {
         mode: "local",
         port,
@@ -491,6 +494,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         },
       },
     };
+    if (stockCron) {
+      await run("stock-setup", "openclaw", [
+        "setup",
+        "--baseline",
+        "--workspace",
+        path.join(runtime, "workspaces", "main"),
+        "--json",
+      ]);
+      config = { ...readJson(env.OPENCLAW_CONFIG_PATH), gateway: config.gateway };
+    }
     for (const agent of Object.values(config.agents.entries)) {
       fs.mkdirSync(agent.workspace, { recursive: true });
     }
@@ -558,6 +571,25 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       return gatewayListenerPid(Number(supervisorPid.trim()), port, pid, previousPid);
     };
     const beforePid = await servicePid("gateway-before");
+    let stockReminder;
+    if (stockCron) {
+      stockReminder = await gateway("stock-reminder", "cron.add", {
+        name: "Annual review",
+        schedule: { kind: "cron", expr: "0 12 1 1 *", tz: "UTC" },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "Review the annual project plan." },
+      });
+      const { jobs } = await gateway("stock-cron-before", "cron.list", { includeDisabled: true });
+      assert(
+        jobs.some((job) => job.declarationKey === "memory-core:memory-dreaming-promotion"),
+        "Stock baseline did not create managed Dreaming",
+      );
+      assert(
+        jobs.some((job) => job.payload.kind === "heartbeat"),
+        "Stock baseline did not create its heartbeat",
+      );
+    }
     const sessions = [];
     for (const incognito of [false, true]) {
       const kind = incognito ? "incognito" : "durable";
@@ -802,6 +834,19 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     inspectIncognito("incognito-artifacts-after");
+    if (stockReminder) {
+      const { jobs } = await gateway("stock-cron-after", "cron.list", { includeDisabled: true });
+      const reminder = jobs.find((job) => job.id === stockReminder.id);
+      assert(reminder, "Update lost the authored reminder");
+      assert.deepEqual(reminder.payload, stockReminder.payload);
+      assert.deepEqual(reminder.schedule, stockReminder.schedule);
+      assert.equal(reminder.enabled, stockReminder.enabled);
+      assert.equal(reminder.agentId, stockReminder.agentId);
+      assert(
+        jobs.every((job) => job.declarationKey !== "memory-core:memory-dreaming-promotion"),
+        "Update left managed Dreaming pending",
+      );
+    }
     if (sqliteBefore) {
       const converted =
         publishedDriverActivationPath({
@@ -867,7 +912,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.deepEqual(
       evaluateInstalledPackageBudget(installedTree),
       [],
-      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see contributing/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
     );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);

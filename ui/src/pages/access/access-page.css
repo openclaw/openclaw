@@ -866,7 +866,8 @@
   flex-basis: 100%;
 }
 
-.ocid-access__sandbox-notice {
+.ocid-access__sandbox-notice,
+.ocid-access__code-mode-notice {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -877,15 +878,24 @@
   border-radius: var(--radius-md);
 }
 
-.ocid-access__sandbox-text {
+.ocid-access__sandbox-text,
+.ocid-access__code-mode-text {
   flex: 1 1 260px;
   min-width: 0;
 }
 
-.ocid-access__sandbox-text p {
+.ocid-access__sandbox-text p,
+.ocid-access__code-mode-text p {
   margin: 0;
 }
 
-.ocid-access__sandbox-text p + p {
+.ocid-access__sandbox-text p + p,
+.ocid-access__code-mode-text p + p {
   margin-top: var(--space-1);
+}
+
+.ocid-code-mode-dialog__changes {
+  margin: 0;
+  padding-left: var(--space-4);
+  overflow-wrap: anywhere;
 }

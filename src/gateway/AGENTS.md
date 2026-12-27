@@ -37,7 +37,7 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 
 ## Stop on access loss
 
-- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
+- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Role reduction also requests `stopAutomationsFor`; removal does not. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
 - On definitive durable plugin grant revocation or expiry, request Stop for that grant via [access-policy lifetime](../../docs/plugins/sdk-overview/infrastructure.md#gateway-access-policy-lifetime).
 - Report `stopped` or `unconfirmed` separately when the API exposes Stop. Neither reverses access loss.
 
@@ -72,4 +72,4 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 ## Verification
 
 - Creation publication or restart-delivery custody: call public `sessions.create` for an explicit non-main session on an isolated Gateway, then read or run a turn after publication.
-- Time tests only for cost changes. Lazy loading or bundled plugin artifacts: `pnpm build`.
+- For test cost changes, use the [timing budget](../../.agents/skills/openclaw-testing/SKILL.md#cost-budget). Lazy loading or bundled plugin artifacts: `pnpm build`.

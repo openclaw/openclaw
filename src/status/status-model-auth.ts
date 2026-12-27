@@ -1,4 +1,8 @@
 import { resolveAuthProfileDisplayLabel } from "../agents/auth-profiles.js";
+import {
+  describeIneligibleProviderAuth,
+  INELIGIBLE_PROVIDER_AUTH_LABELS,
+} from "../agents/auth-profiles/order.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { resolveSessionAuthProfilePreference } from "../agents/auth-profiles/selection-preference.js";
 import {
@@ -26,7 +30,11 @@ type StatusModelContext = {
   owner?: PreparedModelRuntimeSnapshot;
 };
 
-type StatusModelAuth = { authLabel?: string; requiredAuthProfileId?: string };
+type StatusModelAuth = {
+  authLabel?: string;
+  requiredAuthProfileId?: string;
+  unavailableReason?: string;
+};
 
 async function resolveClaudeCliStatusAuth(
   params: StatusModelContext,
@@ -109,6 +117,9 @@ export function createStatusModelResolver(params: StatusModelContext) {
   }): Promise<StatusModelAuth & { endpoint?: string }> => {
     const decisions = await preparation;
     const { provider, model, runtimeId } = selection;
+    if (!provider || !model) {
+      return {};
+    }
     const usesHostAuth =
       !owner ||
       !runtimeId ||
@@ -142,6 +153,9 @@ export function createStatusModelResolver(params: StatusModelContext) {
     if (hasAuthOverride) {
       auth.authLabel = selection.authLabelOverride;
     }
+    if (auth.authLabel === "sign-in expired" || auth.authLabel === "not signed in") {
+      auth.unavailableReason = auth.authLabel;
+    }
     if (!decisions?.isCurrent() || !authStore) {
       return auth;
     }
@@ -155,8 +169,22 @@ export function createStatusModelResolver(params: StatusModelContext) {
       runtimeId,
     );
     const evaluation = entry ? decisions.evaluateNative(entry, host, runtimeId) : host;
-    if (!decisions.isCurrent() || evaluation.availability !== true) {
+    if (!decisions.isCurrent()) {
       return auth;
+    }
+    if (evaluation.availability !== true) {
+      const unavailable = describeIneligibleProviderAuth({
+        cfg: params.cfg,
+        store: authStore,
+        provider,
+        requiredAuthProfileId:
+          sessionEntry?.authProfileOverrideSource === "user"
+            ? sessionEntry.authProfileOverride
+            : undefined,
+      });
+      return unavailable
+        ? { ...auth, unavailableReason: INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode] }
+        : auth;
     }
     if (evaluation.runtimeAuth && evaluation.runtimeAuth.id !== runtimeId) {
       return auth;

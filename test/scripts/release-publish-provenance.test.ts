@@ -100,6 +100,7 @@ it("checks npm lineage in the full authentication process after selecting its pr
   const download = steps.findIndex((entry: { id: string }) => entry.id === "preflight_artifact");
   const authenticate = steps.findIndex((entry: { id: string }) => entry.id === "full_manifest");
   const npm = steps.findIndex((entry: { id: string }) => entry.id === "manifest");
+  expect(download).toBeGreaterThanOrEqual(0);
   expect(download).toBeLessThan(authenticate);
   expect(authenticate).toBeLessThan(npm);
   expect(steps[authenticate].env).toMatchObject({

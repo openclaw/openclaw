@@ -11,7 +11,7 @@ import {
   type QaEvidenceSummaryJson,
 } from "../../../../extensions/qa-lab/test-api.js";
 import { normalizeTlsFingerprint } from "../../../../packages/gateway-client/src/client-address-utils.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { resolveGatewayClientBootstrap } from "../../../../src/gateway/client-bootstrap.js";
 import { createConfiguredGatewayLocalProbe } from "../../../../src/gateway/local-http-probe.js";
 import { startGatewayServer } from "../../../../src/gateway/server.js";
@@ -379,7 +379,6 @@ export async function runGatewayTlsPinningProof(
       )}\n`,
       "utf8",
     );
-    clearConfigCache();
     clearRuntimeConfigSnapshot();
 
     const claim = await acquireTestPortBlock({ offsets: [0, 1] });
@@ -677,7 +676,6 @@ export async function runGatewayTlsPinningProof(
     },
     () => {
       process.off(advertisementReadyEvent, advertisementReady.resolve);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       environment.restore();
     },

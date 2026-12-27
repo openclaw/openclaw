@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import type { runSessionSideFork } from "../agents/session-side-fork.js";
@@ -16,12 +17,14 @@ import {
   withPluginRuntimeGatewayRequestScope,
   withPluginRuntimePluginScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getBackgroundOwnerLane } from "../process/background-work.js";
 import * as commandQueue from "../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../process/command-queue.test-support.js";
 import { CommandLane } from "../process/lanes.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -66,18 +69,11 @@ function fork(client?: GatewayRequestOptions["client"]) {
 async function withSession(run: (client: GatewayClient) => Promise<void>) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const owner = ensureProfileForEmail("fork-owner@example.test");
-    config.gateway = {
-      roles: {
-        default: "limited",
-        definitions: {
-          limited: {
-            agents: ["research"],
-            scopes: ["operator.read", "operator.write"],
-            sessions: { others: "none" },
-          },
-        },
-      },
-    };
+    config.gateway = gatewayWithRole("limited", {
+      agents: ["research"],
+      scopes: ["operator.read", "operator.write"],
+      sessions: { others: "none" },
+    });
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
     await upsertSessionEntryCore(
@@ -182,12 +178,34 @@ describe("plugin session forks", () => {
     });
   });
 
+  it("reports a fork failure from its background owner lane once", async () => {
+    await withSession(async (client) => {
+      const logError = vi.spyOn(diagnosticLogger, "error").mockImplementation(() => {});
+      const failure = new Error("The operation was aborted due to timeout");
+      sideQuestion.mockImplementationOnce((params) =>
+        commandQueue.enqueueCommandInLane(
+          getBackgroundOwnerLane(params.owner),
+          async () => {
+            throw failure;
+          },
+          { priority: "background" },
+        ),
+      );
+      await expect(fork(client)).rejects.toBe(failure);
+      const laneErrors = logError.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.startsWith("lane task error:"));
+      expect(laneErrors).toEqual([
+        expect.stringContaining(`lane task error: lane=background:plugin:${PLUGIN_ID} `),
+      ]);
+    });
+  });
+
   it("shares the configured subagent cap with completions and serializes concurrent forks", async () => {
     await withSession(async (client) => {
       config.agents!.defaults = { subagents: { maxConcurrent: 1 } };
       commandQueue.setCommandLaneConcurrency(CommandLane.Subagent, 1);
-      const completionStarted = createDeferred();
-      const releaseCompletion = createDeferred();
+      const completionGate = createEnteredGate();
       const firstForkStarted = createDeferred();
       const threeForksStarted = createDeferred();
       const forksQueued = createDeferred();
@@ -196,8 +214,7 @@ describe("plugin session forks", () => {
       let peak = 0;
       let starts = 0;
       isolated.mockImplementation(async (params) => {
-        completionStarted.resolve();
-        await releaseCompletion.promise;
+        await completionGate.hold();
         return {
           text: "Completion finished.",
           provider: params.provider,
@@ -236,11 +253,7 @@ describe("plugin session forks", () => {
       );
       const forks: Promise<{ text: string }>[] = [];
       try {
-        await awaitGateBeforeSettlement(
-          completionStarted.promise,
-          completion,
-          "completion admission",
-        );
+        await completionGate.waitForEntry(completion, "completion admission");
         forks.push(fork(client), fork(client), fork(client));
         await awaitGateBeforeSettlement(
           Promise.race([forksQueued.promise, threeForksStarted.promise]),
@@ -253,12 +266,12 @@ describe("plugin session forks", () => {
           queuedCount: 3,
           maxConcurrent: 1,
         });
-        releaseCompletion.resolve();
+        completionGate.release();
         await completion;
         await awaitGateBeforeSettlement(firstForkStarted.promise, Promise.all(forks), "first fork");
         expect(active).toBe(1);
       } finally {
-        releaseCompletion.resolve();
+        completionGate.release();
         releaseForks.resolve();
         await Promise.all([completion, ...forks]);
         stop();
@@ -298,12 +311,10 @@ describe("plugin session forks", () => {
     async (authority) => {
       await withSession(async (client) => {
         const caller = client;
-        const preparing = createDeferred();
-        const finishPreparation = createDeferred();
+        const preparationGate = createEnteredGate();
         const inference = vi.fn();
         sideQuestion.mockImplementationOnce(async (params) => {
-          preparing.resolve();
-          await finishPreparation.promise;
+          await preparationGate.hold();
           params.assertCurrent?.();
           inference();
           return { text: "must not be generated" };
@@ -313,8 +324,7 @@ describe("plugin session forks", () => {
           /current gateway instance binding|allowConversationAccess|changed|not found/u,
         );
         try {
-          await awaitGateBeforeSettlement(
-            preparing.promise,
+          await preparationGate.waitForEntry(
             result,
             "Session fork settled before side-question preparation",
           );
@@ -334,7 +344,7 @@ describe("plugin session forks", () => {
             );
           }
         } finally {
-          finishPreparation.resolve();
+          preparationGate.release();
         }
         await rejected;
         expect(inference).not.toHaveBeenCalled();

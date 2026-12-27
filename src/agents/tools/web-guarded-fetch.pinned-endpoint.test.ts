@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROXY_ENV_KEYS } from "../../infra/net/proxy-env.js";
 import { SsrFBlockedError } from "../../infra/net/ssrf.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import {
   withPinnedTrustedHostWebToolsEndpoint,
   withTrustedWebToolsEndpoint,
@@ -61,10 +62,7 @@ describe("pinned trusted-host web tools endpoint", () => {
     }
   });
 
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.restoreAllMocks();
-  });
+  afterEach(unstubEnvsAndRestoreMocks);
 
   it.each([
     ["93.184.216.34", true],

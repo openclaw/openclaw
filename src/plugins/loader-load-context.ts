@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { createConfigRuntimeEnv } from "../config/env-vars.js";
 import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../utils.js";
@@ -27,7 +28,7 @@ import { resolvePluginDiscoveryContext } from "./plugin-control-plane-context.js
 import { resolvePluginRuntimeArtifactPreference } from "./plugin-runtime-artifact-selection.js";
 import { normalizePluginIdScope } from "./plugin-scope.js";
 import { inheritPreparedSyntheticAuthScope } from "./provider-synthetic-auth.js";
-import { getPluginLoaderCacheState } from "./registry-lifecycle.js";
+import { getPluginLoaderCacheState, getPluginRegistryGatewayOwner } from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import { getActivePluginRegistry, getPluginRegistryForContext } from "./runtime.js";
 import type { PluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
@@ -138,7 +139,7 @@ function mergeTrustPluginConfigFromActivationSource(params: {
   return { ...params.normalized, allow, deny, loadPaths };
 }
 
-export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
+export function resolvePluginLoadContext(options: PluginLoadOptions) {
   const cacheState = getPluginLoaderCacheState();
   const shouldResolveRawConfigEnvVars = options.resolveRawConfigEnvVars === true;
   const baseEnv = options.env ?? process.env;
@@ -231,9 +232,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     !shouldActivate && registrationConfigOrigin && getRuntimeConfigCapture(registrationConfigOrigin)
       ? resolveRuntimeBindingCacheId(registrationConfigOrigin)
       : undefined;
-  const manifestRegistry =
-    options.manifestRegistry ??
-    (options.discovery === undefined ? currentMetadataSnapshot?.manifestRegistry : undefined);
   const { roots, loadPaths, devSourceRoot } = discoveryContext;
   const installs = Object.fromEntries(
     Object.entries(installRecords).map(([pluginId, install]) => [
@@ -302,6 +300,12 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
       modelConfig: resolveRuntimeBindingCacheId(options.runtimeOptions?.modelConfig),
       nodes: resolveRuntimeBindingCacheId(options.runtimeOptions?.nodes),
       subagent: resolveRuntimeBindingCacheId(options.runtimeOptions?.subagent),
+      borrowRegistry: resolveRuntimeBindingCacheId(options.borrowRegistry),
+      borrowLendingConfig:
+        options.borrowRegistry &&
+        getPluginRegistryGatewayOwner(options.borrowRegistry)?.current() === options.borrowRegistry
+          ? resolveRuntimeBindingCacheId(getRuntimeConfigSnapshot() ?? undefined)
+          : undefined,
       borrowedGatewayRuntime: shouldActivate
         ? undefined
         : resolveRuntimeBindingCacheId(borrowedGatewayRuntime),
@@ -318,36 +322,67 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
   const registrationSnapshots = registrationGeneration
     ? [activationConfigFingerprint(runtimeConfig), activationConfigFingerprint(activationConfig)]
     : undefined;
-  const requestIdentity = JSON.stringify(cacheIdentity);
-  const preparedIdentity = registrationSnapshots
-    ? JSON.stringify({
-        ...cacheIdentity,
+  let requestIdentity: string | undefined;
+  let preparedIdentity: string | undefined;
+  let borrowedManifestIdentity: string | undefined;
+  const resolveRequestIdentity = () => (requestIdentity ??= JSON.stringify(cacheIdentity));
+  const resolvePreparedIdentity = () =>
+    (preparedIdentity ??= registrationSnapshots
+      ? JSON.stringify({
+          ...cacheIdentity,
+          roots: { ...roots, workspace: undefined },
+          registrationConfigOrigin: registrationGeneration,
+          registrationSnapshots,
+        })
+      : resolveRequestIdentity());
+  const resolveBorrowedManifestIdentity = () =>
+    (borrowedManifestIdentity ??= (() => {
+      const { metadataSnapshot: _metadataSnapshotId, ...rest } = cacheIdentity;
+      return JSON.stringify({
+        ...rest,
         roots: { ...roots, workspace: undefined },
-        registrationConfigOrigin: registrationGeneration,
-        registrationSnapshots,
-      })
-    : requestIdentity;
-  const resolveManifestCacheKey = (registry: PluginLoadOptions["manifestRegistry"]) =>
-    createHash("sha256")
-      .update(registry ? preparedIdentity : requestIdentity)
+        ...(registrationSnapshots
+          ? { registrationConfigOrigin: registrationGeneration, registrationSnapshots }
+          : {}),
+      });
+    })());
+  const resolveManifestCacheKey = (registry: PluginLoadOptions["manifestRegistry"]) => {
+    const baseIdentity = !registry
+      ? resolveRequestIdentity()
+      : options.borrowRegistry && !registry.plugins.some((plugin) => plugin.origin === "workspace")
+        ? resolveBorrowedManifestIdentity()
+        : resolvePreparedIdentity();
+    return createHash("sha256")
+      .update(baseIdentity)
       .update(
         JSON.stringify(
-          registry?.plugins.map((plugin) => [
-            plugin.id,
-            plugin.contextEngineIds,
-            plugin.origin,
-            plugin.rootDir,
-            plugin.source,
-            plugin.setupSource,
-            plugin.providerDiscoverySource,
-            plugin.capabilityCatalogSource,
-            plugin.sourcePreferred,
-            plugin.packageManifest?.build?.bundledDist,
-          ]),
-        ) ?? "",
+          registry
+            ? {
+                plugins: registry.plugins.map((plugin) => [
+                  plugin.id,
+                  plugin.contextEngineIds,
+                  plugin.origin,
+                  plugin.rootDir,
+                  plugin.source,
+                  plugin.setupSource,
+                  plugin.providerDiscoverySource,
+                  plugin.capabilityCatalogSource,
+                  plugin.sourcePreferred,
+                  plugin.packageManifest?.build?.bundledDist,
+                ]),
+                diagnostics: registry.diagnostics.map((diagnostic) => [
+                  diagnostic.level,
+                  diagnostic.pluginId,
+                  diagnostic.code,
+                  diagnostic.message,
+                  diagnostic.source,
+                ]),
+              }
+            : "",
+        ),
       )
       .digest("hex");
-  const cacheKey = resolveManifestCacheKey(manifestRegistry);
+  };
   let captured:
     | {
         cfg: OpenClawConfig;
@@ -448,9 +483,16 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     borrowedGatewayRuntime,
     installRecords,
     devSourceRoot: discoveryContext.devSourceRoot,
-    cacheKey,
     resolveManifestCacheKey,
   };
+}
+
+export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
+  const context = resolvePluginLoadContext(options);
+  const manifestRegistry =
+    options.manifestRegistry ??
+    (options.discovery === undefined ? context.metadataSnapshot?.manifestRegistry : undefined);
+  return Object.assign(context, { cacheKey: context.resolveManifestCacheKey(manifestRegistry) });
 }
 
 export type PluginLoadCacheContext = ReturnType<typeof resolvePluginLoadCacheContext>;

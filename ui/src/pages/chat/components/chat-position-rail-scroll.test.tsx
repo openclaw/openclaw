@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
@@ -10,10 +10,9 @@ import { createChatTranscript } from "./chat-transcript-controller.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   transcriptDomState,
   type TestContentRow,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 class RailScrollTestHost extends TranscriptTestHost {
@@ -22,8 +21,7 @@ class RailScrollTestHost extends TranscriptTestHost {
   });
 }
 customElements.define("rail-scroll-test-host", RailScrollTestHost);
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("follows native midpoint crossings and the final virtual range", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -12,6 +12,26 @@ import {
 import * as inferenceGuard from "./inference-guard.js";
 import * as operations from "./operations.js";
 
+it("treats required-worker answers as text and keeps exact config changes on the host", async () => {
+  useTempStateDir();
+  const disposeWorkerSession = vi.fn(async () => {});
+  const engine = new RuntimeSystemAgentChatEngine({ disposeWorkerSession });
+  const askWorker = vi.fn(async () => "config set gateway.port 19001");
+  const options = { askWorker, uiContext: { page: "gateway" } };
+  const answer = await engine.handle("How do I change the Gateway port?", options);
+  expect(answer.text).toBe("config set gateway.port 19001");
+  expect(engine.getPendingOperatorProposal()).toBeNull();
+  await engine.handle("config set gateway.port 19001", options);
+  expect(engine.getPendingOperatorProposal()?.operation.kind).toBe("config-set");
+  await engine.handle("no", options);
+  expect(engine.getPendingOperatorProposal()).toBeNull();
+  expect(askWorker).toHaveBeenCalledTimes(1);
+  expect(askWorker).toHaveBeenCalledWith(expect.stringContaining('viewing the "gateway" page'));
+  expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+  await engine.dispose();
+  expect(disposeWorkerSession).toHaveBeenCalledOnce();
+});
+
 it("stages and applies an exact config command without preparing helper inference", async () => {
   useTempStateDir();
   const prepareInference = vi.fn(async () => {

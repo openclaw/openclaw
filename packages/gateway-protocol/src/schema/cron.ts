@@ -433,8 +433,26 @@ export const CronJobStateSchema = closedObject({
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastMeaningfulResult: Type.Optional(AutomationLastMeaningfulResultSchema),
-  scriptOffer: Type.Optional(
-    closedObject({ tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })) }),
+  review: Type.Optional(
+    closedObject({
+      reviewedAtMs: CronDateTimestampMsSchema,
+      configRevision: Type.String({ minLength: 1 }),
+      offer: Type.Optional(
+        Type.Union([
+          closedObject({
+            kind: Type.Literal("script"),
+            script: Type.String({ minLength: 1 }),
+            reason: Type.String({ minLength: 1 }),
+            tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })),
+          }),
+          closedObject({
+            kind: Type.Literal("prompt"),
+            message: Type.String({ minLength: 1 }),
+            reason: Type.String({ minLength: 1 }),
+          }),
+        ]),
+      ),
+    }),
   ),
   lastRunStatus: Type.Optional(CronRunStatusSchema),
   lastStatus: Type.Optional(DeprecatedCronRunStatusSchema),
@@ -466,7 +484,7 @@ const CronJobStatePatchSchema = closedObject(
     "scheduleActivatedAtMs",
     "oneShotEnded",
     "lastMeaningfulResult",
-    "scriptOffer",
+    "review",
     "lastDiagnostics",
     "lastDiagnosticSummary",
     "scheduleErrorCount",
@@ -477,11 +495,12 @@ const CronJobStatePatchSchema = closedObject(
   ]).properties,
 );
 
-export const CronJobSchema = closedObject({
+const CronJobResultSchema = closedObject({
   id: NonEmptyString,
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
   ownerProfileId: Type.Optional(NonEmptyString),
+  canManage: Type.Optional(Type.Boolean()),
   pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
@@ -534,6 +553,12 @@ export const CronJobSchema = closedObject({
   lastFailureNotificationDelivered: Type.Optional(Type.Boolean()),
   lastFailureNotificationDeliveryStatus: Type.Optional(CronDeliveryStatusSchema),
   lastFailureNotificationDeliveryError: Type.Optional(Type.String()),
+});
+
+export const CronJobSchema = closedObject({
+  ...CronJobResultSchema.properties,
+  canAcceptTransfer: Type.Optional(Type.Boolean()),
+  transferBlockedBySuspension: Type.Optional(Type.Literal(true)),
 });
 
 export const CronListParamsSchema = closedObject({
@@ -620,13 +645,13 @@ export const CronDeliveryPreviewSchema = closedObject({
 export const CronDeclarativeAddResultSchema = closedObject({
   created: Type.Boolean(),
   updated: Type.Optional(Type.Boolean()),
-  job: CronJobSchema,
+  job: CronJobResultSchema,
   deliveryPreview: Type.Optional(CronDeliveryPreviewSchema),
   warning: Type.Optional(NonEmptyString),
 });
 
 export const CronAddJobResultSchema = closedObject({
-  ...CronJobSchema.properties,
+  ...CronJobResultSchema.properties,
   deliveryPreview: Type.Optional(CronDeliveryPreviewSchema),
   warning: Type.Optional(NonEmptyString),
 });

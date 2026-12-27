@@ -8,7 +8,6 @@ import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import {
   resolvePreferredOpenClawTmpDir,
   type SandboxBackendHandle,
-  type SandboxBackendExecSpec,
   type SandboxBackendCommandParams,
   type SandboxBackendCommandResult,
   type SandboxBackendManager,
@@ -30,7 +29,11 @@ import {
   type LoadedSandboxBaselinePolicy,
   type SandboxConfiguredPathEntry,
 } from "./sandbox-policy-loader.js";
-import { createWindowsCommandBridge, buildCommandLine } from "./windows-command.js";
+import {
+  buildCommandLine,
+  buildNativeCommandLine,
+  createWindowsCommandBridge,
+} from "./windows-command.js";
 import { buildLauncherEnv, normalizeWindowsProcessEnvRecord } from "./windows-env.js";
 
 const MXC_SCHEMA_VERSION = "0.7.0-alpha";
@@ -108,8 +111,7 @@ function buildMxcContainerConfig(params: {
   baseline: LoadedSandboxBaselinePolicy;
   baselineContext: BaselineApplicationContext;
   containerId: string;
-  command: string;
-  args?: readonly string[];
+  commandLine: string;
   sandboxTempDir: string;
   workdir: string;
   workspace: MxcWorkspaceContext;
@@ -169,7 +171,7 @@ function buildMxcContainerConfig(params: {
     containment: params.config.containment,
     lifecycle: { destroyOnExit: true, preservePolicy: false },
     process: {
-      commandLine: buildCommandLine(params.command, params.args ?? []),
+      commandLine: params.commandLine,
       cwd: params.workdir,
       env: processEnv,
       timeout:
@@ -450,7 +452,7 @@ export function createMxcSandboxBackendHandle(params: {
     },
     capabilities: {},
 
-    async buildExecSpec({ command, workdir, env, usePty }): Promise<SandboxBackendExecSpec> {
+    async buildExecSpec({ command, argv, workdir, env, usePty, stdin }) {
       const effectiveWorkdir = resolveWorkdirInsideWorkspace(
         params.workdir,
         workdir ?? params.workdir,
@@ -465,7 +467,7 @@ export function createMxcSandboxBackendHandle(params: {
           baseline,
           baselineContext,
           containerId: uniqueContainerId(params.runtimeId),
-          command,
+          commandLine: argv ? buildNativeCommandLine(argv) : buildCommandLine(command, []),
           sandboxTempDir,
           workdir: runtimeWorkdir,
           workspace,
@@ -488,7 +490,7 @@ export function createMxcSandboxBackendHandle(params: {
           ],
           cwd: path.dirname(process.execPath),
           env: buildLauncherEnv(),
-          stdinMode: usePty ? "pipe-open" : "pipe-closed",
+          stdinMode: usePty || stdin ? "pipe-open" : "pipe-closed",
           finalizeToken: payloadFile satisfies MxcExecFinalizeToken,
         };
       } catch (err) {
@@ -533,8 +535,7 @@ export function createMxcSandboxBackendHandle(params: {
           baseline,
           baselineContext,
           containerId: uniqueContainerId(params.runtimeId),
-          command: commandBridge.command,
-          args: cmdParams.args,
+          commandLine: buildCommandLine(commandBridge.command, cmdParams.args ?? []),
           sandboxTempDir,
           workdir: runtimeWorkdir,
           workspace,

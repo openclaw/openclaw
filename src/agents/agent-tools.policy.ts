@@ -1,4 +1,3 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
@@ -7,16 +6,14 @@ import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
+import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
-import {
-  parseRawSessionConversationRef,
-  parseThreadSessionSuffix,
-} from "../sessions/session-key-utils.js";
+import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import {
   markFrozenTemplateToolAllowPolicy,
@@ -159,44 +156,20 @@ function resolveScopedGroupIds(channel: string, kind: "group" | "channel", rawId
   ]);
 }
 
-function resolveGroupContextFromSessionKey(sessionKey?: string | null): {
+function resolveGroupContext(scope: SessionConversationScope | undefined): {
   channel?: string;
   groupIds?: string[];
 } {
-  const raw = (sessionKey ?? "").trim();
-  if (!raw) {
-    return {};
-  }
-  const { baseSessionKey, threadId } = parseThreadSessionSuffix(raw);
-  const conversationKey = threadId ? baseSessionKey : raw;
-  const conversation = parseRawSessionConversationRef(conversationKey);
-  if (conversation) {
-    return {
-      channel: conversation.channel,
-      groupIds: resolveScopedGroupIds(conversation.channel, conversation.kind, conversation.rawId),
-    };
-  }
-  const parts = (conversationKey ?? raw).split(":").filter(Boolean);
-  let body = parts[0] === "agent" ? parts.slice(2) : parts;
-  if (body[0] === "subagent") {
-    body = body.slice(1);
-  }
-  if (body.length < 3) {
-    return {};
-  }
-  const [channel, kind, ...rest] = body;
-  if (kind !== "group" && kind !== "channel") {
-    return {};
-  }
-  const groupId = rest.join(":").trim();
-  if (!groupId) {
-    return {};
-  }
-  const normalizedChannel = normalizeLowercaseStringOrEmpty(channel);
-  return {
-    channel: normalizedChannel,
-    groupIds: resolveScopedGroupIds(normalizedChannel, kind, groupId),
-  };
+  return scope
+    ? {
+        channel: scope.channel,
+        groupIds: resolveScopedGroupIds(scope.channel, scope.kind, scope.id),
+      }
+    : {};
+}
+
+function resolveGroupContextFromSessionKey(sessionKey?: string | null) {
+  return resolveGroupContext(resolveSessionKeyConversationScope(sessionKey));
 }
 
 export function resolveTrustedGroupId(params: {
@@ -462,15 +435,20 @@ export function resolveGroupToolPolicy(params: {
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
+  /** Room recorded on the session named by `sessionKey`; used only when neither that key nor the turn names a group. */
+  conversationScope?: SessionConversationScope;
 }): SandboxToolPolicy | undefined {
   if (!params.config) {
     return undefined;
   }
-  const sessionContext = resolveGroupContextFromSessionKey(params.sessionKey);
+  const admittedGroupId = params.groupId?.trim();
+  const sessionContext = resolveGroupContext(
+    resolveSessionKeyConversationScope(params.sessionKey) ??
+      (admittedGroupId ? undefined : params.conversationScope),
+  );
   const spawnedContext = resolveGroupContextFromSessionKey(params.spawnedBy);
   const channelRaw = sessionContext.channel ?? spawnedContext.channel ?? params.messageProvider;
   const channel = normalizeMessageChannel(channelRaw);
-  const admittedGroupId = params.groupId?.trim();
   const groupIds = normalizeUniqueSingleOrTrimmedStringList([
     ...(sessionContext.groupIds ?? []),
     ...(spawnedContext.groupIds ?? []),

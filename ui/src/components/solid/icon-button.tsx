@@ -5,8 +5,8 @@ import "../tooltip.ts";
 
 export const ROW_GLYPH_STROKE = 1.6;
 
-export type IconButtonSize = 28 | 32 | 36;
-export type IconButtonStyle = {
+type IconButtonSize = 28 | 32 | 36;
+type IconButtonStyle = {
   size?: IconButtonSize;
   glyph?: "chrome" | "row";
 };

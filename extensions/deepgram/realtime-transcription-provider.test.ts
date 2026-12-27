@@ -95,33 +95,37 @@ afterEach(async () => {
   savedKey.mockReset();
 });
 
-it("normalizes nested config and connects through an explicit HTTP base URL", async () => {
-  const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
-  const deepgram = {
-    apiKey: "dg-key",
-    baseUrl,
-    model: "nova-3",
-    language: "en-US",
-    encoding: "g711_ulaw",
-    sample_rate: "8000",
-    interim_results: "true",
-    endpointing: "500",
-  };
-  const providerConfig =
-    provider.resolveConfig?.({
-      cfg: {} as OpenClawConfig,
-      rawConfig: { providers: { deepgram } },
-    }) ?? {};
-  const session = provider.createSession({ providerConfig });
-  await session.connect();
-  session.close();
-  const { url, headers } = requests[0]!;
-  expect(url.pathname).toBe("/deepgram/v1/listen");
-  expect(url.searchParams.toString()).toBe(
-    "model=nova-3&encoding=mulaw&sample_rate=8000&channels=1&interim_results=true&endpointing=500&utterance_end_ms=1000&language=en-US",
-  );
-  expect(headers.authorization).toBe("Token dg-key");
-});
+it.each([undefined, "requested-model"])(
+  "normalizes nested config and connects through an explicit HTTP base URL (request %j)",
+  async (requestedModel) => {
+    const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
+    const deepgram = {
+      apiKey: "dg-key",
+      baseUrl,
+      model: "nova-3",
+      language: "en-US",
+      encoding: "g711_ulaw",
+      sample_rate: "8000",
+      interim_results: "true",
+      endpointing: "500",
+    };
+    const providerConfig =
+      provider.resolveConfig?.({
+        cfg: {} as OpenClawConfig,
+        rawConfig: { providers: { deepgram } },
+        requestedModel,
+      }) ?? {};
+    const session = provider.createSession({ providerConfig });
+    await session.connect();
+    session.close();
+    const { url, headers } = requests[0]!;
+    expect(url.pathname).toBe("/deepgram/v1/listen");
+    expect(url.searchParams.toString()).toBe(
+      `model=${requestedModel ?? "nova-3"}&encoding=mulaw&sample_rate=8000&channels=1&interim_results=true&endpointing=500&utterance_end_ms=1000&language=en-US`,
+    );
+    expect(headers.authorization).toBe("Token dg-key");
+  },
+);
 
 it.each([
   ["a key saved for Deepgram", {}, "", "Token saved-key"],

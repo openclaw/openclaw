@@ -1,3 +1,4 @@
+import { prepareUnitFastTestFileInventory } from "../../test/vitest/vitest.unit-fast-paths.mjs";
 import { buildVitestRunPlans } from "../test-projects.test-support.mts";
 import {
   isRuntimeTestFileIncluded,
@@ -157,9 +158,11 @@ export function createWindowsTestShards(
   const envelopes: { targets: string[]; seconds: number }[] = [];
   const projects = new Map<string, { targets: string[]; seconds: number }>();
   const runtime = { targets: [] as string[], seconds: runtimeBuildSeconds };
-  for (const file of readWindowsTargets(scripts)
+  const targets = readWindowsTargets(scripts)
     .filter((target) => isRuntimeTestFileIncluded(target, options))
-    .toSorted()) {
+    .toSorted();
+  prepareUnitFastTestFileInventory(targets);
+  for (const file of targets) {
     const seconds = fileSeconds[file] ?? fallbackFileSeconds;
     if (resolveVitestPretestBuildMode([{ includePatterns: [file] }]) !== undefined) {
       runtime.targets.push(file);

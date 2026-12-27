@@ -72,8 +72,7 @@ export async function runLocalAgent(
   return runCliProcessChild({
     env: fixture.env,
     nodeArgs: [
-      "--import",
-      path.resolve("scripts/tsx.mjs"),
+      ...(process.versions.bun ? [] : ["--import", path.resolve("scripts/tsx.mjs")]),
       fileURLToPath(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli)),
       "agent",
       "--local",

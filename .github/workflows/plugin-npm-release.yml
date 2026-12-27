@@ -11,6 +11,8 @@ on:
       - ".github/workflows/plugin-npm-release.yml"
       - ".github/actions/setup-node-env/**"
       - "extensions/**"
+      - "extensions/ICON_SOURCES.md"
+      - "LICENSE"
       - "package.json"
       - "pnpm-lock.yaml"
       - "packages/normalization-core/src/**"
@@ -24,6 +26,7 @@ on:
       - "scripts/lib/npm-publish-plan.mjs"
       - "scripts/lib/npm-json-output.mts"
       - "scripts/lib/release-version.mjs"
+      - "scripts/lib/plugin-npm-artwork-notices.mts"
       - "scripts/lib/plugin-npm-package-manifest.mjs"
       - "scripts/lib/plugin-npm-package-manifest.mts"
       - "scripts/lib/tsx-cli-shim.mjs"
@@ -146,7 +149,7 @@ env:
   RELEASE_PUBLISH_RUN_ATTEMPT: ${{ inputs.release_publish_run_attempt }}
   RELEASE_TARGET_SHA: ${{ inputs.ref }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   PREPARED_NPM_ARTIFACT: ${{ inputs.prepared_artifact }}
   PREPARED_NPM_SOURCE_SHA: ${{ inputs.ref }}
   PREPARED_NPM_FRV_RUN_ID: ${{ inputs.full_release_validation_run_id }}
@@ -881,22 +884,35 @@ jobs:
           name: plugin-npm-package-source-${{ needs.preview_plugins_npm.outputs.ref_revision }}-${{ matrix.plugin.extensionId }}
           path: ${{ runner.temp }}/plugin-npm-preflight-readback
 
+      # Hydrate the exact blob while checkout still owns repository-scoped authentication.
+      - name: Checkout exact npm preflight source manifest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preview_plugins_npm.outputs.ref_revision }}
+          path: .npm-preflight-source
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: ${{ matrix.plugin.packageDir }}/package.json
+          sparse-checkout-cone-mode: false
+
       - name: Read exact npm preflight source package
+        working-directory: .npm-preflight-source
         env:
           EXTENSION_ID: ${{ matrix.plugin.extensionId }}
           PACKAGE_DIR: ${{ matrix.plugin.packageDir }}
           SOURCE_SHA: ${{ needs.preview_plugins_npm.outputs.ref_revision }}
+          GIT_NO_LAZY_FETCH: "1"
         run: |
           set -euo pipefail
           exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
           import os
 
-          from ci_git_owner import fetch, git_output
+          from ci_git_owner import git_output
 
-          workspace = os.environ["GITHUB_WORKSPACE"]
+          workspace = os.getcwd()
           source_sha = os.environ["SOURCE_SHA"]
-          fetch(workspace, source_sha, blobless=True)
-          # The partial fetch leaves this one manifest blob for git show to hydrate.
+          if git_output(workspace, "rev-parse", "HEAD", timeout=120).strip() != source_sha:
+              raise SystemExit("Unexpected npm preflight source revision.")
           package_json = git_output(
               workspace,
               "show",
@@ -2085,6 +2101,31 @@ jobs:
             --publish-tag "$PUBLISH_TAG" --route "$PUBLISH_ROUTE" \
             --tarball "$TARBALL_PATH" --allow-missing false \
             --defer-visibility "$DEFER_VISIBILITY"
+
+      - name: Reconcile failed npm publication
+        if: failure() && (steps.oidc_publish.outcome == 'failure' || steps.bootstrap_publish.outcome == 'failure')
+        timeout-minutes: 3
+        env:
+          PACKAGE_NAME: ${{ steps.publication_evidence.outputs.package_name }}
+          PACKAGE_VERSION: ${{ steps.publication_evidence.outputs.package_version }}
+          PUBLISH_TAG: ${{ steps.publication_evidence.outputs.publish_tag }}
+          PUBLISH_ROUTE: ${{ steps.publication_evidence.outputs.publish_route }}
+          TARBALL_PATH: ${{ steps.publication_evidence.outputs.tarball_path }}
+        run: |
+          set -euo pipefail
+          echo "- Plugin npm ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}, ${PACKAGE_NAME}@${PACKAGE_VERSION}: immutable version check passed; ${PUBLISH_ROUTE} publish step failed. Reconcile before a failed-only rerun." >> "$GITHUB_STEP_SUMMARY"
+          result="$(mktemp "$RUNNER_TEMP/readback.XXXXXXXX")"
+          state="unresolved; inspect the registry readback error"
+          if timeout --kill-after=5s 150s node scripts/plugin-npm-prepared-release.mjs registry \
+            --package-name "$PACKAGE_NAME" --version "$PACKAGE_VERSION" \
+            --publish-tag "$PUBLISH_TAG" --route npm-readback \
+            --tarball "$TARBALL_PATH" --allow-missing true --github-output "$result" >/dev/null; then
+            case "$(cat "$result")" in
+              already_published=true) state="verified exact bytes and selector; do not republish" ;;
+              already_published=false) state="not visible; retry readback, not publication" ;;
+            esac
+          fi
+          echo "- ${PACKAGE_NAME}@${PACKAGE_VERSION}: ${state}. Confirm provenance separately; no new write authorized." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record plugin trusted publisher checkpoint
         if: steps.publication_evidence.outputs.publish_route == 'npm-token-bootstrap'

@@ -1,13 +1,14 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
-import { isSessionRouteId } from "../app-route-paths.ts";
+import { isSessionRouteId, navigationUsesSessionRoster } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
+import { activeElement } from "../components/focus-navigation.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
@@ -43,6 +44,7 @@ import type { SolidReadinessShell } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness, ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
+import { usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { postNativeNavState, type NativeNavState } from "./native-nav-state.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
 import { NAVIGATION_AUTO_COLLAPSE_IDLE } from "./navigation-auto-collapse.ts";
@@ -79,6 +81,13 @@ export class ShellOwner
       .concat(this.routeOutlet?.renderedElements?.(tag) ?? []);
   }
   readonly elements: ShellOwnedElements = {};
+  get browserRestoreWidth() {
+    return this.shellChrome.panels.browserRestoreWidth;
+  }
+  readonly finishBrowserRestore = () => {
+    this.shellChrome.panels.finishBrowserRestore();
+    this.invalidate();
+  };
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   navDrawerTrigger: HTMLElement | null = null;
   shellElement?: HTMLElement;
@@ -393,7 +402,13 @@ export class ShellOwner
 
   readonly closeNavDrawer = this.shellChrome.closeNavDrawer;
 
-  readonly resizeNavigation = this.shellChrome.resizeNavigation;
+  readonly openAssistantSheet = () => {
+    const trigger = this.navDrawerOpen ? this.navDrawerTrigger : activeElement(this.element);
+    if (this.navDrawerOpen) {
+      this.closeNavDrawer();
+    }
+    return () => this.shellChrome.restoreFocusTo(trigger);
+  };
 
   readonly handleNativeNewSession = this.shellChrome.handleNativeNewSession;
   get pendingDebugOverlayMode() {
@@ -414,6 +429,9 @@ export class ShellOwner
   readonly shellComponentMounted = (element: HTMLElement): void => {
     queueMicrotask(() => {
       if (this.isConnected && element.isConnected) {
+        if (element === this.elements.browserPanel) {
+          this.shellChrome.panels.finishBrowserRestore();
+        }
         this.invalidate();
         this.readiness?.invalidate();
       }
@@ -535,6 +553,12 @@ export class ShellOwner
   }
 
   private syncNavigationPresentation(state: ShellView): void {
+    if (this.routeState.routeId !== undefined) {
+      this.context?.sessions.setNavigationRosterVisible(
+        navigationUsesSessionRoster(state.activeRoute) &&
+          (!usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden),
+      );
+    }
     this.mobileGatewayStatus = state.mobileGatewayStatus;
     const shell = this.shellElement?.isConnected === true ? this.shellElement.classList : undefined;
     syncControlUiSystemChrome(false, {

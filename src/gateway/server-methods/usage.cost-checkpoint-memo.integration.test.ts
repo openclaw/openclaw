@@ -115,13 +115,13 @@ it("refreshes registered usage.cost without decoding unchanged date partitions",
       expect(refreshes).toHaveLength(2);
       expect(refreshes[1]).toMatchObject({
         threadId: refreshes[0]!.threadId,
-        parsedCheckpoints: 1,
-        parsedBucketBodies: 1,
+        parsedCheckpoints: 0,
+        parsedBucketBodies: 0,
       });
       expect(records).toContainEqual(
         expect.objectContaining({
           operation: "summary",
-          parsedCheckpoints: 4,
+          parsedCheckpoints: 0,
           parsedBucketBodies: 0,
         }),
       );

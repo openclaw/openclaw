@@ -7,15 +7,15 @@ read_when:
 title: "DuckDuckGo search"
 ---
 
-OpenClaw supports DuckDuckGo as a **key-free** `web_search` provider. No API key or account is required.
+DuckDuckGo is a **key-free** `web_search` provider. You do not need an API key or account.
 
 <Warning>
-  DuckDuckGo is an **experimental, unofficial** integration that scrapes DuckDuckGo's non-JavaScript HTML search pages -- not an official API. Expect occasional breakage from bot-challenge pages or HTML changes.
+  This integration is **experimental and unofficial**. It reads DuckDuckGo's HTML search pages, not an API. It can break when the pages change, and DuckDuckGo may block requests or show a CAPTCHA under heavy use. For production, use [Brave Search](/tools/brave-search) or another provider with an API.
 </Warning>
 
 ## Setup
 
-DuckDuckGo is never auto-selected, since auto-detection only considers providers with usable credentials. Set it explicitly:
+OpenClaw never selects DuckDuckGo automatically. Install and select it yourself:
 
 <Steps>
   <Step title="Install the plugin">
@@ -70,6 +70,8 @@ Optional plugin-level settings for region and SafeSearch:
 }
 ```
 
+<a id="notes" />
+
 ## Tool parameters
 
 <ParamField path="query" type="string" required>
@@ -88,19 +90,7 @@ DuckDuckGo region code (e.g. `us-en`, `uk-en`, `de-de`).
 SafeSearch level.
 </ParamField>
 
-`region` and `safeSearch` tool parameters override the plugin config values above on a per-query basis.
-
-## Notes
-
-- **No API key** -- works once DuckDuckGo is selected as the `web_search` provider.
-- **Experimental** -- scrapes DuckDuckGo's non-JavaScript HTML search pages, not an official API or SDK. Results depend on page structure, which can change without notice.
-- **Bot-challenge risk** -- DuckDuckGo may serve CAPTCHAs or block requests under heavy or automated use.
-- **Explicit selection only** -- OpenClaw's auto-detect only considers providers with usable credentials, so a key-free provider like DuckDuckGo is never chosen automatically; you must set `provider: "duckduckgo"`.
-- **SafeSearch defaults to `moderate`** when not configured.
-
-<Tip>
-  For production use, consider [Brave Search](/tools/brave-search) (free tier available) or another API-backed provider.
-</Tip>
+`region` and `safeSearch` override the plugin config for that query.
 
 ## Related
 

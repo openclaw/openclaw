@@ -6,55 +6,32 @@ read_when:
 title: "Skills (macOS)"
 ---
 
-Open **Dashboard → Skills** to inspect and manage skills for the connected
-Gateway. The macOS app uses the same Control UI as a regular browser; there is
-no separate native Skills pane. Select the intended Gateway before installing
-or configuring a skill.
+Open **Dashboard → Skills** to manage skills for the connected Gateway. The macOS app uses
+the same page as the browser [Control UI](/web/control-ui). Select the right Gateway first.
 
-## Data source
+## Install a skill
 
-- `skills.status` (gateway) returns all skills plus eligibility and missing requirements, including allowlist blocks for bundled skills.
-- Requirements come from `metadata.openclaw.requires` in each `SKILL.md`.
+Search ClawHub, open a result to check its publisher and version, then install it. Skills
+install on the Gateway host. To install on this Mac's local Gateway, select it in
+**Gateways** or choose Local mode in **Connection… → Connection**.
 
-## Install actions
+- **Review** audit results allow installation and show the audit text. **Blocked** or
+  unavailable security checks stop it. See [ClawHub release trust](/cli/skills#release-trust).
+- Results that offer only **Install** have no detail page. Unscanned sources are labeled.
+- `security.installPolicy` can also stop an install. For a `warn` result, review it with the
+  matching CLI command, or change the policy, then retry.
 
-- `metadata.openclaw.install` defines install options (brew/node/go/uv/download).
-- The Dashboard calls `skills.install` to run installers on the Gateway host.
-- To install for this Mac's local Gateway, connect to it first. Use **Connection… → Connection** to choose Local mode, or select its saved profile from **Gateways**.
-- Operator-owned `security.installPolicy` (`enabled`, `targets`, `exec`) runs before installer metadata. `block` results and policy failures stop the install. A `warn` result also stops the gateway-backed request: review it with the matching direct CLI when one exists, or change the policy to allow the reviewed request, then retry.
-- If every install option is `download`, the gateway surfaces all download choices.
-- Otherwise the gateway picks one preferred installer using current install preferences (`skills.install.preferBrew`, `skills.install.nodeManager`) and host binaries: Homebrew first when `preferBrew` is enabled and `brew` is present, then `uv`, then the configured node manager, then Homebrew again if available (even without `preferBrew`), then `go`, then `download`.
-- Node install labels reflect the configured node manager, including `yarn`.
+When a skill needs other tools, the Gateway picks one installer: Homebrew if
+`skills.install.preferBrew` is on (the default), then `uv`, the Node manager in
+`skills.install.nodeManager`, Homebrew, `go`, or a download. If only downloads are
+available, you choose one.
 
-## Browse ClawHub
+## Configure a skill
 
-Search ClawHub from **Dashboard → Skills** and open a result to inspect its
-metadata, publisher, and release version before installing. The Gateway owns
-the pre-download security check during installation.
-Official ClawHub publishers and packages skip the security-verdict fetch, as
-described in [ClawHub release trust](/cli/skills#release-trust).
+Enable a skill or set its API key and environment in the Dashboard. These settings are
+stored on the Gateway under `skills.entries.<skillKey>`.
 
-A ClawHub **Review** audit outcome allows installation and returns audit text in
-the result warning. **Blocked** or unavailable security checks stop installation. These
-audit outcomes do not override the operator-owned install policy described above.
-
-Install-only search results offer **Install** instead of a detail review. The Dashboard
-sends their exact source reference without a version selector and labels unscanned
-sources. After installation, it reads `skills.status` on the same Gateway route
-to confirm the reviewed version or the recorded install-only reference.
-
-## Env/API keys
-
-- Skill configuration belongs to the Gateway under `skills.entries.<skillKey>` in its config, not to this Mac's device preferences.
-- `skills.update` patches `enabled`, `apiKey`, and `env`.
-
-## Remote mode
-
-- Install and config updates happen on the gateway host, not the local Mac.
-- When skill files, config, Mac-node connectivity, its catalog, or its executable
-  inventory changes, the gateway emits `skills.changed` after invalidating its
-  authoritative snapshot. Use **Refresh** on the Dashboard's Skills page to load
-  the latest `skills.status` report.
+Use **Refresh** to see changes to skill files or connected Macs.
 
 ## Related
 

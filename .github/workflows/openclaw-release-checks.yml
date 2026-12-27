@@ -149,7 +149,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_CI_OPENAI_MODEL: ${{ vars.OPENCLAW_CI_OPENAI_MODEL || 'openai/gpt-5.6-luna' }}
 
 jobs:
@@ -286,7 +286,7 @@ jobs:
 
       - name: Setup admission Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source workflow/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -917,6 +917,7 @@ jobs:
       prepublish_plugin_registry_json: ${{ steps.registry_identity.outputs.json }}
       source_sha: ${{ steps.package.outputs.source_sha || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageSourceSha }}
       upgrade_baseline: ${{ steps.upgrade_baseline.outputs.value }}
+      package_acceptance_lanes: ${{ steps.upgrade_survivor_profile.outputs.package_acceptance_lanes }}
       upgrade_survivor_baselines: ${{ steps.upgrade_survivor_profile.outputs.baselines }}
       upgrade_survivor_scenarios: ${{ steps.upgrade_survivor_profile.outputs.scenarios }}
       windows_node_artifact_name: ${{ steps.windows_node_candidate_upload.outputs.artifact-id && format('windows-node-candidate-{0}-{1}', github.run_id, github.run_attempt) || '' }}
@@ -1232,6 +1233,8 @@ jobs:
         id: upgrade_survivor_profile
         if: needs.resolve_target.outputs.package_acceptance_scheduled == 'true'
         env:
+          RELEASE_PHASE: ${{ needs.resolve_target.outputs.phase }}
+          PACKAGE_ACCEPTANCE_LANES: ${{ needs.resolve_target.outputs.package_acceptance_lanes }}
           CANDIDATE_REF: ${{ needs.resolve_target.outputs.ref }}
           CANDIDATE_PUBLISHED: ${{ needs.resolve_target.outputs.candidate_published }}
           CANDIDATE_SOURCE_SHA: ${{ steps.package.outputs.source_sha || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageSourceSha }}
@@ -1248,6 +1251,7 @@ jobs:
           import { appendFileSync, readFileSync } from "node:fs";
           import { compareReleaseVersions, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
           import { isPackageRecoveryScenario, parseUpgradeSurvivorScenarios } from "./scripts/lib/upgrade-survivor-policy.mjs";
+          import { RELEASE_PACKAGE_ACCEPTANCE_LANES } from "./scripts/plan-release-workflow-matrix.mjs";
 
           const candidate = parseReleaseVersion(process.env.CANDIDATE_VERSION);
           const workflow = parseReleaseVersion(JSON.parse(readFileSync("package.json", "utf8")).version);
@@ -1264,6 +1268,7 @@ jobs:
           let supportsOperatorScenario = false;
           let supportsSiblingScenario = false;
           let supportsPackageRecovery = false;
+          let supportsReleaseUpdate = false;
           if (currentLine) {
             const sha = process.env.CANDIDATE_SOURCE_SHA;
             assert(/^[a-f0-9]{40}$/u.test(sha || ""), "Candidate source SHA is required.");
@@ -1276,6 +1281,8 @@ jobs:
             supportsOperatorScenario = names.includes("legacy-operator-state.mjs");
             supportsSiblingScenario = names.includes("custom-plugin-siblings.mjs");
             supportsPackageRecovery = names.includes("package-activation-recovery.mjs");
+            supportsReleaseUpdate = ["release-fixture.mjs", "release-update.mjs", "schema-downgrade-source.mjs"]
+              .every((file) => names.includes(file));
           }
           const frozenBaselines = process.env.QUALIFICATION_BASELINES_JSON ?
             JSON.parse(process.env.QUALIFICATION_BASELINES_JSON).upgradeSurvivorBaselines.join(" ") : "";
@@ -1293,8 +1300,15 @@ jobs:
             .filter((scenario) => scenario !== "legacy-operator-state" || legacyOperator)
             .filter((scenario) => scenario !== "custom-plugin-siblings" || supportsSiblingScenario)
             .join(" ");
+          const lanes = process.env.PACKAGE_ACCEPTANCE_LANES;
+          const sourceUpdate = supportsReleaseUpdate && process.env.RELEASE_PHASE === "candidate" &&
+            lanes === RELEASE_PACKAGE_ACCEPTANCE_LANES &&
+            ref === process.env.CANDIDATE_SOURCE_SHA && ref === process.env.GITHUB_SHA &&
+            (!context || context === `release/${candidate.baseVersion}`) &&
+            candidate.version === workflow.version;
           appendFileSync(process.env.GITHUB_OUTPUT,
-            `baselines=${baselines}\nscenarios=${scenarios}\n`);
+            `baselines=${baselines}\nscenarios=${scenarios}\n` +
+            `package_acceptance_lanes=${sourceUpdate ? `${lanes} release-update-survivor` : lanes}\n`);
           NODE
 
       - name: Prepare prerelease plugin registry identity
@@ -1871,7 +1885,7 @@ jobs:
       package_version: ${{ needs.prepare_release_package.outputs.package_version }}
       prepublish_plugin_registry_json: ${{ needs.resolve_target.outputs.package_acceptance_package_spec == '' && needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '' }}
       suite_profile: custom
-      docker_lanes: ${{ needs.resolve_target.outputs.package_acceptance_lanes }}
+      docker_lanes: ${{ needs.prepare_release_package.outputs.package_acceptance_lanes }}
       published_upgrade_survivor_baseline: ${{ inputs.qualification_baselines_json != '' && fromJSON(inputs.qualification_baselines_json).upgradeBaseline || (needs.resolve_target.outputs.package_acceptance_package_spec == '' && format('openclaw@{0}', needs.prepare_release_package.outputs.upgrade_baseline) || 'openclaw@latest') }}
       published_upgrade_survivor_baselines: ${{ needs.prepare_release_package.outputs.upgrade_survivor_baselines }}
       published_upgrade_survivor_scenarios: ${{ needs.prepare_release_package.outputs.upgrade_survivor_scenarios }}
@@ -2832,9 +2846,25 @@ jobs:
           echo "identity_verified=true" >> "$GITHUB_OUTPUT"
           echo "Dispatched trusted Telegram QA: ${child_url}"
           echo "child_url=${child_url}" >> "$GITHUB_OUTPUT"
+          read_failures=0
           for _ in $(seq 1 1080); do
-            run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
-            status="$(jq -r .status <<<"$run_json")"
+            # Retry only the verified child's status read, consuming the existing poll budget.
+            if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 2>&1)"; then
+              case "$run_json" in
+                *"i/o timeout"*|*"TLS handshake timeout"*|*"connection reset by peer"*)
+                  read_failures=$((read_failures + 1))
+                  if ((read_failures <= 3)); then
+                    echo "::warning::Transient Telegram QA status read failure (${read_failures}/3)"
+                    sleep 10
+                    continue
+                  fi
+                  ;;
+              esac
+              echo "::error::Could not read trusted Telegram QA status: ${child_url}" >&2
+              exit 1
+            fi
+            read_failures=0
+            status="$(jq -er '.status | strings | select(length > 0)' <<<"$run_json")"
             if [[ "$status" == "completed" ]]; then
               conclusion="$(jq -r .conclusion <<<"$run_json")"
               echo "conclusion=${conclusion}" >> "$GITHUB_OUTPUT"

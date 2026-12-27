@@ -102,7 +102,9 @@ export function resolveLookupChildSchema(
       if (new RegExp(pattern).test(segment)) {
         return asSchemaObject(child);
       }
-    } catch {}
+    } catch {
+      continue;
+    }
   }
 
   const itemIndex = parseConfigPathArrayIndex(segment);
@@ -350,6 +352,161 @@ function stripSchemaForLookup(schema: JsonSchemaObject, nestedFormDepth = 0): Js
   }
 
   return next;
+}
+
+function schemaRequiresStructuredValue(schema: JsonSchemaObject): boolean {
+  const types = Array.isArray(schema.type)
+    ? schema.type
+    : typeof schema.type === "string"
+      ? [schema.type]
+      : [];
+  if (
+    types.length > 0 &&
+    types.every((type) => type === "object" || type === "array" || type === "null")
+  ) {
+    return true;
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const variants = schema[key];
+    if (variants?.length && variants.every(schemaRequiresStructuredValue)) {
+      return true;
+    }
+  }
+  return schema.allOf?.some(schemaRequiresStructuredValue) ?? false;
+}
+
+function schemaExcludesValueType(schema: JsonSchemaObject, type: string): boolean {
+  const types = Array.isArray(schema.type)
+    ? schema.type
+    : typeof schema.type === "string"
+      ? [schema.type]
+      : [];
+  if (types.length > 0 && !types.includes(type)) {
+    return true;
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const variants = schema[key];
+    if (variants?.length && variants.every((variant) => schemaExcludesValueType(variant, type))) {
+      return true;
+    }
+  }
+  return schema.allOf?.some((variant) => schemaExcludesValueType(variant, type)) ?? false;
+}
+
+function resolveStructuredShapeSchema(
+  schema: JsonSchemaObject,
+  parts: readonly string[],
+  depth = 0,
+): JsonSchemaObject | null {
+  if (depth > MAX_LOOKUP_PATH_SEGMENTS) {
+    return null;
+  }
+  const [segment, ...rest] = parts;
+  if (segment === undefined) {
+    return schema;
+  }
+  if (isBlockedObjectKey(segment)) {
+    return null;
+  }
+  const constraints: JsonSchemaObject[] = [];
+  const objectConstraints: JsonSchemaObject[] = [];
+  const resolveChild = (child: unknown) => {
+    const node = asSchemaObject(child);
+    return node && resolveStructuredShapeSchema(node, rest, depth + 1);
+  };
+  const addObjectChild = (child: unknown) => {
+    const resolved = resolveChild(child);
+    if (resolved) {
+      objectConstraints.push(resolved);
+    }
+  };
+  let matchedProperty = false;
+  if (schema.properties && Object.hasOwn(schema.properties, segment)) {
+    matchedProperty = true;
+    addObjectChild(schema.properties[segment]);
+  }
+  for (const [pattern, child] of Object.entries(schema.patternProperties ?? {})) {
+    try {
+      if (new RegExp(pattern).test(segment)) {
+        matchedProperty = true;
+        addObjectChild(child);
+      }
+    } catch {
+      continue;
+    }
+  }
+  const index = parseConfigPathArrayIndex(segment);
+  if (!matchedProperty) {
+    addObjectChild(schema.additionalProperties);
+  }
+  const objectPossible = !schemaExcludesValueType(schema, "object");
+  const arrayPossible =
+    (segment === "*" || index !== undefined) && !schemaExcludesValueType(schema, "array");
+  const objectChild =
+    objectConstraints.length === 0
+      ? null
+      : objectConstraints.length === 1
+        ? (objectConstraints[0] ?? null)
+        : { allOf: objectConstraints };
+  const arrayChild = arrayPossible ? resolveChild(resolveItemsSchema(schema, index)) : null;
+  if (objectPossible && arrayPossible && (objectChild || arrayChild)) {
+    constraints.push({ anyOf: [objectChild ?? {}, arrayChild ?? {}] });
+  } else if (objectPossible && objectChild) {
+    constraints.push(objectChild);
+  } else if (arrayPossible && arrayChild) {
+    constraints.push(arrayChild);
+  }
+  for (const key of LOOKUP_SCHEMA_COMPOSITION_KEYS) {
+    const variants = schema[key];
+    if (!variants?.length) {
+      continue;
+    }
+    const projected = variants.map(
+      (variant) => resolveStructuredShapeSchema(variant, parts, depth + 1) ?? {},
+    );
+    constraints.push({ [key]: projected });
+  }
+  return constraints.length === 0
+    ? null
+    : constraints.length === 1
+      ? (constraints[0] ?? null)
+      : { allOf: constraints };
+}
+
+export function isConfigSchemaStructuredValueMismatch(
+  response: ConfigSchemaResponse,
+  parts: readonly string[],
+  value: unknown,
+): boolean {
+  if (parts.length > MAX_LOOKUP_PATH_SEGMENTS) {
+    return false;
+  }
+  const root = asSchemaObject(response.schema);
+  const current = root && resolveStructuredShapeSchema(root, parts);
+  const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+  return Boolean(
+    current &&
+    (type === "object" || type === "array" || schemaRequiresStructuredValue(current)) &&
+    schemaExcludesValueType(current, type),
+  );
+}
+
+export function isConfigSchemaPureRecordPath(
+  response: ConfigSchemaResponse,
+  parts: readonly string[],
+): boolean {
+  if (parts.length > MAX_LOOKUP_PATH_SEGMENTS) {
+    return false;
+  }
+  const current = resolveLookupSchema(response, parts);
+  const properties = asSchemaObject(current?.properties);
+  const additional = asSchemaObject(current?.additionalProperties);
+  return Boolean(
+    current &&
+    (!properties || Object.keys(properties).length === 0) &&
+    additional &&
+    Object.keys(stripSchemaForLookup(additional, 1)).length > 0,
+  );
 }
 
 function buildLookupChildren(

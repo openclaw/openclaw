@@ -15,6 +15,7 @@ import {
 } from "../../shared/model-fallback-notice.js";
 import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import type { FailoverReason } from "../failover/signal.js";
+import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import type { EmbeddedAgentRunEntryParams } from "./run-entry.types.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
@@ -93,7 +94,10 @@ export async function persistModelFallbackTranscriptNotice(
     from: string;
     to: string;
     backup?: string;
+    /** The turn returned from a recorded backup to the selected model. */
+    restored?: boolean;
     reason?: FailoverReason;
+    reasonLabel?: string;
     position: number;
     requestedFastMode?: ModelFallbackNotice["requestedFastMode"];
     ultrafastFallback?: UltrafastFallback;
@@ -143,11 +147,24 @@ export async function persistModelFallbackTranscriptNotice(
         config: params.selection.cfg,
         assertCurrent,
         idempotencyKey: `model-fallback:${transition}`,
+        // Private completion replies are hidden by the turn projector; its operational
+        // model-switch notice must not become a visible orphan in the same parent session.
+        // Speed notices are owned by recordUltrafastFallbackNotice, which persists a
+        // model/speed pair first and relies on this notice staying visible; hiding it here
+        // would suppress the only notice for that transition.
+        ...(params.privateCompletion === true && !ultrafastFallback
+          ? {
+              beforeMessageWrite: ({ message }) =>
+                projectAgentHarnessTranscriptMessageForDisplay({ hidden: true, message }),
+            }
+          : {}),
         text: ultrafastFallback
           ? formatUltrafastFallbackNotice(ultrafastFallback, toModel)
-          : backup
-            ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
-            : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
+          : notice.restored
+            ? `Selected model ${toModel} restored (was ${fromModel}).`
+            : backup
+              ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
+              : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${notice.reasonLabel ?? reason})` : ""}.`,
         deliveryMirror:
           ultrafastFallback || backup
             ? {
@@ -158,12 +175,13 @@ export async function persistModelFallbackTranscriptNotice(
             : {
                 kind: MODEL_FALLBACK_NOTICE_KIND,
                 runId: identity.runId,
+                ...(notice.restored ? { phase: "restored" as const } : {}),
                 fromModel,
                 toModel,
                 ...(notice.requestedFastMode !== undefined
                   ? { requestedFastMode: notice.requestedFastMode }
                   : {}),
-                ...(reason ? { reason } : {}),
+                ...(reason && !notice.restored ? { reason: notice.reasonLabel ?? reason } : {}),
               },
       }),
     );

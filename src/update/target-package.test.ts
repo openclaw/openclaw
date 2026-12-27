@@ -8,21 +8,83 @@ import { useMockHttp } from "../test-utils/mock-http.js";
 import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
+const npmView = vi.hoisted(() => vi.fn());
+const isExecutableFile = vi.hoisted(() => vi.fn(() => true));
+
+vi.mock("../infra/executable-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/executable-path.js")>()),
+  isExecutableFile,
+}));
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
   packNpmSpecToArchive,
 }));
+vi.mock("../process/exec.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../process/exec.js")>();
+  return {
+    ...actual,
+    runCommandWithTimeout: (...args: Parameters<typeof actual.runCommandWithTimeout>) =>
+      args[0].includes("view") ? npmView(...args) : actual.runCommandWithTimeout(...args),
+  };
+});
 
+// Registry metadata comes from npm; a direct fetch is only the fallback when npm is missing.
 const http = useMockHttp();
+
+const viewReturns = (version: string) =>
+  npmView.mockResolvedValue({
+    code: 0,
+    stdout: JSON.stringify({ version, "engines.node": ">=24" }),
+    stderr: "",
+  });
+
+it("reads release metadata through npm so configured mirrors and credentials apply", async () => {
+  viewReturns("2026.12.3");
+  await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
+    spec: "openclaw@2026.12.3",
+    engines: { node: ">=24" },
+  });
+  expect(npmView).toHaveBeenCalledWith(
+    expect.arrayContaining(["view", "openclaw@latest"]),
+    expect.anything(),
+  );
+});
+
+it("reads release metadata with the selected npm and Node", async () => {
+  viewReturns("2026.12.5");
+  const npm = { command: path.join("/opt/npm/bin", "npm"), node: "/opt/node24/bin/node" };
+  await expect(resolveTarget({ kind: "package", channel: "stable", npm })).resolves.toMatchObject({
+    spec: "openclaw@2026.12.5",
+  });
+  const [argv, options] = npmView.mock.lastCall ?? [];
+  expect(argv).toEqual(expect.arrayContaining([npm.command, "view", "openclaw@latest"]));
+  expect(argv[0]).toBe(npm.command);
+  expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm.node));
+});
+
+// Bun always reads through npm, so the direct registry fallback only exists under Node.
+it.skipIf(process.versions.bun)(
+  "reads the public registry directly when npm is not installed",
+  async () => {
+    npmView.mockClear();
+    isExecutableFile.mockReturnValueOnce(false).mockReturnValueOnce(false);
+    http.intercept({
+      url: "https://registry.npmjs.org/openclaw/latest",
+      reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },
+    });
+    await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
+      spec: "openclaw@2026.12.4",
+      engines: { node: ">=24" },
+    });
+    expect(npmView).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ", "latest"])(
   "refuses registry version %s before it becomes a package spec",
   async (version) => {
-    http.intercept({
-      url: "https://registry.npmjs.org/openclaw/latest",
-      reply: { json: { version, engines: { node: ">=24" } } },
-    });
+    viewReturns(version);
     await expect(resolveTarget({ kind: "package", channel: "stable" })).rejects.toThrow(
       "package registry returned an invalid version",
     );
@@ -32,13 +94,14 @@ it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ", "latest"])(
 it.each(["2026.12.3", "2026.12.3-beta.1", "2026.12.3+build.1"])(
   "pins legitimate registry version %s",
   async (version) => {
-    http.intercept({
-      url: "https://registry.npmjs.org/openclaw/preview",
-      reply: { json: { version, engines: { node: ">=24" } } },
-    });
+    viewReturns(version);
     await expect(
       resolveTarget({ kind: "package", channel: "stable", tag: "preview" }),
     ).resolves.toMatchObject({ kind: "package", spec: `openclaw@${version}`, version });
+    expect(npmView).toHaveBeenCalledWith(
+      expect.arrayContaining(["view", "openclaw@preview"]),
+      expect.anything(),
+    );
   },
 );
 
@@ -70,4 +133,17 @@ it("stages a local npm-packed archive without packing it again", async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+it("keeps the database limits of the exact extended-stable release", async () => {
+  const schemaVersions = { state: 40, agent: 42 };
+  for (const target of ["extended-stable", "2026.11.34"]) {
+    http.intercept({
+      url: `https://registry.npmjs.org/openclaw/${target}`,
+      reply: { json: { version: "2026.11.34", openclaw: { schemaVersions } } },
+    });
+  }
+  await expect(
+    resolveTarget({ kind: "package", channel: "extended-stable" }),
+  ).resolves.toMatchObject({ version: "2026.11.34", schemaVersions });
 });

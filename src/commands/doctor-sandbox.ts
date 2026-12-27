@@ -22,7 +22,7 @@ import {
   validateSandboxContainerEngineTarget,
 } from "../agents/sandbox/docker.js";
 import type { SandboxConfig } from "../agents/sandbox/types.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -553,7 +553,7 @@ async function repairContainerEngineImages(
         ? "- Stop requiring a sandbox: set gateway.roles.definitions.<role>.sandbox to inherit"
         : agentId
           ? `- Disable sandbox mode: set sandbox.mode to off for agent "${agentId}"`
-          : "- Disable sandbox mode: openclaw config set agents.defaults.sandbox.mode off",
+          : `- Disable sandbox mode: ${formatRecoveryCommand("openclaw config set agents.defaults.sandbox.mode off")}`,
     ];
     note(lines.join("\n"), "Sandbox");
     return [lines.join("\n")];

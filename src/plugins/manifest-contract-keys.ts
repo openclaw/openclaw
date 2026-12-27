@@ -1,37 +1,4 @@
-export const PLUGIN_MANIFEST_CONTRACT_KEYS = [
-  "codeModeExecutors",
-  "agentToolResultMiddleware",
-  "trustedToolPolicies",
-  "externalAuthProviders",
-  "decisionProviders",
-  "embeddingProviders",
-  "speechProviders",
-  "realtimeTranscriptionProviders",
-  "selectDictationOnInstall",
-  "downloadDictationModelOnInstall",
-  "realtimeVoiceProviders",
-  "mediaUnderstandingProviders",
-  "transcriptSourceProviders",
-  "documentExtractors",
-  "imageGenerationProviders",
-  "videoGenerationProviders",
-  "musicGenerationProviders",
-  "webContentExtractors",
-  "webFetchProviders",
-  "webSearchProviders",
-  "workerProviders",
-  "workerProfileSuggestions",
-  "storageProviders",
-  "usageProviders",
-  "migrationProviders",
-  "gatewayMethodDispatch",
-  "commandRuntimeCapabilities",
-  "sessionScheduledTurns",
-  "subagentProfiles",
-  "repositoryIntegrations",
-  "conversationAccess",
-  "tools",
-] as const;
+export { PLUGIN_MANIFEST_CONTRACT_KEYS } from "../../packages/plugin-package-contract/src/capabilities.js";
 
 export const CONVERSATION_ACCESS_SURFACE_ENTRY = "conversationAccess: read";
 

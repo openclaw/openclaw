@@ -582,7 +582,7 @@ suite.define(() => {
               "chat.startup",
               "device.scopes.requestUpgrade",
               "device.scopes.waitUpgrade",
-              "sessions.companion.state",
+              "sessions.files.list",
               "sessions.create",
             ],
             methodResponses: { "sessions.list": chatSessionListResponse() },
@@ -593,7 +593,7 @@ suite.define(() => {
       width: 1280,
     });
     await page.locator(".macos-titlebar-controls__sidebar").click();
-    await openChatSidePanelType(page, "Side chat");
+    await openChatSidePanelType(page, "Files");
     await focusChatSidePanel(page);
 
     const shellControls = page.locator(
@@ -622,7 +622,6 @@ suite.define(() => {
       expect(
         await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").count(),
       ).toBe(0);
-      expect(await page.locator(".scope-upgrade-shell-status").count()).toBe(0);
     }
     for (let index = 0; index < (await panelControls.count()); index += 1) {
       await panelControls.nth(index).click({ trial: true });

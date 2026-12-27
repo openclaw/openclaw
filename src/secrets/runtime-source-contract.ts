@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { compareCatalogInputs } from "../config/model-runtime-inputs.js";
 import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
+import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef, type SecretRef } from "../config/types.secrets.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -84,7 +86,78 @@ export function hasSameSecretReloadContract(left: OpenClawConfig, right: OpenCla
   return isDeepStrictEqual(contract(left), contract(right));
 }
 
-export function isSecretsRuntimeDisplayChange(params: {
+function credentialInputs({ agents, ui: _ui, meta, ...rest }: OpenClawConfig) {
+  const { lastTouchedVersion: _version, ...runtimeMeta } = meta ?? {};
+  const { defaults, entries, ...roster } = agents ?? {};
+  return {
+    ...rest,
+    meta: runtimeMeta,
+    roster,
+    agentRefs: listLocatedSecretRefs(agents, rest.secrets?.defaults),
+    defaults: {
+      cwd: defaults?.cwd,
+      sandbox: defaults?.sandbox,
+      voiceModel: defaults?.voiceModel,
+    },
+    entries:
+      entries &&
+      Object.entries(entries).map(([id, { cwd, tools, sandbox, memory, tts }]) => ({
+        id,
+        cwd,
+        tools,
+        sandbox,
+        memory,
+        tts,
+      })),
+  };
+}
+
+export function hasSameCredentialInputs(before: OpenClawConfig, after: OpenClawConfig): boolean {
+  return (
+    isDeepStrictEqual(credentialInputs(before), credentialInputs(after)) &&
+    compareCatalogInputs(before, after).sameCatalogInputs
+  );
+}
+
+export function isCredentialNeutralConfigChange(
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): boolean {
+  return (
+    (!isDeepStrictEqual(before.ui, after.ui) || !isDeepStrictEqual(before.agents, after.agents)) &&
+    isDeepStrictEqual(
+      serializeConfigResolutionFacts(before),
+      serializeConfigResolutionFacts(after),
+    ) &&
+    hasSameCredentialInputs(before, after)
+  );
+}
+
+export function projectCredentialNeutralChange(
+  runtime: OpenClawConfig,
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): void {
+  if (!isDeepStrictEqual(before.agents, after.agents)) {
+    runtime.agents = projectSetupConfigChanges(
+      { agents: runtime.agents },
+      { agents: before.agents },
+      { agents: after.agents },
+    ).agents;
+  }
+  if (after.ui === undefined) {
+    delete runtime.ui;
+  } else {
+    runtime.ui = after.ui;
+  }
+  if (after.meta === undefined) {
+    delete runtime.meta;
+  } else {
+    runtime.meta = after.meta;
+  }
+}
+
+export function canReusePreparedCredentials(params: {
   config: OpenClawConfig;
   env?: Record<string, string | undefined>;
   includeAuthStoreRefs?: boolean;
@@ -101,20 +174,12 @@ export function isSecretsRuntimeDisplayChange(params: {
   if (
     !refreshContext.includeConfigRefs ||
     (params.includeAuthStoreRefs === true && !refreshContext.includeAuthStoreRefs) ||
-    isDeepStrictEqual(sourceConfig.ui, params.config.ui) ||
+    !isCredentialNeutralConfigChange(sourceConfig, params.config) ||
     (params.env && !isDeepStrictEqual(refreshContext.env, params.env)) ||
     (params.manifestRegistry &&
-      !isDeepStrictEqual(refreshContext.manifestRegistry, params.manifestRegistry)) ||
-    !isDeepStrictEqual(
-      serializeConfigResolutionFacts(sourceConfig),
-      serializeConfigResolutionFacts(params.config),
-    )
+      !isDeepStrictEqual(refreshContext.manifestRegistry, params.manifestRegistry))
   ) {
     return false;
   }
-  const runtimeInputs = ({ ui: _ui, meta, ...config }: OpenClawConfig) => {
-    const { lastTouchedVersion: _lastTouchedVersion, ...runtimeMeta } = meta ?? {};
-    return { ...config, meta: runtimeMeta };
-  };
-  return isDeepStrictEqual(runtimeInputs(sourceConfig), runtimeInputs(params.config));
+  return true;
 }

@@ -280,6 +280,8 @@ export function createSessionEntryListReader(
 export async function readSessionEntrySummariesInWorker(
   input: SessionEntrySummaryWorkerRead & {
     restartRecovery?: {
+      /** Keys selected regardless of their stored restart facts. */
+      sessionKeys: readonly string[];
       select: (summary: SessionEntrySummary) => boolean;
       signal: AbortSignal;
     };
@@ -324,7 +326,7 @@ export async function readSessionEntrySummariesInWorker(
         includeParticipants: input.includeParticipants,
         hydrateSkillPromptRefs: false,
         readConsistency: input.readConsistency,
-        restartRecovery: restartRecovery && (true as const),
+        restartRecovery: restartRecovery && { sessionKeys: restartRecovery.sessionKeys.slice() },
       };
       const entries: SessionEntrySummary[] = [];
       for await (const page of readSessionEntryPages(source, listScope, {

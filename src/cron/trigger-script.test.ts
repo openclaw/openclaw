@@ -7,9 +7,11 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agents/code-mode.js";
+import { createAgentPluginRuntimeRefresh } from "../agents/plugin-runtime-refresh.js";
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -84,6 +86,26 @@ function execEvaluator(host: "auto" | "node" | "gateway", node?: string) {
     },
   }).evaluateTrigger;
 }
+
+it("uses the scheduled tool catalog when the turn that queued a trigger has ended", async () => {
+  const schedule = createScheduledGatewayRunner();
+  const turn = createAgentPluginRuntimeRefresh();
+  const evaluate = execEvaluator("gateway");
+  const pending = turn.run(() =>
+    schedule(async () => {
+      await Promise.resolve();
+      return evaluate({
+        ...INPUT,
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllow: ["exec"],
+        script:
+          'const check = await exec({ command: "printf ready" }); return { fire: false, state: check.aggregated };',
+      });
+    }),
+  );
+  turn.close();
+  await expect(pending).resolves.toEqual({ kind: "evaluated", fire: false, state: "ready" });
+});
 
 function triggerNamespace(entries: Array<[string, unknown]>) {
   return [
@@ -716,6 +738,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
   const { executePayload, runHeadless } = createEvaluator(
     completed({
       notify: "queue changed",
+      checks: [{ id: "replies", requestRepair: "Reader stopped" }],
       wake: "now",
       state: { revision: 2, dropped: undefined, nonFinite: Number.NaN },
       nextCheck: "5m",
@@ -733,6 +756,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     kind: "completed",
     sessionKey: "cron:test:trigger",
     notify: "queue changed",
+    checks: [{ id: "replies", requestRepair: "Reader stopped" }],
     wake: "now",
     stateChanged: true,
     state: { revision: 2, nonFinite: null },
@@ -753,6 +777,9 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 });
 
 it.each([
+  [{ checks: [{ id: "reader", verified: true, requestRepair: "Broken" }] }, "checks require"],
+  ["Time to stretch", "must return an object"],
+  [undefined, "must return an object"],
   [{ notify: 42 }, "notify must be a string"],
   [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],

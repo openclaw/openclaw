@@ -29,7 +29,7 @@ const otherExecutionId = "223e4567-e89b-42d3-a456-426614174000";
 const descriptor: ComputerUseCapabilityDescriptor = {
   contractVersion: 2,
   provider: { id: "fixture", label: "Fixture", generation: "generation-1" },
-  actions: ["screenshot", "type"],
+  actions: ["screenshot", "type", "run_steps"],
   targets: ["screen"],
   deliveryModes: ["foreground"],
   observations: ["image"],
@@ -79,7 +79,11 @@ async function startComputer(ephemeral = true, prepare?: () => Promise<void>) {
     requests.push(args);
     return {};
   }
-  const runtime = prepared.start({ client: { request }, onManifestChanged: vi.fn() });
+  const serverCapabilities = new Set<string>();
+  const runtime = prepared.start({
+    client: { request, serverCapabilities },
+    onManifestChanged: vi.fn(),
+  });
   let invokeId = 0;
   const invoke = async (input: unknown, command = NODE_WORKER_DESKTOP_COMPUTER_COMMAND) => {
     const id = `invoke-${++invokeId}`;
@@ -97,6 +101,7 @@ async function startComputer(ephemeral = true, prepare?: () => Promise<void>) {
   };
   return {
     prepared,
+    serverCapabilities,
     runtime,
     invoke,
     snapshot,
@@ -274,6 +279,13 @@ describe("private worker computer runtime", () => {
         expect(host.prepared.manifest.commands).not.toContain(NODE_WORKER_DESKTOP_COMPUTER_COMMAND);
         const privateResult = await host.invoke({ operation: "capabilities" });
         expect(privateResult.ok).toBe(ephemeral);
+        if (ephemeral) {
+          expect(privateResult.payload.actions).toEqual(["screenshot", "type"]);
+          host.serverCapabilities.add("computer-run-steps");
+          expect((await host.invoke({ operation: "capabilities" })).payload.actions).toEqual(
+            descriptor.actions,
+          );
+        }
         const publicResult = await host.invoke({ executionId }, "screen.snapshot");
         expect(publicResult.ok).toBe(!ephemeral);
         expect(host.snapshot).toHaveBeenCalledTimes(ephemeral ? 0 : 1);

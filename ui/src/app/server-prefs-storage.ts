@@ -98,7 +98,7 @@ export function readStoredPrefs(
   };
 }
 
-export type RetainedLocalPref = {
+type RetainedLocalPref = {
   state: "pending" | "confirmed";
   value?: unknown;
 };

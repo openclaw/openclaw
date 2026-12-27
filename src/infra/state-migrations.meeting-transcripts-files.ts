@@ -185,8 +185,8 @@ async function optionalRegularFile(filePath: string): Promise<boolean> {
 
 export function openLegacyMeetingTranscriptStage(databasePath: string): DatabaseSync {
   const database = openNodeSqliteDatabase(databasePath);
+  // One private connection needs no WAL, whose shared memory can crash on bind mounts from a VM host.
   database.exec(`
-    PRAGMA journal_mode = WAL;
     CREATE TABLE staged_utterances (
       stage_key TEXT NOT NULL,
       sequence INTEGER NOT NULL,
@@ -213,18 +213,12 @@ export function disposeLegacyMeetingTranscriptStage(params: {
   if (!params.databasePath) {
     return warnings;
   }
-  for (const file of [
-    params.databasePath,
-    `${params.databasePath}-shm`,
-    `${params.databasePath}-wal`,
-  ]) {
-    try {
-      fsSync.rmSync(file, { force: true });
-    } catch (error) {
-      warnings.push(
-        `Could not remove the disposable meeting transcript migration file ${file}: ${String(error)}`,
-      );
-    }
+  try {
+    fsSync.rmSync(params.databasePath, { force: true });
+  } catch (error) {
+    warnings.push(
+      `Could not remove the disposable meeting transcript migration file ${params.databasePath}: ${String(error)}`,
+    );
   }
   return warnings;
 }

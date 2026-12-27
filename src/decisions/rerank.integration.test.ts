@@ -1,5 +1,8 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { decisionOptions } from "../agents/decision-inference.test-support.js";
+import {
+  decisionOptions,
+  warmPreparedDecisionHttp,
+} from "../agents/decision-inference.test-support.js";
 import { isRecordedModelFallbackStop } from "../agents/model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import * as builtIn from "../agents/model-profiles/built-in.js";
@@ -28,13 +31,23 @@ it.each([
       apiKey,
       () => {},
       async ({ config, registry, run, requests }) => {
+        await warmPreparedDecisionHttp(
+          registry,
+          config,
+          batch,
+          decisionOptions({ agentId: "main" }),
+        );
+        expect(requests).toHaveLength(0);
         const outcome = await evaluateDecisionV2InRegistry(
           batch,
           decisionOptions({ agentId: "main" }),
           registry,
           config,
         );
-        expect(outcome).toMatchObject({
+        expect(
+          outcome,
+          outcome.status === "unavailable" ? outcome.reason : undefined,
+        ).toMatchObject({
           status: "ok",
           result: {
             model: "bge-reranker-v2-m3",

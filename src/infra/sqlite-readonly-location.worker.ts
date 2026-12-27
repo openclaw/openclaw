@@ -21,6 +21,7 @@ import {
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import { sqliteReadOnlyOperations } from "./sqlite-readonly-operation-registry.js";
 import {
+  createSqliteReadOnlyWorkerFailure,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   SQLITE_READONLY_SESSION_READY_ARG,
   isSqliteSnapshotStagingMode,
@@ -102,7 +103,11 @@ function runSession(): void {
     }
   };
   const fail = (id: number, error: unknown) => {
-    send(id, { ok: false, message: formatSqliteReadOnlyInspectionFailure(error) }, true);
+    send(
+      id,
+      createSqliteReadOnlyWorkerFailure(error, formatSqliteReadOnlyInspectionFailure(error)),
+      true,
+    );
   };
   process.once("disconnect", () => stop(busy, true));
   process.on("message", (message: unknown) => {
@@ -186,7 +191,7 @@ function runSession(): void {
           const request = { type: command.type, input: command.input };
           await sqliteReadOnlyOperations.prepare(request.type);
           if (stopping) {
-            return;
+            return undefined;
           }
           if (!sqliteReadOnlyOperations.has(request)) {
             throw new Error(`Unknown SQLite read-only operation: ${request.type}`);
@@ -203,16 +208,17 @@ function runSession(): void {
             },
           });
           if (stopping) {
-            return;
+            return undefined;
           }
-          assertExistingDatabaseIdentity(pathname, expectedIdentity, expectedBirthtime);
-          const handle = transfers.start(
-            [{ kind: "result", value: { operation: request.type, value } }].values(),
-            { kinds: ["result"] },
-          );
-          activeTransfer = { requestId: id, transferId: handle.id, label: "SQLite operation" };
-          send(id, { type: "start", handle });
-          return;
+          return () => {
+            assertExistingDatabaseIdentity(pathname, expectedIdentity, expectedBirthtime);
+            const handle = transfers.start(
+              [{ kind: "result", value: { operation: request.type, value } }].values(),
+              { kinds: ["result"] },
+            );
+            activeTransfer = { requestId: id, transferId: handle.id, label: "SQLite operation" };
+            send(id, { type: "start", handle });
+          };
         }
         const { readAuthProfileRowsReadOnly } =
           await import("../agents/auth-profiles/sqlite-json.js");
@@ -228,7 +234,7 @@ function runSession(): void {
               : (databasePath, options) =>
                   openNodeSqliteDatabase(databasePath, { ...options, readOnly: true });
         if (stopping) {
-          return;
+          return undefined;
         }
         assertExistingDatabaseIdentity(pathname, expectedIdentity, expectedBirthtime);
         const rows = readAuthProfileRowsReadOnly(
@@ -241,21 +247,28 @@ function runSession(): void {
         if (read.artifactPreserving === true) {
           rows.cacheable = false;
         }
-        assertExistingDatabaseIdentity(pathname, expectedIdentity, expectedBirthtime);
-        function* rowFields() {
-          for (const batch of jsonFieldBatches(rows)) {
-            yield { kind: "fields", value: batch };
+        return () => {
+          assertExistingDatabaseIdentity(pathname, expectedIdentity, expectedBirthtime);
+          function* rowFields() {
+            for (const batch of jsonFieldBatches(rows)) {
+              yield { kind: "fields", value: batch };
+            }
           }
-        }
-        const handle = transfers.start(rowFields(), { kinds: ["fields"] });
-        activeTransfer = { requestId: id, transferId: handle.id, label: "Auth profile" };
-        send(id, { type: "start", handle });
+          const handle = transfers.start(rowFields(), { kinds: ["fields"] });
+          activeTransfer = { requestId: id, transferId: handle.id, label: "Auth profile" };
+          send(id, { type: "start", handle });
+        };
       };
       activeWork = (
         isRecord(read) && read.artifactPreserving === true
           ? withArtifactPreservingStateReads(execute, { agentDatabases: true })
           : execute()
       )
+        .then((publish) => {
+          if (!stopping) {
+            publish?.();
+          }
+        })
         .catch((error: unknown) => fail(id, error))
         .finally(scheduleOpenClawCompileCacheFlush);
       return;

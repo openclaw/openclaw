@@ -18,7 +18,7 @@ type AcpxNativeAgentStatus = NativeAgentDescriptor & {
 };
 
 export function isAcpxNativeAgentEnabled(flags: unknown, agent: AcpxNativeAgentId): boolean {
-  return AcpxNativeAgentsSchema.parse(flags)?.[agent] ?? agent !== "vibe";
+  return AcpxNativeAgentsSchema.parse(flags)?.[agent] !== false;
 }
 
 export function createAcpxAgentRegistry(rawConfig: unknown) {

@@ -62,6 +62,7 @@ export function createRealtimeCallPlayback(params: {
   };
   const pendingMarkAcks = new Map<string, () => void>();
   const audioPacer = new RealtimeAudioPacer({
+    getOutputAudioTargetMs: () => params.getSession()?.bridge.outputAudioTargetMs,
     onPlaybackReset: () => {
       pendingMarkAcks.clear();
       hostSpeech.onPlaybackReset();
@@ -89,11 +90,14 @@ export function createRealtimeCallPlayback(params: {
     instructions: initialGreetingInstructions,
     call: callRecord,
     holdOpeningMaxMs: params.holdOpeningMaxMs,
-    acknowledge: (instructions) => {
-      void hostSpeech.speak(instructions).catch((error: unknown) => {
-        console.warn("[voice-call] AMD acknowledgement failed:", formatErrorMessage(error));
-      });
-    },
+    acknowledge:
+      params.capabilities?.supportsPromptedSpeech === false
+        ? undefined
+        : (instructions) => {
+            void hostSpeech.speak(instructions).catch((error: unknown) => {
+              console.warn("[voice-call] AMD acknowledgement failed:", formatErrorMessage(error));
+            });
+          },
   });
   const hostSpeech = (() => {
     let closed = false;

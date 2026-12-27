@@ -41,6 +41,7 @@ import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key
 import { assertSessionEntryCohortScope } from "./session-entry-cohort-scope.js";
 import type { SessionEntryCreationCommit } from "./session-entry-creation.types.js";
 import type { SessionEntryCohortReader } from "./session-entry-read-runtime.types.js";
+import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import {
   SessionEntryLifecycleUpsertConflictError,
   SqliteSessionMutationConflictError,
@@ -202,6 +203,7 @@ export async function loadReplySessionInitializationSnapshot(
   params: ReplySessionInitializationSelection,
   options: {
     reader?: SessionEntryCohortReader;
+    readerSnapshotFields?: readonly SessionEntrySnapshotField[];
     includeLifecycle?: boolean;
     includeColdMetadata?: boolean;
     assertCurrent?: () => void;
@@ -232,6 +234,7 @@ export async function loadReplySessionInitializationSnapshot(
           ]),
         ],
         replyInitializationSessionKey: sessionKey,
+        ...(options.readerSnapshotFields ? { snapshotFields: options.readerSnapshotFields } : {}),
         ...(options.includeColdMetadata ? { includeColdMetadata: true } : {}),
         ...(includeLifecycle ? { lifecycleSessionKey: sessionKey } : {}),
       },

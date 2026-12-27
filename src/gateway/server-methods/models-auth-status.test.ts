@@ -99,7 +99,8 @@ vi.mock("../../agents/auth-profiles.js", async (importOriginal) => ({
   setAuthProfileOrder: mocks.setAuthProfileOrder,
 }));
 
-vi.mock("../../commands/models/auth-api-key.js", () => ({
+vi.mock("../../commands/models/auth-api-key.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/models/auth-api-key.js")>()),
   saveModelProviderApiKey: mocks.saveModelProviderApiKey,
 }));
 
@@ -534,6 +535,7 @@ describe("models.authStatus", () => {
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
+    expect(result).not.toHaveProperty("sharedApiKeyProviders");
     for (const field of [
       "email",
       "displayName",
@@ -544,6 +546,37 @@ describe("models.authStatus", () => {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports rejection only for the effective setup key without exposing account details", async () => {
+    await useRealHealth();
+    const key = {
+      type: "api_key",
+      provider: "anthropic",
+      key: "rejected",
+      setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
+    } as const;
+    setPreparedAuthStore({
+      version: 1,
+      profiles: {
+        saved: key,
+        other: { type: "api_key", provider: key.provider, key: "working" },
+        excluded: { ...key, key: "other" },
+      },
+      order: { anthropic: ["saved"] },
+      usageStats: { saved: { signInRejected: true }, excluded: { signInRejected: true } },
+    });
+    const reader = createOptions({ agentId: "main" }, ["operator.read"]);
+    await handler(reader);
+    const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
+    const account = result.providers.find((entry) => entry.provider === key.provider);
+    expect(account?.status).toBe("missing");
+    const saved = account?.profiles.find((entry) => entry.profileId === "saved");
+    expect(saved?.status).toBe("missing");
+    expect(saved).not.toHaveProperty("reconnectRequired");
+    expect(account?.profiles.find((entry) => entry.profileId === "excluded")?.status).toBe(
+      "static",
+    );
   });
 
   it("marks externally supplied profiles and configuration-owned priority", async () => {
@@ -573,6 +606,7 @@ describe("models.authStatus", () => {
         providers: {
           alpha: { baseUrl, apiKey: "alpha:primary", models: [] },
           beta: { baseUrl, apiKey: "alpha:studio", models: [] },
+          Unbound: { baseUrl, models: [] },
         },
       },
     });
@@ -582,7 +616,9 @@ describe("models.authStatus", () => {
     });
     await useRealHealth();
 
-    const alpha = (await readAuthStatus()).providers.find((entry) => entry.provider === "alpha");
+    const status = await readAuthStatus();
+    expect(status.sharedApiKeyProviders).toContain("unbound");
+    const alpha = status.providers.find((entry) => entry.provider === "alpha");
     const primary = alpha?.profiles.find((profile) => profile.profileId === "alpha:primary");
     const studio = alpha?.profiles.find((profile) => profile.profileId === "alpha:studio");
     expect(primary).toMatchObject({ source: "config", configuredForProvider: true });
@@ -1180,9 +1216,7 @@ registerModelAuthLogoutTests({
   readAuthStatus,
   useRealHealth,
   setPreparedProfiles,
-  setPreparedAuthStore,
   createLogoutOptions,
-  expectSuccess,
   expectInvalid,
   expectUnknownAgentId,
   oauthCredential,

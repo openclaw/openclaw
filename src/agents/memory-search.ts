@@ -110,14 +110,10 @@ function getConfiguredMemoryEmbeddingProvider(providerId: string, cfg: OpenClawC
   return getMemoryEmbeddingProvider(providerId, cfg);
 }
 
-export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: string) {
+export function resolveMemorySearchSourceConfig(cfg: OpenClawConfig, agentId: string) {
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const enabled = overrides?.enabled ?? defaults?.enabled ?? true;
-  if (!enabled) {
-    return null;
-  }
-  assertSecretOwnerAvailable("capability", runtimeMemorySecretOwnerId(agentId));
   const rememberAcrossConversations = resolveRememberAcrossConversations(cfg, agentId);
   const configuredSessionMemory =
     overrides?.experimental?.sessionMemory ?? defaults?.experimental?.sessionMemory ?? false;
@@ -152,6 +148,25 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
         }),
       ),
     ],
+    multimodal: normalizeMemoryMultimodalSettings({
+      enabled: overrides?.multimodal?.enabled ?? defaults?.multimodal?.enabled,
+      modalities: overrides?.multimodal?.modalities ?? defaults?.multimodal?.modalities,
+      maxFileBytes: overrides?.multimodal?.maxFileBytes ?? defaults?.multimodal?.maxFileBytes,
+    }),
+    experimental: { sessionMemory },
+  };
+}
+
+export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: string) {
+  const sourceConfig = resolveMemorySearchSourceConfig(cfg, agentId);
+  if (!sourceConfig.enabled) {
+    return null;
+  }
+  assertSecretOwnerAvailable("capability", runtimeMemorySecretOwnerId(agentId));
+  const defaults = cfg.memory?.search;
+  const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
+  return {
+    ...sourceConfig,
     query: {
       maxResults:
         overrides?.query?.maxResults ?? defaults?.query?.maxResults ?? DEFAULT_MAX_RESULTS,
@@ -169,7 +184,6 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
         temporalDecay: { enabled: true, halfLifeDays: 30 },
       },
     },
-    experimental: { sessionMemory },
     sync: resolveSyncConfig(),
   };
 }
@@ -229,11 +243,7 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const outputDimensionality =
     overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
   const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
-  const configuredMultimodal = normalizeMemoryMultimodalSettings({
-    enabled: overrides?.multimodal?.enabled ?? defaults?.multimodal?.enabled,
-    modalities: overrides?.multimodal?.modalities ?? defaults?.multimodal?.modalities,
-    maxFileBytes: overrides?.multimodal?.maxFileBytes ?? defaults?.multimodal?.maxFileBytes,
-  });
+  const configuredMultimodal = indexConfig.multimodal;
   const configuredMediaActive = isMemoryMultimodalEnabled(configuredMultimodal);
   const supportedMedia =
     configuredMediaActive &&

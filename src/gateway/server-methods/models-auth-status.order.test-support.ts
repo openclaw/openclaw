@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { oauthCredential } from "./models-auth-status.health.test-support.js";
 import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -34,11 +34,9 @@ export function registerModelAuthOrderTests({
     });
 
     it("publishes the durable order before acknowledging it", async () => {
-      const publication = createDeferred();
-      const started = createDeferred();
+      const gate = createEnteredGate();
       mocks.prepareModelRuntimeSnapshot.mockImplementationOnce(() => {
-        started.resolve();
-        return publication.promise;
+        return gate.hold();
       });
       const opts = createOrderOptions({
         provider: "openai",
@@ -46,7 +44,7 @@ export function registerModelAuthOrderTests({
       });
 
       const pending = orderHandler(opts);
-      await started.promise;
+      await gate.entered;
 
       expect(mocks.setAuthProfileOrder).toHaveBeenCalledWith({
         agentDir: "/tmp/agent",
@@ -55,7 +53,7 @@ export function registerModelAuthOrderTests({
       });
       expect(opts.respond).not.toHaveBeenCalled();
 
-      publication.resolve();
+      gate.release();
       await pending;
       expect(firstRespondCall(opts)?.slice(0, 2)).toEqual([
         true,
@@ -80,6 +78,10 @@ export function registerModelAuthOrderTests({
     });
 
     it.each([
+      {
+        params: { provider: "openai", agentId: "main 中文" },
+        message: 'unknown agent id "main 中文"',
+      },
       {
         params: { provider: "openai", profileIds: ["openai:two", "openai:one"] },
         config: { auth: { order: { openai: ["openai:one", "openai:two"] } } },

@@ -25,10 +25,6 @@ openclaw-assistant-panel-content {
   }
 
   &[destination="home"] {
-    .chat-context-attachment {
-      display: none;
-    }
-
     .chat-thread .chat-group {
       --chat-avatar-column: 0px;
       --chat-avatar-gap: 0px;
@@ -58,6 +54,10 @@ openclaw-assistant-panel-content {
   .custodian__option-card {
     margin-right: 0;
     margin-left: 42px;
+
+    .option-card__choices {
+      grid-template-columns: 1fr;
+    }
   }
 }
 

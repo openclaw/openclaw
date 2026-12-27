@@ -1,20 +1,29 @@
 import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { buildChildEnv } from "../../scripts/ci-run-node-test-shard.mts";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { routeBoatNodeTestJobs } from "../../scripts/lib/ci-node-test-capacity.mts";
 import { nodeTestVolumeEnvironment } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import * as inventoryOwner from "../../scripts/lib/ci-node-test-inventory.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestVolumeBaseline,
   hasCompleteStartupCorpusCoverage,
   resolveStartupCorpusTestFiles,
   createSelectedNodeTestShardBundles,
+  storageModuleWorkFloor,
+  type CompactNodeTestShard,
   type NodeTestVolumeContext,
   type NodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
-import { parseCompactSplitTimingKey } from "../../scripts/lib/vitest-shard-metadata.mts";
+import {
+  createCompactSplitTimingGeneration,
+  estimateVitestTestFileSeconds,
+  parseCompactSplitTimingKey,
+} from "../../scripts/lib/vitest-shard-metadata.mts";
+import { withEnv } from "../../src/test-utils/env.js";
 import { startupCorpusTestFiles } from "../vitest/vitest.startup-corpus-paths.mjs";
 import { createChangedNodeTestShards as changedOwnerTests } from "./ci-changed-node-test-plan.test-support.js";
 
@@ -26,23 +35,23 @@ it("retains the original eligible denominator across selected subsets and runtim
   ];
   const siblingConfig = "test/vitest/vitest.gateway-server-isolated.config.ts";
   const sibling = "src/gateway/gateway.prompt-cache.test.ts";
+  const eligibility = {
+    changedPaths: [...files, sibling],
+    includeReleaseOnlyRuntimeTests: false,
+    includePrExemptRuntimeTests: false,
+  };
   const volumeContext: NodeTestVolumeContext = {
     revision: "a".repeat(40),
     runtimePolicy: "dual-all" as const,
-    eligibility: {
-      changedPaths: [...files, sibling],
-      includeReleaseOnlyRuntimeTests: false,
-      includePrExemptRuntimeTests: false,
-    },
-    fullPlan: () =>
-      createNodeTestShardBundles({
-        ...volumeContext.eligibility,
-        runnerBackend: "hybrid",
-        compactMode: "pull-request",
-        includeReleaseOnlyPluginShards: false,
-        includeReleaseOnlyToolingShards: false,
-        includeProofTests: false,
-      }),
+    eligibility,
+    fullPlan: createNodeTestVolumeBaseline({
+      ...eligibility,
+      runnerBackend: "hybrid",
+      compactMode: "pull-request",
+      includeReleaseOnlyPluginShards: false,
+      includeReleaseOnlyToolingShards: false,
+      includeProofTests: false,
+    }),
   };
   const eligible = (name: string) =>
     inventoryOwner
@@ -121,6 +130,37 @@ const planFiles = (
   ...(job.groups ?? []).flatMap((group) => group.includePatterns ?? []),
 ];
 
+it("projects selected owners when unrelated work exceeds full-plan capacity", () => {
+  withEnv({ OPENCLAW_CI_TEST_RUNTIME_POLICY: "node" }, () => {
+    const target = "src/config/config-startup-corpus.test.ts";
+    const options = {
+      runnerBackend: "blacksmith",
+      compactNodeJobCap: 1,
+      includeReleaseOnlyRuntimeTests: true,
+      includePrExemptRuntimeTests: true,
+    };
+    expect(() =>
+      createNodeTestShardBundles({
+        ...options,
+        compactMode: "pull-request",
+        changedPaths: [target],
+        includeReleaseOnlyPluginShards: false,
+        includeProofTests: false,
+      }),
+    ).toThrow(/exceeds .* jobs/u);
+    const selected = expectDefined(
+      createSelectedNodeTestShardBundles([target], options),
+      "selected startup owner",
+    );
+    expect(selected).toHaveLength(1);
+    expect(selected.flatMap(planFiles)).toEqual([target]);
+    expect(selected[0]?.pretestBuildMode).toBe("runtime");
+    expect(selected[0]?.groups[0]?.configs).toEqual([
+      "test/vitest/vitest.runtime-config.config.ts",
+    ]);
+  });
+});
+
 it.each(["blacksmith", "hybrid", "boat"] as const)(
   "retains measured storage work when selecting one file on %s",
   (runnerBackend) => {
@@ -147,40 +187,73 @@ it("does not charge an unselected storage file's measured work", () => {
   expect(jobs[0]?.predictedSeconds).toBeLessThan(90);
 });
 
-it("retains measured storage work after bounding a large changed-test plan", () => {
+it("retains measured storage work after bounding a large changed-test plan", async () => {
   const target = "src/system-agent/setup-inference-activate.test.ts";
   const targets = [
-    target,
     ...expectDefined(
       inventoryOwner.listNodeTestVolumeConfigFiles("test/vitest/vitest.infra.config.ts"),
       "infrastructure inventory",
     )
       .filter((file) => file !== target)
-      .slice(0, 96),
+      .slice(0, 100),
+    target,
   ];
   const options = {
     runnerBackend: "hybrid",
     includeReleaseOnlyRuntimeTests: true,
     includePrExemptRuntimeTests: true,
   };
-  const original = expectDefined(
-    createSelectedNodeTestShardBundles(targets, options),
-    "large selected plan",
+  const group = {
+    shard_name: "core-runtime-infra-storage-state",
+    configs: ["test/vitest/vitest.infra.config.ts"],
+    includePatterns: targets,
+    requiresDist: false,
+    runner: "blacksmith-32vcpu-ubuntu-2404",
+  };
+  const predictedSeconds = Math.ceil(
+    Math.max(
+      targets.reduce((seconds, file) => seconds + estimateVitestTestFileSeconds(file), 0),
+      storageModuleWorkFloor(group, options.runnerBackend),
+    ),
   );
+  const original: CompactNodeTestShard[] = [
+    {
+      checkName: "checks-node-changed-storage-state",
+      shardName: "changed-storage-state",
+      requiresDist: false,
+      runner: group.runner,
+      planConcurrency: 1,
+      predictedSeconds,
+      predictedTestSeconds: predictedSeconds,
+      groups: [group],
+    },
+  ];
   expect(
     original.find((job) => planFiles(job).includes(target))?.predictedTestSeconds,
   ).toBeGreaterThan(150);
-  const bounded = expectDefined(
-    createChangedNodeTestShards(targets, { ...options, selectedTestTargets: targets }),
-    "bounded changed plan",
-  );
-  expect(bounded.flatMap(planFiles).toSorted()).toEqual(targets.toSorted());
-  const owner = expectDefined(
-    bounded.find((job) => planFiles(job).includes(target)),
-    "measured file owner",
-  );
-  expect(owner.predictedSeconds).toBeGreaterThanOrEqual(90);
-  expect(owner.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+  const selection = vi
+    .spyOn(
+      await import("../../scripts/lib/ci-node-test-plan.mts"),
+      "createSelectedNodeTestShardBundles",
+    )
+    .mockReturnValue(original);
+  try {
+    const bounded = expectDefined(
+      createChangedNodeTestShards(targets, { ...options, selectedTestTargets: targets }),
+      "bounded changed plan",
+    );
+    expect(selection).toHaveBeenCalled();
+    expect(bounded.flatMap(planFiles).toSorted()).toEqual(targets.toSorted());
+    const owner = expectDefined(
+      bounded.find((job) => planFiles(job).includes(target)),
+      "measured file owner",
+    );
+    expect(owner.predictedSeconds).toBeGreaterThanOrEqual(90);
+    expect(owner.predictedTestSeconds).toBeGreaterThanOrEqual(90);
+    expect(owner.predictedTestSeconds).toBeLessThanOrEqual(150);
+  } finally {
+    selection.mockRestore();
+  }
 });
 
 it.each([
@@ -500,10 +573,33 @@ it("shares selected serial setup within the shortest contributing timeout", () =
     planConcurrency: 1,
   });
   expect(serial.timeoutMinutes ?? 60).toBe(60);
-  for (const group of serial.groups) {
-    expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS ?? String(group.fallbackMaxWorkers)).toBe(
-      group.configs.includes("test/vitest/vitest.gateway-methods.config.ts") ? "4" : "2",
-    );
+  for (const job of selected) {
+    for (const group of job.groups) {
+      const entry = {
+        kind: "group" as const,
+        name: group.shard_name,
+        plan: { ...group, includePatterns: undefined },
+      };
+      expect(buildChildEnv(entry, job.env ?? {}, ".", 0).OPENCLAW_VITEST_MAX_WORKERS).toBe(
+        group.configs.includes("test/vitest/vitest.gateway-methods.config.ts") ? "4" : "2",
+      );
+      expect(
+        buildChildEnv(entry, { ...job.env, OPENCLAW_VITEST_MAX_WORKERS: "2" }, ".", 0)
+          .OPENCLAW_VITEST_MAX_WORKERS,
+      ).toBe("2");
+      const timing = expectDefined(
+        parseCompactSplitTimingKey(group.timing_key!),
+        "selected group timing generation",
+      );
+      expect(group.timing_key).toBe(
+        createCompactSplitTimingGeneration({
+          configs: group.configs,
+          env: group.env,
+          parentShardName: timing.parentShardName,
+          stripes: [group.includePatterns!],
+        }).timingKeys[0],
+      );
+    }
   }
   expect(
     selected

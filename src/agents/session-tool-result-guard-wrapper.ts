@@ -220,6 +220,7 @@ function createTranscriptRunContext(
     const projectedMessage = projectAgentHarnessTranscriptMessageForDisplay({
       runId,
       hidden,
+      privateCompletion,
       inputProvenance,
       message,
     });
@@ -293,8 +294,12 @@ function createTranscriptRunContext(
       runtimeUserMessageByPersistedMessage.delete(message);
       publishPersistedUserEnvelope(runtimeMessage, persistence.persistedMessage);
       const recorder = takeRuntimeUserTurnTranscriptRecorder(message);
+      const target = persistence.anchor
+        ? undefined
+        : (persistence.sessionTarget ?? sessionManager.getSessionTarget());
       recorder?.markRuntimePersisted(persistence.persistedMessage, persistence.anchor, {
         appended: persistence.appended,
+        ...(target ? { committed: { entryId: persistence.entryId, target } } : {}),
       });
       advanceMessageActionPrompt({
         runId,
@@ -347,7 +352,7 @@ export function guardSessionManager(
     guardedSessionManager.setTranscriptRunContext?.(options);
     return guardedSessionManager;
   }
-  const { agentId, sessionKey } = options ?? {};
+  const { agentId, sessionKey, contextWindowTokens } = options ?? {};
   const hookRunner = getGlobalHookRunner();
   let context = createTranscriptRunContext(sessionManager, options);
   const transform = hookRunner?.hasHooks("tool_result_persist")
@@ -375,8 +380,8 @@ export function guardSessionManager(
 
   const maxToolResultChars = resolveMaxToolResultChars({
     maxToolResultChars:
-      typeof options?.contextWindowTokens === "number"
-        ? resolveLiveToolResultMaxChars({ contextWindowTokens: options.contextWindowTokens })
+      typeof contextWindowTokens === "number"
+        ? resolveLiveToolResultMaxChars({ contextWindowTokens })
         : undefined,
   });
   const guard = installSessionToolResultGuard(sessionManager, {
@@ -392,7 +397,7 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    bound: (result, spill) => boundToolResult(result, options?.contextWindowTokens, spill),
+    bound: (result, spill) => boundToolResult(result, contextWindowTokens, spill),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

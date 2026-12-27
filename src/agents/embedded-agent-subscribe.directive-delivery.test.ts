@@ -7,7 +7,7 @@ import {
 import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/openai-responses-shared.js";
 import { createAssistantOutput } from "../../packages/ai/src/transports/assistant-output.js";
 import { processResponsesStream } from "../../packages/ai/src/transports/openai-responses-stream-internal.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { copyReplyPayloadMetadata, getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { isAudioPayload } from "../auto-reply/reply/agent-runner-helpers.js";
 import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
@@ -30,6 +30,7 @@ import {
 } from "./embedded-agent-subscribe.e2e-harness.js";
 import { resolveManagedStreamMediaUrls } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import { createStreamingReplyResolver } from "./embedded-agent-subscribe.handlers.messages.stream.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -321,7 +322,7 @@ it.each([...blockDirectiveCases, ...inlineDirectiveCases, prefixCorrection])(
       ...("terminalText" in scenario ? [] : [nextParagraph]),
       ...(hasAudio ? [`MEDIA:${audioUrl}`] : []),
     ];
-    const beforeEnd = createDeferred();
+    const beforeEnd = createTestCheckpoint();
     const releaseTerminal = createDeferred();
     async function* googleEvents() {
       for (const text of chunks) {
@@ -345,11 +346,7 @@ it.each([...blockDirectiveCases, ...inlineDirectiveCases, prefixCorrection])(
     });
     const settled = Promise.all([producing, running]);
     try {
-      await awaitGateBeforeSettlement(
-        beforeEnd.promise,
-        settled,
-        "transport ended before the pre-terminal checkpoint",
-      );
+      await beforeEnd.waitBefore(settled, "transport ended before the pre-terminal checkpoint");
       expect(delivered.length).toBeGreaterThan(0);
       const beforeTerminalCount = delivered.length;
       if ("terminalText" in scenario) {

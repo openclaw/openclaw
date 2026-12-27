@@ -1,4 +1,53 @@
 import path from "node:path";
+import { isRecord } from "./record-shared.mjs";
+
+const distributionUrl = /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu;
+
+function gradleResolutionStage(output: string, statusIndex: number | undefined) {
+  let failure = output;
+  if (statusIndex !== undefined) {
+    const start = output.lastIndexOf("\n", statusIndex) + 1;
+    const end = output.indexOf("\n", statusIndex);
+    const line = output.slice(start, end < 0 ? undefined : end);
+    const nested =
+      /^\s*(?:>\s*|Caused by:\s*)?(?:Received status code|Server returned HTTP response code)/iu.test(
+        line,
+      ) && !/for URL:/iu.test(line);
+    failure = nested ? output.slice(output.lastIndexOf("\n", start - 2) + 1, start) : line;
+  }
+  const requests = failure.matchAll(
+    /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"]+)|downloading from (https?:\/\/\S+) failed: timeout\b/giu,
+  );
+  let target: string | undefined;
+  let previousEnd = 0;
+  for (const match of requests) {
+    const request = match[1] ?? match[2];
+    if (target && request !== target) {
+      const nestedDownload =
+        !target.includes("/") &&
+        /^https?:\/\//iu.test(request ?? "") &&
+        /^[^\r\n]*\r?\n[ \t]*(?:>|Caused by:)[^\r\n]*$/iu.test(
+          failure.slice(previousEnd, match.index),
+        );
+      if (!nestedDownload) {
+        return undefined;
+      }
+    }
+    target = request;
+    previousEnd = match.index + match[0].length;
+  }
+  if (!target) {
+    return undefined;
+  }
+  const resource = target.split(/[?#]/u, 1)[0] ?? "";
+  return (
+    [
+      ["distribution", distributionUrl],
+      ["metadata", /\.(?:pom|module|xml)$/iu],
+      ["artifact", /\.(?:aar|jar)$/iu],
+    ] as const
+  ).find(([, pattern]) => pattern.test(resource))?.[0];
+}
 
 export function androidReleaseCommandFacts(
   bin: string,
@@ -6,7 +55,33 @@ export function androidReleaseCommandFacts(
   stdout: string,
   stderr: string,
 ) {
-  const output = `${stdout}\n${stderr}`;
+  const gradle = args.includes("scripts/run-android-gradle.mts");
+  let output = `${stdout}\n\n${stderr}`;
+  if (gradle) {
+    const failedDownload = /\bat org\.gradle\.wrapper\.Download\.downloadInternal\(/u.test(output);
+    const wrapper = args.includes("--version") || failedDownload;
+    const download = wrapper && /Downloading (?:from )?(https?:\/\/\S+)/iu.exec(output)?.[1];
+    const networkFailure = /\b(?:java\.net|javax\.net\.ssl)\.\w+Exception:/u.test(output);
+    if (failedDownload && networkFailure && download && distributionUrl.test(download)) {
+      output += `\nCould not download ${download}`;
+    }
+    output = output.replace(
+      /(FileNotFoundException: |Server returned HTTP response code: \d{3} for URL: )(https?:\/\/\S+)/gu,
+      (failure, reason: string, url: string) => {
+        const target = download && distributionUrl.test(download) ? download : url;
+        if (!distributionUrl.test(target)) {
+          return failure;
+        }
+        return reason.startsWith("FileNotFound")
+          ? `Could not download ${target}`
+          : `${reason}${target}`;
+      },
+    );
+  }
+  const httpStatus =
+    /(?:status code|HTTP response code)[^\d\r\n]{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
+      output,
+    );
   const basename = path.basename(bin);
   const tool = ["adb", "avdmanager", "emulator", "aapt2", "apksigner", "node", "git"].includes(
     basename,
@@ -24,12 +99,13 @@ export function androidReleaseCommandFacts(
   return {
     tool,
     operation,
+    buildResolutionStage: gradle ? gradleResolutionStage(output, httpStatus?.index) : undefined,
     buildFailure:
       (
         [
           [
             "dependency-resolution",
-            /could not resolve|could not download|could not get resource/iu,
+            /could not resolve|could not download|could not get resource|could not (?:get|head) ['"]https?:|server returned HTTP response code: \d{3} for URL:|downloading from https?:\/\/\S+ failed: timeout\b/iu,
           ],
           ["daemon", /daemon disappeared|unable to start the daemon|daemon.*unexpectedly/iu],
           ["compilation", /compilation error|compilation failed|compile.*failed/iu],
@@ -40,10 +116,7 @@ export function androidReleaseCommandFacts(
           ["lock", /timeout waiting to lock|could not acquire.*lock/iu],
         ] as const
       ).find(([, pattern]) => pattern.test(output))?.[0] ?? "unknown",
-    buildHttpStatus:
-      /(?:status code|HTTP response code)\D{0,8}(401|403|404|429|500|502|503|504)\b/iu.exec(
-        output,
-      )?.[1] ?? undefined,
+    buildHttpStatus: httpStatus?.[1],
     buildResolutionCause:
       (
         [
@@ -52,8 +125,11 @@ export function androidReleaseCommandFacts(
             /UnknownHostException|unknown host|name or service not known|temporary failure in name resolution/iu,
           ],
           ["tls", /PKIX path building failed|SSLHandshakeException|peer not authenticated/iu],
-          ["connection-refused", /ConnectException|connection refused/iu],
-          ["timeout", /SocketTimeoutException|connect timed out|read timed out/iu],
+          [
+            "timeout",
+            /SocketTimeoutException|connect(?:ion)? timed out|read timed out|downloading from https?:\/\/\S+ failed: timeout\b/iu,
+          ],
+          ["connection-refused", /connection refused/iu],
           ["variant", /no matching variant|no matching toolchains/iu],
           ["missing-artifact", /could not find [^\r\n]+:[^\r\n]+/iu],
         ] as const
@@ -128,6 +204,29 @@ export function androidReleaseErrorFacts(error: unknown) {
   };
 }
 
+// Private reader captures include UI and transport data. Only project fixed sentinel facts.
+export function androidReleasePhoneReaderFacts(capture: unknown) {
+  if (!isRecord(capture)) {
+    return undefined;
+  }
+  const { sentinels, assistantSentinels } = capture;
+  if (!isRecord(sentinels)) {
+    return undefined;
+  }
+  const edge = (key: string) => {
+    const count = isRecord(assistantSentinels) ? assistantSentinels[key] : undefined;
+    const nodes = sentinels[key];
+    return {
+      inHistory: typeof count === "number" ? count > 0 : undefined,
+      matched: Array.isArray(nodes) ? nodes.length > 0 : undefined,
+      visible: Array.isArray(nodes)
+        ? nodes.some((node) => isRecord(node) && node.visible === true)
+        : undefined,
+    };
+  };
+  return { head: edge("HEAD SENTINEL"), tail: edge("TRAILING SENTINEL") };
+}
+
 export function androidReleaseNativeFacts(text: string) {
   const classes = [
     "AssertionError",
@@ -136,6 +235,8 @@ export function androidReleaseNativeFacts(text: string) {
     "StaleObjectException",
   ];
   return {
+    unreachablePhoneEdge:
+      /The rendered (head|tail) of the long phone reply was not reachable/u.exec(text)?.[1],
     processCrashed: /INSTRUMENTATION_RESULT: shortMsg=Process crashed(?:\.|\r?\n|$)/u.test(text),
     instrumentationFailed: /INSTRUMENTATION_FAILED/u.test(text),
     OKsingle: /OK \(1 test\)/u.test(text),

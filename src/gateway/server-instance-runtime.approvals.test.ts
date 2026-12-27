@@ -417,29 +417,22 @@ it("mints a cron standing grant with the internal approval verdict in the worker
   );
 });
 
-it.each(["channel"] as const)(
-  "refuses %s approval after its owner retires before commit",
-  async (route) => {
-    await using fixture = createFixture();
-    const { record } = await fixture.register(`internal-revoked-${route}`);
-    let current = true;
-    let transaction = 0;
-    probe.admission(workerAdmission, (request, grant, admit) => {
-      if (request.stage === "transaction") {
-        transaction++;
-      }
-      if (request.stage === "commit" && transaction === (route === "channel" ? 2 : 1)) {
-        current = false;
-        if (route === "channel") {
-          fixture.revoke();
-        }
-      }
-      return admit(request, grant);
-    });
-    await expect(fixture.resolve(record.id, route, () => current)).rejects.toThrow();
-    expect(transaction).toBe(route === "channel" ? 2 : 1);
-    expect(fixture.read(record.id)).toMatchObject({ status: "pending", decision: null });
-    expect(record.resolvedAtMs).toBeUndefined();
-    expect(fixture.context.approvalEvents?.publishResolved).not.toHaveBeenCalled();
-  },
-);
+it("refuses channel approval after its owner retires before commit", async () => {
+  await using fixture = createFixture();
+  const { record } = await fixture.register("internal-revoked-channel");
+  let transaction = 0;
+  probe.admission(workerAdmission, (request, grant, admit) => {
+    if (request.stage === "transaction") {
+      transaction++;
+    }
+    if (request.stage === "commit" && transaction === 2) {
+      fixture.revoke();
+    }
+    return admit(request, grant);
+  });
+  await expect(fixture.resolve(record.id, "channel")).rejects.toThrow();
+  expect(transaction).toBe(2);
+  expect(fixture.read(record.id)).toMatchObject({ status: "pending", decision: null });
+  expect(record.resolvedAtMs).toBeUndefined();
+  expect(fixture.context.approvalEvents?.publishResolved).not.toHaveBeenCalled();
+});

@@ -43,11 +43,7 @@ struct ChatInlineNarrationRegressionTests {
     }
 
     private static func message(_ text: String, phase: String) -> OpenClawChatMessage {
-        OpenClawChatMessage(
-            role: "assistant",
-            content: [.init(type: "text", text: text)],
-            timestamp: nil,
-            phase: phase)
+        testChatText(role: "assistant", text: text, at: nil, phase: phase)
     }
 
     private static func work(_ id: String) -> OpenClawChatMessage {

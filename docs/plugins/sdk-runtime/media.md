@@ -12,27 +12,9 @@ Speech, media understanding, generation, web search, and the low-level media uti
 
 ## FFmpeg command discovery
 
-Official plugin sources use `resolveFfmpegBin` from
-the private `openclaw/plugin-sdk/media-ffmpeg` runtime. It resolves the same
-trusted system paths as the media runtime and throws an installation hint when
-FFmpeg is unavailable. This narrow entry point keeps media generation and agent
-runtimes out of source audio worker startup. It has a JavaScript-only host export;
-its declarations are excluded from the package. Third-party plugins retain the
-existing `resolveFfmpegBin` export from `openclaw/plugin-sdk/media-runtime`.
-
-The official plugin publication builder emits `media-runtime` for this private
-import, including worker entries, so published plugins keep working on supported
-hosts that predate `media-ffmpeg`. Both paths use the host's FFmpeg resolver.
-
-## Realtime voice playback
-
-Official audio workers use `createRealtimeVoiceOutputActivityTracker` and
-`isRealtimeVoiceAudioAudible` from the private
-`openclaw/plugin-sdk/realtime-voice-playback` runtime to avoid loading voice
-session and agent runtimes from source. The publication builder emits the
-existing `openclaw/plugin-sdk/realtime-voice` host import for these helpers,
-including worker entries, to preserve supported hosts. The source facade has a
-JavaScript-only host export; its declarations are excluded from the package.
+Use `resolveFfmpegBin` from `openclaw/plugin-sdk/media-runtime` to find FFmpeg.
+It checks trusted system paths and throws an installation hint when FFmpeg is
+unavailable.
 
 ## Media and generation namespaces
 
@@ -60,9 +42,9 @@ JavaScript-only host export; its declarations are excluded from the package.
     });
     ```
 
-    Uses core `tts` configuration and provider selection. Returns PCM audio buffer + sample rate. `textToSpeechStream` is also available for streaming synthesis.
+    Uses core `tts` configuration and provider selection. Returns a PCM audio buffer and sample rate. `textToSpeechStream` is also available for streaming synthesis.
 
-    `buildSystemPromptHintAsync(config, agentId?, options?)` prepares the TTS prompt hint through the state owner and returns `Promise<string | undefined>`. It is optional on older host interfaces; require an upgrade when absent. See the [async prompt preparation recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
+    `buildSystemPromptHintAsync(config, agentId?, options?)` returns the TTS prompt hint as `Promise<string | undefined>`. Older hosts may lack it; require an upgrade when it is absent. See the [async prompt preparation recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
 
   </Accordion>
   <Accordion title="api.runtime.mediaUnderstanding">
@@ -134,11 +116,8 @@ JavaScript-only host export; its declarations are excluded from the package.
 
     For a long-lived audio receiver, load `createAudioInputBudgetReader` from
     `openclaw/plugin-sdk/media-understanding-runtime` during setup and pass the
-    runtime config reader. Call the returned function synchronously when admitting
-    each new stream. Keep that result for the stream's lifetime so a reload can
-    change the next stream's chunk size. Transcription applies the current provider
-    limits when it processes each chunk. A tighter limit can exclude an earlier
-    chunk that was already buffered.
+    runtime config reader. Call the returned function synchronously for each new stream and keep
+    its result for that stream; a config reload applies to the next stream.
 
     Returns `{ text: undefined }` when no output is produced (e.g. skipped input).
 
@@ -196,20 +175,15 @@ JavaScript-only host export; its declarations are excluded from the package.
     });
     ```
 
-    Search callers may supply a synchronous `assertCurrent` callback with `signal`
-    to retain their authority through provider preparation. Guarded HTTP requests
-    check it after transport preparation and before each request or redirect.
-    A registered search provider using another transport must call the execution
-    context's `assertCurrent` before each external side effect, after awaited
-    preparation. The callback belongs to the caller and expires when the search
-    finishes; providers must not replace it or treat its absence as permission.
+    Callers may pass a synchronous `assertCurrent` callback with `signal`. A
+    search provider that does not use guarded HTTP requests must call the execution
+    context's `assertCurrent` before each external side effect. Providers must not
+    replace the callback or treat its absence as permission.
 
     Host callers can also pass `modelSelection: { provider, model, authProfileId? }`.
-    This is selection data, not an authorization grant. Model-backed search providers
-    preserve a matching provider's model/profile through their native transport;
-    unrelated search providers keep their own configured selection. An explicit
-    matching credential prevents automatic fallback to another search provider.
-    The agent tool carries this context separately from model-authored arguments.
+    A model-backed search provider for the same provider uses that model and
+    profile; other search providers keep their configured selection. An explicit
+    matching credential prevents fallback to another search provider.
 
   </Accordion>
   <Accordion title="api.runtime.media">

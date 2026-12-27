@@ -2,6 +2,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { shouldHandleTextCommands } from "../auto-reply/commands-text-routing.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
 import { resolveNativeCommandsEnabled } from "../config/commands.js";
+import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
@@ -10,13 +11,13 @@ import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
-import { buildAgentSystemPrompt } from "./system-prompt.js";
+import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
 
 type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPrompt>[0] & {
   config?: OpenClawConfig;
   agentId?: string;
-  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+  prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
   preparedModelRuntime?: Pick<PreparedModelRuntimeSnapshot, "configuredModelAliases">;
@@ -35,7 +36,9 @@ export function callableAgentToolNames(tools: readonly { name: string }[]): stri
   return tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
 }
 
-export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSystemPromptParams) {
+async function resolveConfiguredRenderParams(
+  params: ConfiguredAgentSystemPromptParams,
+): Promise<Parameters<typeof buildAgentSystemPrompt>[0]> {
   const {
     config,
     tools,
@@ -68,18 +71,28 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
     }));
   }
   if (!config) {
-    return buildAgentSystemPrompt(renderParams);
+    return renderParams;
+  }
+  if (renderParams.webSearchUnconfigured) {
+    const base = resolveControlUiSessionLinkBase(config);
+    renderParams.controlUiLinkBase =
+      config.gateway?.controlUi?.enabled === false
+        ? null
+        : base?.startsWith("https://")
+          ? base
+          : undefined;
   }
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =
     renderParams.promptMode !== "minimal" && renderParams.promptMode !== "none";
-  if (
-    renderParams.toolNames?.includes("session_project") ||
-    renderParams.capabilityToolNames?.includes("session_project")
-  ) {
-    renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.();
+  const offers = (name: string) =>
+    renderParams.toolNames?.includes(name) || renderParams.capabilityToolNames?.includes(name);
+  if (offers("session_project")) {
+    renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.(
+      offers("sessions_create") === true,
+    );
   }
-  return buildAgentSystemPrompt({
+  return {
     ...renderParams,
     openClawSetupIssue: describeSystemAgentConfigConflict(config),
     restartCommandsEnabled: isRestartEnabled(config),
@@ -107,5 +120,15 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
     modelAliasLines: includeFullSections ? buildModelAliasLines(preparedModelRuntime) : [],
     memoryCitationsMode: config.memory?.citations,
     fsWorkspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId }),
-  });
+  };
+}
+
+export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSystemPromptParams) {
+  return buildAgentSystemPrompt(await resolveConfiguredRenderParams(params));
+}
+
+export async function buildConfiguredAgentSystemPromptParts(
+  params: ConfiguredAgentSystemPromptParams,
+) {
+  return buildAgentSystemPromptParts(await resolveConfiguredRenderParams(params));
 }

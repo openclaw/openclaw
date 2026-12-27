@@ -232,12 +232,12 @@ openclaw-chat-details[hidden],
   color: var(--text);
   font: inherit;
   text-align: start;
-}
-.chat-details__row > svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
+  & > svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: var(--muted);
+  }
 }
 .chat-details__row > span,
 .chat-details__creator > span:last-child,
@@ -310,12 +310,12 @@ openclaw-chat-details[hidden],
   gap: 7px;
   min-height: 27px;
   font-size: 11px;
-}
-.chat-details__person .chat-author-avatar {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  border-radius: var(--radius-sm);
+  & .chat-author-avatar {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    border-radius: var(--radius-sm);
+  }
 }
 .chat-details__muted {
   padding: 5px 6px;
@@ -466,14 +466,8 @@ openclaw-chat-details[hidden],
     opacity: 0.5;
   }
   &[data-state="running"] {
-    background: linear-gradient(
-      90deg,
-      var(--info) 0%,
-      color-mix(in srgb, var(--info) 45%, transparent) 50%,
-      var(--info) 100%
-    );
-    background-size: 200% 100%;
-    animation: chat-details-flow 1.8s linear infinite;
+    background: var(--info);
+    animation: run-breathe 4.8s ease-in-out infinite;
   }
 }
 .chat-details__process,
@@ -511,11 +505,6 @@ button.chat-details__process:is(:hover, :focus-visible) {
 @keyframes chat-details-pulse {
   50% {
     opacity: 0.35;
-  }
-}
-@keyframes chat-details-flow {
-  to {
-    background-position: -200% 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -642,13 +631,13 @@ button.chat-details__process:is(:hover, :focus-visible) {
   font: inherit;
   text-align: start;
   cursor: var(--cursor-action);
-}
-.chat-environment__action > span:not(.chat-environment__counts) {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: clip;
-  white-space: nowrap;
+  & > span:not(.chat-environment__counts) {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+  }
 }
 .chat-environment__action > svg,
 .chat-environment-mobile__row > svg {

@@ -138,7 +138,10 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(dock.resolveHomeSelection(homeHost)).toBeUndefined();
 
   expect(homeHost.querySelector(".assistant-panel-context")).toBeNull();
-  expect(homeHost.querySelector("openclaw-chat-pane")?.workContext).toBeUndefined();
+  expect(homeHost.querySelector("openclaw-chat-pane")?.workContext).toEqual({
+    page: "chat",
+    title: "Active task",
+  });
   chatInputOwnerForContext(context).claim("page");
   const annotation = {
     text: "Quoted from work chat",
@@ -176,7 +179,14 @@ it("registers as the Home dock selection target only while active as Home and wr
     expect(pane?.workContext).toBeUndefined();
   });
   setHomeDock(true);
-  await waitForSolid(() => expect(dock.resolveHomeSelection()).toBeTypeOf("function"));
+  await waitForSolid(() => {
+    expect(dock.resolveHomeSelection()).toBeTypeOf("function");
+    expect(view.container.querySelector("openclaw-chat-pane")?.workContext).toEqual({
+      page: "chat",
+      title: "Active task",
+    });
+  });
+  expect(homeHost.querySelector(".assistant-panel-context")).toBeNull();
 
   homeOpen = false;
   expect(dock.resolveHomeSelection()).toBeUndefined();
