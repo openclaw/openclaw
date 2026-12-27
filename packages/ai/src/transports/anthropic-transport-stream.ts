@@ -164,7 +164,7 @@ async function* parseAnthropicSseBody(
 
 async function readAnthropicMessagesErrorBody(response: Response): Promise<unknown> {
   try {
-    const text = (await readProviderErrorSnippet(response, "Anthropic Messages")) ?? "";
+    const text = (await readProviderErrorSnippet(response, "Anthropic Messages"))?.text ?? "";
     try {
       return JSON.parse(text);
     } catch {

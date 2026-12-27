@@ -251,41 +251,52 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     expect(result.errorMessage).toContain("429");
   });
 
-  it("defers headerless 429 responses whose google.rpc.RetryInfo delay exceeds the local cap", async () => {
-    await makeAuthorizedUserAdcEnv();
-    const tokenFetch = vi.fn(async () =>
-      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
-    );
-    guardedFetch.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          error: {
-            code: 429,
-            message: "Resource exhausted",
-            status: "RESOURCE_EXHAUSTED",
-            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "32s" }],
-          },
-        }),
-        { status: 429, headers: { "content-type": "application/json" } },
-      ),
-    );
+  it.each(["json", "event"])(
+    "defers 429 responses with a long RetryInfo delay in %s",
+    async (format) => {
+      await makeAuthorizedUserAdcEnv();
+      const tokenFetch = vi.fn(async () =>
+        Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+      );
+      const error = JSON.stringify({
+        error: {
+          code: 429,
+          message: "Resource exhausted",
+          status: "RESOURCE_EXHAUSTED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.RetryInfo",
+              retryDelay: format === "json" ? "32s" : "75s",
+            },
+          ],
+        },
+      });
+      guardedFetch.mockResolvedValueOnce(
+        format === "json"
+          ? new Response(error, { status: 429, headers: { "content-type": "application/json" } })
+          : new Response("event: error\ndata: " + error + "\n\n", {
+              status: 429,
+              headers: { "content-type": "text/event-stream", "retry-after": "1" },
+            }),
+      );
 
-    const streamFn = createGoogleVertexTransportStreamFn();
-    const stream = await streamFn(
-      makeVertexModel(),
-      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-      {
-        apiKey: "gcp-vertex-credentials",
-        maxRetryDelayMs: 60_000,
-        fetch: tokenFetch,
-      } as never,
-    );
-    const result = await stream.result();
+      const streamFn = createGoogleVertexTransportStreamFn();
+      const stream = await streamFn(
+        makeVertexModel(),
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        {
+          apiKey: "gcp-vertex-credentials",
+          maxRetryDelayMs: 60_000,
+          fetch: tokenFetch,
+        } as never,
+      );
+      const result = await stream.result();
 
-    expect(guardedFetch).toHaveBeenCalledTimes(1);
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toContain("429");
-  });
+      expect(guardedFetch).toHaveBeenCalledTimes(1);
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain("429");
+    },
+  );
 
   it("honors google.rpc.RetryInfo delay within the local cap before replaying", async () => {
     vi.useFakeTimers();

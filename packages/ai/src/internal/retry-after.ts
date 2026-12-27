@@ -1,4 +1,8 @@
-import { ownDataValue, visitRetryDetails } from "../utils/provider-failure.js";
+import {
+  MAX_GOOGLE_ERROR_DETAILS,
+  ownDataValue,
+  visitRetryDetails,
+} from "../utils/provider-failure.js";
 
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
@@ -276,7 +280,6 @@ export function hasExplicitRetryText(text: unknown, nowMs = Date.now()): boolean
 
 const GOOGLE_RETRY_DELAY_VALUE_RE = /^(\d+(?:\.\d{1,9})?)s$/;
 const GOOGLE_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
-const MAX_GOOGLE_ERROR_DETAILS = 16;
 
 function googleDetailDelaySeconds(detail: unknown, encoded = false): number | undefined {
   const type = ownDataValue(detail, "@type");
@@ -441,7 +444,8 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
     ownDataValue(ownDataValue(body, "error"), "message") ?? ownDataValue(body, "message");
   return maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
-    parseGoogleRetryDelaySeconds(body ?? params.bodyText),
+    // Framed errors carry the HTTP status separately from the event data.
+    parseGoogleRetryDelaySeconds(body ?? { status: params.status, body: params.bodyText }),
     parseRetryTextFloorSeconds(typeof message === "string" ? message : params.bodyText, nowMs),
   );
 }

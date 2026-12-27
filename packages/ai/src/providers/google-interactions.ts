@@ -35,6 +35,7 @@ import type {
   ToolCall,
 } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
+import { readClippedGoogleRetryDetails } from "../utils/provider-failure.js";
 import {
   buildGoogleInteractionsParams,
   normalizeGoogleInteractionsToolChoice,
@@ -452,8 +453,11 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       if (!response.ok) {
-        const errorText =
-          (await readProviderErrorSnippet(response, "Google Interactions API")) ?? "";
+        const snippet = await readProviderErrorSnippet(response, "Google Interactions API");
+        const errorText = snippet?.text ?? "";
+        const details = snippet?.truncated
+          ? readClippedGoogleRetryDetails(errorText, response.status)
+          : undefined;
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
@@ -465,6 +469,7 @@ export const streamGoogleInteractions: StreamFunction<
           {
             status: response.status,
             headers: response.headers,
+            ...(details?.length ? { details } : {}),
             ...(planErrorCode
               ? {
                   code: planErrorCode,

@@ -476,6 +476,43 @@ describe("google-interactions provider", () => {
     expect(result.retryAfterMs).toBe(60_000);
   });
 
+  it("keeps complete RetryInfo entries when later quota details exceed the diagnostic limit", async () => {
+    const retry = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
+    const quota = { "@type": "type.googleapis.com/google.rpc.QuotaFailure", id: "x".repeat(9000) };
+    const earlier = { message: 'ignore } ], { and escaped "details": [ inside a string' };
+    for (const [data, expected] of [
+      [{ error: { details: [earlier, retry, quota] } }, 75_000],
+      [{ error: { details: [retry, { ...retry, retryDelay: "90s" }], quota } }, 90_000],
+      [{ error: { details: [{ ...retry, incomplete: quota }] } }, 2_000],
+      [{ error: { details: [{ retryDelay: "75s" }, quota] } }, 2_000],
+      [{ error: { details: [{ nested: retry }, quota] } }, 2_000],
+      [{ request: { details: [retry, quota] } }, 2_000],
+      [{ error: { attempts: [{ details: [retry] }], quota } }, 2_000],
+    ] as const) {
+      const cancel = vi.fn();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(data)));
+        },
+        cancel,
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(body, {
+              status: 429,
+              headers: { "retry-after": "2" },
+            }),
+        ),
+      );
+      const result = await interactionResult("plan-token", { perUserQuota: true });
+      expect(result.retryAfterMs).toBe(expected);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(body.locked).toBe(false);
+    }
+  });
+
   it("reads only a bounded prefix of an oversized error body", async () => {
     const payload = new Uint8Array(1024 * 1024).fill(0x61);
     let pulled = 0;

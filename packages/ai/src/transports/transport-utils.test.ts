@@ -26,7 +26,9 @@ describe("Anthropic Messages error snippet cancellation", () => {
         },
       );
       const response = new Response(body);
-      let outcome: { value?: string; error?: unknown } | undefined;
+      let outcome:
+        | { value?: Awaited<ReturnType<typeof readProviderErrorSnippet>>; error?: unknown }
+        | undefined;
       const pending = readProviderErrorSnippet(response, "Anthropic Messages").then(
         (value) => {
           outcome = { value };
@@ -39,7 +41,9 @@ describe("Anthropic Messages error snippet cancellation", () => {
       try {
         await vi.advanceTimersByTimeAsync(boundary === "idle timeout" ? 10_000 : 0);
         expect(outcome).toEqual(
-          boundary === "byte limit" ? { value: `${"a".repeat(8192)}…` } : { error: timeoutError },
+          boundary === "byte limit"
+            ? { value: { text: `${"a".repeat(8192)}…`, truncated: true } }
+            : { error: timeoutError },
         );
         expect(cancelStarted).toBe(true);
         expect(response.body?.locked).toBe(false);

@@ -296,6 +296,25 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
       },
     });
 
+  it("uses the HTTP response status for a single framed retry instruction", () => {
+    const headers = new Headers({ "retry-after": "1" });
+    const frame = "event: error\r\ndata: " + retryInfo("75s") + "\r\n\r\n";
+    for (const status of [429, 503]) {
+      expect(responseFloor({ headers, status, bodyText: frame })).toBe(75);
+      expect(responseFloor({ headers, status, bodyText: "data: " + retryInfo("12s") })).toBe(12);
+      for (const bodyText of [
+        frame.replace("event: error", "event: update"),
+        "Invalid value: " + frame,
+        frame + frame,
+        JSON.stringify({ error: { message: frame } }),
+      ]) {
+        expect(responseFloor({ headers, status, bodyText })).toBe(1);
+      }
+    }
+    expect(responseFloor({ headers, status: 200, bodyText: frame })).toBe(1);
+    expect(responseFloor({ headers, bodyText: frame })).toBe(1);
+  });
+
   it.each([
     ["no evidence", {}, "", undefined],
     ["Retry-After header", { "retry-after": "1" }, "", 1],

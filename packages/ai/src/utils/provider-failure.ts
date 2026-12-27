@@ -1,3 +1,4 @@
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -225,6 +226,45 @@ function diagnosticBody(text: string, httpStatus: number | undefined) {
     }
   }
   return data.join("\n").trim();
+}
+
+export const MAX_GOOGLE_ERROR_DETAILS = 16;
+
+// A bounded HTTP read may end inside a later quota detail. Verify the
+// envelope with an empty array, then keep only complete entries. Never
+// complete a partial delay or look inside a request echo or an attempt.
+export function readClippedGoogleRetryDetails(text: string, status: number) {
+  const body = diagnosticBody(text, status).replace(/^\[\s*/, "");
+  const list = /"details"\s*:\s*\[/.exec(body);
+  if (!list) {
+    return undefined;
+  }
+  const offset = list.index + list[0].length;
+  const prefix = body.slice(0, offset);
+  const error =
+    asOptionalRecord(safeParseJsonRecord(prefix + "]}}")?.error) ??
+    safeParseJsonRecord(prefix + "]}");
+  if (!Array.isArray(error?.details)) {
+    return undefined;
+  }
+  const details: { "@type": string; retryDelay: string }[] = [];
+  let rest = body.slice(offset).trimStart();
+  for (let i = 0; i < MAX_GOOGLE_ERROR_DETAILS && rest.startsWith("{"); i++) {
+    const fragment = extractBalancedJsonPrefix(rest);
+    const detail = fragment && safeParseJsonRecord(fragment.json);
+    if (!fragment || !detail) {
+      break;
+    }
+    if (typeof detail["@type"] === "string" && typeof detail.retryDelay === "string") {
+      details.push({ "@type": detail["@type"], retryDelay: detail.retryDelay });
+    }
+    rest = rest.slice(fragment.endIndex + 1).trimStart();
+    if (!rest.startsWith(",")) {
+      break;
+    }
+    rest = rest.slice(1).trimStart();
+  }
+  return details;
 }
 
 // SDKs can serialize an array of errors. Only retry diagnostics use the
