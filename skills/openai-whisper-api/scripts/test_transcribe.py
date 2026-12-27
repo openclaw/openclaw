@@ -68,7 +68,11 @@ class _LoopbackRecorder:
                 return
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
 
     @property
     def base_url(self) -> str:
@@ -171,10 +175,20 @@ def _form_strings(curl_args: list[str]) -> list[str]:
 
 
 @REQUIRES_BASH_NODE
-@pytest.mark.parametrize("base_url", [None, "", "https://api.openai.com/v1/"])
+@pytest.mark.parametrize(
+    ("base_url", "expected_url"),
+    [
+        (None, "https://api.openai.com/v1/audio/transcriptions"),
+        ("", "https://api.openai.com/v1/audio/transcriptions"),
+        ("https://api.openai.com/v1/", "https://api.openai.com/v1/audio/transcriptions"),
+        ("https://api.openai.com:443/v1", "https://api.openai.com:443/v1/audio/transcriptions"),
+        ("https://api.openai.com:443/v1/", "https://api.openai.com:443/v1/audio/transcriptions"),
+    ],
+)
 def test_hosted_openai_default_uses_gpt_transcribe_with_json_and_languages_array(
     tmp_path: Path,
     base_url: str | None,
+    expected_url: str,
 ) -> None:
     result, curl_args, audio_file = _run_with_stub_curl(
         tmp_path,
@@ -182,7 +196,7 @@ def test_hosted_openai_default_uses_gpt_transcribe_with_json_and_languages_array
         base_url=base_url,
     )
     assert result.returncode == 0, result.stderr
-    assert "https://api.openai.com/v1/audio/transcriptions" in curl_args
+    assert expected_url in curl_args
     fields = _form_strings(curl_args)
     assert "model=gpt-transcribe" in fields
     assert "response_format=json" in fields
@@ -193,6 +207,49 @@ def test_hosted_openai_default_uses_gpt_transcribe_with_json_and_languages_array
     out_file = audio_file.with_suffix(".txt")
     assert result.stdout.strip() == str(out_file)
     assert out_file.read_text(encoding="utf-8") == "hello world"
+
+
+@REQUIRES_BASH_NODE
+def test_explicit_empty_model_is_preserved_on_hosted_openai(tmp_path: Path) -> None:
+    result, curl_args, audio_file = _run_with_stub_curl(
+        tmp_path,
+        ["--model", "", "--language", "en"],
+        base_url=None,
+        response_body="raw empty-model response\n",
+    )
+    assert result.returncode == 0, result.stderr
+    fields = _form_strings(curl_args)
+    assert "model=" in fields
+    assert "response_format=text" in fields
+    assert "language=en" in fields
+    assert "languages[]=en" not in fields
+    assert (
+        audio_file.with_suffix(".txt").read_text(encoding="utf-8") == "raw empty-model response\n"
+    )
+
+
+@REQUIRES_REAL_CURL
+def test_explicit_empty_model_is_preserved_on_compatible_endpoint_with_real_curl(
+    tmp_path: Path,
+) -> None:
+    result, requests, audio_file = _run_with_loopback(
+        tmp_path,
+        ["--model", "", "--language", "en"],
+        response_body="empty-model proxy transcript\n",
+        content_type="text/plain",
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(requests) == 1
+    assert requests[0]["fields"] == {
+        "file": ["fake-audio-bytes"],
+        "model": [""],
+        "response_format": ["text"],
+        "language": ["en"],
+    }
+    assert (
+        audio_file.with_suffix(".txt").read_text(encoding="utf-8")
+        == "empty-model proxy transcript\n"
+    )
 
 
 @REQUIRES_REAL_CURL

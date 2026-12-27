@@ -16,7 +16,16 @@ fi
 in="${1:-}"
 shift || true
 
-model=""
+api_base="${OPENAI_BASE_URL:-https://api.openai.com/v1}"
+api_base="${api_base%/}"
+case "$(printf '%s' "$api_base" | tr '[:upper:]' '[:lower:]')" in
+  https://api.openai.com/v1 | https://api.openai.com:443/v1)
+    model="gpt-transcribe"
+    ;;
+  *)
+    model="gpt-4o-transcribe"
+    ;;
+esac
 out=""
 language=""
 prompt=""
@@ -81,18 +90,6 @@ mkdir -p -- "$(dirname -- "$out")"
 if [[ -d "$out" || ( -e "$out" && ! -w "$out" ) || ( ! -e "$out" && ! -w "$(dirname -- "$out")" ) ]]; then
   echo "Cannot write output to $out. Choose a writable file with --out." >&2
   exit 1
-fi
-
-default_api_base="https://api.openai.com/v1"
-api_base="${OPENAI_BASE_URL:-$default_api_base}"
-api_base="${api_base%/}"
-
-if [[ "$model" == "" ]]; then
-  if [[ "$api_base" == "$default_api_base" ]]; then
-    model="gpt-transcribe"
-  else
-    model="gpt-4o-transcribe"
-  fi
 fi
 
 request_format="text"
