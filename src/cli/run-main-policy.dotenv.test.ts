@@ -60,6 +60,20 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     },
   );
 
+  it("retains the profile when dotenv changes home after the config path was selected", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "home", ".openclaw-work", "openclaw.json"));
+    const alternate = path.join(root, "alternate");
+    writeHomeFile(".openclaw-work/.env", `OPENCLAW_HOME=${alternate}\n`);
+    loadCliDotEnv();
+    expect(process.env.OPENCLAW_HOME).toBe(alternate);
+    expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe(
+      "openclaw --profile work doctor --fix",
+    );
+  });
+
   it("still loads dotenv for the state .env file", () => {
     writeHomeFile(".openclaw/.env", "OPENCLAW_GATEWAY_PASSWORD=from-state\n");
 

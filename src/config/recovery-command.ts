@@ -3,7 +3,7 @@ import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveEnvironmentKey } from "../shared/environment-key.js";
 import { appliedConfigEnvOwnership, findCaseInsensitiveEnvKey } from "./config-env-ownership.js";
 
-const dotEnvPaths = new WeakMap<object, Set<string>>();
+const dotEnvPathKey = new WeakMap<object, string>();
 const snapshotProfile = new AsyncLocalStorage<string>();
 
 function callerValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
@@ -25,18 +25,18 @@ export function withConfigReadProfile<T>(env: NodeJS.ProcessEnv, read: () => T):
 }
 
 export function recordConfigDotEnvPaths(env: NodeJS.ProcessEnv, appliedKeys: string[]): void {
+  const pathKeys = ["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_HOME"];
+  const applied =
+    process.platform === "win32" ? appliedKeys.map((key) => key.toUpperCase()) : appliedKeys;
+  if (!pathKeys.some((key) => applied.includes(key))) {
+    return;
+  }
+  const pathKey = pathKeys.find((key) => env[key]?.trim());
   const target = resolveEnvironmentKey(env);
-  for (const key of appliedKeys) {
-    const name = process.platform === "win32" ? key.toUpperCase() : key;
-    if (
-      name === "OPENCLAW_CONFIG_PATH" ||
-      name === "OPENCLAW_STATE_DIR" ||
-      name === "OPENCLAW_HOME"
-    ) {
-      const paths = dotEnvPaths.get(target) ?? new Set<string>();
-      paths.add(name);
-      dotEnvPaths.set(target, paths);
-    }
+  if (pathKey && applied.includes(pathKey)) {
+    dotEnvPathKey.set(target, pathKey);
+  } else {
+    dotEnvPathKey.delete(target);
   }
 }
 
@@ -45,8 +45,8 @@ export function formatConfigRecoveryCommand(
   env: NodeJS.ProcessEnv = process.env,
   fileProfile?: string,
 ): string {
-  const paths = dotEnvPaths.get(resolveEnvironmentKey(env));
-  const reloadDotEnv = paths && [...paths].some((key) => env[key]?.trim());
+  const pathKey = dotEnvPathKey.get(resolveEnvironmentKey(env));
+  const reloadDotEnv = pathKey && env[pathKey]?.trim();
   const profile = snapshotProfile.getStore() ?? selectedProfile(env);
   return formatRecoveryCommand(command, {
     OPENCLAW_PROFILE: reloadDotEnv
