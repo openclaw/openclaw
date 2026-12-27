@@ -230,6 +230,7 @@ export function beginSessionControllerSourceInjection(
     input.injection = undefined;
     input.phase = phase;
     if (!consumed && pending.withdrawal.signal.aborted) {
+      input.injectionWithdrawn = true;
       input.steer = undefined;
       input.steerNow = undefined;
     }
