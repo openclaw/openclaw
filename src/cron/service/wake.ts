@@ -16,8 +16,9 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
-import type { CronJob, CronStoredJob } from "../types.js";
+import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
+import { formatCronFailureAlertDeliveryNote } from "./failure-repair-brief.js";
 import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
@@ -278,10 +279,9 @@ export async function enqueueCronNotification(
   state: CronServiceState,
   notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport: true },
+  options?: { failedTransport: CronFailureNotificationDelivery },
 ): Promise<void> {
   const { job, kind } = notification;
-  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
   const failureRoute = kind === "failure-alert" ? notification.route : undefined;
   const owner = resolveCronNotificationQueueOwner(job, kind);
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
@@ -291,12 +291,25 @@ export async function enqueueCronNotification(
   const alertSession =
     failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
   const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
+  const failedTransport = options?.failedTransport;
   const privateFallback =
-    options?.failedTransport &&
+    failedTransport &&
     failureRoute &&
     (Boolean(alertSession?.conversationKey) ||
       failureRoute.target === "owner" ||
       failureRoute.directPolicy === "block");
+  const message = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
+  const text = failedTransport
+    ? [
+        message,
+        formatCronFailureAlertDeliveryNote(
+          "Failure alert delivery",
+          privateFallback ? failedTransport : { status: failedTransport.status },
+        ),
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : message;
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)

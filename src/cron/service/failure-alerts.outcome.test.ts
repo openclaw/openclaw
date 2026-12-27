@@ -363,12 +363,19 @@ describe("cron failure alert outcome write-back", () => {
   async function runFailure(params: {
     id: string;
     sendCronFailureAlert: SendCronFailureAlert;
-    privateFallback?: boolean;
+    fallbackAudience?: "blocked" | "creator" | "shared";
   }) {
     const store = fixtures.makeStorePath();
-    const job = createAlertJob({ id: params.id, dueAt });
-    if (params.privateFallback) {
+    const job: CronStoredJob = createAlertJob({ id: params.id, dueAt });
+    if (params.fallbackAudience === "blocked") {
       job.delivery = { mode: "announce", directPolicy: "block" };
+    } else if (params.fallbackAudience === "creator") {
+      job.agentId = "main";
+      job.sessionTarget = "session:agent:main:daily-report";
+      job.sourceConversation = {
+        sessionKey: "agent:main:creator",
+        sessionId: "creator",
+      };
     }
     await saveCronStore(store.storePath, { version: 1, jobs: [job] });
     const state = createAlertState({
@@ -808,9 +815,9 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
-  it.each([false, true])(
-    "redacts transport errors with private fallback %s",
-    async (privateFallback) => {
+  it.each(["shared", "blocked", "creator"] as const)(
+    "limits transport details for the %s fallback audience",
+    async (fallbackAudience) => {
       const err = new Error(
         `webhook rejected: token=abcdefghijklmnopqrstuvwxyz123456 ${"x".repeat(2_000)}`,
       );
@@ -831,7 +838,7 @@ describe("cron failure alert outcome write-back", () => {
       const { store, enqueueSessionEvent } = await runFailure({
         id: "alert-outcome-redacted-error",
         sendCronFailureAlert: send,
-        privateFallback,
+        fallbackAudience,
       });
       expect(send).toHaveBeenCalledOnce();
       await send.mock.results[0]?.value;
@@ -846,12 +853,19 @@ describe("cron failure alert outcome write-back", () => {
       expect(persisted).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
       const [fallbackMessage, target] = enqueueSessionEvent.mock.calls[0] ?? [];
       expect(fallbackMessage).toContain("Failure alert delivery: not-delivered.");
-      if (privateFallback) {
+      if (fallbackAudience === "shared") {
+        expect(fallbackMessage).not.toContain("webhook rejected");
+      } else {
         expect(target).toMatchObject({ deliver: false });
         expect(fallbackMessage).toContain("webhook rejected");
         expect(fallbackMessage).toContain("<prompt-data>");
-      } else {
-        expect(fallbackMessage).not.toContain("webhook rejected");
+        if (fallbackAudience === "creator") {
+          expect(target).toMatchObject({
+            sessionKey: "agent:main:creator",
+            requireExactSessionKey: true,
+          });
+          expect(fallbackMessage).toContain(" [truncated]");
+        }
       }
       expect(fallbackMessage).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
     },
