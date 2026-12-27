@@ -235,7 +235,10 @@ function configShapeReadFailure(params: {
     shape.mtime = params.stat.mtime.toISOString();
   }
   if (params.error) {
-    shape.error = redactSupportString(hideConfigNames(params.error), params.redaction);
+    shape.error = redactSupportString(
+      hideConfigNames(params.error, params.redaction),
+      params.redaction,
+    );
   }
   return shape;
 }
@@ -353,7 +356,7 @@ function readConfigExport(configPath: string, options: SupportRedactionContext):
 
 function redactErrorForSupport(error: unknown, redaction: SupportRedactionContext): string {
   const message = error instanceof Error ? error.message : String(error);
-  return redactSupportString(hideConfigNames(message), redaction);
+  return redactSupportString(hideConfigNames(message, redaction), redaction);
 }
 
 async function collectSupportSnapshot(params: {

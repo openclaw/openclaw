@@ -161,7 +161,7 @@ function addLogObjectFields(
 }
 
 function sanitizeLogString(value: string, redaction: SupportRedactionContext): string {
-  return redactSupportString(hideConfigNames(value), redaction, {
+  return redactSupportString(hideConfigNames(value, redaction), redaction, {
     maxLength: MAX_LOG_STRING_LENGTH,
     truncationSuffix: "",
   });

@@ -562,6 +562,10 @@ describe("diagnostic support redaction", () => {
       "channels.line.groups.<redacted>",
     ],
     [
+      "channels.slack.channels.lobby.bindings.acp: Legacy channel-local ACP bindings were removed; use top-level bindings[] entries.",
+      "channels.slack.channels.<redacted>: Legacy channel-local ACP bindings were removed; use top-level bindings[] entries.",
+    ],
+    [
       "reload refused, channels.line.groups.lobby is not allowed",
       "reload refused, channels.line.groups.<redacted>",
     ],
@@ -702,12 +706,22 @@ describe("diagnostic support redaction", () => {
     });
   });
 
+  it("keeps hiding a state folder that is named like a config path", () => {
+    const stateDir = "/srv/privco/channels.slack.dev";
+    const text = `Invalid config at ${stateDir}/openclaw.json: channels.irc.groups.lobby: invalid`;
+
+    expect(sanitizeSupportSnapshotValue({ detail: text }, { env: {}, stateDir })).toEqual({
+      detail:
+        "Invalid config at $OPENCLAW_STATE_DIR/openclaw.json: channels.irc.groups.<redacted>: invalid",
+    });
+  });
+
   it.each([
     "channels.irc.groups.lobby: invalid; ".repeat(20_000),
     "config change ".repeat(20_000) + "channels.irc.groups.lobby",
   ])("cleans every config path in a very long line", (text) => {
     const startedAt = performance.now();
-    const cleaned = hideConfigNames(text);
+    const cleaned = hideConfigNames(text, { env: {}, stateDir: "/srv/state" });
 
     expect(cleaned).not.toContain("lobby");
     expect(performance.now() - startedAt).toBeLessThan(5_000);

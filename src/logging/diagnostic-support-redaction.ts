@@ -37,7 +37,7 @@ const CHANNEL_CONFIG_PATH_RE = new RegExp(
   String.raw`\b(channels(?:\.[\w-]+|\["(?:[^"\\\n]|\\.)+"\]))` +
     String.raw`(?!(?<!modelByChannel)(?:\.(?:\*|(?!(?:accounts|${CHANNEL_PRIVATE_MAP_RE.source.slice(1, -1)})(?:\[|\.[^\n*]))[A-Za-z]+))+(?:[\s=,;)"'\x60!?>|]|[.:](?:\s|$)|$))` +
     String.raw`(?:(\.[A-Za-z][A-Za-z-]*)(?=\.[^\n]|\[)|(?=\[|\.\S|(?<=modelByChannel)\.\s))` +
-    String.raw`(?:(?:\.[A-Za-z_$][\w$:-]*|\["(?:[^"\\\n]|\\.)*"\]|\[\d+\])+(?=:\s(?:[Ee]mpty|[Ee]xpected|[Ii]nvalid|[Mm]issing|[Mm]ust|[Rr]equired|[Tt]oo|[Uu]nknown|[Uu]nrecognized)\b)|[^\n]*)`,
+    String.raw`(?:(?:\.[A-Za-z_$][\w$:-]*|\["(?:[^"\\\n]|\\.)*"\]|\[\d+\])+(?=:\s(?:[Ee]mpty|[Ee]xpected|[Ii]nvalid|Legacy|[Mm]issing|[Mm]ust|[Rr]equired|[Tt]oo|[Uu]nknown|[Uu]nrecognized)\b)|[^\n]*)`,
   "gu",
 );
 const UNKNOWN_SETTING_NAMES_RE =
@@ -378,8 +378,12 @@ export function redactTextForSupport(value: string): string {
     .replace(LONG_DECIMAL_ID_RE, "<redacted-id>");
 }
 
-export const hideConfigNames = (value: string, rawPaths = RAW_PATH_RE): string =>
-  value
+export const hideConfigNames = (
+  value: string,
+  redaction: SupportRedactionContext,
+  rawPaths = RAW_PATH_RE,
+): string =>
+  redactKnownPathPrefixesForSupport(value, redaction)
     .replace(UNKNOWN_SETTING_NAMES_RE, "$1<redacted>")
     .replace(/(\bchannels\.\w+\.defaultAccount=)"[^\n]*"/gu, "$1<redacted>")
     .replace(rawPaths, (_, before, tail) => before + tail.replace(/:\s+|(?<=\.\*)\s+|\n/gu, ":"))
@@ -735,7 +739,7 @@ function sanitizeSupportValue(
     const rawPaths = key === "path" ? /^()(channels[.[][\s\S]*)/u : undefined;
     return privateField || (config && value === REDACTED_SENTINEL)
       ? "<redacted>"
-      : redactSupportString(hideConfigNames(value, rawPaths), redaction);
+      : redactSupportString(hideConfigNames(value, redaction, rawPaths), redaction);
   }
   if (depth >= MAX_SUPPORT_SNAPSHOT_DEPTH) {
     return "<truncated>";
