@@ -26,6 +26,7 @@ import {
   resolveThinkingDisplayProfile,
   resolveThinkingProfileForSession,
   type ChatThinkingTarget,
+  resolveChatThinkingSelectState,
 } from "../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { draftCloudProfileSupportsExecutionMode, type DraftCloudProfile } from "./discovery.ts";
@@ -148,13 +149,32 @@ export function resolveDraftModelControls(params: {
       ),
     );
   const thinkingProfile = useSubmission ? submissionProfile : recovered;
+  const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
+  const thinkingDefaults = {
+    modelProvider: defaultTarget?.provider ?? null,
+    model: defaultTarget?.model ?? null,
+    contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
+    agentRuntime: thinkingProfile?.agentRuntime,
+    thinkingLevels: useSubmission ? submissionProfile?.thinkingLevels : recoveredLevels,
+    thinkingDefault: thinkingProfile?.thinkingDefault,
+  };
+  const offersReset = (profile: typeof thinkingDefaults) =>
+    resolveChatThinkingSelectState({
+      catalog: metadata.catalog,
+      defaults: profile,
+      session: thinkingSession,
+      sessionKey: "",
+      sessionsResult: null,
+    }).options.some((option) => !option.value);
   const keepThinkingReset =
-    params.recoverEffortLevels &&
     !useSubmission &&
-    Boolean(submissionProfile?.thinkingLevels?.length) &&
-    submissionProfile?.thinkingLevels?.every(
-      (level) => level.fallback || normalizeThinkingOptionValue(level.id) === "ultra",
-    );
+    !offersReset(thinkingDefaults) &&
+    offersReset({
+      ...thinkingDefaults,
+      agentRuntime: submissionProfile?.agentRuntime,
+      thinkingLevels: submissionProfile?.thinkingLevels,
+      thinkingDefault: submissionProfile?.thinkingDefault,
+    });
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -186,15 +206,10 @@ export function resolveDraftModelControls(params: {
       effectiveFastMode: selection.fastMode ?? entry?.effectiveFastMode,
     },
     thinkingDefaults: {
-      modelProvider: defaultTarget?.provider ?? null,
-      model: defaultTarget?.model ?? null,
-      contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
-      agentRuntime: thinkingProfile?.agentRuntime,
-      thinkingLevels: useSubmission ? submissionProfile?.thinkingLevels : recoveredLevels,
-      thinkingDefault: thinkingProfile?.thinkingDefault,
+      ...thinkingDefaults,
       ...(keepThinkingReset ? { keepThinkingReset } : {}),
     },
-    thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
+    thinkingSession,
   };
 }
 

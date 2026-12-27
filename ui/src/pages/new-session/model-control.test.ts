@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { CyberAccessProgram, GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
+import { resolveChatThinkingSelectState } from "../../lib/chat/thinking.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
@@ -1391,21 +1392,32 @@ it.each([
 });
 
 it.each([
-  { recoverEffortLevels: false, expected: undefined },
-  { recoverEffortLevels: true, expected: true },
-])("adds the Default reset only where effort levels recover %j", (input) => {
-  const { thinkingDefaults } = modelTarget.resolveDraftModelControls({
-    model: "openai/gpt-5.6-sol",
+  { picker: "the recovered default model", model: "", recover: true, expected: ",low,ultra" },
+  { picker: "a caller without recovery", model: "", recover: false, expected: ",ultra" },
+  {
+    picker: "another model with its own stops",
+    model: "openai/demo",
+    recover: true,
+    expected: "low,medium,ultra",
+  },
+])("adds Default only when recovery removed it from $picker", ({ model, recover, expected }) => {
+  const rows = [
+    { ...recoveredSol, thinkingLevels: levels(["low", "ultra"]) },
+    { ...recoveredSol, id: "demo", thinkingLevels: levels(["low", "medium", "ultra"]) },
+  ];
+  const { thinkingDefaults, thinkingSession } = modelTarget.resolveDraftModelControls({
+    model,
     selection: { contextWindow: "", thinkingLevel: "ultra" },
-    metadata: {
-      ...modelTarget.createEmptyDraftModelMetadata(),
-      hasSnapshot: true,
-      catalog: [recoveredSol],
-    },
+    metadata: { ...modelTarget.createEmptyDraftModelMetadata(), hasSnapshot: true, catalog: rows },
     agent: { ...startupRoster, thinkingLevels: placeholderLevels(["off", "low", "ultra"]) },
-    recoverEffortLevels: input.recoverEffortLevels,
+    recoverEffortLevels: recover,
   });
-  expect((thinkingDefaults as { keepThinkingReset?: boolean }).keepThinkingReset).toBe(
-    input.expected,
-  );
+  const { options } = resolveChatThinkingSelectState({
+    catalog: rows,
+    defaults: thinkingDefaults,
+    session: thinkingSession,
+    sessionKey: "",
+    sessionsResult: null,
+  });
+  expect(options.map(({ value }) => value).join(",")).toBe(expected);
 });
