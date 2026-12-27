@@ -229,6 +229,12 @@ export function createDiagnosticsTraceRuntime(
       activeSpan?.spanContext() ?? retainedTrustedSpanContext(traceContext, traceContext.spanId);
     return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
   };
+  const messageParentContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) => {
+    const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
+    return parent === null && !internalOrTrustedTraceContext(evt, metadata)?.localParent
+      ? internalOrTrustedExplicitParentContext(evt, metadata)
+      : parent;
+  };
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -412,6 +418,7 @@ export function createDiagnosticsTraceRuntime(
     activeTrustedParentContext,
     activeInternalOrTrustedContext,
     exportedInternalOrTrustedContext,
+    messageParentContext,
     exportedSpanContextForDiagnosticTraceContext,
     trackInternalOrTrustedSpan,
     takeTrackedTrustedSpan,

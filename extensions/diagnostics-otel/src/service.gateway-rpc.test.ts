@@ -133,6 +133,29 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   }
   expect(resolve?.(probe)).toBeUndefined();
   expect(resolve?.(run.trace)?.spanId).toBe(child.spanContext().spanId);
+  for (const started of [true, false]) {
+    const late = {
+      channel: "hook",
+      trace: structuredClone(createChildDiagnosticTraceContext(probe)),
+    };
+    if (started) {
+      emit({ type: "message.dispatch.started", ...late, source: "http" });
+    }
+    emit({ type: "message.processed", ...late, ...completed });
+  }
+  await waitForDiagnosticEventsDrained();
+  const lateMessages = sdk.exporter
+    .getFinishedSpans()
+    .filter(
+      (span) =>
+        span.name === "openclaw.message.processed" &&
+        span.attributes["openclaw.channel"] === "hook",
+    );
+  expect(lateMessages.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(lateMessages.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    true,
+    true,
+  ]);
 });
 
 test("marks only unresolved local parents, not intentional roots", async () => {
