@@ -1040,6 +1040,76 @@ it("leaves an ordinary chat's pending link alone when an Incognito chat is refus
   });
 });
 
+it.each(["--code", "local callback"] as const)(
+  "leaves a chat's sign-in to the Gateway when it is finished offline: %s",
+  async (path) => {
+    await withTempHome("openclaw-mcp-offline-chat-", async () => {
+      const fixture = await startOAuthFixture();
+      const { issuer, tokenRequests } = fixture;
+      const redirectUrl = `http://127.0.0.1:${await getFreePort()}/oauth/callback`;
+      const server = {
+        enabled: false,
+        url: `${issuer}/mcp`,
+        transport: "streamable-http",
+        auth: "oauth",
+        oauth: { redirectUrl: path === "--code" ? `${issuer}/occupied` : redirectUrl },
+      } as const;
+      const cfg: OpenClawConfig = { mcp: { servers: { fixture: server } } };
+      const { storeKey } = operatorMcpOAuthIdentity("fixture", server.url);
+      const chat = { cfg, serverName: "fixture", serverEnabled: true, session: chatSession };
+      const manual = ["login", "fixture", "--code", "fixture-code", "--issuer", issuer];
+      const signInUrl = createDeferred<string>();
+      vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
+        if (String(line).startsWith(`${issuer}/authorize`)) {
+          signInUrl.resolve(String(line));
+        }
+      });
+      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      const { run, set } = createCli();
+      await set(server);
+      selectInSession(true);
+      try {
+        let callback: URL;
+        if (path === "--code") {
+          callback = await approve(chat);
+          await expect(run(...manual)).rejects.toMatchObject({ code: 1 });
+        } else {
+          const waiting = expect(run("login", "fixture")).rejects.toMatchObject({ code: 1 });
+          const offline = await signInUrl.promise;
+          callback = await approve(chat);
+          await fetch(offline);
+          await waiting;
+        }
+        const reported = error.mock.calls.map(([line]) => String(line)).join("\n");
+        expect(reported).toContain("was started in a chat");
+        expect(reported).toContain("openclaw mcp login fixture");
+        expect(reported).not.toContain(chatSession.sessionKey);
+        expect(tokenRequests).toEqual([]);
+        const kept = await readMcpOAuthStore(storeKey);
+        expect(kept.tokens).toBeUndefined();
+        expect(kept.authorizationSession).toMatchObject(chatSession);
+        expect(await readMcpOAuthPendingAuthorization(callback.searchParams.get("state")!)).toBe(
+          storeKey,
+        );
+
+        if (path === "--code") {
+          await run("login", "fixture");
+          await fetch(await signInUrl.promise, { redirect: "manual" });
+          expect((await readMcpOAuthStore(storeKey)).authorizationSession).toBeUndefined();
+          await run(...manual);
+          expect((await readMcpOAuthStore(storeKey)).tokens).toBeDefined();
+          expect(await finishInBrowser(callback, cfg)).toMatchObject({ status: 404 });
+        } else {
+          await fetch(kept.lastAuthorizationUrl!, { redirect: "manual" });
+          expect(await finishInBrowser(callback, cfg)).toMatchObject({ status: 200 });
+        }
+      } finally {
+        await fixture.close();
+      }
+    });
+  },
+);
+
 const missingSecret = `Set the missing environment variable ${secretRef.id}`;
 
 async function withSavedRegisteredSignIn(

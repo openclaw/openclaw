@@ -1,6 +1,8 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawStateLeaseWorkerAuthority } from "../state/openclaw-state-lease-worker-owner.js";
 import {
   type OpenClawStateAsyncLeaseContext,
@@ -9,7 +11,10 @@ import {
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
-import { readMcpOAuthAuthorizationState } from "./mcp-oauth-authorization-facts.js";
+import {
+  readMcpOAuthAttemptSession,
+  readMcpOAuthAuthorizationState,
+} from "./mcp-oauth-authorization-facts.js";
 import { hasStoredMcpOAuthCallbackRelay } from "./mcp-oauth-callback-relay.js";
 import {
   McpOAuthDiagnosticError,
@@ -581,9 +586,17 @@ export async function completeMcpOAuthAuthorization(
 ): Promise<"authorized"> {
   const storeKey = identity.storeKey;
   return await withMcpOAuthLease<"authorized">(storeKey, async (lease, context) => {
-    return await completeMcpOAuthAuthorizationUnderLease(identity, config, input, lease, context);
+    return await completeMcpOAuthAuthorizationUnderLease(identity, config, input, lease, context, {
+      login: undefined,
+      assertAdmitted: undefined,
+    });
   });
 }
+
+type McpOAuthCompletionAuthority = {
+  login: McpOAuthLoginLifecycle | undefined;
+  assertAdmitted: (() => void) | undefined;
+};
 
 async function completeMcpOAuthAuthorizationUnderLease(
   identity: McpOAuthIdentity,
@@ -591,8 +604,7 @@ async function completeMcpOAuthAuthorizationUnderLease(
   input: { code: string; iss?: string },
   lease: OpenClawStateAsyncLeaseContext,
   context: OpenClawStateWorkerContext,
-  login?: McpOAuthLoginLifecycle,
-  assertAdmitted?: () => void,
+  { login, assertAdmitted }: McpOAuthCompletionAuthority,
 ): Promise<"authorized"> {
   const authorizationCode = normalizeOptionalString(input.code);
   if (!authorizationCode) {
@@ -610,6 +622,13 @@ async function completeMcpOAuthAuthorizationUnderLease(
     !isMcpOAuthStoreBoundToClient(store, configuredMcpOAuthClient(config.oauth))
   ) {
     throw new Error("Missing MCP OAuth authorization session. Run the login flow again.");
+  }
+  if (!assertAdmitted && readMcpOAuthAttemptSession(store)) {
+    const command = formatCliCommand(`openclaw mcp login ${quoteCliArg(identity.serverName)}`);
+    throw new McpOAuthClientConfigError(
+      `This sign-in to MCP server "${identity.serverName}" was started in a chat, so only a running Gateway can finish it. ` +
+        `Start the Gateway and open the redirect address again, or run ${command} to start a new sign-in.`,
+    );
   }
   assertMcpOAuthClientRedirect(identity.serverName, config.oauth, store.redirectUrl);
   const pendingChallenge = store.pendingAuthorizationChallenge;
@@ -696,8 +715,7 @@ export async function completeOAuthCallback(
           input,
           lease,
           context,
-          login,
-          assertAdmitted,
+          { login, assertAdmitted },
         );
         login?.assertCurrent();
         return result;
