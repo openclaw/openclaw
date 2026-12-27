@@ -15,7 +15,7 @@ export async function requestCloudWorkerStop(
   client: Pick<GatewayBrowserClient, "request">,
   session: { key: string; agentId?: string },
   startup: Pick<ApplicationPlacementStartup, "pause">,
-  discardUnsaved: boolean,
+  discardUnsaved = false,
 ): Promise<void> {
   startup.pause(session.key, t("sessionsView.initialTurnPausedByWorkerStop"), recoveryAccess);
   await client.request(
