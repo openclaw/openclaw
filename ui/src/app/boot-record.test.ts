@@ -457,7 +457,7 @@ describe("Control UI boot record", () => {
       expect(error).toHaveBeenCalledOnce();
     },
   );
-  it.each(["timeout", "removal"])("settles pending legacy identity on %s", async (end) => {
+  it.each(["timeout", "removal", "first save"])("settles pending identity: %s", async (end) => {
     const { gateway, current, scope, key, rejected } = createConnection();
     const saved = makeBootRecord(scope, { authMethod: "device-token" });
     localStorage.setItem(key, JSON.stringify(saved));
@@ -474,8 +474,9 @@ describe("Control UI boot record", () => {
     expect(localStorage.getItem(key)).not.toBeNull();
     const peer = makeBootRecord(scope, { recoveryScope: "account-b" });
     localStorage.setItem(key + "#token", JSON.stringify(peer));
-    storageChange(key + "#token", { ...peer, savedAt: peer.savedAt - 1 }, peer);
-    if (end === "removal") {
+    const previous = end === "first save" ? null : { ...peer, savedAt: peer.savedAt - 1 };
+    storageChange(key + "#token", previous, peer);
+    if (end !== "timeout") {
       localStorage.removeItem(key);
       storageChange(key, saved, null);
       expect(gateway.snapshot.phase).toBe("stopped");

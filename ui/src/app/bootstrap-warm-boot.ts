@@ -44,7 +44,7 @@ export function subscribeWarmBootConnection(
         if (sameBootRecordOwner(replacement, currentOwner)) {
           if (
             !sameBootRecordOwner(replacement, capturedOwner) &&
-            (!retiredOwner || sameBootRecordOwner(retiredOwner, capturedOwner))
+            (!external || sameBootRecordOwner(retiredOwner, capturedOwner))
           ) {
             admittedOwner = undefined;
           }
