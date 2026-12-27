@@ -585,7 +585,7 @@ async function executeAgentTurnInternalLoop(
   if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
       const metadata = getReplyPayloadMetadata(payload);
-      if (metadata?.providerNoticeRendered) {
+      if (metadata?.providerNoticeSentence) {
         continue;
       }
       const failure = metadata?.providerFailure;
@@ -597,7 +597,7 @@ async function executeAgentTurnInternalLoop(
   }
   const hasPreservedContent = runResult.payloads?.some((payload) =>
     payload.isError
-      ? getReplyPayloadMetadata(payload)?.providerNoticeRendered
+      ? getReplyPayloadMetadata(payload)?.providerNoticeSentence
       : !payload.isReasoning && hasOutboundReplyContent(payload, { trimText: true }),
   );
   if (!sharedFailureRendered && !hasPreservedContent) {

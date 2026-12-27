@@ -130,6 +130,9 @@ export function prepareProviderFailurePayload(
         model: payload.failure.model,
       }),
   });
+  if (metadata?.providerNoticeSentence) {
+    notice.sentence = metadata.providerNoticeSentence;
+  }
   const prepared = copyReplyPayloadMetadata(payload, {
     ...payload,
     text: renderProviderFailureChannelText(

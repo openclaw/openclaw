@@ -240,6 +240,7 @@ export type ReplyInputLane = {
 };
 
 export type ReplyPayloadMetadata = {
+  providerNoticeSentence?: string;
   providerNoticeRendered?: true;
   silentReply?: true;
   postCompactionModelFailure?: true;

@@ -140,12 +140,23 @@ describe("provider failures in configured shared rooms", () => {
     if (returned?.length !== 1 || !returned[0]) {
       throw new Error("Expected one returned failure notice");
     }
-    const notice = prepareProviderFailurePayload(returned[0], { channel: sessionCtx.Provider });
+    const preview = prepareProviderFailurePayload(returned[0], { preview: true });
+    expect(preview.text).toBe(text);
+    const authorized = sessionCtx.ChatType === "direct";
+    const notice = prepareProviderFailurePayload(preview, {
+      channel: sessionCtx.Provider,
+      cfg: { gateway: { publicOrigin: "https://gateway.example" } },
+      ...(authorized ? { allowedRecovery: ["switch_model"] as const, fallbackSetting: {} } : {}),
+    });
+    const actions = authorized
+      ? " Send /model to choose another model, or [set up a fallback model](<https://gateway.example/settings/model-providers#agents.defaults.model.fallbacks>)."
+      : "";
     expect(notice).toMatchObject({
-      text,
+      text: `> ${text}${actions}`,
       isError: true,
       failure: { provider: "external", model: "requested-model", failoverReason: "rate_limit" },
     });
+    expect(prepareProviderFailurePayload(notice)).toBe(notice);
   });
 
   it.each([
