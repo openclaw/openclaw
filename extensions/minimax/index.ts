@@ -195,7 +195,6 @@ function resolveMinimaxUsageOptions(
   const accountRoute =
     (owner && getProviderBaseUrl(ctx.config, owner)) ??
     (cnOwner && getProviderBaseUrl(ctx.config, cnOwner));
-  // Setup writes a regional API URL. It must not displace a configured usage proxy.
   const proxy = owner
     ? [accountRoute, shared].find((url) => url && !resolveMiniMaxRegionFromBaseUrl(url))
     : undefined;
@@ -210,7 +209,6 @@ function resolveMinimaxUsageOptions(
       : { baseUrl: configured ?? getOAuthEndpoints(region.region).baseUrl };
   }
   if (cnOwner || owner === API_PROVIDER_ID) {
-    // Setup records the region in these two reserved IDs but shares one provider URL.
     const region = cnOwner
       ? "cn"
       : (["cn", "global"] as const).find((key) => API_KEY_PROFILE_IDS[key] === ctx.authProfileId);

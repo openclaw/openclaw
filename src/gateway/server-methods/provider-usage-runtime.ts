@@ -43,7 +43,6 @@ function sortedRecordEntries<T>(value: Record<string, T> | undefined) {
   return Object.entries(value ?? {}).toSorted(([left], [right]) => left.localeCompare(right));
 }
 
-// Hooks may append private diagnostics to a status or wrap it in an exception.
 export function publicUsageError(error: string): string {
   switch (error) {
     case "Timeout":

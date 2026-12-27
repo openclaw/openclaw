@@ -180,7 +180,6 @@ export function accountUsageMethod(
 }
 
 export function isOrganizationUsage({ profiles, usage }: ModelProviderCard): boolean {
-  // A saved profile can report its own daily costs and spend alongside its quota.
   if (usage?.usageSource === "profile" || usage?.authProfileId) {
     return false;
   }
@@ -198,7 +197,6 @@ export function hasIndependentUsage(card: ModelProviderCard): boolean {
   if (card.usage?.authProfileId) {
     return false;
   }
-  // A provider setting can point at the same saved key that owns an account row.
   return (
     Boolean(card.apiKey) ||
     card.configApiKeys.some(
@@ -215,7 +213,6 @@ export function hasIndependentUsage(card: ModelProviderCard): boolean {
 }
 
 export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
-  // Read-only viewers get the source of a reading without permission to read individual accounts.
   if (
     card.profiles.length > 1 &&
     (card.usage?.usageSource === "profile" || card.usage?.authProfileId)

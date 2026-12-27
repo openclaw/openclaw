@@ -574,7 +574,6 @@ function usageProfileTypes(
   if (!types || !policies) {
     return types;
   }
-  // A shared transport credential cannot identify any one saved account.
   return Object.fromEntries(
     Object.entries(types).filter(([id]) => {
       if (!policies[id]?.appliesToUsage) {

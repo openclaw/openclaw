@@ -160,7 +160,6 @@ export async function fetchClaudeWebUsage(
   return {
     provider: "anthropic",
     displayName: PROVIDER_LABELS.anthropic,
-    // The web login can belong to a different account than the saved credential.
     usageSource: "provider",
     windows,
   };

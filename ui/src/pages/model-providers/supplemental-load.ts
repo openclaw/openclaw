@@ -37,7 +37,6 @@ export class ModelProviderSupplementalLoader {
       providerUsageFailed: previous?.providerUsageFailed ?? data.providerUsageFailed,
     });
     this.options.setDataClient(client);
-    // A targeted sign-in refresh can carry the previous summary through unchanged.
     if (
       data.providerUsageFailed ||
       (data.providerUsage !== null && data.providerUsage !== previous?.providerUsage)
@@ -95,7 +94,6 @@ export class ModelProviderSupplementalLoader {
           ) {
             return false;
           }
-          // Read-only viewers can see a profile summary without its account controls.
           return (
             card.usage?.usageSource === "profile" ||
             (!hasIndependentUsage(card) &&
@@ -107,7 +105,6 @@ export class ModelProviderSupplementalLoader {
         })
         .map((card) => card.id),
     );
-    // The first sign-in has no old row to retire. It still needs the bounded summary retry.
     this.options.refreshPolicy.restartProviderRetries();
     if (!affected.size) {
       if (this.request) {

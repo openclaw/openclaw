@@ -73,7 +73,6 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
       authStore: store,
       providers: [provider],
       requiredAuthProfileId: profileId,
-      // A renewal can rotate an opaque token. Compare the current store to the credential actually used.
       onResolvedOAuthFingerprint: (fingerprint) => {
         identity = fingerprint;
       },
@@ -92,7 +91,6 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
     }
     authority.assertCurrent();
     if (!snapshot?.authProfileId || snapshot.error) {
-      // Timeout and auth failures can precede selection. Never return upstream text or unbound data.
       const reason = providers.length ? snapshot?.error : "No usage data";
       respondError(respond, ErrorCodes.UNAVAILABLE, accountUsageFailure(reason, credential.type));
       return;

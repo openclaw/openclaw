@@ -250,7 +250,6 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
     }
     const value = normalizeSecretInput(resolved?.apiKey);
     if (value && !isNonSecretApiKeyMarker(value)) {
-      // Hooks can pick any candidate. Attribute only the key they actually return.
       if (
         resolved?.profileId === profileId &&
         resolved.provider === credential.provider &&

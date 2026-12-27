@@ -290,7 +290,6 @@ export function createModelProviders(
     refresh: (providerId) => {
       const cards = presentation().cards;
       supplemental.retireAccountUsage(cards, { providerId });
-      // A successful sign-in can replace a credential without changing its profile ID.
       const provider = cards.find((card) => card.id === providerId);
       if (provider) {
         invalidateAccountReadings(provider.profiles.map((profile) => profile.profileId));
@@ -425,7 +424,6 @@ export function createModelProviders(
       context.gateway.subscribeEvents((event) => {
         const agentId = state.selectedAgentId;
         if (modelAuthEventInvalidates(event, agentId)) {
-          // Credential publications identify the agent, but not the changed profile.
           supplemental.retireAccountUsage(presentation().cards);
           setCredentialEpoch((epoch) => epoch + 1);
         } else if (!modelCatalogEventInvalidation(event, { agentId })) {
