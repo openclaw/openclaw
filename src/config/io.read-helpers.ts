@@ -203,10 +203,7 @@ function recordShadowedMcpTraceTargets(parsed: unknown, event: ConfigIncludeReso
     return event;
   }
   const shadowedMcpTraceTargets = Object.keys(inherited).filter(
-    (name) =>
-      Object.hasOwn(overrides, name) &&
-      typeof overrides[name] === "string" &&
-      overrides[name] !== inherited[name],
+    (name) => Object.hasOwn(overrides, name) && typeof overrides[name] === "string",
   );
   return shadowedMcpTraceTargets.length ? { ...event, shadowedMcpTraceTargets } : event;
 }

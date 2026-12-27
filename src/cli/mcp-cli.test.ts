@@ -305,8 +305,8 @@ it.each(["included", "mixed", "root"] as const)(
   },
 );
 
-it.each(["fallback", "empty", "nested", "shadowed"] as const)(
-  "keeps the grant-map include when removing the last root override (%s)",
+it.each(["fallback", "empty", "nested", "nested-empty", "shadowed"] as const)(
+  "keeps the grant-map include and pins any shadowed grant across launch edits (%s)",
   async (layout) => {
     const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
     const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
@@ -316,31 +316,28 @@ it.each(["fallback", "empty", "nested", "shadowed"] as const)(
     const grant: string = await readJson("show", "local", "--trace-target");
     const file = path.join(path.dirname(configPath), "targets.json");
     const { mcpStdioTraceTarget } = await import("../agents/mcp-trace-target.test-support.js");
-    const shadowed = layout === "shadowed";
-    const included =
-      layout === "empty"
-        ? {}
-        : { local: shadowed ? mcpStdioTraceTarget("local", replacement) : grant };
-    if (shadowed) {
-      expect(included.local).toMatch(/^stdio:/);
-      expect(included.local).not.toBe(grant);
-    }
+    const nested = layout === "nested" || layout === "nested-empty";
+    const shadowed = layout !== "empty" && layout !== "nested-empty";
+    const nextGrant = mcpStdioTraceTarget("local", replacement);
+    expect(nextGrant).toMatch(/^stdio:/);
+    expect(nextGrant).not.toBe(grant);
+    const included = shadowed ? { local: layout === "shadowed" ? nextGrant : grant } : {};
     const outer = path.join(path.dirname(configPath), "outer.json");
     const outerContents = JSON.stringify({ logging: { level: "info" } });
-    if (layout === "nested") {
+    if (nested) {
       await fs.writeFile(outer, outerContents);
     }
     await writeFixtureJson(file, included);
     const before = await fs.readFile(file, "utf8");
     const directive = { $include: "./targets.json" };
     await writeFixtureJson(configPath, {
-      ...(layout === "nested" ? { $include: "./outer.json" } : {}),
+      ...(nested ? { $include: "./outer.json" } : {}),
       mcp: { servers: { local }, traceContextTargets: { ...directive, local: grant } },
     });
     await setServer(replacement, "local");
     expect(await fs.readFile(file, "utf8")).toBe(before);
     const root = JSON.parse(await fs.readFile(configPath, "utf8"));
-    if (layout === "nested") {
+    if (nested) {
       expect(await fs.readFile(outer, "utf8")).toBe(outerContents);
       expect(root.$include).toBe("./outer.json");
       expect(root.logging).toBeUndefined();
@@ -351,6 +348,15 @@ it.each(["fallback", "empty", "nested", "shadowed"] as const)(
     }
     expect(resolveMcpTraceTarget(saved.config.mcp, "local", replacement)).toBeUndefined();
     expect(saved.config.mcp?.traceContextTargets).toEqual(shadowed ? { local: grant } : included);
+    if (shadowed) {
+      await writeFixtureJson(file, { local: nextGrant });
+      const updated = await listConfiguredMcpServers();
+      if (!updated.ok) {
+        throw new Error(updated.error);
+      }
+      expect.soft(resolveMcpTraceTarget(updated.config.mcp, "local", replacement)).toBeUndefined();
+      expect.soft(updated.config.mcp?.traceContextTargets).toEqual({ local: grant });
+    }
     expect(root.mcp).toEqual({
       servers: { local: replacement },
       traceContextTargets: shadowed ? { ...directive, local: grant } : directive,
