@@ -15,7 +15,7 @@ import { findCodeRegions } from "../shared/text/code-ranges.js";
 import type { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
-const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
+const MEDIA_TOKEN_RE = /\bMEDIA:\s*([^\n]+)/i;
 
 type MediaDirectiveMode = boolean | "redact-plain" | "redact-all";
 
@@ -439,10 +439,17 @@ function unwrapQuoted(value: string): string | undefined {
 }
 
 function parseMediaReferences(
-  payload: string,
+  rawPayload: string,
   onReference?: (filename: string, start: number, quoted: boolean) => void,
 ) {
-  const quotedList = readQuotedMediaReferenceList(payload);
+  let payload = rawPayload;
+  let leadOffset = 0;
+  let quotedList = readQuotedMediaReferenceList(payload);
+  if (quotedList === null && payload.startsWith("`")) {
+    payload = payload.slice(1);
+    leadOffset = 1;
+    quotedList = readQuotedMediaReferenceList(payload);
+  }
   const stripped = unwrapQuoted(payload);
   const unwrapped = quotedList ? undefined : stripped;
   const payloadValue = unwrapped ?? payload;
@@ -467,9 +474,10 @@ function parseMediaReferences(
     if (onReference) {
       const start = payload.indexOf(part, cursor);
       cursor = start + part.length;
+      const reference = quotedPart !== undefined && part.startsWith("`") ? part : candidate;
       onReference(
-        candidate,
-        start + part.indexOf(candidate),
+        reference,
+        leadOffset + start + (reference === part ? 0 : part.indexOf(candidate)),
         unwrapped !== undefined || quotedPart !== undefined,
       );
     }
@@ -490,7 +498,7 @@ function parseMediaReferences(
     const fallback = cleanCandidate(payloadValue);
     if (isValidMedia(fallback, { allowSpaces: true })) {
       media[0] = fallback;
-      onReference?.(fallback, payload.indexOf(fallback), false);
+      onReference?.(fallback, leadOffset + payload.indexOf(fallback), false);
       invalidParts.length = 0;
     }
   }
@@ -499,7 +507,7 @@ function parseMediaReferences(
     const fallback = unwrapped ?? cleanCandidate(payloadValue);
     if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
       media.push(fallback);
-      onReference?.(fallback, payload.indexOf(fallback), unwrapped !== undefined);
+      onReference?.(fallback, leadOffset + payload.indexOf(fallback), unwrapped !== undefined);
       invalidParts.length = 0;
     }
   }
