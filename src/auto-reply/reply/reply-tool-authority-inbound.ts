@@ -182,16 +182,18 @@ export function captureReplyToolAuthorityContinuation({
         ...continuation.caller,
         messageChannel: continuation.caller.originatingChannel,
       });
+  const imageDelivery =
+    provenance?.kind === "inter_session" && provenance.sourceTool === "image_generate";
   if (
     continuation &&
-    ((continuation.imageRequesterOnly &&
-      (!completionRequester || provenance?.sourceTool !== "image_generate")) ||
-      (provenance?.sourceTool === "image_generate" &&
-        !matchesImageSender(wakeRequesterOrigin, {
-          messageProvider: ingressChannel,
-          accountId: continuation.caller.agentAccountId,
-          senderId: continuation.caller.senderId,
-        })))
+    (imageDelivery || continuation.imageRequesterOnly) &&
+    (!imageDelivery ||
+      !completionRequester ||
+      !matchesImageSender(wakeRequesterOrigin, {
+        messageProvider: ingressChannel,
+        accountId: continuation.caller.agentAccountId,
+        senderId: continuation.caller.senderId,
+      }))
   ) {
     throw new MessageInjectionPolicyMismatchError("requester-mismatch");
   }

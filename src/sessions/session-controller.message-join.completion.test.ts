@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../agents/harness/tool-authority-preparation.js";
@@ -33,6 +34,7 @@ import { testing } from "./session-controller.test-support.js";
 afterEach(() => testing.resetSessionControllerForTest());
 
 type Case = {
+  subagentAdmin?: true;
   wake?: "exec" | "cron";
   sourceTool?: "subagent_announce" | "sessions_send" | "image_generate";
   sender?: string;
@@ -71,6 +73,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     "requester in a different working directory keeps a followup",
     "deferred",
     { settleCwd: "other" },
+  ],
+  [
+    "another admin waits for subagent image delivery",
+    "deferred",
+    { sourceTool: "image_generate", sender: "bob", subagentAdmin: true },
   ],
   ["requester guides an image completion", "accepted", { sourceTool: "image_generate" }],
   ["requester guides a public announce", "accepted", { sourceTool: "subagent_announce" }],
@@ -133,7 +140,9 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
   ["private completion keeps a followup", "rejected", { hidden: true }],
 ])("steers a requester completion turn: %s", async (name, outcome, c) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const key = `agent:main:completion-${name.replaceAll(" ", "-")}`;
+    const key = c.subagentAdmin
+      ? "agent:main:subagent:visible"
+      : `agent:main:completion-${name.replaceAll(" ", "-")}`;
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
       ...(c.collaborative ? { messages: { queue: { allowCollaborativeSteering: true } } } : {}),
@@ -322,7 +331,16 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
         collaborativeCaller: c.collaborative ? inbound : undefined,
         continuation: {
           kind: "continuation",
-          caller,
+          caller: c.subagentAdmin
+            ? {
+                ...caller,
+                operatorAuthority: createTestOperatorAuthority({
+                  profileId: "bob",
+                  scopes: ["operator.admin"],
+                  source: {},
+                }),
+              }
+            : caller,
           config: cfg,
           executionSelection: captureReplyExecutionSelection({
             run: incoming.run,
@@ -333,6 +351,9 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       try {
         if (outcome === "deferred") {
           expect(joined.kind).toBe("deferred");
+          if (c.subagentAdmin) {
+            expect(joined).toMatchObject({ reason: "requester-mismatch" });
+          }
           if (c.settleCwd === "other") {
             expect(joined).toMatchObject({ reason: "execution-settings-changed" });
           }
