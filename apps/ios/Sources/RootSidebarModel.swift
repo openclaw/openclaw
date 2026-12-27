@@ -611,9 +611,11 @@ final class RootSidebarModel {
         }
     }
 
-    func refreshSessions(appModel: NodeAppModel) async {
+    func refreshSessions(appModel: NodeAppModel, reloadingGroups: Bool = true) async {
         self.shareDestinationsOwner = appModel
-        await appModel.sessionGroups.refresh(appModel: appModel)
+        if reloadingGroups || appModel.sessionGroups.needsRefresh(appModel: appModel) {
+            await appModel.sessionGroups.refresh(appModel: appModel)
+        }
         let authority = appModel.operatorAuthorityGeneration
         let owner = appModel.sidebarOwner
         self.rosterGeneration &+= 1
@@ -729,6 +731,7 @@ final class RootSidebarModel {
                 subscription?.cancel()
                 let current = await Self.makeSessionEventSubscription(gateway: appModel.operatorSession)
                 subscription = current
+                appModel.sessionGroups.invalidate()
                 return current.events
             },
             subscribe: {
@@ -825,12 +828,14 @@ final class RootSidebarModel {
     func handleSessionEvent(_ frame: EventFrame, appModel: NodeAppModel) async -> Bool {
         guard let event = OpenClawChatGatewayPayloadCodec.event(from: frame) else {
             if frame.event == "sessions.changed" {
+                appModel.sessionGroups.invalidate()
                 self.scheduleSessionRefresh(appModel: appModel)
             }
             return false
         }
         switch event {
         case let .sessionsChanged(change):
+            if change.reason == "groups" { appModel.sessionGroups.invalidate() }
             if let key = change.sessionKey, key == "global",
                !ChatSessionSidebarModel.isSessionInActiveAgentScope(
                    key: key, agentID: change.agentId, activeAgentID: appModel.chatDeliveryAgentId)
@@ -949,7 +954,7 @@ final class RootSidebarModel {
                 self.scheduleSessionRefresh(appModel: appModel)
                 return
             }
-            await self.refreshSessions(appModel: appModel)
+            await self.refreshSessions(appModel: appModel, reloadingGroups: false)
         }
     }
 

@@ -19,6 +19,7 @@ final class SessionGroupModel {
     private var identity: String?
     private var owner: String?
     private var generation = 0
+    @ObservationIgnored private var isStale = true
     private var local = SessionGroupStore.load()
     var collapsed = SessionGroupStore.loadCollapsed() {
         didSet { if self.collapsed != oldValue { SessionGroupStore.saveCollapsed(self.collapsed) } }
@@ -31,6 +32,14 @@ final class SessionGroupModel {
     func names(for sessions: [OpenClawChatSessionEntry]) -> [String] {
         OpenClawChatSessionGroupCatalog.names(
             catalog: self.usesCatalog ? (self.catalog ?? []) : nil, local: self.local, sessions: sessions)
+    }
+
+    func invalidate() {
+        self.isStale = true
+    }
+
+    func needsRefresh(appModel: NodeAppModel) -> Bool {
+        self.isStale || self.identity != appModel.chatViewModelIdentityID || self.connection?.isCurrent() != true
     }
 
     func refresh(
@@ -53,7 +62,14 @@ final class SessionGroupModel {
         self.generation += 1
         let generation = self.generation
         self.loading = true
-        defer { if self.generation == generation { self.loading = false } }
+        self.isStale = false
+        var settled = false
+        defer {
+            if self.generation == generation {
+                self.loading = false
+                if !settled { self.isStale = true }
+            }
+        }
         self.local = SessionGroupStore.load()
         do {
             let connection = await connectionProvider(appModel)
@@ -84,6 +100,7 @@ final class SessionGroupModel {
             }
             self.catalog = groups
             self.refreshFailure = nil
+            settled = true
         } catch is CancellationError {
             return
         } catch {

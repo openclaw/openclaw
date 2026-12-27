@@ -232,6 +232,51 @@ struct RootSidebarModelSessionEventsTests {
         #expect(loads.maximumActive == 1)
     }
 
+    @Test(arguments: [("lifecycle", true), ("delete", true), ("groups", false)])
+    func `only a group change makes a scheduled reload read the groups again`(
+        reason: String, keepsGroups: Bool) async throws
+    {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        let clock = Clock()
+        let loads = Loads()
+        self.configure(model, clock: clock, loads: loads)
+        await model.refreshSessions(appModel: appModel)
+        await self.loadGroups(appModel)
+        #expect(appModel.sessionGroups.catalog?.map(\.name) == ["Research"])
+        loads.rosters = 0
+
+        var helper = Self.row(label: "Helper")
+        helper.key = "agent:main:subagent:helper"
+        helper.hasActiveRun = true
+        _ = try await model.handleSessionEvent(
+            Self.event(reason: reason, row: reason == "lifecycle" ? helper : nil), appModel: appModel)
+        await self.settle(clock: clock, until: { loads.rosters == 1 && !model.isRefreshing })
+
+        #expect((appModel.sessionGroups.connection != nil) == keepsGroups)
+    }
+
+    @Test func `observing session events again makes held groups stale`() async {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        await self.loadGroups(appModel)
+        #expect(!appModel.sessionGroups.needsRefresh(appModel: appModel))
+
+        let observation = Task { await model.observeSessionEvents(appModel: appModel) }
+        for _ in 0..<1000 where !appModel.sessionGroups.needsRefresh(appModel: appModel) {
+            await Task.yield()
+        }
+        observation.cancel()
+        #expect(appModel.sessionGroups.needsRefresh(appModel: appModel))
+    }
+
+    @Test func `device groups are read again on every reload`() async {
+        let appModel = NodeAppModel()
+        await self.loadGroups(appModel, methods: [])
+        #expect(appModel.sessionGroups.connection != nil)
+        #expect(appModel.sessionGroups.needsRefresh(appModel: appModel))
+    }
+
     @Test func `in flight invalidations retain only one trailing roster load`() async throws {
         let appModel = NodeAppModel()
         let model = RootSidebarModel()
@@ -431,6 +476,16 @@ struct RootSidebarModelSessionEventsTests {
         #expect(model.sessions.isEmpty)
         await self.settle(clock: clock, until: { loads.rosters == 3 && !model.isRefreshing })
         #expect(model.sessions.isEmpty)
+    }
+
+    private func loadGroups(_ appModel: NodeAppModel, methods: Set<String> = ["sessions.groups.list"]) async {
+        await appModel.sessionGroups.refresh(appModel: appModel) { _ in
+            OpenClawSessionMenuConnection(
+                methods: methods,
+                scopes: ["operator.read"],
+                isCurrent: { true },
+                request: { _ in Data(#"{"groups":[{"name":"Research","position":0}]}"#.utf8) })
+        }
     }
 
     private func configure(_ model: RootSidebarModel, clock: Clock, loads: Loads) {
