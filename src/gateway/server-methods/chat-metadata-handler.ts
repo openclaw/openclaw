@@ -7,10 +7,7 @@ import {
 import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/index.js";
 import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import {
-  isPreparedModelRuntimeMissingOwnerError,
-  PreparedModelRuntimePublicationSupersededError,
-} from "../../agents/prepared-model-runtime.errors.js";
+import * as runtime from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
@@ -48,7 +45,7 @@ export async function resolveChatMetadataReadParams(
   const isRequestCurrent = () => !signal?.aborted;
   const assertRequestCurrent = () => {
     if (!isRequestCurrent()) {
-      throw new PreparedModelRuntimePublicationSupersededError(
+      throw new runtime.PreparedModelRuntimePublicationSupersededError(
         "Chat metadata request ended. Start a new request to retry.",
       );
     }
@@ -237,16 +234,15 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
   },
   (error, { req, respond, params }) => {
     const busy = error instanceof ChatMetadataStartingError;
-    if (busy || (params.mode === "composer" && isPreparedModelRuntimeMissingOwnerError(error))) {
+    const composer = params.mode === "composer";
+    if (busy || (composer && runtime.isPreparedModelRuntimeMissingOwnerError(error))) {
       respond(
         false,
         undefined,
         errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
           retryAfterMs: 0,
-          ...(busy
-            ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
-            : {}),
+          details: busy ? { ...gatewayStartupUnavailableDetails(), method: req.method } : undefined,
         }),
       );
       return;

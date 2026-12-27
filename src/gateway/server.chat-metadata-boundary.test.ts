@@ -86,23 +86,6 @@ async function expectModels(
   });
 }
 
-async function expectComposerView() {
-  const sessionKey = "agent:main:composer";
-  const params = { sessionKey, mode: "composer" };
-  const { ok, payload } = await rpcReq(gateway.ws, "chat.metadata", params);
-  expect(ok).toBe(true);
-  const currentModel = { id: "gpt-boundary", provider: "openai" };
-  expect(payload).toMatchObject({ currentModel, recording: { supported: false } });
-  for (const field of ["models", "accountSelection", "commands"]) {
-    expect(payload).not.toHaveProperty(field);
-  }
-  const full = await rpcReq(gateway.ws, "models.list", { sessionKey, view: "configured" });
-  const alternate = expect.objectContaining({ id: "alternate" });
-  expect(full.payload).toMatchObject({ models: expect.arrayContaining([alternate]) });
-  expect(JSON.stringify(payload)).not.toContain("alternate");
-  expect(JSON.stringify(payload).length).toBeLessThan(JSON.stringify(full.payload).length);
-}
-
 async function writeGatewayConfig(config: Record<string, unknown>, resetRuntime = false) {
   await writeConfig(config);
   if (resetRuntime) {
@@ -147,7 +130,20 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
       },
     });
   }
-  await expectComposerView();
+  const sessionKey = "agent:main:composer";
+  const preview = { sessionKey, mode: "composer" };
+  const { ok, payload } = await rpcReq(gateway.ws, "chat.metadata", preview);
+  expect(ok).toBe(true);
+  const currentModel = { id: "gpt-boundary", provider: "openai" };
+  expect(payload).toMatchObject({ currentModel, recording: { supported: false } });
+  for (const field of ["models", "accountSelection", "commands"]) {
+    expect(payload).not.toHaveProperty(field);
+  }
+  const full = await rpcReq(gateway.ws, "models.list", { sessionKey, view: "configured" });
+  const alternate = expect.objectContaining({ id: "alternate" });
+  expect(full.payload).toMatchObject({ models: expect.arrayContaining([alternate]) });
+  expect(JSON.stringify(payload)).not.toContain("alternate");
+  expect(JSON.stringify(payload).length).toBeLessThan(JSON.stringify(full.payload).length);
   const publicationEvents = await import("../agents/prepared-model-runtime.publication-events.js");
   await writeGatewayConfig(boundaryConfig(true), true);
   publicationEvents.notifyPreparedModelRuntimePublication({ phase: "published" });

@@ -275,17 +275,16 @@ describe("chat metadata ownership", () => {
       const load = vi.fn<NonNullable<GatewayRequestContext["readPreparedModelsList"]>>();
       context.readPreparedModelsList = load;
       const invalid = expect.objectContaining({ code: "INVALID_REQUEST" });
+      const read = (params: object = { sessionKey }) => request({ ...params, mode: "composer" });
       for (const params of [
         {},
         { sessionKey, includeModels: false },
         { sessionKey, ifRevision: "previous" },
         { sessionKey, authProfileId: "example:other" },
       ]) {
-        const reply = await request({ ...params, mode: "composer" });
-        expect(reply).toHaveBeenCalledExactlyOnceWith(false, undefined, invalid);
+        expect(await read(params)).toHaveBeenCalledExactlyOnceWith(false, undefined, invalid);
       }
       expect(load).not.toHaveBeenCalled();
-      const read = () => request({ mode: "composer", sessionKey });
       load.mockRejectedValueOnce(new runtime.PreparedModelRuntimeOwnerNotPublishedError("Busy"));
       const starting = expect.objectContaining({ code: "UNAVAILABLE", retryable: true });
       expect(await read()).toHaveBeenCalledExactlyOnceWith(false, undefined, starting);

@@ -269,9 +269,8 @@ describe("local gateway request context", () => {
     expect(readOwner).toHaveBeenCalledTimes(2);
     expect(recheckNativeLogin).toHaveBeenCalledOnce();
     const params = { sessionKey: "agent:main:local", mode: "composer" };
-    const read = () => dispatchGatewayMethodInProcessRaw("chat.metadata", params);
-    const payload = { currentModel: null };
-    expect(await withConfig(cfg, read)).toMatchObject({ ok: true, payload });
+    const rpc = () => dispatchGatewayMethodInProcessRaw("chat.metadata", params);
+    expect(await withConfig(cfg, rpc)).toMatchObject({ ok: true, payload: { currentModel: null } });
     expect(recheckNativeLogin).toHaveBeenCalledTimes(2);
     expect(loadOwner).not.toHaveBeenCalled();
     loadOwner.mockRestore();

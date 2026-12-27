@@ -30,10 +30,7 @@ import {
   allowsStoredModelOverride,
   createModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
-import {
-  captureOperatorModelPolicySnapshot,
-  resolveOperatorModelDefault,
-} from "../../agents/operator-model-policy.js";
+import * as policy from "../../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -85,7 +82,7 @@ export function recordingDecision(input: {
   });
   const { waiting, operatorModelPolicy: role } = input;
   if (role && waiting?.length) {
-    const wildcards = captureOperatorModelPolicySnapshot(role)?.allowed.wildcards ?? [];
+    const wildcards = policy.captureOperatorModelPolicySnapshot(role)?.allowed.wildcards ?? [];
     const keys = [...(visibility.allowAny ? [] : visibility.allowedKeys), ...wildcards];
     const refs = [...role.models, ...keys.map(parseProviderModelRef)];
     unavailable.pending = refs.some(
@@ -122,7 +119,7 @@ export function recordingDecision(input: {
     if (locked || draft) {
       return unavailable;
     }
-    const permitted = resolveOperatorModelDefault({
+    const permitted = policy.resolveOperatorModelDefault({
       ...normalization,
       model: requested,
       policy: operatorModelPolicy,
@@ -200,7 +197,7 @@ export function recordingDecision(input: {
   }
   const { provider, model } = attempt;
   const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
-  if (!choice || !supportsRecordingRuntime(runtimeId)) {
+  if (!choice) {
     return unavailable;
   }
   const profile = resolveFallbackAuthProfileId({
@@ -219,9 +216,17 @@ export function recordingDecision(input: {
           pinnedProfileId: profile,
         })
       : facts?.projector;
+  if (named) {
+    const actual = facts?.project(choice, runtimeId, input.nativeAuth, chosen);
+    unavailable.currentModel = actual && input.present(actual);
+  }
+  if (!unavailable.currentModel || !supportsRecordingRuntime(runtimeId)) {
+    return unavailable;
+  }
   const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
   const { entry, evaluation, sourceEntry } =
-    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
+    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId, undefined, input.nativeAuth)()) ??
+    {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   const profileId = evaluation?.selectedProfileId ?? profile;
   const pickerAccountUnavailable =

@@ -162,21 +162,16 @@ export function retainPublishedModelsList(
         includeUntrustedWorkspacePlugins: false,
       });
       const supplied = Object.keys(vars).filter((id) => vars[id]?.some(present));
-      const candidates = keys.concat(profiles, supplied).map(normalizeProviderId);
-      const { allowAny, allowedKeys } = buildAllowedModelSet({
-        cfg: config,
-        agentId,
-        catalog: [],
-        defaultProvider: DEFAULT_PROVIDER,
-        manifestPlugins: recording.projector.metadataSnapshot,
-      });
-      const allowed = [...allowedKeys];
-      const visible = (id: string) => allowAny || allowed.some((ref) => ref.startsWith(id + "/"));
+      const candidates = new Set(keys.concat(profiles, supplied).map(normalizeProviderId));
+      const policy = { cfg: config, agentId, catalog: [], defaultProvider: DEFAULT_PROVIDER };
+      const manifestPlugins = recording.projector.metadataSnapshot;
+      const { allowAny, allowedKeys } = buildAllowedModelSet({ ...policy, manifestPlugins });
+      const providers = new Set([...allowedKeys].map((ref) => ref.split("/", 1)[0]));
       const baseline = { ...config, agents: previous.config.agents };
       const next = { ...previous, config: baseline, authStore };
-      const rotating = candidates.filter(
+      const rotating = [...candidates].filter(
         (id) =>
-          visible(id) &&
+          (allowAny || providers.has(id)) &&
           !isDeepStrictEqual(providerIdentity(previous, id), providerIdentity(next, id)),
       );
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;

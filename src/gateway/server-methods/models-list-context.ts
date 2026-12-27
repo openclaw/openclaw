@@ -1,5 +1,5 @@
 import type {
-  ModelChoice,
+  ModelChoice as Choice,
   ModelsListResult,
   ModelsListParams,
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
@@ -64,11 +64,12 @@ export type PreparedModelsListRequest = {
   readScope?: ChatMetadataReadParams;
 };
 
+type Projector = ReturnType<typeof createModelCatalogDecisions>;
 export const preparedRecordingCatalog = new WeakMap<
   ModelsListResult["models"],
   {
-    projector: ReturnType<typeof createModelCatalogDecisions>;
+    projector: Projector;
     params: ModelCatalogDecisionParams;
-    project(model: ModelChoice, runtime: string, native: boolean): ModelChoice | undefined;
+    project(row: Choice, id: string, native: boolean, owner?: Projector): Choice | undefined;
   }
 >();

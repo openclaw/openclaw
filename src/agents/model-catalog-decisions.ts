@@ -611,8 +611,10 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     prepareRuntimeVariant(
       entry: ModelCatalogEntry,
       runtimeId: string,
-      variants: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
+      rows: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
+      nativeOnly = false,
     ) {
+      const variants = nativeOnly ? rows.filter((row) => row.nativeRuntime === runtimeId) : rows;
       const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
         entry,
         routeVariants: variants,
@@ -668,8 +670,9 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       ]);
       const choices: string[] = [];
       let unknown = false;
+      const evaluate = mode === "compatible" ? evaluateStoredEntry : evaluateEntry;
       for (const runtimeId of candidates) {
-        const host = evaluateEntry(entry, variants, runtimeId);
+        const host = evaluate(entry, variants, runtimeId);
         const evaluation = evaluateNative(entry, host, runtimeId);
         if (evaluation.availability === undefined) {
           unknown = true;

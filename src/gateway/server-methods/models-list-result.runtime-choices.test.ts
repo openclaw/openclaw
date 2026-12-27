@@ -532,15 +532,13 @@ it.each([true, false])(
         });
         const turnModel = { provider, model: host.id };
         const sessionEntry = { agentRuntimeOverride: "openclaw", providerOverride: provider };
-        const sessionKey = "agent:main:saved";
-        const readScope = { agentId: "main", sessionKey, turnModel, sessionEntry };
-        const saved = await prepareModelsListResult({ ...params, readScope });
+        const scope = { agentId: "main", sessionKey: "agent:main:saved", turnModel, sessionEntry };
+        const saved = await prepareModelsListResult({ ...params, readScope: scope });
         const active = { agentRuntime: { id: "openclaw" }, input: host.input };
         const agentRuntime = { id: nativeRuntime };
         expect(saved.read().models[0]).toMatchObject({ agentRuntime, runtimeChoices: [active] });
         context.readPreparedModelsList = async () => saved.read();
-        const options = { context, client: null };
-        const read = await prepareChatComposerMetadata(options, readScope, () => {});
+        const read = await prepareChatComposerMetadata({ context, client: null }, scope, () => {});
         expect(read(cfg).currentModel).toMatchObject(active);
       },
       { agentEnv: "main" },

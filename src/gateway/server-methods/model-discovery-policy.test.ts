@@ -3,7 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import * as sessionRuntime from "../../agents/harness/session-runtime-ownership.js";
+import * as sessions from "../../agents/harness/session-runtime-ownership.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -160,8 +160,7 @@ describe("operator model discovery at registered reads", () => {
         expectDefined(f.cfg.agents?.entries, "agents").voice = { model };
         f.role.modelPolicy = { sourceAgent: "voice" };
         defaults.model = { primary: "example/primary", fallbacks: ["example/custom"] };
-      }
-      if (source === "auto") {
+      } else if (source === "auto") {
         const fallbacks = ["example/primary", "example/custom"];
         defaults.model = { primary: "example/restricted-model", fallbacks };
       }
@@ -169,38 +168,32 @@ describe("operator model discovery at registered reads", () => {
       setRuntimeConfigSnapshot(f.cfg);
       const native = source === "native";
       const runtime = source === "alternate" || source === "auto" ? "openclaw" : undefined;
-      using ownership = vi.spyOn(sessionRuntime, "readSessionRuntimeOwnershipAsync");
-      if (native) {
-        const modelRef = { provider: "example", model: "custom" };
-        ownership.mockResolvedValue({ model: "native", auth: "host", modelRef });
-      }
+      const modelOverride = native ? "primary" : source === "role" ? "restricted-model" : "custom";
+      using owner = native ? vi.spyOn(sessions, "readSessionRuntimeOwnershipAsync") : undefined;
+      const modelRef = { provider: "example", model: "custom" };
+      owner?.mockResolvedValue({ model: "native", auth: "host", modelRef });
       await upsertSessionEntryCore(scope, {
         sessionId: "recording",
         updatedAt: 1,
         createdActor: { type: "human", source: "profile", id: f.person.id },
         providerOverride: "example",
-        modelOverride: native ? "primary" : source === "role" ? "restricted-model" : "custom",
+        modelOverride,
         modelSelectionLocked: native,
         modelOverrideSource: source === "auto" ? "auto" : "user",
         agentRuntimeOverride: runtime,
         modelOverrideFallbackOriginProvider: source === "auto" ? "example" : undefined,
         modelOverrideFallbackOriginModel: source === "auto" ? "restricted-model" : undefined,
       });
-      const voice: ModelsListResult["models"][number] = { ...primary, id: "custom", name: "Voice" };
-      if (runtime) {
-        voice.available = false;
-        voice.agentRuntime = { id: "other", source: "model" };
-        const agentRuntime = { id: "openclaw", source: "model" } as const;
-        voice.runtimeChoices = [{ agentRuntime, available: true, input: ["text", "audio"] }];
-      } else {
-        voice.input = ["text", "audio"];
-      }
+      const input: ["text", "audio"] = ["text", "audio"];
+      const agentRuntime = { id: "other", source: "model" } as const;
+      const selected = { id: "openclaw", source: "model" } as const;
+      const runtimeChoices = [{ agentRuntime: selected, available: true, input }];
+      const route = runtime ? { available: false, agentRuntime, runtimeChoices } : { input };
+      const voice = { ...primary, id: "custom", name: "Voice", ...route };
       const accountSelection = { kind: "automatic", label: "Automatic" } as const;
       f.context.readPreparedModelsList = async ({ readScope }) => {
         expect(readScope?.sessionEntry?.agentRuntimeOverride).toBe(runtime);
-        if (native) {
-          expect(readScope?.sessionEntry?.modelOverride).toBe("primary");
-        }
+        expect(readScope?.sessionEntry?.modelOverride).toBe(modelOverride);
         if (source === "auto") {
           const probe = { model: "restricted-model", probeFallback: { model: "custom" } };
           expect(readScope?.turnModel).toMatchObject(probe);
