@@ -221,7 +221,7 @@ it.each([
   [
     "unknown",
     "excluded_by_auth_order",
-    "The custom order excludes this account. Choose a listed account or clear the custom order, then retry.",
+    "The provider order excludes this account. Choose a listed account or use “Clear custom order” if shown.",
   ],
   [
     "rate_limit",
