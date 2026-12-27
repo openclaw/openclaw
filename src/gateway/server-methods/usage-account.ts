@@ -61,7 +61,7 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
       respondError(respond, ErrorCodes.INVALID_REQUEST, "Select an account with usage reporting.");
       return;
     }
-    const identity = fingerprintUsageProfile(profileId, credential);
+    let identity = fingerprintUsageProfile(profileId, credential);
     if (!identity || context.getRuntimeConfig() !== config) {
       throw new Error("Account unavailable");
     }
@@ -72,6 +72,10 @@ export const accountUsageHandler: GatewayRequestHandler = async (options) => {
       authStore: store,
       providers: [provider],
       requiredAuthProfileId: profileId,
+      // A renewal can rotate an opaque token. Compare the current store to the credential actually used.
+      onResolvedOAuthFingerprint: (fingerprint) => {
+        identity = fingerprint;
+      },
     });
     const snapshot = providers.find((entry) => entry.provider === provider);
     const current = await getProviderUsageRuntimeSnapshot({ config, agentId });

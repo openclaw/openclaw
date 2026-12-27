@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { fingerprintAuthProfileCredential } from "../agents/execution-auth-binding.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { resolveProviderAuths } from "./provider-usage.auth.js";
 
@@ -676,6 +677,53 @@ describe("provider usage auth boundary", () => {
       profileId: "anthropic:admin",
       agentDir: "/tmp/openclaw-agent",
     });
+  });
+
+  it("reports only the fingerprint of the OAuth credential used after renewal", async () => {
+    const profileId = "anthropic:plan";
+    const credential = {
+      type: "oauth" as const,
+      provider: "anthropic",
+      access: "fresh-access",
+      refresh: "fresh-refresh",
+      expires: 1_900_000_000_000,
+    };
+    const store = seed(
+      {
+        [profileId]: {
+          ...credential,
+          access: "expired-access",
+          refresh: "old-refresh",
+          expires: 1,
+        },
+      },
+      {},
+    );
+    const resolved = {
+      apiKey: credential.access,
+      provider: credential.provider,
+      profileId,
+      credential,
+    };
+    resolveKey.mockResolvedValueOnce(resolved);
+    resolvePlugin.mockImplementationOnce(
+      async ({ context }) => (await context.resolveOAuthToken()) ?? { handled: true },
+    );
+    const onResolvedOAuthFingerprint = vi.fn();
+    const auth = await resolveProviderAuths({
+      providers: ["anthropic"],
+      config: {},
+      env: {},
+      store,
+      requiredAuthProfileId: profileId,
+      onResolvedOAuthFingerprint,
+    });
+    expect(auth).toEqual([
+      { provider: "anthropic", token: credential.access, authProfileId: profileId },
+    ]);
+    expect(onResolvedOAuthFingerprint).toHaveBeenCalledExactlyOnceWith(
+      fingerprintAuthProfileCredential({ profileId, credential }),
+    );
   });
 
   it.each(["anthropic", "openai"])(

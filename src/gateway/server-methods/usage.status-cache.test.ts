@@ -37,7 +37,10 @@ import {
   clearModelAuthStatusUsageCache,
   readProviderUsage,
 } from "./models-auth-status-usage-cache.js";
-import { getProviderUsageRuntimeSnapshot } from "./provider-usage-runtime.js";
+import {
+  fingerprintUsageProfile,
+  getProviderUsageRuntimeSnapshot,
+} from "./provider-usage-runtime.js";
 import { invokeUsage, usageClient, usageReply } from "./usage.test-support.js";
 
 const config: OpenClawConfig = { agents: { entries: { main: {} } } };
@@ -318,6 +321,26 @@ describe("usage.status provider usage cache", () => {
     expect(result).toBeUndefined();
     expect(failure.message).toContain(action);
   });
+
+  it.each([false, true])(
+    "binds a refreshed OAuth reading to the resolved credential (replaced %s)",
+    async (replaced) => {
+      const profileId = "openai:default";
+      const rotated = createStore({ default: "fresh-access" });
+      mocks.loadSummary.mockImplementationOnce(async ({ onResolvedOAuthFingerprint }) => {
+        onResolvedOAuthFingerprint?.(
+          fingerprintUsageProfile(profileId, rotated.profiles[profileId]!),
+        );
+        publishStore(replaced ? createStore({ default: "different-account" }) : rotated);
+        const summary = usageSummary(now, 17);
+        summary.providers[0]!.authProfileId = profileId;
+        return summary;
+      });
+      const [ok, result] = await accountUsage(profileId);
+      expect(ok).toBe(!replaced);
+      expect(result).toEqual(replaced ? undefined : usageSummary(now, 17));
+    },
+  );
 
   it.each(["account replaced", "wrong profile", "no profile", "provider error"])(
     "discards an unbound account reading (%s)",

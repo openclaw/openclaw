@@ -189,9 +189,14 @@ function resolveMinimaxUsageOptions(
       : owner === "minimax-portal-cn"
         ? PORTAL_PROVIDER_ID
         : undefined;
+  const shared =
+    getProviderBaseUrl(ctx.config, PORTAL_PROVIDER_ID) ??
+    getProviderBaseUrl(ctx.config, API_PROVIDER_ID);
+  // A single custom usage proxy serves both login methods unless the owner has its own route.
   const configured =
     (owner && getProviderBaseUrl(ctx.config, owner)) ??
-    (cnOwner && getProviderBaseUrl(ctx.config, cnOwner));
+    (cnOwner && getProviderBaseUrl(ctx.config, cnOwner)) ??
+    (owner && shared && !resolveMiniMaxRegionFromBaseUrl(shared) ? shared : undefined);
   if (configured && !["http:", "https:"].includes(URL.parse(configured)?.protocol ?? "")) {
     return undefined;
   }
@@ -211,13 +216,7 @@ function resolveMinimaxUsageOptions(
       return { baseUrl: getOAuthEndpoints(region).baseUrl };
     }
   }
-  // Without an account route, preserve the configured portal, then API, then the CN default.
-  return {
-    baseUrl:
-      configured ??
-      getProviderBaseUrl(ctx.config, PORTAL_PROVIDER_ID) ??
-      getProviderBaseUrl(ctx.config, API_PROVIDER_ID),
-  };
+  return { baseUrl: configured ?? shared };
 }
 
 function resolveMinimaxDynamicModel(params: {

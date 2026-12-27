@@ -35,6 +35,7 @@ export async function loadProviderUsageSummary(
     providers?: UsageProviderId[];
     auth?: ProviderAuth[];
     requiredAuthProfileId?: string;
+    onResolvedOAuthFingerprint?: (fingerprint: string) => void;
     authStore?: AuthProfileStore;
     agentDir?: string;
     workspaceDir?: string;
@@ -87,6 +88,7 @@ export async function loadProviderUsageSummary(
               await resolveProviderAuths({
                 providers: [provider],
                 requiredAuthProfileId: opts.requiredAuthProfileId,
+                onResolvedOAuthFingerprint: opts.onResolvedOAuthFingerprint,
                 agentDir: opts.agentDir,
                 config,
                 env,

@@ -19,6 +19,7 @@ import {
   readAuthProfileUsageStats,
   resolveProfileUnusableUntil,
 } from "../agents/auth-profiles/usage-state.js";
+import { fingerprintAuthProfileCredential } from "../agents/execution-auth-binding.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
@@ -63,6 +64,7 @@ function projectUsageAuthToken(auth: ProviderUsageAuthToken): ProviderUsageAuthT
 type UsageAuthState = {
   signal?: AbortSignal;
   requiredAuthProfileId?: string;
+  onResolvedOAuthFingerprint?: (fingerprint: string) => void;
   profileByKey?: Map<string, string>;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -334,11 +336,22 @@ async function resolveOAuthToken(params: {
       params.state.signal?.throwIfAborted();
       if (
         !resolved ||
-        (params.state.requiredAuthProfileId && resolved.provider !== cred.provider)
+        (params.state.requiredAuthProfileId &&
+          (resolved.provider !== cred.provider || resolved.profileId !== profileId))
       ) {
         continue;
       }
       const credential = resolved.credential ?? cred;
+      if (
+        params.state.requiredAuthProfileId &&
+        params.state.onResolvedOAuthFingerprint &&
+        credential.type === "oauth"
+      ) {
+        const fingerprint = fingerprintAuthProfileCredential({ profileId, credential });
+        if (fingerprint) {
+          params.state.onResolvedOAuthFingerprint(fingerprint);
+        }
+      }
       return {
         provider: params.provider,
         token: resolved.apiKey,
@@ -366,6 +379,7 @@ async function resolveOAuthToken(params: {
 export async function resolveProviderAuths(params: {
   signal?: AbortSignal;
   requiredAuthProfileId?: string;
+  onResolvedOAuthFingerprint?: (fingerprint: string) => void;
   providers: UsageProviderId[];
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
@@ -379,6 +393,7 @@ export async function resolveProviderAuths(params: {
   const stateBase = {
     signal: params.signal,
     requiredAuthProfileId: params.requiredAuthProfileId,
+    onResolvedOAuthFingerprint: params.onResolvedOAuthFingerprint,
     cfg: params.config ?? getRuntimeConfig(),
     env: params.env ?? process.env,
     agentDir: params.agentDir,
