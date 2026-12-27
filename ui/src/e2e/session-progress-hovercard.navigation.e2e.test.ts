@@ -94,8 +94,8 @@ suite.define(() => {
         },
         sessionKey,
       });
-      const requested = createDeferred<void>();
-      const held = createDeferred<void>();
+      const requested = createDeferred();
+      const held = createDeferred();
       await page.route(
         controlUiE2eBuiltModuleRequest("ui/src/components/session-progress-hovercard.runtime.tsx"),
         async (route) => {

@@ -58,9 +58,7 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
   const eventTarget = event.target;
   if (
     session !== pressed ||
-    (trigger === "focus" &&
-      eventTarget instanceof Element &&
-      eventTarget.matches(":focus-visible"))
+    (trigger === "focus" && eventTarget instanceof Element && eventTarget.matches(":focus-visible"))
   ) {
     pressed = undefined;
   }
