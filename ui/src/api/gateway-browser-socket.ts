@@ -115,21 +115,22 @@ const utf8 = new TextEncoder();
 
 export class SessionReplyParts {
   confirmed = false;
-  readonly #pending = new Map<string, AbortSignal | undefined>();
+  readonly #requests = new Map<string, "live" | "late">();
   #current?: { id: string; total: number; next: number; text: string };
 
-  track(id: string, signal?: AbortSignal) {
-    this.#pending.set(id, signal);
+  track(id: string) {
+    this.#requests.set(id, "live");
   }
 
   dispose() {
-    this.#pending.clear();
+    this.#requests.clear();
     this.#current = undefined;
   }
 
-  forget(id: string) {
-    this.#pending.delete(id);
-    if (this.#current?.id === id) {
+  retire(id: string, watchOnly = false) {
+    if (watchOnly && this.#requests.has(id)) {
+      this.#requests.set(id, "late");
+    } else if (this.#requests.delete(id) && this.#current?.id === id) {
       this.#current = undefined;
     }
   }
@@ -147,17 +148,18 @@ export class SessionReplyParts {
         return undefined;
       }
       const [, id, start, total, data]: unknown[] = entry;
-      const current = this.#current;
+      const prior = this.#current;
+      const current = prior?.id === id ? prior : undefined;
       if (
         typeof id !== "string" ||
-        !this.#pending.has(id) ||
-        this.#pending.get(id)?.aborted ||
+        !this.#requests.has(id) ||
         typeof total !== "number" ||
         !Number.isSafeInteger(total) ||
         total <= SESSION_REPLY_PART_BYTES ||
         total > MAX_SESSION_REPLY_BYTES ||
         start !== (current?.next ?? 0) ||
-        (current && (current.id !== id || current.total !== total)) ||
+        (current && current.total !== total) ||
+        (!current && prior && this.#requests.get(prior.id) === "live") ||
         typeof data !== "string" ||
         !data ||
         (!current && !data.startsWith("{")) ||
@@ -174,16 +176,14 @@ export class SessionReplyParts {
       if (next === total) {
         const reply: unknown = JSON.parse(text);
         if (isGatewayResponseFrame(reply) && reply.id === id && reply.ok) {
-          this.forget(id);
+          this.retire(id);
           return text;
         }
-        return undefined;
+      } else if (size >= SESSION_REPLY_PART_BYTES - 3) {
+        this.#current = { id, total, next, text };
+        return this.#requests.get(id) === "live" ? false : undefined;
       }
-      if (size < SESSION_REPLY_PART_BYTES - 3) {
-        return undefined;
-      }
-      this.#current = { id, total, next, text };
-      return false;
+      return undefined;
     } catch {
       return undefined;
     }

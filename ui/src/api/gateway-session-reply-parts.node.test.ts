@@ -48,15 +48,13 @@ it("reports only contiguous, negotiated UTF-8 progress and delivers one matching
 it("retires cancelled and timed-out requests without accepting late parts on another socket", () => {
   const reader = new SessionReplyParts();
   reader.confirmed = true;
-  const abort = new AbortController();
-  reader.track("a", abort.signal);
+  reader.track("a");
   expect(reader.receive(part())).toBe(false);
-  abort.abort();
+  reader.retire("a");
   expect(reader.receive(part(8192, last))).toBeUndefined();
-  reader.forget("a");
   reader.track("b");
   expect(reader.receive(part(0, first, "b"))).toBe(false);
-  reader.forget("b");
+  reader.retire("b");
   const end = part(8192, last.replace("a", "b"), "b");
   expect(reader.receive(end)).toBeUndefined();
   reader.track("b");

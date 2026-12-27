@@ -36,11 +36,12 @@ Responses can arrive in a different order from the requests.
 Browser Control UI clients can offer `session-reply-parts-v1` in `connect.params.caps`.
 Only after confirmation in `hello-ok.features.capabilities`, a successful
 `sessions.messages.subscribe` reply over 8 KiB and up to 256 KiB can arrive as
-consecutive JSON messages: `["session-reply-parts-v1", id, offset, total, text]`.
-Offsets and lengths count UTF-8 bytes of the original response. Append contiguous
-parts of up to 8 KiB starting at zero. Only the complete response with the matching
-request ID settles the call. Discard partial data on cancellation or disconnect.
-Clients that don't opt in receive the ordinary response.
+consecutive compact JSON messages: `["session-reply-parts-v1",id,offset,total,text]`.
+Start with `["session-reply-parts-v1",` exactly. Count UTF-8 bytes from offset zero.
+Fill each nonfinal part to the largest complete UTF-8 boundary within 8 KiB
+(8,189–8,192 bytes). After cancellation or timeout, only a complete, contiguous reply
+with the matching ID satisfies the connection check. It cannot settle the call again.
+Discard partial data on disconnect. Other clients receive ordinary responses.
 
 | Limit                                     | Value                                                                                                                                        |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

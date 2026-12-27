@@ -398,6 +398,7 @@ export class GatewayBrowserClient {
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
+          this.#replyParts?.retire(responseId);
           const oldest = this.#awaitingReply.keys().next().value;
           if (this.#awaitingReply.delete(responseId) && responseId === oldest) {
             this.#armFirstReplyTimer();
@@ -405,12 +406,7 @@ export class GatewayBrowserClient {
         }
       },
       onRequestTiming: (timing) => {
-        if (timing.method === "sessions.messages.subscribe" && this.#replyParts) {
-          this.#replyParts.forget(timing.id);
-          if (this.#replyParts.confirmed && this.#awaitingReply.delete(timing.id)) {
-            this.#armFirstReplyTimer();
-          }
-        }
+        this.#replyParts?.retire(timing.id, this.#awaitingReply.has(timing.id));
         this.#opts.onRequestTiming?.(timing);
       },
       traceRequest: traceGatewayRequest,
@@ -1027,8 +1023,7 @@ export class GatewayBrowserClient {
         const now = watchTime();
         this.#silentSendAt ??= now;
         if (method === "sessions.messages.subscribe") {
-          const signal = options?.retainSentResultOnAbort ? undefined : options?.signal;
-          this.#replyParts?.track(requestId, signal);
+          this.#replyParts?.track(requestId);
         }
         if (
           !options?.background &&
