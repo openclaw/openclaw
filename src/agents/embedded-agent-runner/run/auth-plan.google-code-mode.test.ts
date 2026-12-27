@@ -114,7 +114,11 @@ it("keeps Code Mode and orders Google subscriptions across catalog changes", asy
       readPublishedModels: () => inventoryOwner.catalogInventory?.runtimeModels,
       readFullModelCatalog: () => inventoryOwner.catalogInventory?.catalog,
     };
-    const prepareTurn = async (index: number, sessionProfileId?: string) => {
+    const prepareTurn = async (
+      index: number,
+      sessionProfileId?: string,
+      rateLimitRotation?: Parameters<typeof prepareEmbeddedRunAuthPlan>[0]["rateLimitRotation"],
+    ) => {
       const admission = prepareSystemAgentRunAdmission(
         config,
         `google-route-${index}`,
@@ -157,6 +161,7 @@ it("keeps Code Mode and orders Google subscriptions across catalog changes", asy
           let harness = selectEmbeddedRunHarness({ runParams, provider, modelId, model });
           const auth = await prepareEmbeddedRunAuthPlan({
             assertCurrent,
+            rateLimitRotation,
             runParams,
             provider,
             modelId,
@@ -185,7 +190,11 @@ it("keeps Code Mode and orders Google subscriptions across catalog changes", asy
               }),
           });
           expect(auth.activePreparedAuthPlan.modelRoute?.authRequirement).toBe("subscription");
-          if (sessionProfileId) {
+          if (rateLimitRotation) {
+            expect(auth.preparedAuthAttempts[0]?.profileId).toBe(
+              rateLimitRotation.profileId ?? sessionProfileId,
+            );
+          } else if (sessionProfileId) {
             expect(
               auth.preparedAuthAttempts
                 .slice(0, 2)
@@ -311,5 +320,11 @@ it("keeps Code Mode and orders Google subscriptions across catalog changes", asy
       order: { google: ["google:second", profileId, "google:key"] },
     });
     await prepareTurn(3, profileId);
+    const previous = { provider, modelId, previousProfileId: profileId };
+    await prepareTurn(4, profileId, { ...previous, profileId: "google:second" });
+    await prepareTurn(5, profileId, {
+      ...previous,
+      source: { kind: "direct", authorization: "declared", evidence: "provider-config" },
+    });
   });
 });

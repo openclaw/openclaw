@@ -127,6 +127,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
   > & {
     snapshot: () => {
       lastProfileId?: string;
+      activePreparedAuthPlan?: ReturnType<PreparedRuntime["snapshot"]>["activePreparedAuthPlan"];
       pluginHarnessOwnsTransport: boolean;
       agentHarness: { id: string };
       transportConfig?: PreparedEmbeddedRunInput["runParams"]["config"];
@@ -275,9 +276,18 @@ export function createEmbeddedRunFailoverRetryController(input: {
         },
       );
     }
+    const previousProfileId = preparedRuntime.snapshot().lastProfileId;
     const rotated = await preparedRuntime.advanceAttemptAuthProfile();
     if (rotated) {
       retries.rateLimitProfileRotations += 1;
+      const { lastProfileId, activePreparedAuthPlan } = preparedRuntime.snapshot();
+      retries.rateLimitRotation = {
+        provider,
+        modelId,
+        previousProfileId,
+        profileId: lastProfileId,
+        source: activePreparedAuthPlan?.credentialSource,
+      };
     }
     return rotated;
   };

@@ -29,6 +29,7 @@ import type {
 import { resolveModelAsync } from "../model.js";
 import type { PreparedNativeSessionRuntime } from "./model-setup.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import type { ProviderRetryState } from "./retry-budget.js";
 
 type ModelResolution = Awaited<ReturnType<typeof resolveModelAsync>>;
 type RuntimeModel = NonNullable<ModelResolution["model"]>;
@@ -149,6 +150,7 @@ export function prepareSharedNativeLoginAuth(params: {
 
 export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
+  rateLimitRotation?: ProviderRetryState["rateLimitRotation"];
   runParams: RunEmbeddedAgentParams;
   provider: string;
   modelId: string;
@@ -312,7 +314,44 @@ export async function prepareEmbeddedRunAuthPlan(params: {
         }),
     });
 
-  let resolvedAuthPreparation = createAuthPreparation();
+  const prepareSelection = () => {
+    const prepared = createAuthPreparation();
+    const rotation = params.rateLimitRotation;
+    if (
+      !rotation ||
+      rotation.provider !== params.provider ||
+      rotation.modelId !== params.modelId ||
+      runParams.allowAuthProfileFallback === false
+    ) {
+      return { ...prepared, priorProfileAttempted: false };
+    }
+    const index = prepared.attempts.findIndex((attempt) => {
+      if (rotation.profileId) {
+        return attempt.profileId === rotation.profileId;
+      }
+      const source = attempt.plan.credentialSource;
+      return (
+        attempt.kind === "direct" &&
+        rotation.source?.kind === "direct" &&
+        source?.kind === "direct" &&
+        source.authorization === "declared" &&
+        source.authorization === rotation.source.authorization &&
+        source.evidence === rotation.source.evidence
+      );
+    });
+    const selected = prepared.attempts[index];
+    const priorProfileAttempted = Boolean(
+      rotation.previousProfileId &&
+      prepared.attempts.some(
+        (attempt, i) => i < index && attempt.profileId === rotation.previousProfileId,
+      ),
+    );
+    if (!selected || index === 0 || (selected.kind === "direct" && !priorProfileAttempted)) {
+      return { ...prepared, priorProfileAttempted: false };
+    }
+    return { plan: selected.plan, attempts: prepared.attempts.slice(index), priorProfileAttempted };
+  };
+  let resolvedAuthPreparation = prepareSelection();
   for (let preparation = 0; ; preparation += 1) {
     params.applyResolvedRuntimeModel(await materializeAuthPlan(resolvedAuthPreparation.plan));
     const selectedHarness = params.selectHarnessForPreparedAttempts(
@@ -328,7 +367,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       );
     }
     params.setAgentHarness(selectedHarness);
-    resolvedAuthPreparation = createAuthPreparation();
+    resolvedAuthPreparation = prepareSelection();
   }
 
   return {
@@ -339,6 +378,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     materializeAuthPlan,
     materializeAuthPlanUncached,
     preparedAuthAttempts: resolvedAuthPreparation.attempts,
+    priorProfileAttempted: resolvedAuthPreparation.priorProfileAttempted,
     activePreparedAuthPlan: resolvedAuthPreparation.plan,
   };
 }

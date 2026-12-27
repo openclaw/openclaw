@@ -31,6 +31,7 @@ import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wire.test-support.js";
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./embedded-agent-runner/run/superseded-runtime-recovery.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { refreshPreparedModelRuntimeSnapshots } from "./prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
@@ -77,6 +78,8 @@ async function runWithPublicationDuringPreparation(params: {
     | "revision"
     | "provider-error"
     | "account-limit"
+    | "direct-limit"
+    | "direct-limit-superseded"
     | "steered-limit"
     | "both-limited"
     | "fallback";
@@ -92,8 +95,14 @@ async function runWithPublicationDuringPreparation(params: {
     const fallback = params.publishDuringInPlaceRetry === "fallback";
     const bothLimited = params.publishDuringInPlaceRetry === "both-limited";
     const steered = params.publishDuringInPlaceRetry === "steered-limit";
+    const supersedeDirect = params.publishDuringInPlaceRetry === "direct-limit-superseded";
+    const direct = supersedeDirect || params.publishDuringInPlaceRetry === "direct-limit";
     const usageLimit =
-      fallback || bothLimited || steered || params.publishDuringInPlaceRetry === "account-limit";
+      fallback ||
+      bothLimited ||
+      direct ||
+      steered ||
+      params.publishDuringInPlaceRetry === "account-limit";
     const names = ["first"];
     if (usageLimit) {
       names.push("second");
@@ -105,6 +114,9 @@ async function runWithPublicationDuringPreparation(params: {
     for (const name of names) {
       const key = `synthetic-${name}-key`;
       accounts.set(`Bearer ${key}`, name);
+      if (direct && name === "second") {
+        continue;
+      }
       await upsertAuthProfileAsync({
         profileId: name === "first" ? profileId : `openai:${name}`,
         credential: { type: "api_key", provider: "openai", key },
@@ -138,7 +150,11 @@ async function runWithPublicationDuringPreparation(params: {
       modelSettings: { params: { transport: "sse" } },
       contextWindow: 131_072,
     });
-    delete config.models!.providers!.openai!.apiKey;
+    if (direct) {
+      config.models!.providers!.openai!.apiKey = "synthetic-second-key";
+    } else {
+      delete config.models!.providers!.openai!.apiKey;
+    }
     if (usageLimit) {
       const models = config.models!.providers!.openai!.models;
       assert(models[0]);
@@ -263,6 +279,9 @@ async function runWithPublicationDuringPreparation(params: {
         (attemptBootstraps === 2 || (attemptBootstraps > 2 && params.republishEveryPreparation))
       ) {
         await publish(`during retry ${attemptBootstraps}`);
+        if (supersedeDirect) {
+          throw new PreparedModelRuntimePublicationSupersededError("Preparation retired");
+        }
       }
     };
     const admission = prepareSystemAgentRunAdmission(config, runId, "main", "preparation-proof");
@@ -450,6 +469,8 @@ it("reprepares a superseded in-place retry without replaying its settled tool", 
 
 it.each([
   { scenario: "account-limit", models: [model, model, model] },
+  { scenario: "direct-limit", models: [model, model, model] },
+  { scenario: "direct-limit-superseded", models: [model, model, model] },
   { scenario: "steered-limit", models: [model, model, model] },
   { scenario: "fallback", models: [model, model, backupModel] },
   { scenario: "both-limited", models: [model, model, model, backupModel] },
@@ -463,8 +484,8 @@ it.each([
       });
     expect(error).toBeUndefined();
     expect(result?.meta.error).toBeUndefined();
-    expect(attemptBootstraps).toBe(models.length);
     expect(requestAccounts).toEqual(["first", "first", "second", "third"].slice(0, models.length));
+    expect(attemptBootstraps).toBe(scenario === "direct-limit" ? 2 : models.length);
     expect(requests.map((request) => request.model)).toEqual(models);
     expect(toolRuns).toBe(1);
     const lastRequest = requests.at(-1);

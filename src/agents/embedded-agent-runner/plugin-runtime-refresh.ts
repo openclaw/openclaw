@@ -44,12 +44,7 @@ export type EmbeddedPluginRuntimeRefresh = ReturnType<
 type AttemptNormalizationInput = Parameters<typeof normalizeEmbeddedRunAttempt>[0];
 type ContinuationInput = Pick<
   AttemptNormalizationInput,
-  | "runInput"
-  | "preparedRuntime"
-  | "sessionPromptState"
-  | "usageAccumulator"
-  | "provider"
-  | "modelId"
+  "runInput" | "sessionPromptState" | "usageAccumulator" | "provider" | "modelId"
 > &
   Partial<Pick<AttemptNormalizationInput, "dispatchedAttempt">>;
 
@@ -63,7 +58,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   callbacks: RunEmbeddedAgentParamsWithSessionFile,
 ) {
   const pendingToolMedia = createPendingToolMediaCarry();
-  const providerRetries = createProviderRetryState();
   const successfulToolNames = new Set<string>();
   let delivered: AttemptDeliveryState | undefined;
   let continuation: RunEmbeddedAgentParamsWithSessionFile | undefined;
@@ -98,15 +92,8 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     }
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
-    const rotatedProfileId =
-      providerRetries.rateLimitProfileRotations > 0 && params.allowAuthProfileFallback !== false
-        ? input.preparedRuntime.snapshot().lastProfileId
-        : undefined;
     continuation = {
       ...params,
-      ...(rotatedProfileId && rotatedProfileId !== params.authProfileId
-        ? { authProfileId: rotatedProfileId, authProfileIdSource: "auto" }
-        : {}),
       sessionId: session.sessionId,
       sessionFile: session.sessionFile,
       sessionTarget: {
@@ -192,7 +179,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       closeGeneration();
       return refresh.run(run);
     },
-    providerRetries,
+    providerRetries: createProviderRetryState(),
     get supersededRuntimeRetries() {
       return supersededRuntimeRetries;
     },

@@ -94,6 +94,7 @@ export async function runPreparedEmbeddedLoop(
     () =>
       prepareEmbeddedRunRuntime({
         ...input,
+        rateLimitRotation: refresh.providerRetries.rateLimitRotation,
         assertCurrent: input.laneController.throwIfAborted,
         getAuthDeadline: input.laneController.getExecutionDeadline,
         hookContext: preReplyGeneration?.assertCurrent
@@ -429,7 +430,6 @@ export async function runPreparedEmbeddedLoop(
             refresh.continueAfterSupersededRuntime(
               {
                 runInput: admittedRunInput,
-                preparedRuntime,
                 sessionPromptState,
                 usageAccumulator,
                 provider,
