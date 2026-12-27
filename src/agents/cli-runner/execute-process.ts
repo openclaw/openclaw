@@ -372,7 +372,11 @@ export async function executeCliProcess(params: {
     },
   });
   let stopForParserRefusal: (() => void) | undefined;
-  const consumeStdout = (chunk: string, framedRecord = false) => {
+  const framedByClaudeCli =
+    context.executionTarget.kind === "plugin" &&
+    context.backendResolved.pluginId === "anthropic" &&
+    context.backendResolved.id === "claude-cli";
+  const consumeStdout = (chunk: string) => {
     const chunkBytes = Buffer.byteLength(chunk);
     params.diagnostics?.observeCliOutput(chunk, "stdout", chunkBytes);
     if (chunkBytes > 0) {
@@ -388,8 +392,8 @@ export async function executeCliProcess(params: {
     if (chunk && stdoutCapture.truncatedBytes === 0) {
       appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
-    if (framedRecord) {
-      streamingParser?.pushRecord(chunk.endsWith("\n") ? chunk.slice(0, -1) : chunk);
+    if (framedByClaudeCli && streamingParser?.pushRecord) {
+      streamingParser.pushRecord(chunk.slice(0, -1));
     } else {
       streamingParser?.push(chunk);
     }
@@ -504,7 +508,7 @@ export async function executeCliProcess(params: {
             pluginResponded = true;
             params.onPromptSubmitted?.();
           }
-          consumeStdout(chunk, true);
+          consumeStdout(chunk);
           const errorText = streamingParser?.getErrorText();
           if (errorText) {
             throw refuseStream(errorText, streamingParser?.getOutput());

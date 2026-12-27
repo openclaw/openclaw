@@ -226,8 +226,7 @@ describe("CLI stream-json output limit", () => {
     expect(closed).toBe(true);
   });
 
-  it("answers after a plugin-owned tool result echoes a large image batch", async () => {
-    const context = buildClaudeStreamJsonRunContext("large-image-echo");
+  it("accepts a large image echo only from the Anthropic Claude CLI transport", async () => {
     const freeze = <T>(value: T): T => {
       if (value && typeof value === "object") {
         Object.values(value).forEach(freeze);
@@ -240,8 +239,7 @@ describe("CLI stream-json output limit", () => {
         type: "image",
         source: { type: "base64", media_type: "image/jpeg", data: "A".repeat(700_000) },
       }));
-    context.preparedBackend.backend.command = process.execPath;
-    context.executionTarget = {
+    const transport: PreparedCliRunContext["executionTarget"] = {
       kind: "plugin",
       async *execute() {
         yield freeze({
@@ -256,8 +254,19 @@ describe("CLI stream-json output limit", () => {
       },
     };
 
-    const result = await runPreparedCliAgent(context);
-    expect(result.payloads).toEqual([{ text: "inspected" }]);
+    const run = (pluginId: string) => {
+      const context = buildClaudeStreamJsonRunContext(`large-image-echo-${pluginId}`);
+      context.backendResolved.pluginId = pluginId;
+      context.preparedBackend.backend.command = process.execPath;
+      context.executionTarget = transport;
+      return runPreparedCliAgent(context);
+    };
+
+    await expect(run("anthropic")).resolves.toMatchObject({ payloads: [{ text: "inspected" }] });
+    await expect(run("independent")).rejects.toMatchObject({
+      reason: "format",
+      message: `CLI JSONL line exceeded ${maxPendingLineChars} characters; refusing to parse output.`,
+    });
   });
 
   it("stops model fallback when a turn that already ran a tool exceeds the output limit", async () => {

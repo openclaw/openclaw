@@ -792,13 +792,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         parseErrorText = streamJsonOutputLimitErrorText("line", outputLimits.maxPendingLineChars);
       }
     },
-    pushRecord(line: string) {
-      if (!claudeStreamJson || lineBuffer.pending) {
-        this.push(`${line}\n`);
-        return;
-      }
-      handleJsonlLine(line);
-    },
+    pushRecord: claudeStreamJson ? handleJsonlLine : undefined,
     finish() {
       try {
         if (parseErrorText) {
