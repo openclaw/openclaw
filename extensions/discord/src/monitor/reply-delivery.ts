@@ -16,6 +16,7 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { RequestClient } from "../internal/discord.js";
+import type { resolveDiscordOutboundSessionRoute } from "../outbound-session-route.js";
 import { sendMessageDiscord, sendVoiceMessageDiscord } from "../send.js";
 import type { DiscordAllowedMentions } from "../send.shared.js";
 import { sanitizeDiscordFrontChannelReplyPayloads } from "./reply-safety.js";
@@ -135,6 +136,7 @@ export async function deliverDiscordReply(params: {
   tableMode?: MarkdownTableMode;
   chunkMode?: ChunkMode;
   sessionKey?: string;
+  transcriptRoute?: Awaited<ReturnType<typeof resolveDiscordOutboundSessionRoute>>;
   threadBindings?: DiscordThreadBindingLookup;
   mediaLocalRoots?: readonly string[];
   allowedMentions?: DiscordAllowedMentions;
@@ -200,6 +202,7 @@ export async function deliverDiscordReply(params: {
     mediaAccess: params.mediaLocalRoots?.length
       ? { localRoots: params.mediaLocalRoots }
       : undefined,
+    ...(params.transcriptRoute && !binding ? { transcriptRoute: params.transcriptRoute } : {}),
     session: buildOutboundSessionContext({
       cfg: params.cfg,
       sessionKey: params.sessionKey,
