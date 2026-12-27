@@ -61,7 +61,7 @@ The bundled `fal` image-generation provider defaults to
 | Size overrides | `1024x1024`, `1024x1536`, `1536x1024`, `1024x1792`, `1792x1024`                         |
 | Aspect ratio   | Supported everywhere except Flux image-to-image                                         |
 | Resolution     | `1K`, `2K`, `4K` (per-model limits below)                                               |
-| Output format  | `png` (default) or `jpeg`; GPT Image 2.5 also supports `webp`; Krea 2 rejects overrides |
+| Output format  | `png` (default) or `jpeg`. GPT Image 2.5 also supports `webp`. Krea 2 ignores overrides |
 
 Edit requests (reference images via the shared `image` / `images` parameters)
 route to a per-model edit endpoint with per-model reference limits:
@@ -149,7 +149,7 @@ Use `outputFormat: "png"` when you want PNG output from fal models that expose
 transparent-background control in OpenClaw. They report `background` as an
 ignored override.
 Krea 2 endpoints do not expose an `output_format` request field through fal, so
-OpenClaw rejects `outputFormat` overrides for Krea requests.
+OpenClaw reports `outputFormat` as ignored and generates the image in Krea's default format.
 
 To use Krea 2 Medium:
 
