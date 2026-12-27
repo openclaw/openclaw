@@ -103,13 +103,37 @@ describe("resolveWorkingProgress", () => {
   it.each(["new", undefined])(
     "keeps the previous run out of a pending send (%s)",
     (pendingRunId) => {
-      const row = { runId: "live", startedAt: 25_000 };
+      const row = { runId: "live", startedAt: 25_000, source: "row" as const };
       const prior = progress(null, null, [], [], [], null, row);
       const item = { ...send("send", 95_000, "sending"), sendRunId: undefined, pendingRunId };
       const pending = progress(null, null, [item], [], [], null, row);
       expect(pending.key).not.toBe(prior.key);
       expect(pending).toMatchObject({ runId: pendingRunId ?? null, startedAt: 95_000 });
       expect(progress("new", null, [], [], [])).toEqual({ ...pending, runId: "new" });
+    },
+  );
+
+  it.each(["new", undefined])(
+    "isolates an interrupt from the old stream before acknowledgment (%s)",
+    (pendingRunId) => {
+      const item = {
+        ...send("send", 95_000, "submitting"),
+        queueMode: "interrupt" as const,
+        sendRunId: undefined,
+        pendingRunId,
+      };
+      const prior = progress("old", 25_000, [], [], []);
+      const pending = progress(
+        "old",
+        25_000,
+        [item],
+        [{ runId: "old", ts: 20_000 }],
+        [{ runId: "old", __openclawToolStreamReceivedAt: 10_000 }],
+        null,
+        { runId: "old", startedAt: 25_000, source: "row" },
+      );
+      expect(pending.key).not.toBe(prior.key);
+      expect(pending).toMatchObject({ runId: pendingRunId ?? null, startedAt: 95_000 });
     },
   );
 

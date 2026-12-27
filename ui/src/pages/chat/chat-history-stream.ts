@@ -3,11 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import {
-  gatewayRunStart,
-  isSessionRunStateActive,
-  positiveRunStart,
-} from "../../lib/session-run-state.ts";
+import { gatewayRunStart, isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
@@ -231,9 +227,15 @@ export function applyHistoryRun(
     historyRun.isCurrent() &&
     !hasOtherSendingRun(inFlightRunId),
   );
-  const fallbackStartedAt =
-    gatewayRunStart(state.sessionKey, inFlightRunId, sessionInfo, state.chatSnapshotStart)
-      ?.startedAt ??
+  const start = gatewayRunStart(
+    state.sessionKey,
+    inFlightRunId,
+    sessionInfo,
+    state,
+    run?.startedAt,
+  );
+  const startedAt =
+    start?.startedAt ??
     (state.chatRunId === inFlightRunId ? asFiniteNumber(state.chatStreamStartedAt) : undefined);
   if (
     (resetStream &&
@@ -243,14 +245,13 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    adoptStartedChatRun(
-      state,
-      inFlightRunId,
-      positiveRunStart(run?.startedAt) ?? fallbackStartedAt ?? Date.now(),
-    );
+    adoptStartedChatRun(state, inFlightRunId, startedAt ?? Date.now());
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;
+  }
+  if (start?.source === "snapshot") {
+    state.chatSnapshotStart = { ...start, sessionKey: state.sessionKey };
   }
   const live = runProjectionsBeforeApply[inFlightRunId];
   applyStream?.(
@@ -259,6 +260,6 @@ export function applyHistoryRun(
     live,
     replacesOwnedRun || previousRunProjections[inFlightRunId]?.message === live?.message,
     observedRunActivity,
-    fallbackStartedAt,
+    startedAt,
   );
 }

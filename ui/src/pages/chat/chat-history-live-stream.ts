@@ -1,7 +1,6 @@
 import type { SessionProjectionRun } from "@openclaw/gateway-client/browser";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { positiveRunStart } from "../../lib/session-run-state.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost } from "./chat-state-contract.ts";
@@ -23,9 +22,8 @@ export function prepareHistoryStream(
     live: SessionProjectionRun | undefined,
     preferSnapshot: boolean,
     observedRunActivity?: boolean,
-    fallbackStartedAt?: number | null,
+    startedAt?: number | null,
   ) => {
-    const snapshotStartedAt = positiveRunStart(run.startedAt);
     const source = run.textFromMessage;
     const persisted = Array.isArray(source)
       ? source.map((index) => extractText(messages?.[index])).join("\n\n")
@@ -47,15 +45,7 @@ export function prepareHistoryStream(
     } else {
       state.chatStream = visible;
     }
-    if (snapshotStartedAt != null) {
-      state.chatSnapshotStart = {
-        sessionKey: state.sessionKey,
-        runId: inFlightRunId,
-        startedAt: snapshotStartedAt,
-      };
-    }
-    state.chatStreamStartedAt =
-      snapshotStartedAt ?? fallbackStartedAt ?? state.chatStreamStartedAt ?? Date.now();
+    state.chatStreamStartedAt = startedAt ?? state.chatStreamStartedAt ?? Date.now();
     const markObservedActivity = (hasStartup: boolean) => {
       if (
         (bufferedText ||

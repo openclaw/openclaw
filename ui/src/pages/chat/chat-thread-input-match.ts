@@ -28,6 +28,7 @@ export function sameChatItemsStructuralInput(
     previous.runId === next.runId &&
     previous.soleActiveRunId === next.soleActiveRunId &&
     previous.gatewayStart?.runId === next.gatewayStart?.runId &&
+    previous.gatewayStart?.source === next.gatewayStart?.source &&
     previous.gatewayStart?.startedAt === next.gatewayStart?.startedAt &&
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&

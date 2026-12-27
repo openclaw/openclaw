@@ -132,7 +132,7 @@ export function projectChatTranscript(
       props.sessionKey,
       props.runId ?? null,
       activeSession,
-      props.historyState?.chatSnapshotStart,
+      props.historyState,
     ),
     compactionStatus: props.compactionStatus,
     locale,

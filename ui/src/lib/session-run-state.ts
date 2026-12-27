@@ -1,5 +1,6 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isSessionRunStateActive } from "../../../src/shared/session-run-state.js";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 
 export { isSessionRunStateActive };
@@ -9,7 +10,7 @@ export function isSessionRunVisuallyActive(active: boolean, phase?: string): boo
   return active && phase !== "finishing" && phase !== "answer";
 }
 
-export function positiveRunStart(value: unknown): number | null {
+function positiveRunStart(value: unknown): number | null {
   const startedAt = asFiniteNumber(value);
   return startedAt != null && startedAt > 0 ? startedAt : null;
 }
@@ -24,26 +25,49 @@ export function sessionRunStartedAt(
   const active = row.activeRunIds;
   const soleRun = active?.length === 1 ? active[0] : undefined;
   const target = runId ?? soleRun;
-  if (!target || (active && !active.includes(target)) || (row.lastRunId ?? soleRun) !== target) {
+  if (!target || !active?.includes(target) || (row.lastRunId ?? soleRun) !== target) {
     return null;
   }
   return positiveRunStart(row.startedAt);
 }
 
+export type ChatRunStart = {
+  runId: string;
+  startedAt: number;
+  source: "local" | "snapshot" | "row";
+};
+
 export function gatewayRunStart(
   sessionKey: string,
   runId: string | null,
   row: GatewaySessionRow | undefined,
-  snapshot?: { sessionKey: string; runId: string; startedAt: number },
-) {
+  state?: {
+    chatSnapshotStart?: ChatRunStart & { sessionKey: string };
+    client?: GatewayBrowserClient | null;
+  },
+  snapshotStartedAt?: number,
+): ChatRunStart | undefined {
   const active = row && isSessionRunStateActive(row) ? row.activeRunIds : undefined;
   const target = runId ?? (active?.length === 1 ? active[0] : undefined);
   if (!target) {
     return undefined;
   }
-  const startedAt =
-    snapshot?.sessionKey === sessionKey && snapshot.runId === target
-      ? snapshot.startedAt
-      : sessionRunStartedAt(row, target);
-  return startedAt == null ? undefined : { runId: target, startedAt };
+  const saved = state?.chatSnapshotStart;
+  const exact = positiveRunStart(snapshotStartedAt);
+  if (
+    saved?.sessionKey === sessionKey &&
+    saved.runId === target &&
+    (saved.source === "local" || exact == null)
+  ) {
+    return saved;
+  }
+  const startedAt = exact ?? sessionRunStartedAt(row, target);
+  if (startedAt == null) {
+    return undefined;
+  }
+  return {
+    runId: target,
+    startedAt: state?.client?.toBrowserTimestamp?.(startedAt) ?? startedAt,
+    source: exact == null ? "row" : "snapshot",
+  };
 }

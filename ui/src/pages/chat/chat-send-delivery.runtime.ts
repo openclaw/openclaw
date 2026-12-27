@@ -534,6 +534,15 @@ export async function sendPreparedChatQueueItem(
           if ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt") {
             adoptStartedChatRun(host, ack.runId, startedAt);
           }
+          // A delta can adopt the run before the acknowledgment or the first render.
+          if (host.chatRunId === ack.runId && ack.runId === runId && !steering) {
+            host.chatSnapshotStart = {
+              sessionKey: host.sessionKey,
+              runId,
+              startedAt,
+              source: "local",
+            };
+          }
           const acknowledgedAt = performance.now();
           if (
             acknowledgedAt - requestStartedAtMs >= 5_000 &&

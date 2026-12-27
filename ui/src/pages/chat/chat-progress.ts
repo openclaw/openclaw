@@ -3,6 +3,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatRunStart } from "../../lib/session-run-state.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
@@ -155,7 +156,7 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
-  gatewayStart?: { runId: string; startedAt: number },
+  gatewayStart?: ChatRunStart,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const queuedProgress = visibleSends.find(
@@ -181,20 +182,25 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  const explicitRunId =
-    runId ??
-    queuedRunId ??
-    segmentRunId ??
-    toolRunId ??
-    (queuedProgress ? undefined : gatewayStart?.runId);
+  // During an interrupt the active stream can still belong to the previous turn.
+  const pending = queuedProgress && (!runId || queuedProgress.queueMode === "interrupt");
+  const explicitRunId = pending
+    ? queuedRunId
+    : (runId ?? segmentRunId ?? toolRunId ?? gatewayStart?.runId);
+  const start = gatewayStart?.runId === explicitRunId ? gatewayStart : undefined;
+  const localSend =
+    pending || (queuedRunId && queuedRunId === explicitRunId) ? queuedProgress : undefined;
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
     cached &&
-    (!cached.runId || cached.runId === explicitRunId || (!explicitRunId && !queuedProgress))
+    ((!cached.runId && (!pending || cached.startedAt === queuedProgress.createdAt)) ||
+      cached.runId === explicitRunId ||
+      (!explicitRunId && !queuedProgress))
       ? cached
       : null;
   const candidates = [
     compatibleCached?.startedAt,
+    start?.startedAt,
     streamStartedAt,
     ...visibleSends
       .filter(
@@ -214,12 +220,13 @@ export function resolveWorkingProgress(
       .filter((message) => !explicitRunId || message?.runId === explicitRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
   ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  const submittedAt =
+    localSend && localSend.id !== placementTurnId ? localSend.createdAt : undefined;
   const startedAt =
-    gatewayStart && gatewayStart.runId === explicitRunId
-      ? gatewayStart.startedAt
-      : candidates.length > 0
-        ? Math.min(...candidates)
-        : Date.now();
+    (start?.source === "local" ? start.startedAt : undefined) ??
+    submittedAt ??
+    (start?.source === "snapshot" ? start.startedAt : undefined) ??
+    (candidates.length > 0 ? Math.min(...candidates) : Date.now());
   const key =
     compatibleCached?.key ??
     `stream-working:${JSON.stringify([

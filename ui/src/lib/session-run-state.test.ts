@@ -48,15 +48,23 @@ describe("sessionRunStartedAt", () => {
   });
 
   it("does not revive a retained snapshot from an inactive roster row", () => {
-    const snapshot = { sessionKey: row.key, runId: "live", startedAt: 70_000 };
-    expect(gatewayRunStart(row.key, null, { ...row, status: "done" }, snapshot)).toBeUndefined();
-    expect(
-      gatewayRunStart(row.key, null, { ...row, hasActiveRun: false }, snapshot),
-    ).toBeUndefined();
+    const state = {
+      chatSnapshotStart: {
+        sessionKey: row.key,
+        runId: "live",
+        startedAt: 70_000,
+        source: "snapshot" as const,
+      },
+    };
+    expect(gatewayRunStart(row.key, null, { ...row, status: "done" }, state)).toBeUndefined();
+    expect(gatewayRunStart(row.key, null, { ...row, hasActiveRun: false }, state)).toBeUndefined();
   });
 
   it("ignores stale or unusable timing", () => {
     expect(sessionRunStartedAt({ ...row, activeRunIds: undefined }, "live")).toBeNull();
+    expect(
+      sessionRunStartedAt({ ...row, activeRunIds: undefined, lastRunId: "live" }, "live"),
+    ).toBeNull();
     expect(sessionRunStartedAt(row, "other")).toBeNull();
     expect(sessionRunStartedAt({ ...row, lastRunId: "old" }, null)).toBeNull();
     expect(sessionRunStartedAt({ ...row, status: "done" }, "live")).toBeNull();

@@ -5,6 +5,7 @@ import type {
   ChatRunError,
   ChatStreamSegment,
 } from "../../lib/chat/chat-types.ts";
+import type { ChatRunStart } from "../../lib/session-run-state.ts";
 import type { AutomationProjection } from "./chat-automation-projection-loader.ts";
 import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
 import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
@@ -15,7 +16,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
   ChatThreadDisplayProps & {
     paneId: string;
     sessionKey: string;
-    gatewayStart?: { runId: string; startedAt: number };
+    gatewayStart?: ChatRunStart;
     archiveNotice?: Extract<ChatItem, { kind: "notice" }>;
     compactionStatus?: CompactionStatus | null;
     locale?: string;

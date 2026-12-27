@@ -174,6 +174,7 @@ export class GatewayBrowserClient {
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
+  #clockOffsetMs = 0;
   #lastInboundActivityAt = watchTime();
   #silenceCheckedAt = watchTime();
   #silentSendAt: WatchTime | null = null;
@@ -226,6 +227,11 @@ export class GatewayBrowserClient {
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
       buildConnectPlan: async (context) => {
+        // Sample before preconnect adoption or authentication can delay the handshake.
+        const { challengeTs } = context;
+        if (challengeTs != null && Number.isFinite(challengeTs) && challengeTs > 0) {
+          this.#clockOffsetMs = Date.now() - challengeTs;
+        }
         const pending = this.#pendingOwner;
         if (pending) {
           await pending.promise;
@@ -415,6 +421,10 @@ export class GatewayBrowserClient {
 
   get gatewayUrl(): string {
     return this.#opts.url;
+  }
+
+  toBrowserTimestamp(timestamp: number): number {
+    return timestamp + this.#clockOffsetMs;
   }
 
   start() {
