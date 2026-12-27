@@ -4,7 +4,10 @@ import type { CronJobExecutionResult } from "./types.js";
 
 export function settleLearningReport(result: CronJobExecutionResult, progress: LearningProgress) {
   result.nextCheck = undefined;
-  result.throughputRetryAt = progress.throughputRetryAt;
+  result.throughputRetryAt =
+    progress.throughputRetryAt === undefined && progress.priorRetryAt
+      ? null
+      : progress.throughputRetryAt;
   if (
     result.status !== "ok" ||
     result.executionStarted === false ||

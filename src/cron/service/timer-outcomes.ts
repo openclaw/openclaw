@@ -64,6 +64,7 @@ function learningLimitOutcome(
   result: CronJobRunResult,
   state: CronStoredJob["state"],
   attempts: number,
+  pending: number,
 ) {
   const { endedAt, rateLimitResetAt, throughputRetryAt } = result;
   if (state.lastErrorReason === "billing") {
@@ -73,18 +74,24 @@ function learningLimitOutcome(
   if (state.lastErrorReason !== "rate_limit") {
     return rateLimitResetAt !== undefined || throughputRetryAt !== undefined ? pause : undefined;
   }
-  if (throughputRetryAt == null || result.deliveryError || result.errorKind === "delivery-target") {
+  const localCooldown =
+    throughputRetryAt === undefined && rateLimitResetAt !== undefined && pending > endedAt;
+  if (
+    (!localCooldown && throughputRetryAt == null) ||
+    result.deliveryError ||
+    result.errorKind === "delivery-target"
+  ) {
     return pause;
   }
   const due = Math.max(
-    throughputRetryAt,
+    throughputRetryAt ?? pending,
     rateLimitResetAt ?? 0,
     endedAt + errorBackoffMs(attempts),
   );
   if (asDateTimestampMs(due + ACTIVE_WINDOW_LOOKAHEAD_MS) === undefined) {
     return pause;
   }
-  if (!result.learningSaved) {
+  if (!localCooldown && !result.learningSaved) {
     state.learningEmptyThrottles = normalizeConsecutiveErrors(state.learningEmptyThrottles) + 1;
     if (state.learningEmptyThrottles >= 3) {
       return "Paused: three throttled batches saved no chats. Check the provider limit and request size before enabling learning.";
@@ -249,9 +256,10 @@ export function applyJobResult(
     !result.parentUnavailable &&
     !result.admissionDeferred;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
+  const pending = previousScheduleState.pacedNextRunAtMs ?? 0;
   const learningLimit =
     learning && runFailed
-      ? learningLimitOutcome(result, job.state, previousConsecutiveErrors + 1)
+      ? learningLimitOutcome(result, job.state, previousConsecutiveErrors + 1, pending)
       : undefined;
   if (
     learning &&
@@ -497,6 +505,7 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (typeof learningLimit === "number" ||
+        (runFailed && pending > result.endedAt) ||
         (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
@@ -505,10 +514,11 @@ export function applyJobResult(
         result.status === "ok" && result.nextCheck
           ? result.endedAt + result.nextCheck.delayMs
           : Math.max(
-              previousScheduleState.pacedNextRunAtMs ?? 0,
+              pending,
               typeof learningLimit === "number"
                 ? learningLimit
-                : result.endedAt + MIN_REFIRE_GAP_MS,
+                : result.endedAt +
+                    (runFailed ? errorBackoffMs(previousConsecutiveErrors + 1) : MIN_REFIRE_GAP_MS),
             );
       job.state.pacedNextRunAtMs = scheduleNextRun(
         firstCronActiveTimeInRange(

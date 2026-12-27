@@ -189,20 +189,59 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
-  it.each(["insufficient_quota", "unknown", "no-retry"])(
+  it.each(["local cooldown", "503"])("keeps a provider wait through a manual %s", async (kind) => {
+    const { storePath } = await makeStorePath();
+    let first = true;
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => {
+        if (first) {
+          first = false;
+          await throttle(undefined, { "retry-after": "600" });
+        } else if (kind === "503") {
+          return { status: "error", error: "HTTP 503 Service Unavailable" };
+        }
+        return {
+          status: "error",
+          provider: "openai",
+          error: "429 Too Many Requests",
+          rateLimitResetAt: FIRST_RUN_AT + 60000,
+        };
+      },
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      vi.setSystemTime(FIRST_RUN_AT + 10000);
+      await cron.run(job.id, "if-enabled");
+      expect(await cron.readJob(job.id)).toMatchObject({
+        enabled: true,
+        state: { nextRunAtMs: FIRST_RUN_AT + 600000 },
+      });
+    } finally {
+      cron.stop();
+    }
+  });
+  it.each(["insufficient_quota", "unknown", "no-retry", "mixed", "late 503"])(
     "pauses on %s despite retry headers",
     async (kind) => {
       const { storePath } = await makeStorePath();
       const cron = restartService(storePath, {
         runIsolatedAgentJob: async () => {
           beginLearningCandidate();
-          await throttle();
-          beginLearningCandidate();
-          if (kind === "no-retry") {
-            await throttle(undefined, { "x-should-retry": "false" });
+          if (kind === "mixed") {
+            await observeLearningResponse(new Response(null, { status: 503 }));
           } else {
-            await throttle(kind);
+            await throttle(undefined, kind === "no-retry" ? { "x-should-retry": "false" } : {});
           }
+          beginLearningCandidate();
+          if (kind === "late 503") {
+            await observeLearningResponse(new Response(null, { status: 503 }));
+            return { status: "error", error: "HTTP 503 Service Unavailable" };
+          }
+          await observeLearningResponse(new Response(null, { status: 200 }));
+          await throttle(kind === "mixed" || kind === "no-retry" ? undefined : kind);
           return {
             status: "error",
             provider: "openai",

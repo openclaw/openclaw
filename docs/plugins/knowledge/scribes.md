@@ -302,8 +302,11 @@ schedule until you choose **Keep caught up**. Review the replacement first.
 Each batch bills your model without a daily cap. The scribe estimates remaining
 work from recent runs. **Disable** pauses learning.
 
-For temporary token or request throttling, the scribe waits at least as
-long as the provider asks and retries from saved progress. Repeated limits
+Automatic recovery requires an HTTP 429 with OpenAI-style `rate_limit_exceeded`
+code, `tokens` or `requests` type, and a valid `Retry-After` or `retry-after-ms`
+header. A wait alone is not enough. A provider refusal to retry or conflicting
+failures pause learning. Otherwise, the scribe waits at least as long as the
+provider asks and retries from saved progress. Repeated limits
 increase the wait up to an hour, or longer if the provider requires it.
 Learning pauses after three consecutive throttled batches that save no chats.
 Saving a chat resets that count, but not the retry delay. Check whether a
