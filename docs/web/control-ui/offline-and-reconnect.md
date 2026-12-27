@@ -131,7 +131,7 @@ attachment messages queue in the tab and send automatically after reconnect.
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+| **Not sent**              | The message was not sent; choose **Retry** or **Discard**                                  |
 
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
@@ -139,6 +139,8 @@ attachment messages queue in the tab and send automatically after reconnect.
 - An automatic resend does not start a second turn.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
+- If **Edit** appears beside **Not sent**, it opens the original input above
+  the composer. Correct it there without replacing your current draft.
 - Edit, reorder, or remove queued messages above the composer. Messages the
   Gateway already holds can be removed but not edited.
 - **Stop** can queue a stop for a specific run, but not for the whole session.
