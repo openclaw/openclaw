@@ -24,10 +24,8 @@ const uiE2eIncludePatterns = [
 ];
 
 export const uiE2ePrivateServerTestFiles = [
-  "ui/src/e2e/access-recovery-uses.e2e.test.ts",
   "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
   "ui/src/e2e/agent-file-lifecycle.real-gateway.e2e.test.ts",
-  "ui/src/e2e/agents-settings-delete.e2e.test.ts",
   "ui/src/e2e/automation-session-queue.real-gateway.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
   "ui/src/e2e/boot-module-boundaries.e2e.test.ts",
@@ -43,7 +41,6 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-context-ring.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-file-citations.real-gateway.e2e.test.ts",
-  "ui/src/e2e/chat-files-refresh.e2e.test.ts",
   "ui/src/e2e/chat-fork-seq.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-html-csp.real-gateway.e2e.test.ts",
@@ -56,7 +53,6 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-project-media.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-provider-failure-cause.real-gateway.e2e.test.ts",
-  "ui/src/e2e/chat-quota-account-identity.e2e.test.ts",
   "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-companion-private.real-gateway.e2e.test.ts",
@@ -172,6 +168,10 @@ export const uiE2eSerialTestFiles = [
   ...new Set([
     ...uiE2ePrivateServerTestFiles.filter((file) => !uiE2eStandaloneTestFiles.includes(file)),
     ...getUiE2eRealGatewayTestFiles(),
+    resolveUiTypeScriptPath("ui/src/e2e/access-recovery-uses.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/agents-settings-delete.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/chat-files-refresh.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/chat-quota-account-identity.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/new-session-page.early-submit.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
