@@ -99,6 +99,7 @@ export async function postSessionNotice(
     config: OpenClawConfig;
     pluginId: string;
     pluginOwner?: { assertCurrent?: () => void };
+    transcriptDisplayOnly?: true;
     onRetryableNoSend?: () => void;
     onlyTo?: { channel?: string; to?: string; accountId?: string; threadId?: string | number };
   },
@@ -185,6 +186,7 @@ export async function postSessionNotice(
               : { text: notice.text },
           ],
           session: buildOutboundSessionContext({ cfg: config, sessionKey, agentId }),
+          transcriptDisplayOnly: params.transcriptDisplayOnly,
           deliveryIntentId: `${SESSION_NOTICE_COMPLETION_RETENTION.idPrefix}${params.pluginId}:${idempotencyKey}`,
           reusePendingDeliveryIntent: true,
           completionRetention: SESSION_NOTICE_COMPLETION_RETENTION,

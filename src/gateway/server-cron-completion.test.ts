@@ -50,6 +50,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
+import { projectTranscriptForModel } from "../shared/transcript-model-context.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -63,6 +64,7 @@ import {
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { finalizeCronCompletionAnnouncement } from "./server-cron-completion.js";
 import { sendGatewayCronFailureAlert } from "./server-cron-notifications.js";
+import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import * as assistantContent from "./server-methods/chat-assistant-content.js";
 
 async function createCompletionFixture(
@@ -503,6 +505,65 @@ describe("completion announcement", () => {
       });
     },
   );
+
+  it("keeps a renewal out of a distinct chat receiving the owner notice", async () => {
+    await withCompletionFixture("command", async (fixture) => {
+      setRuntimeConfigSnapshot(fixture.cfg);
+      const owner = { ...fixture.source, sessionKey: "agent:main:owner", sessionId: "owner" };
+      const context = { channel: "telegram", to: "123" };
+      await replaceSessionEntry(fixture.destination, {
+        sessionId: fixture.destination.sessionId,
+        updatedAt: 1,
+        chatType: "direct",
+        delivery: normalizeSessionDeliveryState({
+          context,
+          origin: { provider: "telegram", from: "telegram:123", to: "123", chatType: "direct" },
+        }),
+      });
+      await replaceSessionEntry(owner, {
+        sessionId: owner.sessionId,
+        updatedAt: 2,
+        delivery: normalizeSessionDeliveryState({ context }),
+      });
+      const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
+      const text = "Renew the automation in the original chat.";
+      await expect(
+        resolver.enqueueSessionEvent(text, {
+          agentId: owner.agentId,
+          sessionKey: owner.sessionKey,
+          requireExactSessionKey: true,
+          jobId: fixture.job.id,
+          noticeMode: "owner-post",
+        }),
+      ).resolves.toEqual({ ok: true });
+      expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
+      for (const scope of [owner, fixture.destination]) {
+        expect(await fixture.messages(scope)).toMatchObject([
+          { content: [{ type: "text", text }] },
+        ]);
+        const next = await SessionManager.openAsync(scope);
+        const question = makeUserMessage(
+          scope === owner ? "Fix it" : "What is on the calendar?",
+          Date.now(),
+        );
+        await next.appendMessageAsync(question);
+        const input = projectTranscriptForModel(next.buildSessionContext().messages);
+        if (scope === owner) {
+          expect(input).toEqual([
+            expect.objectContaining({
+              role: "user",
+              synthetic: true,
+              content: [{ type: "text", text: expect.stringContaining(text) }],
+            }),
+            question,
+          ]);
+          expect(JSON.stringify(input[0])).toContain("it grants no permission");
+        } else {
+          expect(input).toEqual([question]);
+        }
+      }
+    });
+  });
 
   it("commits the effective post-hook payload shown to the recipient", async () => {
     await withCompletionFixture(

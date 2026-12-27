@@ -996,6 +996,7 @@ export function createGatewayCronTargetResolver(
         let retryableNoSend = false;
         try {
           const result = await postSessionNotice({
+            transcriptDisplayOnly: noticeMode === "owner-post" ? true : undefined,
             onRetryableNoSend: () => {
               retryableNoSend = true;
             },
