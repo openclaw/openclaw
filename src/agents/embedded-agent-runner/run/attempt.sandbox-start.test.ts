@@ -32,6 +32,7 @@ it.each([undefined, "no space left on device"])(
       contextEngine: createContextEngineBootstrapAndAssemble(),
       sessionKey: "agent:main:main",
       sessionPrompt: prompt,
+      attemptOverrides: { config: { agents: { defaults: { sandbox: { mode: "all" } } } } },
       tempPaths,
     });
     if (message) {
@@ -39,6 +40,7 @@ it.each([undefined, "no space left on device"])(
     } else {
       await run;
     }
+    expect(getHoisted().resolveSandboxContextMock).toHaveBeenCalledOnce();
     expect(prompt).toHaveBeenCalledOnce();
   },
 );
