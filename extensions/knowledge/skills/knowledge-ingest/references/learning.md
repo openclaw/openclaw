@@ -59,7 +59,7 @@ owner's time zone).
    is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
    activity is inside the prompt's window. Exclude this run, sessions whose
-   `displayName` or `label` starts with `Scribe · `.
+   `displayName` or `label` starts with `Scribe ·` followed by a space.
    When `batchInventory: true` is returned, the run collects the eligible
    rows. Follow `nextOffset` to the end. Call `knowledge_plan_conversations`
    with `sources: []` after the last page. Finish every returned `pending`
@@ -83,8 +83,10 @@ owner's time zone).
    and existing claims unchanged for the owner to review.
    If `sessions_history` returns the error `No session found` for a listed key,
    count that conversation as skipped, leave its checkpoint unchanged, and
-   continue with the next listed conversation without retrying. This is not a
-   failed step. Other errors still fail the step.
+   continue with the next listed conversation without retrying.
+   If a `partCursor` request returns `Conversation part unavailable or changed`,
+   follow the incomplete-window instructions below and continue with the next
+   pending source. Other errors still fail the step.
    Read with `conversationOnly: true` and `offset: 0`, then follow each returned
    `nextOffset` until `hasMore: false` or the saved checkpoint is reached. Never
    compute an offset from the number of visible messages or use an anchored read
@@ -94,9 +96,17 @@ owner's time zone).
    with its returned offset, not a retry of the original larger page.
    For `contentTruncated: true`, retry the same offset once with
    `conversationOnly: true`, `limit: 1`, `maxChars: 64000` (unless already tried).
-   Discard the incomplete attempt and consume the replacement page and its
-   continuation. The 80 KiB result budget still applies: an oversized placeholder
-   or still-clipped message is not recovered by reducing the count again.
+   Discard the incomplete attempt. If `messages[0].__openclaw.part` is present,
+   read every part before following the page continuation. One stored reply
+   can span several messages. Match them by position across parts.
+   Start at part offset zero. While `part.nextCursor` is present, repeat the
+   same request with that value as `partCursor`, keeping the page offset fixed.
+   Intermediate parts intentionally set `contentTruncated`. Join corresponding
+   text fields in order without separators. Require the same message ID and
+   `part.sha256` throughout, contiguous part offsets in UTF-16 code units, and
+   a final part with no next cursor and `contentTruncated: false`. Only then
+   use the final page's continuation. A gap, change, missing part, oversized
+   placeholder or still-clipped message leaves the window incomplete.
    If that retry remains incomplete, leave the source's checkpoint unchanged,
    count it as incomplete, and continue with the next pending source. Do not
    publish lessons or a checkpoint for any part of that incomplete window, even

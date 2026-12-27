@@ -14,6 +14,7 @@ type ConversationWindow = {
   cursor?: { through: number; recoverBoundary?: true };
   through?: number;
   nextOffset?: number;
+  nextPartCursor?: string;
   complete?: boolean;
   exhausted?: boolean;
   released?: boolean;
@@ -283,10 +284,12 @@ export class ConversationScribeWork {
       if (!outstanding(window) || (!reset && error)) {
         return;
       }
+      const expectedPart = window.nextPartCursor;
       if (reset || data.offset === 0) {
         window.complete = false;
         window.through = undefined;
         window.nextOffset = undefined;
+        window.nextPartCursor = undefined;
         window.hasMessages = false;
       }
       if (reset || !Array.isArray(data.messages)) {
@@ -295,9 +298,19 @@ export class ConversationScribeWork {
       if (data.offset !== (window.nextOffset ?? 0)) {
         return;
       }
+      const part = asOptionalRecord(
+        asOptionalRecord(asOptionalRecord(data.messages[0])?.["__openclaw"])?.part,
+      );
+      window.nextPartCursor = undefined;
+      const continuation = part && part.offset !== 0;
+      if (continuation && expectedPart !== `${part.sha256}.${part.offset}`) {
+        window.state = "incomplete";
+        return;
+      }
       if (
-        data.contentTruncated === true ||
-        (data.truncated === true && data.contentTruncated !== false)
+        typeof part?.nextCursor !== "string" &&
+        (data.contentTruncated === true ||
+          (data.truncated === true && data.contentTruncated !== false))
       ) {
         window.state = "incomplete";
         return;
@@ -308,7 +321,7 @@ export class ConversationScribeWork {
         this.batch &&
         (read?.scan !== this.inventoryScan ||
           read.activity === null ||
-          (data.offset !== 0 && read.activity !== window.updatedAt))
+          ((data.offset !== 0 || continuation) && read.activity !== window.updatedAt))
       ) {
         window.state = "incomplete";
         window.exhausted = true;
@@ -316,6 +329,7 @@ export class ConversationScribeWork {
       }
       if (
         data.offset === 0 &&
+        !continuation &&
         typeof activity === "number" &&
         typeof data.sessionKey === "string"
       ) {
@@ -323,6 +337,11 @@ export class ConversationScribeWork {
         if (activity === this.listed.get(data.sessionKey)) {
           this.deferred.delete(data.sessionKey);
         }
+      }
+      if (typeof part?.nextCursor === "string") {
+        window.nextPartCursor = part.nextCursor;
+        window.state = "incomplete";
+        return;
       }
       window.state = "pending";
       if (
@@ -393,7 +412,12 @@ export class ConversationScribeWork {
 
   recoveryExhausted(key: string, offset: number) {
     const window = this.windows.get(key);
-    if (this.batch && window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
+    if (
+      window &&
+      outstanding(window) &&
+      (this.batch || window.nextPartCursor) &&
+      offset === (window.nextOffset ?? 0)
+    ) {
       window.exhausted = true;
       window.state = "incomplete";
     }
@@ -658,9 +682,13 @@ export class ConversationScribeWork {
     if (!hint && inventory?.unavailable && !allowIncomplete) {
       hint = `Count ${inventory.unavailable} listed chats with missing or invalid metadata as incomplete. Keep their checkpoints unchanged and end with Scribe status: needs attention.`;
     }
-    const retry = this.batch && incomplete.find(([, window]) => !window.exhausted);
+    const retry = incomplete.find(
+      ([, window]) => !window.exhausted && (this.batch || window.nextPartCursor),
+    );
     if (!hint && retry) {
-      hint = `Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
+      const [key, { nextOffset, nextPartCursor }] = retry;
+      const part = nextPartCursor ? `, partCursor: ${JSON.stringify(nextPartCursor)}` : "";
+      hint = `Retry ${JSON.stringify(key)} at offset ${nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000${part} before reporting incomplete.`;
     }
     if (!hint && incomplete.length && !allowIncomplete) {
       hint =

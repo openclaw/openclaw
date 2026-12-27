@@ -29,8 +29,12 @@ async function openHistorySession(workspaceDir: string, sessionId: string) {
   return {
     scope,
     manager,
-    createTool: () =>
-      createSessionsHistoryTool({ ...options, callGateway: createEmbeddedCallGateway() }),
+    createTool: (reader: Parameters<typeof createSessionsHistoryTool>[0] = {}) =>
+      createSessionsHistoryTool({
+        ...options,
+        ...reader,
+        callGateway: createEmbeddedCallGateway(),
+      }),
     recordHistory: () => historyFixture(createEmbeddedCallGateway(), options),
     calls: (
       timestamp: number,
@@ -357,6 +361,41 @@ it("recovers bounded text and pages stored rows through the embedded history ada
         ],
       }),
     );
+    const scribe = createTool({ historyAfter: () => undefined, modelContextWindowTokens: 98000 });
+    let partCursor: string | undefined;
+    const joined = ["", ""];
+    do {
+      const result = await scribe.execute("stored-reply", {
+        sessionKey: "current",
+        offset: 0,
+        limit: 1,
+        maxChars: 64000,
+        conversationOnly: true,
+        partCursor,
+      });
+      const block = result.content[0];
+      assert(block?.type === "text");
+      expect(block.text.length).toBeLessThanOrEqual(16000);
+      const page = readHistoryDetails(result);
+      expectPageBytes(page);
+      const rows = page.messages as {
+        content: { text: string }[];
+        __openclaw: { part?: { offset: number; nextCursor?: string } };
+      }[];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).not.toHaveProperty("openclawStreamFallback.replacementText");
+      const part = rows[0]?.["__openclaw"].part;
+      expect(part?.offset).toBe(joined.join("").length);
+      for (const [index, row] of rows.entries()) {
+        joined[index] += row.content[0]!.text;
+      }
+      partCursor = part?.nextCursor;
+      expect(page.contentTruncated).toBe(Boolean(partCursor));
+      expect(page.hasMore).toBe(partCursor ? undefined : true);
+      expect(page.nextOffset).toBe(partCursor ? undefined : 1);
+    } while (partCursor && joined.join("").length < 36000);
+    expect(joined).toEqual([commentary, final]);
+    expect(partCursor).toBeUndefined();
     const newest = "n".repeat(50_000);
     await manager.appendMessageAsync({
       role: "user",

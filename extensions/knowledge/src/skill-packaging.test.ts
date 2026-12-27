@@ -69,10 +69,13 @@ it("packaged skills have discoverable metadata and self-contained readable refer
   }
 });
 
-it("exposes the empty-lesson checkpoint refresh in the Scribe guide and tools", async () => {
+it("documents incomplete reads and empty-lesson checkpoint refreshes in the Scribe guide", async () => {
   const guide = await readFile(
     path.join(root, "skills/knowledge-ingest/references/learning.md"),
     "utf8",
+  );
+  expect(guide.replace(/\s+/g, " ")).toMatch(
+    /Conversation part unavailable or changed.*incomplete.*next pending source.*Other errors still fail the step/,
   );
   const { plan_conversations: plan, finish_conversation: finish } = contract.operations;
   for (const instructions of [guide, plan.description, finish.description]) {
