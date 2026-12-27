@@ -12,6 +12,42 @@ function claudePartialSnapshot(id: string, content: unknown[]) {
 }
 
 describe("Claude CLI assistant snapshots", () => {
+  it.each([null, "stop_sequence"])(
+    "keeps Claude rate limits out of replies with stop reason %s",
+    (stopReason) => {
+      const streamed: string[] = [];
+      const mirrored: string[] = [];
+      const parser = createClaudeParser({
+        onAssistantDelta: ({ text }) => streamed.push(text),
+        onNativeReply: ({ text }) => mirrored.push(text),
+      });
+      const diagnostic = "You've hit your 5-hour limit · resets 7am (UTC)";
+      const snapshot = claudePartialSnapshot("first", [{ type: "text", text: diagnostic }]);
+      parser.push(
+        joinJsonlFrames(
+          { ...snapshot, session_id: "native", uuid: "answer" },
+          {
+            type: "assistant",
+            error: "rate_limit",
+            session_id: "native",
+            uuid: "failure",
+            message: {
+              ...snapshot.message,
+              id: "second",
+              model: "<synthetic>",
+              stop_reason: stopReason,
+            },
+          },
+          { type: "result", subtype: "success", is_error: true, result: diagnostic },
+        ),
+      );
+      parser.finish();
+      expect(streamed).toEqual([diagnostic]);
+      expect(mirrored).toEqual([diagnostic]);
+      expect(parser.getOutput()?.errorText).toBe(diagnostic);
+    },
+  );
+
   it("keeps earlier prose without streaming or mirroring the sign-in diagnostic", () => {
     const streamed: string[] = [];
     const mirrored: string[] = [];
