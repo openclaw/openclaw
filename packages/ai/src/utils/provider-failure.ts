@@ -256,9 +256,10 @@ export function visitRetryDetails(root: unknown, reader: RetryDetailReader) {
     const { value, selected, encoded, response } = item;
     if (typeof value === "string") {
       const text = value.trim();
-      const marker = "text" in reader ? '"attempts"' : "retryDelay";
       const body = stripRetryTiming(text);
-      const nested = text.includes(marker) && readRetryDiagnostic(body);
+      // Encoded records have the same diagnostic fields as objects. Scanning
+      // their raw JSON as prose would treat request echoes as retry advice.
+      const nested = ("text" in reader || text.includes("retryDelay")) && readRetryDiagnostic(body);
       if (nested) {
         // A transport can put a typed minimum wait beside its attempt list.
         // Only the original response can supply this independent floor.

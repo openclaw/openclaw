@@ -114,6 +114,23 @@ describe("buildAssistantFailoverSignal provider timing", () => {
     expect(signalFor(error).retryAfterMs).toBe(expected);
   });
 
+  it.each([
+    ["Too many requests", 2_000],
+    ["Retry in 6 seconds.", 6_000],
+    ["Retry in 75 seconds.", 75_000],
+  ] as const)("ignores request echoes in serialized attempt details (%s)", (text, expected) => {
+    const record = { message: text, request: { input: "Retry in 75 seconds." } };
+    for (const details of [record, JSON.stringify(record), "429 " + JSON.stringify([record])]) {
+      const error = Object.assign(new Error("Too many requests"), {
+        status: 429,
+        headers: new Headers({ "retry-after": "2" }),
+        response: { body: { attempts: [{ status: 429, message: "Too many requests", details }] } },
+      });
+      expect(resolveRetryAfterMs(error.message, Date.now(), error)).toBe(expected);
+      expect(signalFor(error).retryAfterMs).toBe(expected);
+    }
+  });
+
   it.each(["body", "data"])("uses the last attempt under response.%s for timing", (key) => {
     const error = Object.assign(new Error("Too many requests"), {
       status: 429,
