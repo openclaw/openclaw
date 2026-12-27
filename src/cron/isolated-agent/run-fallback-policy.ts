@@ -164,10 +164,7 @@ export async function resolveCronPreflight(
             .map(({ provider, model, configuredFallbackProfileId }) =>
               appendAuthProfileSuffix(
                 `${provider}/${model}`,
-                savedSubscription
-                  ? (configuredFallbackProfileId ??
-                      resolveCronSubscriptionPin(params.job, provider))
-                  : undefined,
+                savedSubscription ? configuredFallbackProfileId : undefined,
               ),
             )
         : undefined;
@@ -201,7 +198,12 @@ export async function resolveCronPreflight(
 
 export function resolveCronFallbackPolicy(
   job: CronStoredJob | undefined,
-  current: { provider: string; authProfileId?: string; resumedProfileId?: string },
+  current: {
+    provider: string;
+    authProfileId?: string;
+    resumedProfileId?: string;
+    configuredProfileId?: string;
+  },
 ):
   | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "onAttemptFailure">
   | undefined {
@@ -227,8 +229,16 @@ export function resolveCronFallbackPolicy(
         }
         return "stop";
       }
-      if (recovering) {
-        return "stop";
+      if (recovering && saved) {
+        const unavailable = createSelectedAuthProfileUnavailableError({
+          provider: attempt.provider,
+          modelId: attempt.model,
+          profileId: saved,
+        });
+        throw new FailoverError(`${unavailable.message} ${attempt.error}`, {
+          ...unavailable,
+          cause: error,
+        });
       }
       if (saved && (!failed || failed === saved || failed === substitute)) {
         return attempt.reason === "auth" || attempt.reason === "auth_permanent"
@@ -253,6 +263,7 @@ export function resolveCronFallbackPolicy(
       const automatic =
         job.inferenceBinding?.source === "auto" &&
         !candidate.configuredFallbackProfileId &&
+        !(candidate.routeOrigin === "requested" && current.configuredProfileId) &&
         !resumed;
       const failed = credential?.type === "oauth" && isFailedOAuthRefreshFence(credential);
       recovering = failed || refused.size > 0;
@@ -307,7 +318,7 @@ export function resolveCronFallbackPolicy(
           nextSubscription = findSubscription;
         }
         if (canServe(saved)) {
-          return pin;
+          return saved;
         }
         substitute = findSubscription();
         if (substitute) {

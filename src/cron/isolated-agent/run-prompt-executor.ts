@@ -42,7 +42,7 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
-import { resolveCronFallbackAuth } from "../inference-binding.js";
+import { resolveCronFallbackAuth, resolveCronSubscriptionPin } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -100,11 +100,11 @@ export function createCronPromptExecutor(
   };
   const fallbackPolicy = resolveCronFallbackPolicy(params.job, jobAuth);
   const promotedProfile =
-    fallbackPolicy && params.modelFallbacksOverride ? jobAuth.authProfileId : undefined;
+    fallbackPolicy && params.modelFallbacksOverride ? jobAuth.configuredProfileId : undefined;
   if (promotedProfile) {
     jobAuth.resumedProfileId = promotedProfile;
-    jobAuth.authProfileId = undefined;
-    jobAuth.authProfileIdSource = undefined;
+    jobAuth.authProfileId = resolveCronSubscriptionPin(params.job, jobAuth.provider);
+    jobAuth.authProfileIdSource = jobAuth.authProfileId ? "user" : undefined;
   }
   const fastModeStartedAtMs = Date.now();
   const fastModeAutoProgressState: FastModeAutoProgressState = {

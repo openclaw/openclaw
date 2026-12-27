@@ -652,7 +652,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
               },
             );
         const authProfileId = authSelection?.profileId;
-        const liveSelection: LiveSessionModelSelection = {
+        const liveSelection: LiveSessionModelSelection & { configuredProfileId?: string } = {
           provider,
           model,
           agentRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
@@ -661,6 +661,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             cfg: admittedConfig,
           }),
           authProfileId,
+          configuredProfileId: preflight.configuredFallbackProfileId ?? selectedProfileId,
           authProfileIdSource: authSelection?.source,
         };
         const runContinuationSession = usesExactRunSession

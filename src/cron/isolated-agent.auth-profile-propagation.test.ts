@@ -398,6 +398,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["already refused", [backupId], "ok"],
     ["both refused", [subscriptionId, backupId], "error"],
     ["pinned", [subscriptionId], "error"],
+    ["offline primary", [subscriptionId, backupId], "ok"],
+    ["backup busy", [backupId], "error"],
   ] as const)("keeps the same model and skips keys on renewal (%s)", async (kind, ids, status) => {
     const cfg = config();
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
@@ -406,13 +408,27 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       primary: "openai/gpt-4.1",
       fallbacks: [`openai/gpt-4o@${platformId}`],
     };
+    if (kind === "offline primary") {
+      h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
+      h.preflightCronModelProviderMock.mockResolvedValueOnce({
+        status: "unavailable",
+        reason: "offline",
+      });
+      cfg.agents!.defaults!.model = { primary: "ollama/local", fallbacks: ["openai/gpt-4.1"] };
+    }
     await saveProfiles({
       [platformId]: apiKey(),
-      [subscriptionId]: kind === "already refused" ? failedRenewal(subscriptionId) : oauth(),
+      [subscriptionId]:
+        kind === "already refused" || kind === "backup busy"
+          ? failedRenewal(subscriptionId)
+          : oauth(),
       [backupId]: { ...oauth(), accountId: "second" },
     });
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       request.userTurnTranscriptRecorder?.markBlocked();
+      if (kind === "backup busy") {
+        throw new FailoverError("Busy", { reason: "overloaded", profileId: backupId });
+      }
       if (request.authProfileId === subscriptionId || kind === "both refused") {
         throw new FailoverError("Failed renewal", {
           reason: "auth_permanent",
@@ -431,6 +447,10 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       ]),
     ).toEqual(ids.map((id) => ["gpt-4.1", id, false]));
     expect(result.status, result.error).toBe(status);
+    if (kind === "backup busy") {
+      expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
+      expect(result.error).toContain("Busy");
+    }
   });
 
   it.each([
