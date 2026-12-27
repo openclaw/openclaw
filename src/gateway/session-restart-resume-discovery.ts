@@ -4,7 +4,9 @@ import { listOrphanedSessionPendingInputTargets } from "../config/sessions/sessi
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
 import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import type { GatewayRestartResumeWindow } from "../infra/gateway-boot-lifecycle.js";
+import { retryAsync, type RetryOptions } from "../infra/retry.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -67,9 +69,22 @@ async function prepareRestartStore(
   target: RestartStoreTarget,
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
+  signal.throwIfAborted();
+  const retry: RetryOptions = {
+    attempts: 4,
+    minDelayMs: 250,
+    maxDelayMs: 1_000,
+    shouldRetry: () => !signal.aborted,
+    sleep: (ms) => sleepWithAbort(ms, signal, { ref: false }),
+    onRetry: ({ err, delayMs }) =>
+      log.warn(
+        `Agent ${target.agentId} resume deferred: agent database unavailable: ${String(err)}; retrying in ${delayMs}ms`,
+      ),
+  };
   let entries: PreparedRestartStore["entries"];
   try {
-    entries = (await readSessionEntrySummariesInWorker(target)).filter(({ sessionKey, entry }) => {
+    const summaries = await retryAsync(() => readSessionEntrySummariesInWorker(target), retry);
+    entries = summaries.filter(({ sessionKey, entry }) => {
       if (entry.resumeAfterRestart || entry.mainRestartRecovery || entry.lifecycleRunId) {
         return true;
       }
@@ -96,9 +111,12 @@ async function prepareRestartStore(
   }
   let orphaned: PreparedRestartStore["orphaned"] = [];
   try {
-    orphaned = await listOrphanedSessionPendingInputTargets(
-      target,
-      entries.flatMap(({ entry }) => entry.resumeAfterRestart?.queuedInputIds ?? []),
+    const queuedInputIds = entries.flatMap(
+      ({ entry }) => entry.resumeAfterRestart?.queuedInputIds ?? [],
+    );
+    orphaned = await retryAsync(
+      () => listOrphanedSessionPendingInputTargets(target, queuedInputIds),
+      retry,
     );
     signal.throwIfAborted();
   } catch (error) {
