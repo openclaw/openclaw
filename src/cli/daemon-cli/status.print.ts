@@ -412,12 +412,11 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         !targetServiceRunning &&
         !startRefusal &&
         status.port?.status !== "busy" &&
-        (status.gateway?.bindMode === "loopback" || status.port?.status === "free") &&
+        status.gateway?.bindMode === "loopback" &&
         !status.config?.mismatch &&
         status.config?.cli.valid !== false &&
         status.config?.daemon?.valid !== false &&
-        (!status.portCli || status.gateway?.portSource === "cli") &&
-        status.gateway
+        (!status.portCli || status.gateway.portSource === "cli")
       ) {
         const { port, portSource } = status.gateway;
         const stoppedService =

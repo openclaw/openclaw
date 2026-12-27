@@ -392,10 +392,10 @@ describe("printDaemonStatus", () => {
     );
   });
 
-  it("leaves an occupied LAN bind to port diagnostics", () => {
+  it.each(["free", "busy"] as const)("leaves a %s LAN bind to port diagnostics", (state) => {
     printDaemonStatus({
       gateway: { ...gateway, bindMode: "lan", bindHost: "0.0.0.0" },
-      port: emptyPort("busy"),
+      port: emptyPort(state),
       rpc: refusedRpc,
     });
     expect(output(runtime.error)).not.toContain("Start it with");

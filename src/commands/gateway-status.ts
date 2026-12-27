@@ -9,7 +9,7 @@ import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import {
   canSuggestGatewayStartup,
   formatLocalGatewayStartHint,
-  gatewayStartupBind,
+  isLoopbackGatewayStartupEligible,
 } from "../cli/gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
@@ -579,9 +579,8 @@ export async function gatewayStatusCommand(
       !opts.ssh &&
       (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
       !configDiagnostics &&
-      gatewayStartupBind(cfg) === "loopback" &&
       target.kind === "localLoopback" &&
-      cfg.gateway?.mode === "local" &&
+      isLoopbackGatewayStartupEligible(cfg) &&
       !isProbeReachable(result.probe) &&
       result.probe.connectSocketCode === "ECONNREFUSED" &&
       (await canSuggestGatewayStartup())

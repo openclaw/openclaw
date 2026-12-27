@@ -1,6 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import { formatLocalGatewayStartHint, gatewayStartupBind } from "../../cli/gateway-start-hint.js";
+import {
+  formatLocalGatewayStartHint,
+  isLoopbackGatewayStartupEligible,
+} from "../../cli/gateway-start-hint.js";
 import { resolveGatewayPort } from "../../config/config.js";
 import type { BestEffortConfigSnapshot } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.js";
@@ -194,9 +197,7 @@ export function buildStatusOverviewSurfaceRows(params: {
     !params.remoteUrlMissing &&
     !params.configDiagnostics &&
     !params.gatewayProbe?.startupPhase &&
-    params.cfg.gateway?.mode === "local" &&
-    // Readiness only checks loopback, not every address required by a wider bind.
-    gatewayStartupBind(params.cfg) === "loopback" &&
+    isLoopbackGatewayStartupEligible(params.cfg) &&
     params.gatewayConnection.urlSource === "local loopback" &&
     params.gatewayProbe?.startupCommand
       ? formatLocalGatewayStartHint(undefined, params.gatewayProbe.startupCommand === "start")

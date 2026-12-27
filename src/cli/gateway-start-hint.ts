@@ -8,28 +8,38 @@ import {
 } from "../infra/gateway-supervision.js";
 import { formatCliCommand } from "./command-format.js";
 
-export function gatewayStartupBind(
+export function isLoopbackGatewayStartupEligible(
   cfg: OpenClawConfig,
   serviceArgs?: readonly string[],
   serviceEnv?: NodeJS.ProcessEnv,
 ) {
-  // A launch override makes config-only bind evidence insufficient for startup advice.
-  if (serviceArgs?.some((arg) => /^--(?:bind|tailscale)(?:=|$)/u.test(arg))) {
-    return undefined;
-  }
-  // An installed unit can see a container environment absent from the calling shell.
-  if (!cfg.gateway?.bind && serviceEnv?.FLY_APP_NAME?.trim() && serviceEnv.FLY_MACHINE_ID?.trim()) {
-    return undefined;
-  }
-  const auth = cfg.gateway?.auth;
+  // Limit advice to loopback launches whose bind and auth follow the inspected config.
   if (
-    auth?.mode === "password" &&
-    !hasConfiguredSecretInput(auth.password, cfg.secrets?.defaults) &&
-    !resolveGatewayAuth({ authConfig: auth, env: serviceEnv ?? process.env }).password?.trim()
+    serviceArgs?.some((arg) =>
+      /^--(?:bind|tailscale|auth|token|password|password-file|profile|dev)(?:=|$)/u.test(arg),
+    )
   ) {
-    return undefined;
+    return false;
   }
-  return cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
+  const gateway = cfg.gateway;
+  if (
+    gateway?.mode !== "local" ||
+    (gateway.bind ?? defaultGatewayBindMode(gateway.tailscale?.mode)) !== "loopback"
+  ) {
+    return false;
+  }
+  if (!gateway.bind && serviceEnv?.FLY_APP_NAME?.trim() && serviceEnv.FLY_MACHINE_ID?.trim()) {
+    return false;
+  }
+  const auth = gateway.auth;
+  return (
+    auth?.mode !== "trusted-proxy" &&
+    (auth?.mode !== "password" ||
+      hasConfiguredSecretInput(auth.password, cfg.secrets?.defaults) ||
+      Boolean(
+        resolveGatewayAuth({ authConfig: auth, env: serviceEnv ?? process.env }).password?.trim(),
+      ))
+  );
 }
 
 export async function canSuggestGatewayStartup(

@@ -140,6 +140,7 @@ it.each([
   ["local", [], true],
   ["remote", [], false],
   ["local", ["--bind=lan"], false],
+  ["local", ["--auth=password"], false],
 ] as const)(
   "checks the stopped service's resolved %s mode and %j arguments for start advice",
   async (mode, args, expected) => {

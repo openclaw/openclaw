@@ -590,9 +590,10 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
-  it.each([[], ["--bind", "lan"]].map((args) => ({ args })))(
-    "checks service bind overrides $args",
+  it.each([[], ["--bind", "lan"], ["--auth=password"]].map((args) => ({ args })))(
+    "checks service launch overrides $args",
     async ({ args }) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
       daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
       serviceReadCommand.mockResolvedValueOnce({
         programArguments: ["/bin/node", "cli", "gateway", "--port", "18789", ...args],
@@ -602,6 +603,16 @@ describe("gatherDaemonStatus", () => {
       expect(probeInput().localStartupEligible).toBe(args.length === 0);
     },
   );
+  it("withholds startup for a different service state directory sharing the config", async () => {
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+    daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
+    serviceReadCommand.mockResolvedValueOnce({
+      programArguments: ["gateway", "--port", "18789"],
+      environment: daemonEnvironment,
+    });
+    await gatherStatus({ probe: true, deep: true });
+    expect(probeInput().localStartupEligible).toBe(false);
+  });
   it("does not assume a host bind for a service in a Fly environment", async () => {
     daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local" } };
     serviceReadCommand.mockResolvedValueOnce({

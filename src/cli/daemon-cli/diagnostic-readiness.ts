@@ -15,7 +15,7 @@ import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
 import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
-import { gatewayStartupBind } from "../gateway-start-hint.js";
+import { isLoopbackGatewayStartupEligible } from "../gateway-start-hint.js";
 import { createCliProgress } from "../progress.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 import { resolveGatewayRestartProbeContext } from "./restart-health-probe.js";
@@ -197,9 +197,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
             configPath: resolveConfigPath(env),
           });
           return (
-            summary.valid &&
-            cfg.gateway?.mode === "local" &&
-            gatewayStartupBind(cfg, command.programArguments, env) === "loopback"
+            summary.valid && isLoopbackGatewayStartupEligible(cfg, command.programArguments, env)
           );
         })
         .catch(() => false);
