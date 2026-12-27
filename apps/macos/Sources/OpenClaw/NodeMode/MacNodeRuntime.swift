@@ -576,8 +576,8 @@ extension MacNodeRuntime {
     private func handleLocationInvoke(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
         let mode = Self.locationMode()
         let params = try Self.decodeOptionalParams(OpenClawLocationGetParams.self, from: req)
-        let desired = params.desiredAccuracy ??
-            (Self.locationPreciseEnabled() ? .precise : .balanced)
+        let preciseAtRequest = Self.locationPreciseEnabled()
+        let desired = params.desiredAccuracy ?? (preciseAtRequest ? .precise : .balanced)
         let services = await mainActorServices()
         if let error = await services.missingPermissions([.location], disabled: mode == .off ? [.location] : []) {
             throw error
@@ -597,7 +597,7 @@ extension MacNodeRuntime {
                 maxAgeMs: params.maxAgeMs,
                 timeoutMs: params.timeoutMs)
             let fullAccuracy = await services.locationAccuracyAuthorization() == .fullAccuracy
-            let preciseEnabled = Self.locationPreciseEnabled()
+            let preciseEnabled = preciseAtRequest && Self.locationPreciseEnabled()
             let location = preciseEnabled ? fix : Self.approximateLocation(fix)
             let payload = OpenClawLocationPayload(
                 lat: location.coordinate.latitude,
