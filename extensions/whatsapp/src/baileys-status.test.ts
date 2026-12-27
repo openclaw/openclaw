@@ -39,7 +39,8 @@ it.each(["live", "queued"])("acks an empty status before the next %s message", a
     Promise.resolve(connection === "connecting"),
   );
   const delivered = Promise.withResolvers<BaileysEventMap["messages.upsert"]>();
-  socket.ev.on("messages.upsert", delivered.resolve);
+  const receive = vi.fn(delivered.resolve);
+  socket.ev.on("messages.upsert", receive);
 
   const queued = mode === "queued";
   const attrs = queued ? { type: "text", offline: "1" } : { type: "text" };
@@ -62,6 +63,20 @@ it.each(["live", "queued"])("acks an empty status before the next %s message", a
   });
   expect(ack.attrs).not.toHaveProperty("error");
 
+  // The offline queue processes stanzas asynchronously. Wait for the real buffer
+  // to accept the message before marking delivery complete.
+  const buffered = Promise.withResolvers<void>();
+  if (queued) {
+    const emit = socket.ev.emit.bind(socket.ev);
+    vi.spyOn(socket.ev, "emit").mockImplementation((event, data) => {
+      const result = emit(event, data);
+      if (event === "messages.upsert") {
+        buffered.resolve();
+      }
+      return result;
+    });
+  }
+
   socket.ws.emit("CB:message", {
     tag: "message",
     attrs: { ...attrs, id: "NEXT", from: participant, t: "2" },
@@ -74,12 +89,14 @@ it.each(["live", "queued"])("acks an empty status before the next %s message", a
     ],
   });
   if (queued) {
-    // On reconnect Baileys buffers upserts until the server marks offline delivery complete.
+    await buffered.promise;
+    expect(receive).not.toHaveBeenCalled();
     socket.ws.emit("CB:ib,,offline", {
       tag: "ib",
       attrs: {},
       content: [{ tag: "offline", attrs: { count: "2" } }],
     });
+    expect(receive).toHaveBeenCalledOnce();
   }
   expect(await delivered.promise).toMatchObject({
     type: queued ? "append" : "notify",
