@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { projectSessionSharingEntry } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CHANNEL_NOTIFICATION_PREFERENCES_KEY } from "../infra/notification-channel-preferences.js";
 import { WEB_PUSH_USER_PREFERENCES_KEY } from "../infra/push-web-preferences.js";
@@ -186,13 +188,27 @@ function signInMembers() {
   onTestFinished(() => setOpenClawIdMemberAccountLookup(undefined));
 }
 
-function shareThread(members: string[], delivery?: Record<string, unknown>) {
-  mocks.sessions.set(THREAD, {
+const threadEntry: InternalSessionEntry = {
+  sessionId: "s1",
+  updatedAt: 1,
+  delivery: {
+    kind: "external",
+    route: { channel: "telegram", accountId: "default", target: { to: "telegram:42" } },
+    context: { channel: "telegram", accountId: "default", to: "telegram:42" },
+    origin: { provider: "telegram", accountId: "default" },
+  },
+};
+
+function shareThread(members: string[], sessionKey = THREAD) {
+  mocks.sessions.set(sessionKey, {
     target: {
       agentId: "research",
       storePath: "/sessions",
-      canonicalKey: THREAD,
-      entry: { sessionId: "s1", ...(delivery ? { delivery } : {}) },
+      canonicalKey: sessionKey,
+      entry:
+        sessionKey === THREAD
+          ? projectSessionSharingEntry(threadEntry)
+          : { ...threadEntry, incognito: true },
     },
     membership: new Set(members),
   });
@@ -202,10 +218,11 @@ const askQuestion = (
   delivery: ReturnType<typeof createNotificationDelivery>,
   question: string,
   opts: GatewayBroadcastOpts = {},
+  sessionKey = THREAD,
 ) =>
   delivery.handleEvent(
     "question.requested",
-    { id: "q1", agentId: "research", sessionKey: THREAD, questions: [{ question }] },
+    { id: "q1", agentId: "research", sessionKey, questions: [{ question }] },
     { ordinaryQuestionNotice: true, questionPending: () => true, ...opts },
   );
 
@@ -423,30 +440,27 @@ describe("channel notification destination", () => {
 
   it.each([
     { kind: "an ordinary question", opts: {}, sent: ["telegram"] },
-    {
-      kind: "an ordinary question with a chat key",
-      opts: { sessionKeys: [THREAD] },
-      sent: ["telegram"],
-    },
-    {
-      kind: "any other question",
-      opts: { sessionKeys: [THREAD], ordinaryQuestionNotice: undefined },
-      sent: [],
-    },
-  ])("handles $kind from the person's own direct chat", async (test) => {
+    { kind: "any other question", opts: { ordinaryQuestionNotice: undefined }, sent: [] },
+  ])("handles $kind in the owner's chat for sessions involving them", async (test) => {
     signInMembers();
     link("alice", TELEGRAM);
-    enable("alice", [
-      [TELEGRAM, { enabled: true, categories: { agentQuestion: true }, sessionScope: "all" }],
-    ]);
-    shareThread(["alice"], {
-      kind: "external",
-      context: { channel: "telegram", accountId: "default", to: "telegram:42" },
-    });
+    enable("alice", [[TELEGRAM, { enabled: true, categories: { agentQuestion: true } }]]);
+    shareThread(["alice"]);
 
     askQuestion(
       createNotificationDelivery([
-        createChannelNotificationDestination({ getRuntimeConfig: () => memberConfig }),
+        createChannelNotificationDestination({
+          getRuntimeConfig: () => memberConfig,
+          getSessionRowProjection: () =>
+            ({
+              readCapabilityEntry: () => ({
+                entry: {
+                  ...threadEntry,
+                  createdActor: { type: "human", id: "alice", source: "profile" },
+                },
+              }),
+            }) as never,
+        }),
       ]),
       "Which one?",
       test.opts,
@@ -454,6 +468,30 @@ describe("channel notification destination", () => {
     await settle();
 
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(test.sent);
+  });
+
+  it("sends an ordinary question from an incognito chat with a saved reply route", async () => {
+    signInMembers();
+    link("alice", TELEGRAM);
+    enable("alice", [
+      [TELEGRAM, { enabled: true, categories: { agentQuestion: true }, sessionScope: "all" }],
+    ]);
+    const sessionKey = "agent:research:dashboard:incognito-1";
+    const adminConfig = structuredClone(memberConfig);
+    adminConfig.gateway!.roles!.definitions.member!.scopes!.push("operator.admin");
+    shareThread([], sessionKey);
+
+    askQuestion(
+      createNotificationDelivery([
+        createChannelNotificationDestination({ getRuntimeConfig: () => adminConfig }),
+      ]),
+      "Which one?",
+      {},
+      sessionKey,
+    );
+    await settle();
+
+    expect(mocks.send).toHaveBeenCalledOnce();
   });
 
   describe("while a summary is written", () => {
@@ -465,6 +503,23 @@ describe("channel notification destination", () => {
     });
     const leaveChat = () => shareThread(["bob"]);
     const narrowScope = () => enable("alice", [[SLACK, detailed("involving-me")]]);
+    const untilEight = Date.UTC(2026, 11, 27, 8);
+    const muteUntilEight = () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: untilEight - 1_000 });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      mocks.preferences.set(
+        WEB_PUSH_USER_PREFERENCES_KEY,
+        new Map([
+          [
+            "alice",
+            { quietHours: { enabled: true, startMinute: 0, endMinute: 480, timeZone: "UTC" } },
+          ],
+        ]),
+      );
+    };
+    const reachEight = () => vi.setSystemTime(untilEight);
     const ask = (delivery: ReturnType<typeof createNotificationDelivery>) =>
       askQuestion(delivery, "Which of these should I deploy first? ".repeat(6));
     const finish = (delivery: ReturnType<typeof createNotificationDelivery>) =>
@@ -490,6 +545,22 @@ describe("channel notification destination", () => {
       { news: "question", change: "access", publish: ask, apply: leaveChat, sent: ["telegram"] },
       { news: "question", change: "scope", publish: ask, apply: narrowScope, sent: ["telegram"] },
       { news: "reply", change: "access", publish: finish, apply: leaveChat, sent: ["telegram"] },
+      {
+        news: "question",
+        change: "quiet hours",
+        before: muteUntilEight,
+        publish: ask,
+        apply: reachEight,
+        sent: ["telegram"],
+      },
+      {
+        news: "reply",
+        change: "quiet hours",
+        before: muteUntilEight,
+        publish: finish,
+        apply: reachEight,
+        sent: ["telegram"],
+      },
     ])("sends a $news only to people who may still get it ($change changed)", async (test) => {
       signInMembers();
       link("alice", SLACK);
@@ -497,6 +568,7 @@ describe("channel notification destination", () => {
       enable("alice", [[SLACK, detailed("all")]]);
       enable("bob", [[TELEGRAM, detailed("all")]]);
       shareThread(["alice", "bob"]);
+      test.before?.();
       const writing = createDeferred();
       const summary = createDeferred<string>();
       const summarize = vi.fn(() => {

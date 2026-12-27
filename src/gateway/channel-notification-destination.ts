@@ -12,6 +12,7 @@ import { matchesApprovalRequestFilters } from "../infra/approval-request-filters
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import {
   CHANNEL_NOTIFICATION_PREFERENCES_KEY,
+  channelNotificationAccountKey,
   hasEnabledChannelNotificationAccount,
   resolveEffectiveChannelNotificationPreferences,
 } from "../infra/notification-channel-preferences.js";
@@ -248,8 +249,18 @@ export function createChannelNotificationDestination(params: {
   const prepareMessages = async (
     intent: NotificationIntent,
     approval: ApprovalDelivery | undefined,
+    chosen?: readonly ChannelNotificationCandidate[],
   ) => {
-    const listed = await listCandidates(intent, approval);
+    const listed = (await listCandidates(intent, approval)).filter(
+      ({ profileId, identity }) =>
+        !chosen ||
+        chosen.some(
+          (earlier) =>
+            earlier.profileId === profileId &&
+            channelNotificationAccountKey(earlier.identity) ===
+              channelNotificationAccountKey(identity),
+        ),
+    );
     if (listed.length === 0) {
       return undefined;
     }
@@ -378,7 +389,7 @@ export function createChannelNotificationDestination(params: {
       prepared?.messages.some((message) => message.detailLevel === "detailed")
     ) {
       summary = await intent.readSummary();
-      prepared = await prepareMessages(intent, approval);
+      prepared = await prepareMessages(intent, approval, prepared.messages);
     }
     if (!prepared || prepared.messages.length === 0) {
       return 0;
