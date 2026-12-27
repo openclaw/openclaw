@@ -1,8 +1,5 @@
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions.js";
-import {
-  assertCurrentSessionTranscriptHeader,
-  findSessionTranscriptHeader,
-} from "../../config/sessions/session-entry-codec.js";
+import { findSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { buildSessionForkSource } from "../../config/sessions/session-entry-lineage.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -30,31 +27,18 @@ export async function prepareReplySessionParentFork(params: {
   if (!parentEntry?.sessionId) {
     return params.sessionEntry;
   }
-  const { sessionId } = params.sessionEntry;
-  if (
-    sessionId !== parentEntry.sessionId &&
-    params.readEntry(params.sessionKey)?.sessionId === sessionId
-  ) {
-    const facts = await readSessionTranscriptAnchorsAsync(
-      {
-        agentId: params.agentId,
-        storePath: params.storePath,
-        sessionKey: params.sessionKey,
-        sessionId,
-      },
-      { entryIds: [], includeSession: true, includeHeader: true, includeMessagePresence: true },
-    );
-    const header = findSessionTranscriptHeader([facts.header]);
-    if (
-      facts.session?.sessionId === sessionId &&
-      facts.messagePresence &&
-      header?.id === sessionId &&
-      header.parentSession === undefined &&
-      !header.inheritedThrough?.length
-    ) {
-      assertCurrentSessionTranscriptHeader(header);
-      return params.sessionEntry;
-    }
+  const own = await readSessionTranscriptAnchorsAsync(
+    {
+      agentId: params.agentId,
+      storePath: params.storePath,
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionEntry.sessionId,
+    },
+    { entryIds: [], includeHeader: true },
+  );
+  const header = findSessionTranscriptHeader([own.header]);
+  if (header && header.parentSession === undefined) {
+    return params.sessionEntry;
   }
   const forkParams = {
     config: params.config,

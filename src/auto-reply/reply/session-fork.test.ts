@@ -796,6 +796,13 @@ it.each([undefined, "another-parent"])(
     const freshKey = `${parentSessionKey}:thread:fresh`;
     await replaceSessionEntry({ ...scope, sessionKey: freshKey }, fresh);
     expect((await prepare(fresh, freshKey)).forkedFromParent).toBe(true);
+    const empty = { sessionId: "empty-thread", updatedAt: 4 };
+    const emptyKey = `${parentSessionKey}:thread:empty`;
+    await replaceSessionEntry({ ...scope, sessionKey: emptyKey }, empty);
+    await replaceTranscriptEvents({ ...scope, sessionKey: emptyKey, sessionId: empty.sessionId }, [
+      { type: "session", id: empty.sessionId, version: 3, cwd: root, timestamp },
+    ]);
+    expect(await prepare(empty, emptyKey)).toEqual(empty);
     expect(await prepare()).toEqual(child);
   },
 );
