@@ -98,8 +98,8 @@ confirm, reopen the Control UI and sign in again. Keep the kit you saved.
 
 On a v2 claw, a recovery kit sets up a browser without waiting for approval.
 
-If a browser loses its saved keys, open the claw's address in it, sign in, and choose
-**Use your recovery kit**:
+If a browser loses its saved keys, open the claw's address in it, choose
+**Use your recovery kit**, and sign in:
 
 - The browser keeps its name and its place under **Your devices**.
 - Its old keys and any replies in progress stop. Its schedules and saved publishing
