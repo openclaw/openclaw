@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getSafeSessionStorage } from "../../local-storage.ts";
+import { listen } from "../reactive/listener.ts";
 import { generateUUID } from "../uuid.ts";
 import {
   attachmentSize,
@@ -8,8 +9,8 @@ import {
 } from "./attachment-storage.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
-  MAX_RETAINED_BYTES,
   openControlUiDatabase,
+  OUTBOX_BACKFILL_PENDING,
   OUTBOX_PAYLOAD_STORE,
   OUTBOX_TOTALS_KEY,
   OUTBOX_USAGE_STORE,
@@ -20,6 +21,7 @@ import {
 export { OUTBOX_PAYLOAD_STORE };
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_RETAINED_PAYLOADS = 1000;
+const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 export type OutboxPayloadFailure = "capacity" | "unavailable" | "missing";
 export type PayloadReference = NonNullable<ChatQueueItem["attachmentPayload"]>;
 export type PayloadOwner = {
@@ -53,6 +55,74 @@ export function outboxPayloadStorageFailure(error: unknown): {
 
 type PayloadTotals = { count: number; bytes: bigint };
 
+async function readPayloadTotals(
+  payloads: IDBObjectStore,
+  usage: IDBObjectStore,
+): Promise<PayloadTotals> {
+  const stored: unknown = await requestResult(usage.get(OUTBOX_TOTALS_KEY));
+  if (stored !== OUTBOX_BACKFILL_PENDING) {
+    if (
+      !isRecord(stored) ||
+      typeof stored.count !== "number" ||
+      !Number.isSafeInteger(stored.count) ||
+      stored.count < 0 ||
+      typeof stored.bytes !== "bigint" ||
+      stored.bytes < 0n ||
+      (stored.count === 0 && stored.bytes !== 0n)
+    ) {
+      throw new Error("Invalid outbox payload totals");
+    }
+    return { count: stored.count, bytes: stored.bytes };
+  }
+  const totals = { count: 0, bytes: 0n };
+  const request = payloads.openCursor();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = usage.transaction;
+    listen(
+      transaction,
+      "abort",
+      () => reject(transaction.error ?? new Error("Outbox scan aborted")),
+      { once: true },
+    );
+    listen(request, "error", () => reject(request.error ?? new Error("Outbox scan failed")), {
+      once: true,
+    });
+    listen(request, "success", () => {
+      try {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const row: unknown = cursor.value;
+        const charge =
+          isRecord(row) &&
+          typeof row.bytes === "number" &&
+          Number.isSafeInteger(row.bytes) &&
+          row.bytes >= 0
+            ? row.bytes
+            : MAX_RETAINED_BYTES;
+        const owner = isRecord(row) && isRecord(row.owner) ? row.owner : undefined;
+        usage.add(
+          {
+            bytes: charge,
+            tabId: typeof owner?.tabId === "string" ? owner.tabId : null,
+            recoveryScope: typeof owner?.recoveryScope === "string" ? owner.recoveryScope : null,
+          },
+          [cursor.primaryKey],
+        );
+        totals.count += 1;
+        totals.bytes += BigInt(charge);
+        cursor.continue();
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  });
+  usage.put(totals, OUTBOX_TOTALS_KEY);
+  return totals;
+}
+
 async function updatePayloadUsage<T>(
   change: (
     payloads: IDBObjectStore,
@@ -69,24 +139,12 @@ async function updatePayloadUsage<T>(
   );
   const completed = transactionComplete(transaction);
   try {
+    const payloads = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
     const usage = transaction.objectStore(OUTBOX_USAGE_STORE);
-    const totals: unknown = await requestResult(usage.get(OUTBOX_TOTALS_KEY));
-    if (
-      !isRecord(totals) ||
-      typeof totals.count !== "number" ||
-      !Number.isSafeInteger(totals.count) ||
-      totals.count < 0 ||
-      typeof totals.bytes !== "bigint" ||
-      totals.bytes < 0n ||
-      (totals.count === 0 && totals.bytes !== 0n)
-    ) {
-      throw new Error("Invalid outbox payload totals");
-    }
-    const result = await change(transaction.objectStore(OUTBOX_PAYLOAD_STORE), usage, {
-      count: totals.count,
-      bytes: totals.bytes,
-    });
-    await completed;
+    const [result] = await Promise.all([
+      readPayloadTotals(payloads, usage).then((totals) => change(payloads, usage, totals)),
+      completed,
+    ]);
     return result;
   } catch (error) {
     try {
@@ -151,9 +209,11 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
     }
     await updatePayloadUsage(async (payloads, usage, totals) => {
       for (const { key, recoveryScope } of owned) {
+        const payloadKey = payloads.getKey(key);
+        const chargeRow = usage.get([key]);
         const [present, charge]: [IDBValidKey | undefined, unknown] = await Promise.all([
-          requestResult(payloads.getKey(key)),
-          requestResult(usage.get([key])),
+          requestResult(payloadKey),
+          requestResult(chargeRow),
         ]);
         if (present === undefined && charge === undefined) {
           continue;

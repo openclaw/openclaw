@@ -1,6 +1,10 @@
 import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { server } from "vitest/browser";
 import {
+  readDurableComposerDraft,
+  writeDurableComposerDraft,
+} from "./composer-draft-store.runtime.ts";
+import {
   openControlUiDatabase,
   requestResult,
   transactionComplete,
@@ -22,28 +26,17 @@ vi.mock("./control-ui-database.runtime.ts", async (importOriginal) => {
   };
 });
 
-let legacy: IDBDatabase;
 let name: string;
-beforeEach(async () => {
+beforeEach(() => {
   vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", server.browser === "webkit");
   name = `outbox-quota:${crypto.randomUUID()}`;
   const open = indexedDB.open.bind(indexedDB);
   vi.spyOn(indexedDB, "open").mockImplementation((target, version) =>
     open(target === "openclaw-control-ui" ? name : target, version),
   );
-  const opening = open(name, 2);
-  opening.onupgradeneeded = () => {
-    opening.result
-      .createObjectStore("composerDrafts", { keyPath: "key" })
-      .createIndex("ownerKey", "ownerKey");
-    opening.result.createObjectStore("outboxPayloads", { keyPath: "key" });
-  };
-  legacy = await requestResult(opening);
-  legacy.onversionchange = () => legacy.close();
   onTestFinished(async () => {
     state.peer?.close();
     state.peer = undefined;
-    legacy.close();
     await requestResult(indexedDB.deleteDatabase(name));
   });
 });
@@ -65,6 +58,15 @@ const attachment = (size: number) => [
 ];
 
 async function seed(charges: unknown[], rowOwner = { ...owner, gatewayOwner: "another gateway" }) {
+  const opening = indexedDB.open(name, 2);
+  opening.onupgradeneeded = () => {
+    opening.result
+      .createObjectStore("composerDrafts", { keyPath: "key" })
+      .createIndex("ownerKey", "ownerKey");
+    opening.result.createObjectStore("outboxPayloads", { keyPath: "key" });
+  };
+  const legacy = await requestResult(opening);
+  legacy.onversionchange = () => legacy.close();
   const transaction = legacy.transaction("outboxPayloads", "readwrite");
   const completed = transactionComplete(transaction);
   charges.forEach((bytes, index) => {
@@ -76,6 +78,7 @@ async function seed(charges: unknown[], rowOwner = { ...owner, gatewayOwner: "an
     });
   });
   await completed;
+  return legacy;
 }
 
 async function count(database?: IDBDatabase) {
@@ -172,7 +175,7 @@ it("reports a later read abort even when an earlier row exceeds quota", async ()
   ) {
     const request = openCursor.apply(this, args);
     request.addEventListener("success", () => {
-      if (request.result?.key === "0001") {
+      if (this.name === "outboxPayloads" && request.result?.key === "0001") {
         this.transaction.abort();
       }
     });
@@ -182,16 +185,12 @@ it("reports a later read abort even when an earlier row exceeds quota", async ()
     status: "failed",
     reason: "unavailable",
   });
-  const unchanged = await requestResult(indexedDB.open(name, 2));
-  try {
-    expect(unchanged.objectStoreNames.contains("outboxPayloadUsage")).toBe(false);
-    expect(await count(unchanged)).toBe(2);
-  } finally {
-    unchanged.close();
-  }
+  expect(await count()).toBe(2);
+  expect(await storedTotals()).toBe("backfill-pending");
 });
 
-it("does not report ready when the inserted payload is rolled back", async () => {
+it("rolls back the first backfill with an aborted payload insert", async () => {
+  await seed([7]);
   const add = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "add")
     ?.value as IDBObjectStore["add"];
   vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (
@@ -208,8 +207,8 @@ it("does not report ready when the inserted payload is rolled back", async () =>
     status: "failed",
     reason: "unavailable",
   });
-  expect(await count()).toBe(0);
-  expect(await storedTotals()).toEqual({ count: 0, bytes: 0n });
+  expect(await count()).toBe(1);
+  expect(await storedTotals()).toBe("backfill-pending");
 });
 
 async function storedTotals() {
@@ -219,13 +218,97 @@ async function storedTotals() {
   );
 }
 
-it("scans v2 once, closes the old writer and reopens without scanning or losing drafts", async () => {
-  await seed([3, 4]);
-  const tx = legacy.transaction("composerDrafts", "readwrite");
+it("keeps a saved draft editable when legacy outbox backfill fails", async () => {
+  const legacy = await seed([2]);
+  const scope = {
+    gatewayOwner: owner.gatewayOwner,
+    recoveryScope: owner.recoveryScope,
+    scopeKey: "chat:v3:saved",
+  };
+  const storedFile = async (blob: Blob) => ({
+    mimeType: blob.type,
+    blob: server.browser === "webkit" ? await blob.arrayBuffer() : blob,
+  });
+  const draftFile = new Blob(["saved draft bytes"], { type: "text/plain" });
+  const queuedFile = new Blob(["queued bytes"], { type: "text/plain" });
+  state.peer = legacy;
+  expect(
+    await writeDurableComposerDraft(
+      scope,
+      { revision: 1, text: "draft", attachments: [await storedFile(draftFile)] },
+      { expectedRevision: 0, writeId: "original" },
+    ),
+  ).toMatchObject({ status: "persisted" });
+  const attachments = [await storedFile(queuedFile)];
+  const tx = legacy.transaction("outboxPayloads", "readwrite");
   const done = transactionComplete(tx);
-  const draft = { key: "saved", ownerKey: "owner", text: "keep my draft" };
-  tx.objectStore("composerDrafts").add(draft);
+  tx.objectStore("outboxPayloads").add({ key: "0001", owner, bytes: queuedFile.size, attachments });
   await done;
+  state.peer = undefined;
+
+  const advance = IDBCursor.prototype.continue;
+  let failures = 0;
+  const fault = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function (
+    this: IDBCursor,
+    ...args
+  ) {
+    if (
+      this.source instanceof IDBObjectStore &&
+      this.source.name === "outboxPayloads" &&
+      this.primaryKey === "0001"
+    ) {
+      failures++;
+      throw new Error("Cannot advance legacy outbox cursor");
+    }
+    advance.apply(this, args);
+  });
+  const admit = () => writeOutboxPayload(owner, attachment(3));
+  expect(await admit()).toEqual({ status: "failed", reason: "unavailable" });
+  const restored = await readDurableComposerDraft(scope);
+  assert(restored.status === "found", `Saved draft read returned ${restored.status}`);
+  expect(restored.draft.text).toBe("draft");
+  const blob = restored.draft.attachments[0]!.blob;
+  expect(await blob.text()).toBe("saved draft bytes");
+  expect(
+    await writeDurableComposerDraft(
+      scope,
+      { revision: 2, text: "edited", attachments: [await storedFile(blob)] },
+      {
+        expectedRevision: restored.draft.revision,
+        expectedWriteId: restored.draft.writeId,
+        writeId: "edit",
+      },
+    ),
+  ).toMatchObject({ status: "persisted" });
+  const database = await openControlUiDatabase();
+  database.dispatchEvent(new Event("versionchange"));
+  const edited = await readDurableComposerDraft(scope);
+  assert(edited.status === "found");
+  expect(edited.draft).toMatchObject({ revision: 2, text: "edited", writeId: "edit" });
+  expect(await edited.draft.attachments[0]!.blob.text()).toBe("saved draft bytes");
+
+  const reopened = await openControlUiDatabase();
+  expect(reopened).not.toBe(database);
+  expect(failures).toBe(1);
+  expect(await count(reopened)).toBe(2);
+  expect(await storedTotals()).toBe("backfill-pending");
+  const usage = reopened.transaction("outboxPayloadUsage").objectStore("outboxPayloadUsage");
+  expect(await requestResult(usage.count())).toBe(1);
+  fault.mockRestore();
+  expect((await admit()).status).toBe("ready");
+  expect(await count()).toBe(3);
+  expect(await storedTotals()).toEqual({ count: 3, bytes: BigInt(2 + queuedFile.size + 3) });
+  const queued = await readOutboxPayload(owner, {
+    key: "0001",
+    tabId: owner.tabId,
+    recoveryScope: owner.recoveryScope,
+  });
+  assert(queued.status === "ready");
+  expect(await queued.value[0]!.blob.text()).toBe("queued bytes");
+});
+
+it("closes the v2 writer and commits a single backfill even on capacity refusal", async () => {
+  const legacy = await seed([retainedLimit, 0]);
   const cursor = vi.spyOn(IDBObjectStore.prototype, "openCursor");
   const advances = vi.spyOn(IDBCursor.prototype, "continue");
   const database = await openControlUiDatabase();
@@ -234,22 +317,21 @@ it("scans v2 once, closes the old writer and reopens without scanning or losing 
   await expect(requestResult(indexedDB.open(name, 2))).rejects.toMatchObject({
     name: "VersionError",
   });
+  expect(cursor).not.toHaveBeenCalled();
+  expect(await writeOutboxPayload(owner, attachment(1))).toEqual({
+    status: "failed",
+    reason: "capacity",
+  });
+  expect(await storedTotals()).toEqual({ count: 2, bytes: BigInt(retainedLimit) });
   expect(cursor).toHaveBeenCalledOnce();
   expect(advances).toHaveBeenCalledTimes(2);
   database.dispatchEvent(new Event("versionchange"));
-  const reopened = await openControlUiDatabase();
-  expect(reopened).not.toBe(database);
-  expect(
-    await requestResult(
-      reopened.transaction("composerDrafts").objectStore("composerDrafts").get(draft.key),
-    ),
-  ).toEqual(draft);
-  expect(await storedTotals()).toEqual({ count: 2, bytes: 7n });
+  expect(await openControlUiDatabase()).not.toBe(database);
+  expect((await writeOutboxPayload(owner, attachment(0))).status).toBe("ready");
   expect(cursor).toHaveBeenCalledOnce();
 });
 
 it("admits 100 small payloads without visiting any retained payloads", async () => {
-  await openControlUiDatabase();
   const store = IDBObjectStore.prototype;
   const scans = [
     vi.spyOn(store, "openCursor"),
@@ -313,7 +395,8 @@ it("releases only committed charges for distinct owned rows across handles", asy
 it("removes the exact migrated charge even for malformed or extremely large legacy rows", async () => {
   const tabId = await outboxPayloadTab();
   const mine = { ...owner, tabId };
-  await seed([Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, -1, 1], mine);
+  await seed([Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, -1, 1, 0], mine);
+  await removeOutboxPayloads([{ key: "0004", tabId, recoveryScope: mine.recoveryScope }]);
   expect(await storedTotals()).toEqual({
     count: 4,
     bytes: 2n * BigInt(Number.MAX_SAFE_INTEGER) + BigInt(retainedLimit) + 1n,
@@ -328,6 +411,22 @@ it("removes the exact migrated charge even for malformed or extremely large lega
   expect(await count()).toBe(1);
   expect(await storedTotals()).toEqual({ count: 1, bytes: 1n });
   expect((await writeOutboxPayload(mine, attachment(1))).status).toBe("ready");
+});
+
+it("keeps retained payloads when a removal cannot verify a charge", async () => {
+  const mine = { ...owner, tabId: await outboxPayloadTab() };
+  const first = await writeOutboxPayload(mine, attachment(2));
+  const second = await writeOutboxPayload(mine, attachment(3));
+  assert(first.status === "ready" && second.status === "ready");
+  const database = await openControlUiDatabase();
+  const transaction = database.transaction("outboxPayloadUsage", "readwrite");
+  const completed = transactionComplete(transaction);
+  transaction.objectStore("outboxPayloadUsage").delete([second.value.key]);
+  await completed;
+
+  await removeOutboxPayloads([first.value, second.value]);
+  expect(await count()).toBe(2);
+  expect(await storedTotals()).toEqual({ count: 2, bytes: 5n });
 });
 
 it.each([undefined, { count: 1, bytes: -1n }])(
@@ -346,11 +445,13 @@ it.each([undefined, { count: 1, bytes: -1n }])(
       usage.put(invalid, "totals");
     }
     await completed;
+    const cursor = vi.spyOn(IDBObjectStore.prototype, "openCursor");
     expect(await writeOutboxPayload(mine, attachment(1))).toEqual({
       status: "failed",
       reason: "unavailable",
     });
     await removeOutboxPayloads([saved.value]);
+    expect(cursor).not.toHaveBeenCalled();
     expect(await count()).toBe(1);
     expect(await storedTotals()).toEqual(invalid);
   },
