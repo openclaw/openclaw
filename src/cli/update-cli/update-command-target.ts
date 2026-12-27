@@ -25,7 +25,7 @@ import {
   resolveNpmLifecyclePolicyGate,
   type ResolvedGlobalInstallTarget,
 } from "../../infra/update-global.js";
-import { resolveServingNpmFrontend } from "../../infra/update-npm-frontend.js";
+import { resolveServingPackageFrontend } from "../../infra/update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import { isFailedUpdateStep, updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import { describeUnsupportedGit } from "../../infra/update-runner-git-commands.js";
@@ -42,6 +42,7 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import { resolveInstalledPackageFrontend } from "../../update/installation-identity.js";
 import { VERSION } from "../../version.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
@@ -57,7 +58,10 @@ import {
   usesCandidateUpdateAdmission,
   type UpdateCommandOptions,
 } from "./shared.js";
-import { reportPreMutationUpdateResult } from "./update-command-admission-report.js";
+import {
+  reportPreMutationUpdateResult,
+  resolveReleasePackageTag,
+} from "./update-command-admission-report.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import type { UpdateCommandExecutor } from "./update-command-executor.js";
@@ -314,7 +318,9 @@ export async function resolveUpdateCommandTarget(
       let downgradeRisk = false;
       let fallbackToLatest = false;
       let packageInstallSpec: string | null = null;
+      const previewPackage = opts.dryRun && !malformedConfig && installKind === "package";
       let previewFrontend: string | undefined;
+      let installedUpdate: Awaited<ReturnType<typeof resolveInstalledPackageFrontend>>;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -332,11 +338,30 @@ export async function resolveUpdateCommandTarget(
           pkgOwnership,
           rebind: prepared.shouldRestart,
         });
-        await pkgOwnership.assertUnowned(managedServicePlan.rootRedirect?.root ?? root);
+        const serviceRoot = managedServicePlan.rootRedirect?.root ?? managedServicePlan.serviceRoot;
+        if ((serviceRoot || !managedServicePlan.service) && previewPackage) {
+          installedUpdate = await resolveInstalledPackageFrontend(discoveredRoot, {
+            serviceRoot,
+            tag: resolveReleasePackageTag(explicitTag),
+            channel: requestedChannel ?? undefined,
+            sha: opts.sha,
+          });
+          if (installedUpdate && serviceRoot && managedServicePlan.serviceRoot) {
+            managedServicePlan = {
+              ...managedServicePlan,
+              rootRedirect: { previousRoot: discoveredRoot, root: serviceRoot },
+              serviceRoot: undefined,
+            };
+          }
+        }
+        const selectedRoot = installedUpdate?.active.releaseRoot;
+        await pkgOwnership.assertUnowned(
+          managedServicePlan.rootRedirect?.root ?? selectedRoot ?? root,
+        );
         managedServiceRootRedirect = managedServicePlan.rootRedirect;
         managedServiceRoot = managedServicePlan.serviceRoot;
         managedServiceNodeRunner = managedServicePlan.nodeRunner;
-        root = managedServiceRootRedirect?.root ?? discoveredRoot;
+        root = managedServiceRootRedirect?.root ?? selectedRoot ?? discoveredRoot;
         if (managedServiceRootRedirect) {
           warn(formatGatewayServiceRootRedirect(managedServiceRootRedirect));
         }
@@ -358,12 +383,11 @@ export async function resolveUpdateCommandTarget(
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
         installedPackageName = (await readPackageName(root)) ?? DEFAULT_PACKAGE_NAME;
-        if (opts.dryRun && !malformedConfig && installKind === "package") {
-          previewFrontend = await resolveServingNpmFrontend(
-            root,
-            updateStepTimeoutMs,
-            runCommandWithTimeout,
-          );
+        if (previewPackage) {
+          previewFrontend =
+            installedUpdate?.root ??
+            (await resolveServingPackageFrontend(root, updateStepTimeoutMs, runCommandWithTimeout))
+              ?.frontend;
         }
         const ownerRoot = previewFrontend ?? root;
         const manager = switchToPackage
@@ -474,7 +498,12 @@ export async function resolveUpdateCommandTarget(
               env: packageInstallEnv,
             });
           let targetMetadata: Awaited<ReturnType<typeof fetchNpmPackageTargetStatus>> | undefined;
-          if (channel === "extended-stable" && !explicitTag) {
+          if (installedUpdate?.installedTarget) {
+            tag = installedUpdate.installedTarget;
+            packageInstallSpec = tag;
+            targetVersion = installedUpdate.version;
+            targetMetadata = installedUpdate;
+          } else if (channel === "extended-stable" && !explicitTag) {
             const extendedStable = await resolveExtendedStablePackage({
               installKind: updateInstallKind,
               timeoutMs,

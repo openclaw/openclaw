@@ -8,7 +8,12 @@ import type {
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntime } from "../runtime-api.js";
-import { renderAgentCommand, splitCommandParts, type AcpxAgentCommand } from "./command-line.js";
+import {
+  renderAgentCommand,
+  splitCommandParts,
+  withNpmPackagePrefix,
+  type AcpxAgentCommand,
+} from "./command-line.js";
 import {
   readAcpxProcessLeaseIdentity,
   type AcpxProcessLease,
@@ -103,6 +108,28 @@ export function readRecordAgentCommand(
   return record?.agentArgv ?? record?.agentCommand;
 }
 
+/**
+ * Records saved before npm launches used the plugin prefix adopt it on load, so
+ * restore checks, acpx reuse and the relaunch all see the command that will run.
+ */
+function withNpmPrefixedCommand(
+  record: AcpLoadedSessionRecord,
+  wrapperRoot: string | undefined,
+): AcpLoadedSessionRecord {
+  const command = readRecordAgentCommand(record);
+  if (!record || !command || !wrapperRoot) {
+    return record;
+  }
+  const prefixed = withNpmPackagePrefix(command, wrapperRoot);
+  return prefixed === command
+    ? record
+    : {
+        ...record,
+        agentCommand: renderAgentCommand(prefixed),
+        agentArgv: Array.isArray(prefixed) ? prefixed : undefined,
+      };
+}
+
 export function extractGeneratedWrapperPath(command: AcpxAgentCommand | undefined): string {
   const parts = splitCommandParts(command ?? "");
   return (
@@ -179,7 +206,7 @@ export function createResetAwareSessionStore(
         return undefined;
       }
       const freshSince = freshMark(normalized);
-      const record = await baseStore.load(sessionId);
+      const record = withNpmPrefixedCommand(await baseStore.load(sessionId), params?.wrapperRoot);
       const currentMark = freshMark(normalized);
       if (scope?.generation.retired || (currentMark && currentMark !== freshSince)) {
         return undefined;

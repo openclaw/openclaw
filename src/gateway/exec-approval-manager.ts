@@ -19,6 +19,7 @@ import type {
   ExecApprovalResolveResult,
   ExecApprovalResolveOptions,
 } from "./exec-approval-manager.types.js";
+import { PARTICIPATION_APPROVAL_DETAIL_REDACTED } from "./exec-approval-participation-detail.js";
 import {
   assertExecApprovalMutationPersistenceCurrent,
   assertUncertainExecApprovalPersistenceCurrent,
@@ -94,11 +95,21 @@ export class ExecApprovalManager<
       };
       assertCurrent();
       const persistence = this.options.persistence;
-      const presentation = prepareExecApprovalPresentation(
+      const prepared = prepareExecApprovalPresentation(
         this.approvalKind,
         record.request,
         this.options.resolveAllowedDecisions?.(record.request),
       );
+      const presentation =
+        prepared.kind === "plugin" && record.participantSessionGrant
+          ? {
+              ...prepared,
+              scope: {
+                kind: "participant-session-grant" as const,
+                ...record.participantSessionGrant,
+              },
+            }
+          : prepared;
       const existing = this.pending.get(record.id);
       if (existing) {
         if (existing.record.resolvedAtMs === undefined) {
@@ -110,7 +121,10 @@ export class ExecApprovalManager<
       const approval = await prepareExecApprovalRegistration({
         record,
         kind: this.approvalKind,
-        presentation,
+        presentation:
+          record.participation?.creatorOnly && presentation.kind === "plugin" && presentation.detail
+            ? { ...presentation, detail: PARTICIPATION_APPROVAL_DETAIL_REDACTED }
+            : presentation,
         runtimeEpoch: persistence.runtimeEpoch,
         resolveAudienceSessionKeys: this.options.resolveAudienceSessionKeys,
       });
@@ -193,6 +207,28 @@ export class ExecApprovalManager<
       }
       if (decision !== "deny" && !localEntry) {
         return { outcome: "not-found" };
+      }
+      if (
+        decision === "allow-always" &&
+        localEntry?.record.persistAllowAlways &&
+        localEntry.record.resolvedAtMs === undefined
+      ) {
+        await localEntry.record.persistAllowAlways({
+          assertCurrent: () => {
+            this.assertNotRetired();
+            options.guard?.assertCurrent();
+            options.assertCurrent?.();
+            if (
+              localEntry.record.resolvedAtMs !== undefined ||
+              this.pending.get(recordId) !== localEntry ||
+              localEntry.record.expiresAtMs <= Date.now()
+            ) {
+              throw new ApprovalMutationRefusedError(
+                "This approval is no longer available. Start a new turn to request approval again.",
+              );
+            }
+          },
+        });
       }
 
       const { standingGrantSpec, standingGrant } = prepareExecApprovalStandingGrant({

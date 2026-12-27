@@ -382,6 +382,10 @@ vi.mock("./images.js", () => ({
 vi.mock("../../system-prompt-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../system-prompt-config.js")>()),
   buildConfiguredAgentSystemPrompt: () => "system prompt",
+  buildConfiguredAgentSystemPromptParts: () => ({
+    systemPrompt: "system prompt",
+    turnEnvironment: undefined,
+  }),
 }));
 
 vi.mock("../extra-params.js", async () => {
@@ -498,7 +502,8 @@ vi.mock("../compaction-safety-timeout.js", () => ({
 }));
 
 // mock-isolation: Supply explicit history limits independently of runtime configuration.
-vi.mock("../history.js", () => ({
+vi.mock("../history.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../history.js")>()),
   getHistoryLimitFromSessionKey: hoisted.getHistoryLimitFromSessionKeyMock,
   limitHistoryTurns: hoisted.limitHistoryTurnsMock,
 }));

@@ -100,12 +100,19 @@ it("writes queued records in order and byte-identically to the synchronous drain
 });
 
 it("drops the oldest records on overflow and writes one count marker", async () => {
+  const file = logPath + ".private";
+  const batch = fileLogTransport.writeBatch({
+    file,
+    replace: [Buffer.from("retained")],
+    assertCurrent() {},
+  });
   for (let index = 1; index <= 4_098; index += 1) {
     fileLogTransport.enqueue(
       entry(logPath, `${JSON.stringify({ message: `queued-record-${index}` })}\n`),
     );
   }
-  await fileLogTransport.flush();
+  await Promise.all([batch, fileLogTransport.flush()]);
+  expect(read(file)).toBe("retained");
 
   const written = records(logPath);
   expect(written[0]).toMatchObject({ dropped: 2 });

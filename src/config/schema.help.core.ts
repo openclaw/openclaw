@@ -59,11 +59,13 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "logging.audit":
     "Bounded metadata-only audit history for operator review. Run and tool records are enabled by default; message lifecycle metadata is a separate privacy-sensitive opt-in. The background writer is best-effort rather than a lossless compliance archive.",
   "logging.audit.enabled":
-    "Records new run, tool, and enabled message audit events. Default: true. Changes apply immediately; accepted writes finish and retained rows remain queryable until they expire.",
+    "Records new run, tool, and enabled message and profile-change audit records. Default: true. Disabling stops new collection; accepted writes finish and retained records remain readable within their existing bounds.",
   "logging.audit.executionIdentity":
     "Retains bounded execution-identity attribution for exact-run inspection. Default: false. Requires logging.audit.enabled and applies to newly admitted runs; existing contexts remain unchanged.",
   "logging.audit.messages":
     'Controls content-free message lifecycle records: "off" (default), "direct" for known direct conversations only, or "all" for direct, group, channel, and unknown conversation kinds. Requires logging.audit.enabled. Changes apply to subsequent lifecycle events.',
+  "logging.audit.profileChanges":
+    "Records committed Gateway display-name changes in admin-only change history without storing old or new names. Default: false. Requires logging.audit.enabled.",
   diagnostics:
     "Diagnostics controls for targeted tracing, telemetry export, and cache inspection during debugging. Keep baseline diagnostics minimal in production and enable deeper signals only when investigating issues.",
   "diagnostics.otel":
@@ -127,7 +129,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId":
     "Experimental OpenClaw ID remote access (Labs). When enabled, the Gateway supervises a tunnel child that accepts iroh connections from admitted devices and proxies them to this Gateway. Off by default; while off the Gateway starts no child process, opens no tunnel sockets, and contacts no OpenClaw ID, Discovery or relay service.",
   "gateway.openclawId.enabled":
-    "Turns on experimental OpenClaw ID remote access (default: false). Changes apply without restarting the Gateway. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
+    "Turns on experimental OpenClaw ID remote access (default: false). Turning it on or off applies without a restart; changing protocols or editing other OpenClaw ID settings while it is enabled requires a Gateway restart. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
+  "gateway.openclawId.protocol":
+    "Protocol for new setups and upgrades (default: v2). A linked v1 claw stays on v1 until the local owner upgrades it. Set v1 to keep new setups on v1 and hide the upgrade. Changing this setting cannot downgrade an active v2 claw or enable remote access.",
   "gateway.openclawId.issuerUrl":
     "OpenClaw ID issuer used to sign in for identity only while linking a claw. It is never trusted for membership, device approval or which server a client dials.",
   "gateway.openclawId.clientId":
@@ -410,6 +414,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Per-agent override for max characters of each workspace bootstrap file injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapMaxChars.",
   "agents.entries.*.bootstrapTotalMaxChars":
     "Per-agent override for max total characters across all workspace bootstrap files injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapTotalMaxChars.",
+  "agents.entries.*.sharedAgentsDir":
+    "Directory holding an AGENTS.md to load along with this agent's workspace AGENTS.md, for example ~/.agents. It reaches the same sessions as the workspace AGENTS.md, including group chats and subagents. Omit to load only the workspace AGENTS.md.",
   "agents.entries.*.sharedUserDir":
     "Directory holding a USER.md that several agents share. When set, this agent loads that USER.md in place of its workspace's own; personal USER.md overlays still apply. The directory stays outside the workspace path guard, so workspace file tools neither read nor edit it. Omit to keep the workspace USER.md.",
   "agents.entries.*.experimental":

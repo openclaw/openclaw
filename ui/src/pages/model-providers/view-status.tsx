@@ -22,12 +22,20 @@ export function needsOAuthSignIn(profile: ModelAuthStatusProfile): boolean {
 }
 
 function profileAuthProblem(profile: ModelAuthStatusProfile): string | undefined {
+  if (profile.type === "api_key" && profile.reconnectRequired) {
+    return "modelProviders.probe.status.auth";
+  }
   if (!needsOAuthSignIn(profile) || profile.status === "expiring") {
     return undefined;
   }
-  return profile.reasonCode !== "missing_credential"
+  if (profile.reasonCode === "missing_credential") {
+    return "modelProviders.status.missing";
+  }
+  return profile.status === "expired" &&
+    profile.refreshExpiresAt !== undefined &&
+    profile.refreshExpiresAt <= Date.now()
     ? "modelProviders.status.signInExpired"
-    : "modelProviders.status.missing";
+    : "modelProviders.status.accessUnconfirmed";
 }
 
 export function profileStatus(
@@ -124,6 +132,18 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
   );
 }
 
+export function providerSignInRejected(card: ModelProviderCard): boolean {
+  return (
+    card.auth?.kind === "missing" &&
+    card.profiles.some(
+      (profile) =>
+        profile.type === "api_key" &&
+        profile.status === "missing" &&
+        profile.reasonCode !== "setup_inactive",
+    )
+  );
+}
+
 export function needsAuthAttention(card: ModelProviderCard): boolean {
   if (card.auth?.kind === "missing") {
     return true;
@@ -155,18 +175,23 @@ export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
   );
 }
 
-export function probeStatus(result: ModelsProbeResult): {
-  kind: "ok" | "warn" | "danger";
-  label: string;
-} {
-  const partial = result.status === "ok" && result.results.some((target) => target.status !== "ok");
+export function probeStatus(result: ModelsProbeResult) {
+  if (result.status === "skipped") {
+    return undefined;
+  }
+  const partial =
+    result.status === "ok" &&
+    result.results.some((target) => target.status !== "ok" && target.status !== "skipped");
   return {
     kind: partial ? "warn" : result.status === "ok" ? "ok" : "danger",
     label: t(`modelProviders.probe.status.${partial ? "partial" : result.status}`),
-  };
+  } as const;
 }
 
 export function renderProviderStatus(card: ModelProviderCard, result?: ModelsProbeResult) {
+  if (providerSignInRejected(card)) {
+    return <SettingsStatus kind="danger" label={t("modelProviders.probe.status.auth")} />;
+  }
   if (card.catalogStatus === "auth-rejected") {
     return <SettingsStatus kind="danger" label={t("modelProviders.status.denied")} />;
   }

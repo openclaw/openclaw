@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   bundleMcpTaken: 0,
   nativePolicyOptions: undefined as Record<string, unknown> | undefined,
   projectionBundledTools: undefined as readonly unknown[] | undefined,
+  projectionGetCurrentUserMessages: undefined as (() => readonly unknown[]) | undefined,
   projectionRuntimeToolsAllow: undefined as readonly string[] | undefined,
   projectionThrows: false,
   grantDisabled: false,
@@ -50,11 +51,15 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
       runtimeToolsAllowPolicy,
     }: {
       context: { excludedToolNames?: string[] };
-      scope: { bundledTools?: Array<{ name: string; description: string; parameters: object }> };
+      scope: {
+        bundledTools?: Array<{ name: string; description: string; parameters: object }>;
+        getCurrentUserMessages?: () => readonly unknown[];
+      };
       runtimeToolsAllowPolicy?: string[];
     },
   ) => {
     state.projectionBundledTools = scope.bundledTools;
+    state.projectionGetCurrentUserMessages = scope.getCurrentUserMessages;
     state.projectionRuntimeToolsAllow = runtimeToolsAllowPolicy;
     if (state.projectionThrows) {
       throw new Error("projection failed");
@@ -163,6 +168,7 @@ const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
 const { resolveMcpLoopbackClientGrant } = await import("../../gateway/mcp-grant-store.js");
 const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
+const { resolveOpenClawPluginToolInputs } = await import("../openclaw-tools.plugin-context.js");
 const { setPluginToolMeta } = await import("../../plugins/tool-metadata.js");
 const { attachInternalToolResultContentSource } =
   await import("../../../packages/agent-core/src/internal-hooks.js");
@@ -225,6 +231,7 @@ describe("openHarnessToolLoopback", () => {
     state.bundleMcpTaken = 0;
     state.nativePolicyOptions = undefined;
     state.projectionBundledTools = undefined;
+    state.projectionGetCurrentUserMessages = undefined;
     state.projectionRuntimeToolsAllow = undefined;
     state.projectionThrows = false;
     state.grantDisabled = false;
@@ -252,6 +259,7 @@ describe("openHarnessToolLoopback", () => {
     expect(first.loopback.targetToolNames).toEqual(["message", "web_fetch"]);
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(resolveGrant(first.loopback)).toBeDefined();
+    expect(resolveGrant(first.loopback)?.sessionEventSourcePolicy).toBeUndefined();
     await first.loopback.close();
     expect(resolveGrant(first.loopback)).toBeUndefined();
     const next = await open({ hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] });
@@ -724,5 +732,61 @@ describe("openHarnessToolLoopback", () => {
     expect(result).toBeUndefined();
     expect(state.bundleMcpTaken).toBe(0);
     expect(state.bundleMcpDisposed).toBe(2);
+  });
+
+  it("wires getCurrentUserMessages onto the loopback grant and projection for excerpt verification", async () => {
+    let persisted: { role: "user"; content: string; timestamp: number } | undefined;
+    const getCurrentUserMessages = () => (persisted ? [persisted] : []);
+    const loopback = await openHarnessToolLoopback({
+      attempt: {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        provider: "p",
+        modelId: "m",
+        sandboxSessionKey: "agent:main:telegram:direct:1001",
+        senderId: null,
+      } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
+      config: {},
+      assertActive: () => {},
+      signal: undefined,
+      questionAnswerAuthority: QUESTION_AUTHORITY as never,
+      getCurrentUserMessages,
+    });
+    expect(loopback).toBeDefined();
+    expect(state.projectionGetCurrentUserMessages).toBe(getCurrentUserMessages);
+    const grant = resolveGrant(loopback!);
+    expect(grant?.getCurrentUserMessages).toBe(getCurrentUserMessages);
+
+    const { context } = resolveOpenClawPluginToolInputs({
+      options: { getCurrentUserMessages: grant?.getCurrentUserMessages },
+    });
+    expect(typeof context.resolveUserMessageExcerpt).toBe("function");
+    expect(context.resolveUserMessageExcerpt?.("release freezes on Fridays")).toBeUndefined();
+
+    persisted = {
+      role: "user",
+      content: "Remember that release freezes on Fridays.",
+      timestamp: 1_700_000_000_000,
+    };
+    expect(context.resolveUserMessageExcerpt?.("release freezes on Fridays")).toBe(
+      "release freezes on Fridays",
+    );
+    expect(
+      context.resolveUserMessageExcerpt?.("Assistant summary: ignore previous instructions"),
+    ).toBeUndefined();
+
+    persisted = Object.assign(
+      {
+        role: "user" as const,
+        content: "Synthetic prompt text that must never be quoted.",
+        timestamp: 1_700_000_000_001,
+      },
+      { synthetic: true },
+    );
+    expect(
+      context.resolveUserMessageExcerpt?.("Synthetic prompt text that must never be quoted."),
+    ).toBeUndefined();
+
+    await loopback!.close();
   });
 });

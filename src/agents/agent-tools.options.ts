@@ -97,6 +97,9 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
+  sessionSendPermissionPolicy?: PreparedSessionPermissionPolicy;
+  exactToolGrant?: import("../shared/tool-grant.js").ExactToolGrant;
   childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };
   deferToolAbortWrapping?: true;
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
@@ -115,9 +118,17 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: () => boolean;
+  runWaitsForJobs?: true;
+  skillEnv?: import("../skills/runtime/env-overrides.js").SkillEnv;
 };
 
 export type PluginCodingToolsOptions = Omit<
   OpenClawCodingToolsOptions,
-  "sessionReadScopeKey" | "onProgressCardPlanSaved" | "onWebSearchConfiguration"
+  | "sessionReadScopeKey"
+  | "onProgressCardPlanSaved"
+  | "onWebSearchConfiguration"
+  | "sessionEventSteerNarrowed"
+  | "runWaitsForJobs"
 >;

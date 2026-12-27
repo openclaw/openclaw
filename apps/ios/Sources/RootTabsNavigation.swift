@@ -26,7 +26,6 @@ extension RootTabs {
         case instances
         case sessions
         case files
-        case dreaming
         case usage
         case cron
         case desktop
@@ -48,7 +47,6 @@ extension RootTabs {
             case .instances: String(localized: "Instances")
             case .sessions: String(localized: "Sessions")
             case .files: String(localized: "Files")
-            case .dreaming: String(localized: "Dreaming")
             case .usage: String(localized: "Usage")
             case .cron: String(localized: "Automations")
             case .desktop: String(localized: "Desktop")
@@ -75,7 +73,6 @@ extension RootTabs {
             case .instances: "dot.radiowaves.left.and.right"
             case .sessions: "bubble.left.and.bubble.right"
             case .files: "folder.fill"
-            case .dreaming: "moon.stars"
             case .usage: "gauge.with.dots.needle.33percent"
             case .cron: "clock"
             case .desktop: "display"
@@ -93,7 +90,6 @@ extension RootTabs {
             case .workboard: .dashboard(DashboardRouteMap.workboardPagePath)
             case .skillWorkshop: .dashboard(DashboardRouteMap.skillWorkshopPagePath)
             case .instances: .dashboard(DashboardRouteMap.devicesSettingsPath)
-            case .dreaming: .dashboard(DashboardRouteMap.dreamingPagePath)
             case .usage: .usage
             case .cron: .automations
             case .chat, .settings, .gateway: .chat
@@ -116,20 +112,15 @@ extension RootTabs {
     enum SidebarScreen: Equatable {
         case dashboard(String)
         case chat, sessions, files, desktop, terminal, automations, usage
+
+        var drawsOwnHeader: Bool {
+            self == .sessions || self == .files
+        }
     }
 
     enum SidebarLayoutMode: Equatable {
         case drawer
         case split
-    }
-
-    enum SidebarSessionPresentation: Equatable {
-        case chat
-        case dashboard
-    }
-
-    static func sidebarPresentation(for session: OpenClawChatSessionEntry) -> SidebarSessionPresentation {
-        session.boardFace == "dashboard" ? .dashboard : .chat
     }
 
     /// The sidebar needs regular space in both axes and enough usable detail width.
@@ -150,8 +141,13 @@ extension RootTabs {
         layoutMode == .split ? (splitPreference ?? true) : false
     }
 
-    static func sidebarWidth(containerWidth: CGFloat, isDrawerLayout: Bool) -> CGFloat {
+    static func sidebarWidth(
+        containerWidth: CGFloat,
+        isDrawerLayout: Bool,
+        fillsWindow: Bool = false) -> CGFloat
+    {
         if isDrawerLayout {
+            if fillsWindow { return containerWidth }
             return min(self.sidebarDrawerMaximumWidth, containerWidth * 0.86)
         }
         return min(
@@ -259,7 +255,6 @@ extension RootTabs {
         .skillWorkshop,
         .instances,
         .files,
-        .dreaming,
         .desktop,
         .terminal,
     ]

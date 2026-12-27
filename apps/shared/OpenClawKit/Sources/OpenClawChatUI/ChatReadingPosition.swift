@@ -264,6 +264,10 @@ struct ChatReadingPolicy {
     private(set) var disclosure: Disclosure?
     private(set) var prepend: Prepend?
     private(set) var cachedPageTopRoom: CGFloat = 0
+    private var observed: ChatReadingGeometry?
+    /// Where the reader held the end when it moved below them; nil while the end has not moved.
+    private var leftEnd: CGFloat?
+    private var pulledAway: CGFloat = 0
     private(set) var jump: Jump?
     private(set) var sentTurn: SentTurn?
     private(set) var glide: Glide?
@@ -287,7 +291,7 @@ struct ChatReadingPolicy {
     mutating func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, glides: Bool) {
         self.setMode(follows ? .latest : .turn(id))
         self.jump = nil
-        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows)
+        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows && rest != .anchor)
         self.glide = glides ? Glide() : nil
     }
 
@@ -349,7 +353,7 @@ struct ChatReadingPolicy {
 
     /// Only reaching the actual bottom resumes following. A short drag away is still a reading position.
     mutating func readerSettled(_ geometry: ChatReadingGeometry, topRow: @autoclosure () -> ChatReadingRow?) {
-        if geometry.isAtBottom {
+        if self.takeLeftEnd() || geometry.isAtBottom {
             self.setMode(.latest)
         } else {
             self.mode = nil
@@ -459,6 +463,41 @@ struct ChatReadingPolicy {
     /// The reader touched the transcript mid-glide: their scroll owns the offset from here.
     mutating func cancelJump() {
         self.jump = nil
+    }
+
+    /// True when rows or the dock moved the end below a reader who did not leave it.
+    mutating func takeLeftEnd() -> Bool {
+        defer {
+            self.leftEnd = nil
+            self.pulledAway = 0
+        }
+        return self.leftEnd != nil && self.pulledAway <= 0.5
+    }
+
+    mutating func observeAtRest(_ geometry: ChatReadingGeometry) {
+        self.observed = geometry
+        _ = self.takeLeftEnd()
+    }
+
+    mutating func observe(_ geometry: ChatReadingGeometry, pull: CGFloat, touching: Bool) {
+        let previous = self.observed
+        self.observed = geometry
+        self.pulledAway += pull
+        guard let previous else { return }
+        if geometry.bottomOffset != previous.bottomOffset {
+            if let leftEnd {
+                self.leftEnd = leftEnd + geometry.offsetY - previous.offsetY
+            } else if previous.isAtBottom, geometry.bottomOffset > previous.bottomOffset {
+                self.leftEnd = geometry.offsetY
+            }
+        } else if !touching, let leftEnd, geometry.offsetY < leftEnd - 0.5 {
+            self.leftEnd = nil
+        }
+        if geometry.isAtBottom, !touching || pull < 0 {
+            self.leftEnd = nil
+            // A pull past the end is undone by the same movement back.
+            self.pulledAway = touching && previous.isAtBottom ? min(0, self.pulledAway) : 0
+        }
     }
 
     /// A content size, viewport size, inset or keyboard change, after List has laid out its cells.
@@ -800,6 +839,8 @@ final class ChatReadingPosition {
         weak var working: CALayer?
     }
 
+    private var lastPull: CGFloat = 0
+
     var mode: ScrollFollowTarget? {
         self.policy.mode
     }
@@ -810,11 +851,34 @@ final class ChatReadingPosition {
     }
 
     func readerSettled() {
+        self.lastPull = 0
         guard let collection = self.scroller, let geometry = self.geometry(collection) else {
             self.policy.setMode(nil)
             return
         }
         self.policy.readerSettled(geometry, topRow: self.topRow(in: collection, geometry))
+        if self.policy.mode == .latest, !geometry.isAtBottom { self.jumpToLatest() }
+    }
+
+    func touchEnded() {
+        self.lastPull = 0
+        guard let collection = self.scroller, !self.readerOwnsScroll(collection) else { return }
+        guard self.policy.takeLeftEnd(), self.policy.mode == .latest, self.policy.jump == nil,
+              let geometry = self.geometry(collection), !geometry.isAtBottom else { return }
+        self.jumpToLatest()
+    }
+
+    private func observe(_ collection: UICollectionView) {
+        guard let geometry = self.geometry(collection) else { return }
+        guard self.readerOwnsScroll(collection) else {
+            self.lastPull = 0
+            self.policy.observeAtRest(geometry)
+            return
+        }
+        let touching = collection.isTracking
+        let pull = touching ? collection.panGestureRecognizer.translation(in: collection).y : 0
+        self.policy.observe(geometry, pull: touching ? pull - self.lastPull : 0, touching: touching)
+        self.lastPull = pull
     }
 
     func timelineDidChange() {
@@ -1051,15 +1115,16 @@ final class ChatReadingPosition {
 
     /// The sent turn is the last user message; finding it needs no presentation pass.
     func turnSent(in messages: [OpenClawChatMessage], keyboardUp: Bool) {
-        guard let id = messages.last(where: { $0.role.lowercased() == "user" })?.presentationID else {
+        guard let index = messages.lastIndex(where: { $0.role.lowercased() == "user" }) else {
             self.setMode(.latest)
             return
         }
+        let isFirstMessage = index == messages.startIndex
         self.turnSent(
-            id,
-            rest: .aboveComposer(reserve: Self.replyRoom),
+            messages[index].presentationID,
+            rest: isFirstMessage ? .anchor : .aboveComposer(reserve: Self.replyRoom),
             follows: keyboardUp,
-            travels: ChatSendEntrance.takeComposerSend())
+            travels: ChatSendEntrance.takeComposerSend() && !isFirstMessage)
     }
 
     func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, travels: Bool) {
@@ -1452,6 +1517,7 @@ final class ChatReadingPosition {
                         self.sentinel?.setNeedsLayout()
                         return
                     }
+                    self.observe(collection)
                     guard self.policy.mode == .latest,
                           self.policy.sentTurn == nil, self.policy.jump == nil, !self.readerOwnsScroll(collection),
                           let geometry = self.geometry(collection), !geometry.isAtBottom else { return }
@@ -1495,6 +1561,7 @@ final class ChatReadingPosition {
     private func reconcileIfNeeded(observedPrependFrame: Bool = false) {
         guard !self.reconciling, let collection = self.scroller,
               var geometry = self.geometry(collection) else { return }
+        self.observe(collection)
         let tail = self.settlingTail(in: collection)
         geometry.contentHeight -= tail
         let interacting = self.readerOwnsScroll(collection)
@@ -1599,6 +1666,7 @@ final class ChatReadingPosition {
             self.setRoom(UIEdgeInsets(top: updatedHeadroom, left: 0, bottom: floor, right: 0))
         }
         self.apply(write, to: collection)
+        if !interacting { self.observe(collection) }
     }
 
     private func apply(_ write: ChatReadingWrite?, to scroll: UIScrollView) {

@@ -16,10 +16,14 @@ import {
 } from "../../gateway/session-transcript-source-pages.js";
 import { hasInterSessionUserProvenance } from "../../sessions/input-provenance.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
-import { resolveSessionTitleSource } from "../../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  SESSION_TITLE_OPENING_MAX_CHARS,
+} from "../../sessions/session-title-source.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
@@ -232,6 +236,7 @@ function maintenance(
           yield { seq: row.rawSeq, facts };
         }
       })(),
+      "custom-branch",
     );
     if (window.events.length > 0) {
       assertCurrentSessionTranscriptHeader(header);
@@ -433,7 +438,12 @@ export function readSessionActorMemoryHistoryFacts(
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const projected = projectSessionDisplayMessage(message);
+        if (message?.excludeFromContext === true) {
+          continue;
+        }
+        const projected = projectSessionDisplayMessage(message, {
+          maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
+        });
         if (
           projected?.role === "user" &&
           (query.input.includeInterSession === true || !hasInterSessionUserProvenance(message))
@@ -518,7 +528,7 @@ export function readSessionActorMemoryHistoryFacts(
     }
     case "session.history.match": {
       const match = query.input.match;
-      if (match.kind === "canvas-widget") {
+      if (matchesCurrentBranchOnly(match)) {
         const row = navigation.active.findLast(({ event }) => matchesTranscriptEvent(event, match));
         return { kind: "transcript-match", result: row ? { event: row.event } : undefined };
       }

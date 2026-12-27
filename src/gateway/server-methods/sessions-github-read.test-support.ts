@@ -128,7 +128,7 @@ export async function withReadFixture(
   options: {
     personal?: boolean;
     scopes?: string[];
-    others?: "none" | "view";
+    others?: "none" | "invited" | "view";
     foreign?: boolean;
   } = {},
 ) {

@@ -10,6 +10,8 @@ vi.mock("./graph-thread.js", async (importOriginal) => ({
   fetchChannelMessage,
 }));
 
+const TOKEN = { accessToken: "tok", origin: "https://graph.microsoft.com" };
+
 let parentContext: typeof import("./thread-parent-context.js");
 
 async function loadParentContextModule() {
@@ -78,13 +80,13 @@ describe("fetchParentMessageCached", () => {
     const mockMsg = message("hi");
     const fetcher = fetchChannelMessage.mockImplementation(async () => mockMsg);
 
-    const first = await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
+    const first = await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
 
     expect(first).toEqual(mockMsg);
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(fetcher).toHaveBeenCalledWith("tok", "g1", "c1", "p1", undefined);
+    expect(fetcher).toHaveBeenCalledWith(TOKEN, "g1", "c1", "p1", undefined);
 
-    const third = await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
+    const third = await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
 
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(third).toEqual(mockMsg);
@@ -93,8 +95,8 @@ describe("fetchParentMessageCached", () => {
   it("caches undefined (Graph error) so failures do not re-fetch on burst", async () => {
     const fetcher = fetchChannelMessage.mockImplementation(async () => undefined);
 
-    const first = await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
-    const second = await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
+    const first = await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
+    const second = await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
 
     expect(first).toBeUndefined();
     expect(second).toBeUndefined();
@@ -107,9 +109,9 @@ describe("fetchParentMessageCached", () => {
       body: { content: `content-${parentId}`, contentType: "text" },
     }));
 
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p2");
-    await parentContext.fetchParentMessageCached("tok", "g2", "c1", "p1");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p2");
+    await parentContext.fetchParentMessageCached(TOKEN, "g2", "c1", "p1");
 
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
@@ -118,9 +120,9 @@ describe("fetchParentMessageCached", () => {
     vi.useFakeTimers();
     const fetcher = fetchChannelMessage.mockResolvedValue(message("hi"));
 
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
     vi.advanceTimersByTime(5 * 60 * 1000 + 1);
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
 
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
@@ -132,20 +134,20 @@ describe("fetchParentMessageCached", () => {
     }));
 
     for (let i = 0; i < 100; i += 1) {
-      await parentContext.fetchParentMessageCached("tok", "g1", "c1", `p${i}`);
+      await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", `p${i}`);
     }
     expect(fetcher).toHaveBeenCalledTimes(100);
 
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p0");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p0");
     expect(fetcher).toHaveBeenCalledTimes(100);
 
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p100");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p100");
     expect(fetcher).toHaveBeenCalledTimes(101);
 
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p1");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p1");
     expect(fetcher).toHaveBeenCalledTimes(102);
 
-    await parentContext.fetchParentMessageCached("tok", "g1", "c1", "p0");
+    await parentContext.fetchParentMessageCached(TOKEN, "g1", "c1", "p0");
     expect(fetcher).toHaveBeenCalledTimes(102);
   });
 });

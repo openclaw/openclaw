@@ -208,6 +208,18 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
     await expect(observe(sessionKey)).resolves.toEqual({ modelCopies: 1, displayRows: 1 });
   }, 60_000);
 
+  it("named-session cron created from a chat announces its result in that chat", async () => {
+    const creator = `agent:main:dashboard:${randomUUID()}`;
+    await send(creator, "Hello.");
+    await runCron({
+      sessionTarget: `session:agent:main:named-${randomUUID()}`,
+      sessionKey: creator,
+      payload,
+      delivery: { mode: "announce" },
+    });
+    await expect(observe(creator)).resolves.toEqual({ modelCopies: 1, displayRows: 1 });
+  }, 60_000);
+
   it("keeps one visible reply per persistent hook turn with delivery disabled", async () => {
     const key = `hook:single-copy-${randomUUID()}`;
     for (let turn = 0; turn < 3; turn++) {

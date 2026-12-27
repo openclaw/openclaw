@@ -1,5 +1,6 @@
 import { resolveOpenAIResponsesPromptCacheLifetimeMs } from "@openclaw/ai/transports";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { isAnthropicFamilyCacheTtlEligible } from "../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import type { Model } from "../../llm/types.js";
@@ -73,7 +74,7 @@ export function readObservedPromptCacheTtlMs(
     if (entry.type === "compaction" || entry.type === "reset" || entry.type === "model_change") {
       return undefined;
     }
-    if (entry.type !== "message" || entry.message.role !== "assistant") {
+    if (entry.type !== "message" || !isModelReply(entry.message)) {
       continue;
     }
     const observed = observeReplyCacheTtl(entry.message, route);
@@ -82,6 +83,13 @@ export function readObservedPromptCacheTtlMs(
     }
   }
   return undefined;
+}
+
+/** OpenClaw's own rows, such as the copy of a message-tool reply, never touched a provider's cache. */
+function isModelReply(
+  message: AgentMessage,
+): message is Extract<AgentMessage, { role: "assistant" }> {
+  return message.role === "assistant" && !isTranscriptArtifactProvider(message.provider);
 }
 
 /** A reply's written cache tier; 5m wins over 1h, another route ends the search. */
@@ -121,22 +129,20 @@ function resolveConfiguredPromptCacheLifetimeMs(params: {
 }
 
 /** The lifetime the route's provider plugin declares for an implicit cache, after observed tiers. */
-function resolveDeclaredPromptCacheLifetimeMs(params: {
-  model: Model;
-  retention: "none" | "short" | "long" | undefined;
-}): number | undefined {
-  return params.retention === "none"
-    ? undefined
-    : resolveProviderPromptCacheLifetimeMs({
-        provider: params.model.provider,
-        context: {
-          provider: params.model.provider,
-          modelId: params.model.id,
-          modelApi: params.model.api,
-          baseUrl: params.model.baseUrl,
-          ...(params.retention ? { cacheRetention: params.retention } : {}),
-        },
-      });
+function resolveDeclaredPromptCacheLifetimeMs(
+  model: Model,
+  retention: "short" | "long" | undefined,
+): number | undefined {
+  return resolveProviderPromptCacheLifetimeMs({
+    provider: model.provider,
+    context: {
+      provider: model.provider,
+      modelId: model.id,
+      modelApi: model.api,
+      baseUrl: model.baseUrl,
+      ...(retention ? { cacheRetention: retention } : {}),
+    },
+  });
 }
 
 /**
@@ -163,16 +169,19 @@ export function resolveReplayCacheLifetimeMs(params: {
     if (message.role === "compactionSummary") {
       break;
     }
-    if (message.role !== "assistant") {
+    if (!isModelReply(message)) {
       continue;
     }
     const observed = observeReplyCacheTtl(message, params.route);
     if (observed !== "unwritten") {
-      return observed ?? (served ? resolveDeclaredPromptCacheLifetimeMs(params) : undefined);
+      return (
+        observed ??
+        (served ? resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention) : undefined)
+      );
     }
     served = true;
   }
-  return served ? resolveDeclaredPromptCacheLifetimeMs(params) : undefined;
+  return served ? resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention) : undefined;
 }
 
 /**
@@ -187,9 +196,12 @@ export function resolvePromptCacheLifetimeMs(params: {
   retention: "none" | "short" | "long" | undefined;
   promptCacheTtl: unknown;
 }): number | undefined {
+  if (params.retention === "none") {
+    return undefined;
+  }
   return (
     resolveConfiguredPromptCacheLifetimeMs(params) ??
     readObservedPromptCacheTtlMs(params.readBranch(), params.route) ??
-    resolveDeclaredPromptCacheLifetimeMs(params)
+    resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention)
   );
 }

@@ -14,6 +14,7 @@ export type GroupToolPolicySender = {
   senderPolicyMode?: "always" | "never";
   messageProvider?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -134,7 +135,9 @@ function matchToolsBySenderPolicy(
   compiled: CompiledSenderPolicy,
   params: GroupToolPolicySender,
 ): GroupToolPolicyConfig | undefined {
-  const senderIdCandidates = normalizeSenderIdCandidates(params.senderId);
+  const senderIdCandidates = [params.senderId, ...(params.senderAliases ?? [])].flatMap(
+    normalizeSenderIdCandidates,
+  );
   const channel = normalizeSenderPolicyChannel(params.messageProvider);
   for (const type of ["channel", "id"] as const) {
     if (type === "channel" && !channel) {

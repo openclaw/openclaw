@@ -4,7 +4,7 @@ import type {
   PluginStateOperationReceipt,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { fromBase64url } from "../protocol/encoding.js";
-import type { ReviewApproval, ReviewDecisionState, ReviewRequest } from "../protocol/pipeline.js";
+import type { ReviewApproval, ReviewRequest } from "../protocol/pipeline.js";
 import { openReefAuditStore } from "./audit-state.js";
 import {
   REEF_REGISTRATION_NAMESPACE,
@@ -149,9 +149,16 @@ export class ReviewApprovalStore {
     return receipt.value;
   }
 
+  async recordSendFailure(digest: string, failure: NonNullable<ReefReviewRecord["sendFailure"]>) {
+    await this.#operation().execute(
+      { type: "review.sendFailure", input: { digest, failure } },
+      { writeStores: [0] },
+    );
+  }
+
   async observeDecision(
     approvalDigest: string,
-  ): Promise<PluginStateOperationReceipt<ReviewDecisionState>> {
+  ): Promise<PluginStateOperationReceipt<ReefStateOperations["review.lookup"]["output"]>> {
     const operation = this.#operation();
     const receipt = await operation.execute(
       { type: "review.lookup", input: { digest: approvalDigest } },
@@ -165,10 +172,11 @@ export class ReviewApprovalStore {
     digest: string,
     approved: boolean,
     assertOwnerCurrent?: () => void,
+    pendingOnly = false,
   ): Promise<ReviewRequest | undefined> {
     const operation = this.#operation(assertOwnerCurrent);
     const receipt = await operation.execute(
-      { type: "review.decide", input: { digest, approved } },
+      { type: "review.decide", input: { digest, approved, pendingOnly } },
       { writeStores: [0] },
     );
     return receipt.value;

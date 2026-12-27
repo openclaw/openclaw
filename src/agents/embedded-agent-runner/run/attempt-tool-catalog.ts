@@ -42,6 +42,7 @@ import {
   TOOL_SEARCH_RAW_TOOL_NAME,
   type ToolSearchCatalogToolExecutor,
 } from "../../tool-search.js";
+import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { log } from "../logger.js";
 import { indexSessionTools, type SessionToolDefinition } from "../session-tool-definition.js";
@@ -80,6 +81,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       : undefined;
   const restorePinPlacement = (tools: AnyAgentTool[]) => {
     const definitions = catalogRef?.current ? readToolPin?.() : undefined;
+    if (catalogRef) {
+      // A saved listing is complete. The initial preferred MCP subset is not.
+      catalogRef.hasSessionToolListing = definitions !== undefined;
+    }
     let names: Set<string> | undefined;
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
@@ -160,7 +165,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
     let effectiveTools = attempt.toolExecutionAllow
-      ? gateToolExecution(uncompactedEffectiveTools, attempt.toolExecutionAllow)
+      ? gateToolExecution(
+          uncompactedEffectiveTools,
+          attempt.toolExecutionAllow,
+          attempt.sessionForkRequest?.toolRefusalNote,
+        )
       : uncompactedEffectiveTools;
     const catalogToolHookContext = preparedToolBase.toolHookContext;
     const compacted = preparedToolBase.toolSurfaceRuntime.compactTools(effectiveTools, {
@@ -280,8 +289,19 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),
     });
-    for (const entry of preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current
-      ?.entries ?? []) {
+    const catalogRoute = codeModeControlsEnabledForRun
+      ? CODE_MODE_EXEC_TOOL_NAME
+      : TOOL_CALL_RAW_TOOL_NAME;
+    const catalogCallable =
+      deferredDirectoryToolsCallable ||
+      effectiveTools.some(
+        (tool) =>
+          normalizeToolPolicyName(tool.name) === catalogRoute &&
+          isAgentToolExecutionAvailable(tool),
+      );
+    for (const entry of catalogCallable
+      ? (preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [])
+      : []) {
       if (entry.source === "openclaw" && isAgentToolExecutionAvailable(entry.tool)) {
         capabilityToolNames.add(normalizeToolPolicyName(entry.name));
       }
@@ -354,6 +374,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       liveAllowedToolNames,
       capabilityToolNames,
       hasCallableTools,
+      catalogCallable,
     };
     const emptyExplicitToolAllowlistError = (() => {
       const toolsIntentionallyDisabled =
@@ -439,6 +460,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.deferredDirectoryToolsCallable = next.deferredDirectoryToolsCallable;
     current.emptyExplicitToolAllowlistError = next.emptyExplicitToolAllowlistError;
     current.toolSearchRunPlan.hasCallableTools = next.toolSearchRunPlan.hasCallableTools;
+    current.toolSearchRunPlan.catalogCallable = next.toolSearchRunPlan.catalogCallable;
   };
   return Object.assign(current, {
     installToolListingPin: async (
@@ -458,32 +480,43 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         const entries = catalogRef.current.entries;
         const previous = catalogRef.sessionPinnedToolNames;
         const { codeModeControlsEnabledForRun, toolSearchConfig } = input.preparedToolBase;
-        const firstMcp =
-          !restored.names &&
-          !previous &&
+        let next = restored.names ?? previous;
+        if (
+          !next &&
           !codeModeControlsEnabledForRun &&
-          toolSearchConfig.mode === "tools" &&
           !toolSearchConfig.include &&
           !toolSearchConfig.exclude &&
           entries.some((entry) => entry.source === "mcp")
-            ? selectDirectMcpToolNames(tools, undefined)
-            : undefined;
-        if (firstMcp && legacyRefusalAliases) {
-          for (const name of legacyRefusalAliases) {
-            firstMcp.delete(name);
+        ) {
+          const admitted = entries.map((entry) => entry.tool);
+          const first =
+            toolSearchConfig.mode === "tools"
+              ? selectDirectMcpToolNames(admitted, undefined)
+              : new Set<string>();
+          for (const name of legacyRefusalAliases ?? []) {
+            first.delete(name);
           }
+          const eligible = legacyRefusalAliases?.size
+            ? admitted.filter((tool) => !legacyRefusalAliases?.has(tool.name))
+            : admitted;
+          for (const name of selectAlwaysLoadedPluginToolNames(eligible, first)) {
+            first.add(name);
+          }
+          next = first;
         }
-        const next = restored.names ?? previous ?? firstMcp;
         catalogRef.sessionPinnedToolNames = next;
         if (!catalogChanged) {
-          const pinnedMcp =
-            firstMcp ?? (next && selectDirectMcpToolNames(tools, next, toolSearchConfig));
+          const pinnedMcp = next && selectDirectMcpToolNames(tools, next, toolSearchConfig);
           catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
               ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
-              : next?.has(entry.name) === true &&
-                !entry.directVisible &&
-                !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name),
+              : next !== undefined &&
+                !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name) &&
+                (next.has(entry.name)
+                  ? !entry.directVisible
+                  : entry.directVisible &&
+                    (catalogRef.hasSessionToolListing ||
+                      getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined)),
           );
         }
       }
@@ -517,12 +550,19 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
 function gateToolExecution(
   tools: readonly AnyAgentTool[],
   allowNames: readonly string[],
+  refusalNote: string | undefined,
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
     TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
       : (restrictToolOperations(tool, executionAllowed) ??
-        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
+        gateAgentToolExecution(
+          tool,
+          [
+            formatToolExecutionGatedMessage(tool.name, allowNames),
+            ...(refusalNote ? [refusalNote] : []),
+          ].join(" "),
+        )),
   );
 }

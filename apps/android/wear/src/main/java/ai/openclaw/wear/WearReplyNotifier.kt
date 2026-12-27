@@ -307,7 +307,8 @@ class WearReplyReceiver : BroadcastReceiver() {
             try {
               app.gatewayRepository.send(attempt)
             } catch (err: WearProxyException) {
-              if (!err.cancelledInput || (gatewayRoute != null && typedReply != null)) throw err
+              val retryFailedInput = err.failedInput && typedReply == null && gatewayRoute != null
+              if ((!err.cancelledInput && !retryFailedInput) || (gatewayRoute != null && typedReply != null)) throw err
               synchronized(store) {
                 store.resolve(inputId, phoneNodeId, sessionKey, gatewayRoute)
                 if (gatewayRoute == null) {

@@ -38,6 +38,7 @@ import {
   removeLocalWorkspaceCheckpointCapture,
   withLocalWorkspaceCheckpointStore,
 } from "./local-workspace-checkpoint.js";
+import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
 import { finishLocalWorkspaceHandoff } from "./local-workspace-handoff.js";
 import { assertLocalWorkspaceProjectionOwner } from "./local-workspace-owner-identity.js";
 import { runLocalWorkspaceProjection } from "./local-workspace-projection-operation.js";
@@ -187,6 +188,7 @@ export async function withSettledLocalWorkspace<T>(
     retireRuntime?: true | "archive";
     restoreSnapshot?: boolean;
     finishRestore?: boolean;
+    allowFileConflict?: boolean;
     sessionOwner?: Pick<
       LocalWorkspaceOwner,
       "agentId" | "sessionKey" | "sessionId" | "lifecycleRevision"
@@ -299,12 +301,49 @@ export async function withSettledLocalWorkspace<T>(
         owner,
         store,
         async (state, quiescence) => {
+          let fileConflict: LocalWorkspaceCustody["fileConflict"];
           if (params.finishRestore) {
             await state.finishRestore();
           } else if (params.restoreSnapshot) {
             await state.restoreSnapshot();
           } else if (state.current().baseline_ref) {
-            await state.synchronize("canonical");
+            // A retained Files edit must check its preview before synchronization.
+            // Replaying a guest patch here could overwrite a newly restored base.
+            let pending = params.allowFileConflict ? await state.pendingFileConflict() : undefined;
+            if (!pending) {
+              try {
+                await state.synchronize("canonical");
+              } catch (error) {
+                if (!params.allowFileConflict || !(error instanceof LocalWorkspaceConflictError)) {
+                  throw error;
+                }
+                pending = await state.pendingFileConflict();
+                if (!pending) {
+                  throw error;
+                }
+              }
+            }
+            if (pending) {
+              const { ref } = pending;
+              fileConflict = {
+                ...pending,
+                settle: async (file) => {
+                  try {
+                    await state.settle();
+                  } catch (other) {
+                    const remaining = await state.pendingFileConflict();
+                    // A different file can still block the next turn after this save.
+                    if (
+                      !(other instanceof LocalWorkspaceConflictError) ||
+                      remaining?.ref !== ref ||
+                      remaining.paths.includes(file)
+                    ) {
+                      throw other;
+                    }
+                  }
+                },
+              };
+            }
             if (params.retireRuntime) {
               await state.synchronize("projection");
             }
@@ -323,6 +362,7 @@ export async function withSettledLocalWorkspace<T>(
                   worktreeId: worktree.id,
                   projectionPath: current.projection_path,
                   projectionRevision: current.revision,
+                  fileConflict,
                   ...(params.retireRuntime === "archive" && {
                     archiveSnapshot: state.archiveSnapshot,
                   }),
@@ -356,7 +396,7 @@ export async function withSettledLocalWorkspace<T>(
 }
 
 export async function withSettledLocalWorkspacePath<T>(
-  params: { cwd: string; assertCurrent?: () => void },
+  params: { cwd: string; assertCurrent?: () => void; allowFileConflict?: boolean },
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
   const context = captureWorktreeRunEndContext(process.env);
@@ -365,7 +405,12 @@ export async function withSettledLocalWorkspacePath<T>(
   params.assertCurrent?.();
   return record
     ? await withSettledLocalWorkspace(
-        { worktree: record, env, assertCurrent: params.assertCurrent },
+        {
+          worktree: record,
+          env,
+          assertCurrent: params.assertCurrent,
+          allowFileConflict: params.allowFileConflict,
+        },
         operation,
       )
     : await operation();

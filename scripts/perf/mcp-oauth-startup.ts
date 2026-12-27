@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../../src/plugins/manifest-registry.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -163,9 +163,7 @@ try {
   let sampledBytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-    sampledBytes = bytes(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
   }
   await logging.flushLogger();
   const log = await readFile(logPath, "utf8");

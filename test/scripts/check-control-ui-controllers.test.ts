@@ -6,16 +6,42 @@ import { main } from "../../scripts/check-control-ui-controllers.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
+const observedBatches = vi.hoisted((): { current: string[][] | undefined } => ({
+  current: undefined,
+}));
+vi.mock("../../scripts/lib/native-typescript.mts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../scripts/lib/native-typescript.mts")>();
+  return {
+    ...actual,
+    createNativeTypeScriptParser: (
+      ...args: Parameters<typeof actual.createNativeTypeScriptParser>
+    ) => {
+      const parser = actual.createNativeTypeScriptParser(...args);
+      const parse = parser.parseSourceFiles;
+      parser.parseSourceFiles = (sources) => {
+        observedBatches.current?.push(sources.map(({ fileName }) => fileName));
+        return parse(sources);
+      };
+      return parser;
+    },
+  };
+});
+
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const templates = useAutoCleanupTempDirTracker(afterAll);
 let template: string | undefined;
 const errors = vi.fn();
 beforeEach(() => {
+  vi.stubEnv("GITHUB_ACTIONS", "");
   errors.mockClear();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(errors);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  observedBatches.current = undefined;
+  vi.restoreAllMocks();
+});
 
 function write(root: string, file: string, source: string) {
   const target = path.join(root, file);
@@ -81,6 +107,37 @@ function runLint(root: string, args: string[]) {
 }
 
 describe("Control UI controller guard", () => {
+  it("keeps parser batches bounded while checking every file in both passes", () => {
+    const root = fixture();
+    const files = Array.from(
+      { length: 35 },
+      (_, index) => `ui/src/batch/file-${String(index).padStart(2, "0")}.tsx`,
+    );
+    const safe = 'export const label = "Controller createEffect";';
+    for (const file of files) {
+      write(root, file, safe);
+    }
+    observedBatches.current = [];
+    expect(main(root, [])).toBe(0);
+    expect(observedBatches.current.map((batch) => batch.length)).toEqual([32, 3, 32, 3]);
+    expect(observedBatches.current.flat()).toEqual([...files, ...files]);
+
+    const last = files.at(-1)!;
+    write(root, last, "export class LastController {};");
+    observedBatches.current = [];
+    errors.mockClear();
+    expect(main(root, [])).toBe(1);
+    expect(observedBatches.current.flat()).toEqual(files);
+    expect(errors.mock.calls.flat().join("\n")).toContain(last);
+
+    write(root, last, safe + "\nexport const view = <div classList={{ active: true }} />;");
+    observedBatches.current = [];
+    errors.mockClear();
+    expect(main(root, [])).toBe(1);
+    expect(observedBatches.current.flat()).toEqual([...files, ...files]);
+    expect(errors.mock.calls.flat().join("\n")).toContain(`${last}:2: classList is removed`);
+  });
+
   it("limits the opaque widget input runtime to one document-lifetime listener", () => {
     const root = fixture();
     const file = "ui/src/lib/widget-input-runtime.js";

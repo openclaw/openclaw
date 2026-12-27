@@ -411,6 +411,10 @@ describe("SQLite active transcript event projection", () => {
     const reads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
       const page = readTailPage(scope, options);
+      expect(eventIds(page.events)).toEqual(["small"]);
+      expect(
+        reads.queries.some((query) => query.includes('from "transcript_events" as "event"')),
+      ).toBe(false);
       const withoutOmissionCheck = reads.queries.length;
       reads.queries.length = 0;
       expect(
@@ -439,6 +443,10 @@ describe("SQLite active transcript event projection", () => {
     expect(
       readTailPage(scope, { ...options, oversizedMessageCheck: { roles: ["user"] } }),
     ).toMatchObject({ hasOversizedMessages: false });
+    expect(eventIds(readTailPage(scope, { ...options, maxBytes: 20_000 }).events)).toEqual([
+      "small",
+      "oversized",
+    ]);
     expect(
       readTailPage(scope, {
         ...options,
@@ -446,6 +454,58 @@ describe("SQLite active transcript event projection", () => {
         oversizedMessageCheck: { roles: ["assistant"], includeEarlier: true },
       }),
     ).toMatchObject({ hasOversizedMessages: true, scannedMessages: 0 });
+  });
+
+  it("bounds recent usage by active ancestry when a side branch was written out of order", async () => {
+    await persistMessages([makeMessage("old", null, "assistant", "old")]);
+    const compact = (id: string, parentId: string) => ({
+      type: "compaction" as const,
+      id,
+      parentId,
+      timestamp: "2026-07-22T00:01:00.000Z",
+      summary: "summary",
+      firstKeptEntryId: parentId,
+      tokensBefore: 10,
+    });
+    runOpenClawAgentWriteTransaction((db) => {
+      appendTranscriptEventsInTransaction(db, scope, [
+        {
+          type: "message",
+          id: "after",
+          parentId: "last",
+          appendMode: "side",
+          message: { role: "assistant", content: "after" },
+        },
+        { ...compact("last", "middle"), appendMode: "side" },
+        {
+          type: "message",
+          id: "middle",
+          parentId: "first",
+          appendMode: "side",
+          message: { role: "assistant", content: "middle" },
+        },
+        compact("first", "old"),
+        { type: "leaf", id: "pick", parentId: "first", targetId: "after" },
+        { ...compact("inactive", "old"), appendMode: "side" },
+      ]);
+    }, agentOptions());
+    await reconcile();
+    expect(eventIds(readRecent(10, 10, 1024).events)).toEqual(["old", "middle", "after"]);
+    const recent = () =>
+      readRecentSessionTranscriptMessageEvents(scope, {
+        maxMessages: 10,
+        maxLines: 10,
+        maxBytes: 1024,
+        sinceUsageBoundary: true,
+      });
+    expect(eventIds(recent().events)).toEqual(["after"]);
+
+    // An imported prefix may lack identities. The most recent active boundary
+    // still wins when the older one has an index row and the newer one does not.
+    sessionSql("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= 3").run(
+      scope.sessionId,
+    );
+    expect(eventIds(recent().events)).toEqual(["after"]);
   });
 
   it("projects reset kept-tail positions and invalidates the window after a branch change", async () => {
@@ -622,6 +682,50 @@ describe("SQLite active transcript event projection", () => {
       }
     },
   );
+
+  it("rebuilds a chat whose first entries selected no branch", async () => {
+    const append = async (event: Record<string, unknown>) => {
+      runOpenClawAgentWriteTransaction(
+        (database) => appendTranscriptEventsInTransaction(database, scope, [event]),
+        agentOptions(),
+      );
+      await reconcile();
+      return sessionSql(
+        "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
+      )
+        .all(scope.sessionId)
+        .map((row) => (row as { event_seq: number }).event_seq);
+    };
+    await append({ ...toolEvent("first", null, "first"), appendMode: "side" });
+    expect(await append({ ...toolEvent("second", null, "second"), appendMode: "side" })).toEqual([
+      0, 1,
+    ]);
+    expect(
+      await append({ type: "leaf", id: "select", parentId: null, targetId: "second" }),
+    ).toEqual([1]);
+  });
+
+  it.each([
+    { payload: "text", content: "copy", damage: "event_json = '{'" },
+    { payload: "compressed", content: "x".repeat(20_000), damage: "event_zstd = x'00'" },
+  ])("saves a go-back to an entry with unreadable $payload", async ({ content, damage }) => {
+    const append = (event: Record<string, unknown>) =>
+      runOpenClawAgentWriteTransaction(
+        (database) => appendTranscriptEventsInTransaction(database, scope, [event]),
+        agentOptions(),
+      );
+    await persistMessages([{ eventId: "root", message: { role: "user", content: "root" } }]);
+    append({ ...toolEvent("copy", "root", content), appendMode: "side" });
+    expect(indexState("needs_rebuild")).toEqual({ needs_rebuild: 0 });
+    expect(
+      sessionSql(
+        `UPDATE transcript_events SET ${damage} WHERE session_id = ? AND seq = 2 AND ${damage.split(" ")[0]} IS NOT NULL`,
+      ).run(scope.sessionId).changes,
+    ).toBe(1);
+
+    expect(append({ type: "leaf", id: "back", parentId: "copy", targetId: "copy" })).toBe(1);
+    expect(indexState("needs_rebuild")).toEqual({ needs_rebuild: 1 });
+  });
 
   it("keeps dirty batch appends off the synchronous writer stack", async () => {
     await persistMessages([{ eventId: "root", message: { role: "user", content: "root" } }]);

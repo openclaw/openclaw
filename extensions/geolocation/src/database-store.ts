@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
-import { type CityResponse, Reader } from "maxmind";
+import type { CityResponse, Reader } from "maxmind";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { tempFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { readByteStreamWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
@@ -44,6 +44,7 @@ async function readFileAge(file: string, now: Date): Promise<number | undefined>
 }
 
 async function downloadDatabase(deps: StoreDeps, target: string): Promise<DatabaseReader> {
+  const { Reader } = await import("maxmind");
   const urls = expandDatabaseUrls(deps.settings.databaseUrl, new Date());
   const failures: string[] = [];
   for (const url of urls) {
@@ -107,6 +108,7 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
   };
 
   const openFromDisk = async (): Promise<GeolocationDatabase> => {
+    const { Reader } = await import("maxmind");
     const refreshDue = Date.now() > refreshAfter;
     const age = await readFileAge(target, new Date());
     let downloaded: DatabaseReader | undefined;

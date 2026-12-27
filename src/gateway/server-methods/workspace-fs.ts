@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createAsyncLock, readFileWindowFully } from "@openclaw/fs-safe/advanced";
@@ -30,7 +31,7 @@ type WorkspacePathStat = Pick<
 export type WorkspaceDirEntry = WorkspacePathStat & { name: string };
 type WorkspaceFileReadResult = {
   buffer: Buffer;
-  stat: { size: number; mtimeMs: number };
+  stat: { size: number; mtimeMs: number; mode?: number };
   canonicalPath: string;
   readOnly?: boolean;
 };
@@ -348,6 +349,10 @@ export async function createWorkspaceUploadBatch(params: {
     paths.push(path.join(root.rootReal, relativePath));
   }
   return { rootDir: path.join(root.rootReal, directory), paths };
+}
+
+export function isWorkspaceTextBuffer(buffer: Buffer): boolean {
+  return !buffer.includes(0) && isUtf8(buffer);
 }
 
 export function decodeUtf8Strict(buffer: Buffer): string | undefined {

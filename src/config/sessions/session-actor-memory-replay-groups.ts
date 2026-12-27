@@ -3,6 +3,7 @@ import { projectSessionEntryMessage } from "../../../packages/agent-core/src/har
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../../../packages/agent-core/src/operator-messages.js";
 import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memory-history-navigation.js";
@@ -84,7 +85,11 @@ export function readSessionActorMemoryReplayGroups(
       ) {
         continue;
       }
-      const carrier = hydrate(next);
+      const hydrated = hydrate(next);
+      const carrier =
+        hydrated?.role === "custom" && position < operatorBoundary
+          ? retireRuntimeContextPromptUpdate(hydrated)
+          : hydrated;
       if (carrier) {
         group.carriers.push(carrier);
       }

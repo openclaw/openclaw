@@ -9,6 +9,8 @@ export type MSTeamsAttachmentLike = {
 
 export type MSTeamsAccessTokenProvider = {
   getAccessToken: (scope: string) => Promise<string>;
+  graphOrigin?: string;
+  mediaAuthHosts?: readonly string[];
 };
 
 export type MSTeamsInboundMedia = {

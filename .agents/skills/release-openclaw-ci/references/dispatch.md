@@ -72,6 +72,7 @@ fail_on_regression=false
 gh workflow run openclaw-performance.yml \
   --repo openclaw/openclaw \
   --ref main \
+  -f mode=qa-lab \
   -f target_ref=<code-sha> \
   -f profile=release \
   -f repeat=3 \
@@ -80,8 +81,8 @@ gh workflow run openclaw-performance.yml \
   -f fail_on_regression="$fail_on_regression"
 ```
 
-- No separate mandatory prepublish wait for this beta signal. Compare available Kova, gateway-startup, and CLI-startup metrics with earlier release evidence/clawgrit before publish/closeout; record regressions and investigate product impact.
-- Stable/full needs blocking performance, subject only to checked-in policy's exact Kova grants. Retain failed reports; record waived work separately from passing tests.
+- No separate mandatory prepublish wait for this beta signal. Compare available QA Lab, gateway-startup, and CLI-startup metrics with earlier release evidence/clawgrit before publish/closeout; record regressions and investigate product impact.
+- Stable/full needs blocking performance, subject only to checked-in policy’s exact performance grants. Retain failed reports; record waived work separately from passing tests.
 - `npm-beta-v1` defers performance. Every selected child still needs terminal evidence and proof of artifact-only publication.
 
 ### Admit and dispatch the exact tuple
@@ -119,5 +120,5 @@ pnpm ci:full-release \
 - Regular `release/*` validation must include `target_context_ref` (helper `--target-ref`); never raw-dispatch without it. Canonical `release/*`/`extended-stable/*` workflow refs remain supported; Telegram must retain exact parent workflow ref/SHA through OIDC and attestation.
 - Trusted-workflow release-branch CI passes `target_ref` + `release_candidate_ref`, never `release_gate` (requires workflow head == target). PR-head `ci.yml` fallback below is different and uses `release_gate=true`.
 - A frozen Code SHA may precede an advanced canonical release branch only if still its ancestor and package version is the branch's final version or matching beta prerelease. Extended-stable branches/all tags require exact package-version match.
-- Fresh qualification: Q=C or an assessed Q (including its authorized ledger-only descendant) through `--workflow-sha <Q>` on the candidate route; pass P separately. Missing contracts require deliberate Q repair/candidate backport, never main fallback. Tooling-only repair: [new admission](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate), unchanged C/new request.
+- Fresh qualification: Q=C or an assessed Q (including its authorized ledger-only descendant) through `--workflow-sha <Q>` on the candidate route; pass P separately. Missing contracts require deliberate Q repair/candidate backport, never main fallback. Tooling-only repair: [new admission](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate), unchanged C/new request.
 - Historical/cross-revision route: `--trusted-workflow-ref main --workflow-sha <recorded-main-tooling-sha>` (or protected tooling tag). New requests allow main-qualification or postpublish-confidence only—not publish qualification. Existing historical publish requests reopen before that restriction, keeping original trusted-main ancestry contract; they are not candidate-owned evidence. Never refresh recorded identities from moving main. Reuse stays enabled unless operator chooses `-f reuse_evidence=false`.

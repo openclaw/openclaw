@@ -13,6 +13,7 @@ import {
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
 import * as configModule from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import {
   createSystemAgentSession,
   runSystemAgentTurn as runSystemAgentTurnImpl,
@@ -41,10 +42,7 @@ beforeAll(() => {
   pluginMetadataSnapshot = createSystemAgentPluginMetadataTestSnapshot();
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 vi.mock("../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/embedded-agent.js")>()),

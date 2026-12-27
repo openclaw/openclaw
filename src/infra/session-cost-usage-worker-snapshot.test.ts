@@ -3,8 +3,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
@@ -22,6 +22,7 @@ import {
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
   USAGE_COST_ROLLUP_SCOPE,
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
@@ -77,6 +78,9 @@ const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
   session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
   entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
 ) STRICT`;
+const SESSION_WINDOWS_SQL = `CREATE TABLE session_windows (
+  session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -85,10 +89,8 @@ function cacheDatabase() {
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
   db.exec(SESSION_NODES_SQL);
-  db.exec(`CREATE TABLE session_windows (
-    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
-  ) STRICT;
-  CREATE TABLE transcript_events (
+  db.exec(SESSION_WINDOWS_SQL);
+  db.exec(`CREATE TABLE transcript_events (
     session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
   ) STRICT;
   CREATE TABLE transcript_rewrite_watermarks (
@@ -138,20 +140,29 @@ function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRo
 function writeRollup(
   db: DatabaseSync,
   key: string,
-  encoded: { valueJson: string; blob: Uint8Array; partitions?: UsageCostPartition[] },
+  encoded: {
+    valueJson: string;
+    blob: Uint8Array;
+    partitions?: UsageCostPartition[];
+    facts?: string;
+    updatedAt?: number;
+  },
 ) {
+  const updatedAt = encoded.updatedAt ?? timestamp;
   const upsert = db.prepare(`INSERT INTO cache_entries (scope, key, value_json, blob, updated_at)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (scope, key) DO UPDATE SET
       value_json = excluded.value_json, blob = excluded.blob, updated_at = excluded.updated_at`);
-  upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, timestamp);
+  upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, updatedAt);
   const { source_id: sourceId } = db
     .prepare(
-      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
-     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at
+      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at, rollup_facts)
+     VALUES (?, ?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET
+       rollup_updated_at = excluded.rollup_updated_at,
+       rollup_facts = excluded.rollup_facts
      RETURNING source_id`,
     )
-    .get(key, pricingFingerprint, timestamp) as { source_id: number };
+    .get(key, pricingFingerprint, updatedAt, encoded.facts ?? null) as { source_id: number };
   for (const table of ["tools", "models", "quarters"]) {
     db.prepare(`DELETE FROM session_usage_${table} WHERE source_id = ?`).run(sourceId);
   }
@@ -177,7 +188,20 @@ const writeReport = (
   db: DatabaseSync,
   file: UsageCostTranscriptFile,
   entry: UsageCostRollupEntry,
-) => writeRollup(db, file.filePath, partitionUsageCostRollup(entry));
+) => {
+  const facts =
+    entry.version >= 14
+      ? encodeUsageCostRollupFacts(entry, timestamp)
+      : JSON.stringify({
+          version: entry.version,
+          format: 1,
+          updatedAt: timestamp,
+          pricingFingerprint: entry.pricingFingerprint,
+          checkpoint: entry.checkpoint,
+          scannedAt: entry.scannedAt,
+        });
+  return writeRollup(db, file.filePath, { ...partitionUsageCostRollup(entry), facts });
+};
 
 function borrowDatabase(db: DatabaseSync) {
   fixture.withRead.mockImplementation((read: (opened: { db: DatabaseSync }) => unknown) => ({
@@ -417,7 +441,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
   borrowDatabase(db);
-  const discovering = createDeferredCore();
+  const discovering = createTestCheckpoint();
   const resume = createDeferredCore();
   fixture.inventory.mockImplementationOnce(async () => {
     discovering.resolve();
@@ -436,10 +460,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
     });
   const pending = report();
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(discovering.promise, pending, "Report did not reach discovery"),
-      signal,
-    );
+    await discovering.waitBefore(pending, "Report did not reach discovery", signal);
     const insideReportSnapshot = db.isTransaction;
     write(7);
     resume.resolve();
@@ -556,8 +577,18 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     await execute({ kind: "refresh", pricingFingerprint, maxFiles: 50 }, async (value) => {
       let output: unknown;
       if (isRecord(value) && value.kind === "write" && Array.isArray(value.input)) {
-        for (const row of value.input as Array<{ value: Uint8Array; blob: Uint8Array }>) {
-          writeRollup(db, filePath, { ...row, valueJson: new TextDecoder().decode(row.value) });
+        for (const row of value.input as Array<{
+          value: Uint8Array;
+          blob: Uint8Array;
+          partitions?: UsageCostPartition[];
+          updatedAt?: number;
+          usage?: { facts?: string };
+        }>) {
+          writeRollup(db, filePath, {
+            ...row,
+            valueJson: new TextDecoder().decode(row.value),
+            facts: row.usage?.facts,
+          });
         }
         output = true;
       } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
@@ -581,6 +612,7 @@ it("adds rollup facts to report tables created before them, again after a rollba
       pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
     ) STRICT`);
     db.exec(SESSION_NODES_SQL);
+    db.exec(SESSION_WINDOWS_SQL);
     const columns = () =>
       db
         .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")

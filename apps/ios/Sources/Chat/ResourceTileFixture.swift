@@ -43,6 +43,19 @@ enum ResourceTileFixture {
         }
     }
 
+    static func speechResponse() async throws -> Data? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--openclaw-screenshot-mode"),
+              arguments.contains("--openclaw-speech-fixture") else { return nil }
+        try await Task.sleep(for: .seconds(5))
+        return try JSONEncoder().encode(TtsSpeakResult(
+            audiobase64: self.silentWAV(seconds: 6).base64EncodedString(),
+            provider: "fixture",
+            outputformat: "wav",
+            mimetype: "audio/wav",
+            fileextension: ".wav"))
+    }
+
     private static func silentWAV(seconds: Int) -> Data {
         let rate: UInt32 = 8000
         let samples = UInt32(seconds) * rate

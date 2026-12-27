@@ -125,6 +125,56 @@ function loadMemoryPlugins(params: {
 }
 
 it.each([true, false])(
+  "keeps independently activated workspace services out of passive registration (activate: %s)",
+  (activate) => {
+    const root = makePluginLoaderTempDir();
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = root;
+    delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+    const plugin = writePlugin({
+      id: "memory-core",
+      dir: path.join(root, "memory-core"),
+      filename: "index.cjs",
+      registration: `
+        if (api.registrationMode === "memory-backend") {
+          api.registerMemoryCapability({ providerRuntime: { open: async () => ({ provider: null }) } });
+        }
+        api.registerCli(() => {}, { commands: [api.registrationMode] });
+        if (api.registrationMode === "discovery") return;
+        api.registerService({ id: api.registrationMode, start() {} });
+        api.on("agent_end", () => {});
+        api.registerGatewayMethod("memory.fixture", () => {});
+      `,
+    });
+    const manifest = path.join(plugin.dir, "openclaw.plugin.json");
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, "utf8")), kind: "memory" }),
+    );
+    const registry = loadOpenClawPlugins({
+      cache: false,
+      activate,
+      workspaceDir: root,
+      onlyPluginIds: [plugin.id],
+      config: {
+        plugins: {
+          slots: { memory: "knowledge" },
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true, memoryBackend: true } },
+        },
+      },
+    });
+    expect(registry.memoryBackends.map(({ pluginId }) => pluginId)).toEqual([plugin.id]);
+    expect(registry.memoryCapabilities).toEqual([]);
+    expect(registry.services.map(({ service }) => service.id)).toEqual(activate ? ["full"] : []);
+    expect(registry.typedHooks).toHaveLength(activate ? 1 : 0);
+    expect(registry.cliRegistrars.flatMap((entry) => entry.commands)).toEqual([
+      activate ? "full" : "discovery",
+    ]);
+    expect(Object.keys(registry.gatewayHandlers)).toEqual(activate ? ["memory.fixture"] : []);
+  },
+);
+
+it.each([true, false])(
   "loads an opted-in memory plugin as a passive backend (activate: %s)",
   (activate) => {
     const { registry, store, modes, ownedBy } = loadMemoryPlugins({

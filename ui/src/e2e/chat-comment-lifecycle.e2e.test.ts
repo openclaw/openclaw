@@ -334,6 +334,8 @@ suite.define(() => {
       await waitForChatScrollIdle(page);
       await addComment(page, source, "Check the plan.");
       const pin = button(page, "Edit comment 1");
+      await pin.waitFor({ state: "visible" });
+      await waitForChatScrollIdle(page);
       await pin.click();
       await input.fill("Check the rollback plan.");
       const thread = page.locator(".chat-thread");
@@ -345,6 +347,7 @@ suite.define(() => {
       await input.press("Enter");
       await expectFocus(composer);
       await thread.evaluate((element) => (element.scrollTop = element.scrollHeight));
+      await waitForChatScrollIdle(page);
       await pin.click();
       expect(await input.inputValue()).toBe("Check the rollback plan.");
       await input.fill("Confirm the rollback plan.");

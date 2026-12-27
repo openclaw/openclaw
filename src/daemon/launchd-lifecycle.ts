@@ -376,6 +376,60 @@ export async function startLaunchAgent(params: GatewayServiceControlArgs): Promi
   await finishLaunchAgentActivation(params, "Started LaunchAgent", activation.serviceTarget);
 }
 
+export async function prepareLaunchAgentGatewayPort(
+  serviceEnv: GatewayServiceEnv,
+  serviceTarget: string,
+  { assertCurrent, deadline }: Pick<GatewayServiceControlArgs, "assertCurrent" | "deadline"> = {},
+): Promise<void> {
+  const {
+    env: cleanupEnv,
+    port: cleanupPort,
+    probeHosts,
+  } = await resolveLaunchAgentGatewayContext(serviceEnv);
+  if (cleanupPort === null) {
+    return;
+  }
+  assertGatewayServiceUpdateCurrent();
+  await cleanStaleGatewayProcesses(cleanupPort, {
+    env: cleanupEnv,
+    assertCurrent: () => {
+      assertGatewayServiceUpdateCurrent();
+      assertCurrent?.();
+    },
+    resolveProtectedPid: () => {
+      const pid = readLaunchAgentPidForCleanupSync(serviceTarget);
+      assertGatewayServiceUpdateCurrent();
+      return pid;
+    },
+  });
+  const diagnostics = await inspectPortUsage(cleanupPort, {
+    probeHosts,
+  }).catch(() => null);
+  if (diagnostics?.status !== "busy") {
+    return;
+  }
+  const runtime = await readLaunchAgentRuntime(serviceEnv, {
+    timeoutMs: deadline?.remainingMs(),
+  });
+  const managedPid = runtime.pid;
+  const ownedByLaunchAgent =
+    managedPid !== undefined &&
+    diagnostics.listeners.length > 0 &&
+    [...new Set(diagnostics.listeners.map((listener) => listener.pid))].every(
+      (pid) =>
+        pid === managedPid ||
+        (pid !== undefined && inspectLaunchdProcessMembershipSync(pid, managedPid) === "inside"),
+    );
+  if (!ownedByLaunchAgent) {
+    throw new Error(
+      [
+        `gateway port ${cleanupPort} is busy but is not verifiably owned by LaunchAgent ${resolveLaunchAgentLabel(serviceEnv)}`,
+        ...formatPortDiagnostics(diagnostics),
+      ].join("\n"),
+    );
+  }
+}
+
 export async function restartLaunchAgent(
   params: GatewayServiceControlArgs,
 ): Promise<GatewayServiceRestartResult> {
@@ -386,52 +440,7 @@ export async function restartLaunchAgent(
   const detached = await isCurrentProcessInsideLaunchdService(label);
   try {
     if (!detached) {
-      const {
-        env: cleanupEnv,
-        port: cleanupPort,
-        probeHosts,
-      } = await resolveLaunchAgentGatewayContext(serviceEnv);
-      if (cleanupPort !== null) {
-        assertGatewayServiceUpdateCurrent();
-        await cleanStaleGatewayProcesses(cleanupPort, {
-          env: cleanupEnv,
-          assertCurrent: () => {
-            assertGatewayServiceUpdateCurrent();
-            assertCurrent?.();
-          },
-          resolveProtectedPid: () => {
-            const pid = readLaunchAgentPidForCleanupSync(serviceTarget);
-            assertGatewayServiceUpdateCurrent();
-            return pid;
-          },
-        });
-        const diagnostics = await inspectPortUsage(cleanupPort, {
-          probeHosts,
-        }).catch(() => null);
-        if (diagnostics?.status === "busy") {
-          const runtime = await readLaunchAgentRuntime(serviceEnv, {
-            timeoutMs: params.deadline?.remainingMs(),
-          });
-          const managedPid = runtime.pid;
-          const ownedByLaunchAgent =
-            managedPid !== undefined &&
-            diagnostics.listeners.length > 0 &&
-            [...new Set(diagnostics.listeners.map((listener) => listener.pid))].every(
-              (pid) =>
-                pid === managedPid ||
-                (pid !== undefined &&
-                  inspectLaunchdProcessMembershipSync(pid, managedPid) === "inside"),
-            );
-          if (!ownedByLaunchAgent) {
-            throw new Error(
-              [
-                `gateway port ${cleanupPort} is busy but is not verifiably owned by LaunchAgent ${label}`,
-                ...formatPortDiagnostics(diagnostics),
-              ].join("\n"),
-            );
-          }
-        }
-      }
+      await prepareLaunchAgentGatewayPort(serviceEnv, serviceTarget, params);
     }
   } catch (error) {
     if (preserveDefinition) {

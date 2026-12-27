@@ -51,7 +51,7 @@ export function classifyStateDatabaseIntegrity(
 
 export function checkOpenClawStateDatabaseRepairPending(options: {
   env: NodeJS.ProcessEnv;
-  integrityCheck: "quick" | "full";
+  integrityCheck: "quick" | "full" | undefined;
 }): "work" | "none" | "undecidable" {
   if (isStatePostgres() || hasUpdateDoctorMigrationCapture() || isArtifactPreservingStateRead()) {
     return "undecidable";
@@ -77,7 +77,8 @@ export function checkOpenClawStateDatabaseRepairPending(options: {
   const damaged =
     options.integrityCheck === "full"
       ? inspectSqliteIndexCorruption(database, pathname, {}).indexes.length > 0
-      : classifyStateDatabaseIntegrity(
+      : options.integrityCheck === "quick" &&
+        classifyStateDatabaseIntegrity(
           database,
           pathname,
           resolveSchemaMigrationIntegrityCheck(

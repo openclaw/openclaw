@@ -152,6 +152,25 @@ describe("resolveGroupToolPolicy group context validation", () => {
     ).toEqual(allow ? { allow } : undefined);
   });
 
+  it("honors the Telegram account deny in a routed group session", () => {
+    const tools = { deny: ["exec"] };
+    const cfg = {
+      channels: {
+        telegram: {
+          groups: { "*": { tools: { allow: ["exec"] } } },
+          accounts: { "Ops.Team": { groups: { "-1001": { tools } } } },
+        },
+      },
+    };
+    expect(
+      resolveGroupToolPolicy({
+        config: cfg,
+        sessionKey: "agent:main:telegram:group:-1001",
+        accountId: "ops-team",
+      }),
+    ).toEqual(tools);
+  });
+
   it("prefers the topic policy over the base group for a topic-sender session", () => {
     sessionConversation.parents["oc_team:topic:om_42:sender:ou_alice"] = {
       base: "oc_team",

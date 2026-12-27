@@ -411,6 +411,7 @@ it.each(["deny", "retarget"])("rechecks cached access after live %s", async (cha
     expect(getItem).toHaveBeenCalledTimes(2);
     expect(getItem).toHaveBeenLastCalledWith(
       expect.objectContaining({ item: "Replacement target" }),
+      undefined,
     );
   }
 });

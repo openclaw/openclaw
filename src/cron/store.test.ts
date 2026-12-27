@@ -297,6 +297,17 @@ describe("cron store", () => {
     return { first, second };
   }
 
+  it.each(["now", "next-heartbeat"] as const)(
+    "preserves the legacy %s wake mode",
+    async (wakeMode) => {
+      const { storePath } = await makeStorePath();
+      const payload = makeStore("legacy-wake", true);
+      expectDefined(payload.jobs[0], "legacy job").wakeMode = wakeMode;
+      await saveCronStore(storePath, payload);
+      expect((await loadCronStore(storePath)).jobs[0]?.wakeMode).toBe(wakeMode);
+    },
+  );
+
   it("persists runtime-only state churn in SQLite", async () => {
     const store = await makeStorePath();
     const { first, second } = runtimeUpdate(true);

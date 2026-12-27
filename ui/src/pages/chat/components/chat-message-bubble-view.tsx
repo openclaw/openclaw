@@ -136,6 +136,7 @@ export function GroupedMessage(props: {
                   <div
                     class={state().bubbleClasses}
                     ref={[bindEntry]}
+                    aria-busy={props.options.pendingDelivery ? "true" : undefined}
                     data-message-id={props.messageKey}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
@@ -225,7 +226,16 @@ export function GroupedMessage(props: {
                     </Show>
                     {props.reactions}
                   </div>
-                  <Show when={readMessageWorkContext(state().message)}>
+                  <Show when={props.options.pendingDelivery}>
+                    <span class="chat-pending-description sr-only">
+                      {t("chat.queue.states.waitingToSend")}
+                    </span>
+                  </Show>
+                  <Show
+                    when={
+                      !props.options.hideAttachedContext && readMessageWorkContext(state().message)
+                    }
+                  >
                     <MessageWorkContext message={state().message} />
                   </Show>
                 </>
@@ -257,17 +267,34 @@ export function GroupedMessage(props: {
 function MessageText(props: ContentProps) {
   const OrderedMedia = (media: { item: PositionedMedia }) => (
     <Show
-      when={media.item.type === "image" ? media.item.image : undefined}
+      when={media.item.type === "clawhub" ? media.item : undefined}
       fallback={
-        <AssistantAttachments
-          attachments={media.item.type === "image" ? [] : [media.item]}
-          options={props.state().imageRenderOptions}
-          onOpenSidebar={props.onOpenSidebar}
-          onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
-        />
+        <Show
+          when={media.item.type === "image" ? media.item.image : undefined}
+          fallback={
+            <AssistantAttachments
+              attachments={
+                media.item.type === "image" || media.item.type === "clawhub" ? [] : [media.item]
+              }
+              options={props.state().imageRenderOptions}
+              onOpenSidebar={props.onOpenSidebar}
+              onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
+            />
+          }
+        >
+          {(image) => (
+            <MessageImages images={[image()]} options={props.state().imageRenderOptions} />
+          )}
+        </Show>
       }
     >
-      {(image) => <MessageImages images={[image()]} options={props.state().imageRenderOptions} />}
+      {(card) => (
+        <ChatClawHubCard
+          recommendation={card()}
+          agentId={props.options.agentId}
+          sessionKey={props.options.sessionKey}
+        />
+      )}
     </Show>
   );
   const prepared = createMemo(() => {

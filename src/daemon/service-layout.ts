@@ -131,6 +131,12 @@ function resolveSystemdScopeFromServicePath(
 }
 
 export function resolveServiceEntrypointIndex(args: readonly string[]): number | undefined {
+  return resolveServiceInvocation(args)?.entrypoint;
+}
+
+export function resolveServiceInvocation(
+  args: readonly string[],
+): { entrypoint: number; kind: "gateway" | "node" } | undefined {
   const { position: script } = isStandaloneRuntimeExecutable(args[0] ?? "")
     ? { position: { kind: "not-runtime" } }
     : resolveRuntimeScriptPosition(args);
@@ -156,8 +162,9 @@ export function resolveServiceEntrypointIndex(args: readonly string[]): number |
       }
       command += consumed;
     }
-    if (args[command] === "gateway" || (args[command] === "node" && args[command + 1] === "run")) {
-      return entrypoint;
+    const kind = args[command];
+    if (kind === "gateway" || (kind === "node" && args[command + 1] === "run")) {
+      return { entrypoint, kind };
     }
   }
   return undefined;
@@ -171,29 +178,26 @@ export function resolveServiceEntrypoint(
   if (entrypointIndex === undefined) {
     return undefined;
   }
-  const entrypoint = command.programArguments[entrypointIndex];
+  let entrypoint = command.programArguments[entrypointIndex];
   if (!entrypoint) {
     return undefined;
   }
-  if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
-    checkDeadline?.();
-    return (
-      resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
-      resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
-      entrypoint
-    );
+  if (!path.isAbsolute(entrypoint) && !path.win32.isAbsolute(entrypoint)) {
+    const cwd = command.workingDirectory?.trim();
+    if (cwd && path.isAbsolute(cwd)) {
+      entrypoint = path.resolve(cwd, entrypoint);
+    } else if (cwd && path.win32.isAbsolute(cwd)) {
+      entrypoint = path.win32.resolve(cwd, entrypoint);
+    } else {
+      return undefined;
+    }
   }
-  const workingDirectory = command.workingDirectory?.trim();
-  if (!workingDirectory) {
-    return undefined;
-  }
-  if (path.isAbsolute(workingDirectory)) {
-    return path.resolve(workingDirectory, entrypoint);
-  }
-  if (path.win32.isAbsolute(workingDirectory)) {
-    return path.win32.resolve(workingDirectory, entrypoint);
-  }
-  return undefined;
+  checkDeadline?.();
+  return (
+    resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
+    resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
+    entrypoint
+  );
 }
 
 export function resolveServiceRuntimeArguments(programArguments: string[]): string[] {
@@ -353,6 +357,26 @@ export async function gatewayServiceCommandOverlapsPhysicalInstallation(
     return true;
   }
   return haveSameDirectoryIdentity(destination, serving);
+}
+
+export async function gatewayServiceCommandUsesTree(
+  root: string,
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+): Promise<boolean> {
+  const index = resolveServiceEntrypointIndex(command.programArguments);
+  const raw = index === undefined ? undefined : command.programArguments[index];
+  const cwd = command.workingDirectory;
+  const entry =
+    raw &&
+    (path.isAbsolute(raw) ? raw : cwd && path.isAbsolute(cwd) ? path.resolve(cwd, raw) : undefined);
+  if (!entry) {
+    return true;
+  }
+  const [rootReal, entryReal] = await Promise.all([tryRealpath(root), tryRealpath(entry)]);
+  return (
+    isPathInside(rootReal, entryReal) ||
+    (await haveSameDirectoryIdentity(rootReal, path.dirname(entryReal)))
+  );
 }
 
 export async function gatewayServiceCommandMatchesRoot(

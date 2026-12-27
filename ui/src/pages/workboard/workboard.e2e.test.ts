@@ -244,12 +244,11 @@ suite.define(() => {
       const form = page.locator(".workboard-draft");
       await form.getByLabel("Notes").fill("Keep unfinished notes");
       const reads = await requestCount(gateway, "workboard.cards.list");
-      const boardReads = await requestCount(gateway, "workboard.boards.list");
       const response = cardsListResponse([refreshed]);
       response.boards.push(makeBoard("live", { name: "Live metadata" }));
       await gateway.setMethodResponse("workboard.cards.list", response);
       await gateway.setMethodResponse("workboard.boards.list", { boards: response.boards });
-      await gateway.deferNext("workboard.boards.list");
+      const boardReads = await gateway.deferNext("workboard.boards.list");
       await gateway.emitGatewayEvent(WORKBOARD_CHANGED_EVENT, {
         epoch: "refresh-proof",
         revision: 1,

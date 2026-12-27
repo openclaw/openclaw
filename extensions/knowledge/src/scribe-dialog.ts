@@ -1,3 +1,4 @@
+import { learningEstimate } from "./conversation-progress.js";
 import { t } from "./i18n/index.js";
 import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
@@ -10,7 +11,8 @@ import {
   GRANOLA_SCHEDULE,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
-  runPrompt,
+  isLearningPrompt,
+  ongoingPrompt,
   scribeLabel,
   scribeSetup,
   setupPrompt,
@@ -34,6 +36,7 @@ export type StartDialogInput = {
   scribe: ScribeDefinition;
   agentName: string;
   detection: ScribeDetection;
+  memorySources?: MemorySource[];
   canWrite: boolean;
   canAdmin: boolean;
   basePath: string;
@@ -388,16 +391,24 @@ function reviewFields(changed: () => void) {
   return { nodes: [often], options: () => ({ schedule }) };
 }
 
-function memoryFields(detection: ScribeDetection, agentName: string, changed: () => void) {
-  const sources = new Set<MemorySource>(["memory-md", "daily-notes"]);
-  const toggle = (source: MemorySource) => (checked: boolean) => {
-    if (checked) {
-      sources.add(source);
-    } else {
-      sources.delete(source);
-    }
-    changed();
-  };
+function memoryFields(
+  { detection, agentName, memorySources }: StartDialogInput,
+  changed: () => void,
+) {
+  const sources = new Set<MemorySource>(memorySources ?? defaultOptions("memory").sources);
+  const combined = memorySources === undefined;
+  const toggle =
+    (...keys: MemorySource[]) =>
+    (checked: boolean) => {
+      for (const key of keys) {
+        if (checked) {
+          sources.add(key);
+        } else {
+          sources.delete(key);
+        }
+      }
+      changed();
+    };
   const file = detection.memoryFile;
   const memoryNote =
     file === null
@@ -410,16 +421,38 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
         : t("knowledge.scribeDialog.memory.hint");
   const picks = el("fieldset", undefined, "knowledge-choices");
   picks.append(el("legend", t("knowledge.scribeDialog.memory.what")));
+  const saved = combined
+    ? undefined
+    : choice(
+        "checkbox",
+        "scribe-memory-saved",
+        t("knowledge.scribeDialog.memory.includeSaved"),
+        t("knowledge.scribeDialog.memory.includeSavedHint"),
+        !sources.has("memory-md"),
+        toggle("lancedb"),
+        sources.has("lancedb"),
+      );
   picks.append(
     choice(
       "checkbox",
       "scribe-memory-md",
-      "MEMORY.md",
-      memoryNote,
+      combined ? t("knowledge.scribeDialog.memory.combined") : "MEMORY.md",
+      combined ? `${memoryNote} ${t("knowledge.scribeDialog.memory.saved")}` : memoryNote,
       false,
-      toggle("memory-md"),
-      true,
+      (checked) => {
+        if (saved) {
+          const input = saved.querySelector("input")!;
+          input.disabled = !checked;
+          if (!checked) {
+            input.checked = false;
+          }
+        }
+        const update = saved && checked ? toggle("memory-md") : toggle("memory-md", "lancedb");
+        update(checked);
+      },
+      sources.has("memory-md"),
     ),
+    ...(saved ? [saved] : []),
     choice(
       "checkbox",
       "scribe-memory-daily",
@@ -427,22 +460,14 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       t("knowledge.scribeDialog.memory.datedHint"),
       false,
       toggle("daily-notes"),
-      true,
-    ),
-    choice(
-      "checkbox",
-      "scribe-memory-dreams",
-      t("knowledge.scribeDialog.memory.dreams"),
-      t("knowledge.scribeDialog.memory.dreamsHint"),
-      false,
-      toggle("dreams"),
+      sources.has("daily-notes"),
     ),
   );
   return {
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "daily-notes", "dreams"] as const).filter((s) => sources.has(s)),
+      sources: (["memory-md", "lancedb", "daily-notes"] as const).filter((s) => sources.has(s)),
     }),
   };
 }
@@ -533,7 +558,11 @@ export function openStartDialog(input: StartDialogInput) {
     () => void run(),
     "knowledge-button knowledge-primary",
   );
-  const ready = () => pluginReady && (prompt.edited() ? Boolean(prompt.value().trim()) : valid());
+  const ready = () =>
+    pluginReady &&
+    (prompt.edited()
+      ? Boolean(prompt.value().trim()) && (scribe.id !== "memory" || valid())
+      : valid());
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
     submit.disabled = starting || !allowed() || !ready();
@@ -543,6 +572,9 @@ export function openStartDialog(input: StartDialogInput) {
         : `knowledge.scribes.catalog.${scribe.id}.submit`,
     );
     effectSlot.replaceChildren(effectText(input, mode()));
+    if (mode() === "ongoing" && scribe.id === "conversations" && isLearningPrompt(prompt.value())) {
+      effectSlot.append(el("p", learningEstimate(), "knowledge-muted"));
+    }
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")
       : allowed()
@@ -551,7 +583,7 @@ export function openStartDialog(input: StartDialogInput) {
   };
   const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
-    () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
+    () => (mode() === "once" ? setupPrompt(setup()) : ongoingPrompt(setup())),
     refresh,
   );
   let shownMode = mode();
@@ -602,7 +634,7 @@ export function openStartDialog(input: StartDialogInput) {
     frame.body.append(...fields.nodes);
     options = fields.options;
   } else if (scribe.id === "memory") {
-    const fields = memoryFields(input.detection, input.agentName, changed);
+    const fields = memoryFields(input, changed);
     frame.body.append(...fields.nodes);
     valid = fields.valid;
     options = fields.options;
@@ -682,9 +714,7 @@ export function openConfirmDialog(
 export function changedLines(before: string, after: string) {
   const a = before.split("\n"),
     b = after.split("\n");
-  const common = Array.from({ length: a.length + 1 }, () =>
-    Array.from({ length: b.length + 1 }, () => 0),
-  );
+  const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
       common[i]![j] =
@@ -693,12 +723,12 @@ export function changedLines(before: string, after: string) {
           : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
     }
   }
-  const lines: { kind: "removed" | "added"; text: string }[] = [];
+  const lines: { kind: "same" | "removed" | "added"; text: string }[] = [];
   let i = 0,
     j = 0;
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) {
-      i++;
+      lines.push({ kind: "same", text: a[i++]! });
       j++;
     } else if (i < a.length && (j === b.length || common[i + 1]![j]! >= common[i]![j + 1]!)) {
       lines.push({ kind: "removed", text: a[i++]! });

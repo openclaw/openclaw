@@ -67,18 +67,20 @@ describe("app-tool-stream run usage", () => {
     ]);
   });
 
-  it("shows the bounded-context warning for a run this pane does not own", () => {
-    const warning = { phase: "context_bounded", message: "Older history is omitted." };
-    const viewer = usageHarness();
-    expect(viewer.send(1, "compaction", warning, "channel-run")).toBe(true);
-    expect(viewer.host.guardianNotices).toMatchObject([
-      { kind: "warning", source: "system", message: "Older history is omitted." },
-    ]);
-
-    const owner = usageHarness({ chatRunId: "client-run" });
-    expect(owner.send(1, "compaction", warning)).toBe(true);
-    expect(owner.host.guardianNotices).toEqual([]);
-  });
+  it.each([null, "client-run"])(
+    "uses the reply destination, not the active run (%s), for bounded history",
+    (chatRunId) => {
+      const warning = { phase: "context_bounded", message: "Older history is omitted." };
+      const { host, send } = usageHarness({ chatRunId });
+      send(1, "compaction", { ...warning, webchatNotice: true });
+      expect(host.guardianNotices).toEqual([]);
+      send(2, "compaction", warning);
+      send(3, "compaction", warning);
+      expect(host.guardianNotices).toMatchObject([
+        { kind: "warning", source: "system", message: warning.message },
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "replaces pending Guardian reviews with decisions (strict=%s)",

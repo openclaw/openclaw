@@ -1,12 +1,14 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, isAbsolute } from "node:path";
+import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { stripNodeStartupHooks } from "../node-runtime-env.mjs";
 import { stagingPrefix } from "./crabbox-staging-location.mts";
+import { finalizeManagedChild } from "./lib/managed-child-process.mts";
 
 export type WriterStart = {
   command: string;
@@ -19,6 +21,60 @@ export const writerStdio = [5, 6, 7] as const;
 export const writerOwnerStatus = { closed: 0, unverified: 1, groupFailed: 2 } as const;
 
 export type WriterExit = { code: number | null; signal: NodeJS.Signals | null };
+
+export const sshTransportOwnerEnv = "CRABBOX_SSH_TRANSPORT_OWNER";
+
+export async function startSshTransportOwner(
+  invocation: { command: string; args: string[] },
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  readyTimeoutMs: number,
+  graceMs: number,
+) {
+  const child = spawn(invocation.command, invocation.args, {
+    cwd,
+    detached: true,
+    env,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  child.stdin.on("error", () => {});
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const { promise: announced, resolve: announce } = Promise.withResolvers<string | undefined>();
+  lines.once("line", announce);
+  lines.once("close", () => announce(undefined));
+  child.once("error", () => announce(undefined));
+  const timer = setTimeout(() => announce(undefined), readyTimeoutMs);
+  const endpoint = await announced;
+  clearTimeout(timer);
+  let closed: Promise<void> | undefined;
+  const close = () =>
+    (closed ??= (async () => {
+      child.stdin.end();
+      if (child.pid === undefined) {
+        return;
+      }
+      try {
+        await finalizeManagedChild(child, undefined, {
+          platform: "linux",
+          runTaskkill: spawnSync,
+          forceKillDelayMs: graceMs,
+          drainTimeoutMs: graceMs,
+        });
+      } catch (error) {
+        console.error(
+          "[crabbox] SSH transport owner cleanup failed: " +
+            (error instanceof Error ? error.message : String(error)),
+        );
+        process.exitCode ||= 1;
+      }
+    })());
+  if (!endpoint || !isAbsolute(endpoint) || child.exitCode !== null) {
+    await close();
+    return undefined;
+  }
+  return { path: endpoint, close };
+}
+
 export async function prepareStagingWriter(
   root: string,
   invocation: WriterStart,

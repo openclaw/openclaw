@@ -40,7 +40,7 @@ import { writeTelegramSpooledUpdate } from "./telegram-ingress-spool.test-suppor
 
 export const runtimeErrors: unknown[] = [];
 
-const cfg = {
+const defaultConfig = {
   messages: { inbound: { debounceMs: 0 } },
   channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
 } as OpenClawConfig;
@@ -142,10 +142,11 @@ export function createDownstreamTurnFixture(
 }
 
 export function resetTelegramIngressRuntime() {
-  setRuntimeConfigSnapshot(cfg);
+  setRuntimeConfigSnapshot(defaultConfig);
   resetInboundDedupe();
   resetPluginStateStoreForTests({ closeDatabase: false });
   resetTelegramAccountThrottlersForTest();
+  const runtime = createPluginRuntimeMock();
   setTelegramRuntime({
     state: {
       openChannelIngressQueue: (
@@ -157,11 +158,15 @@ export function resetTelegramIngressRuntime() {
           options,
         )) as TelegramRuntime["state"]["openKeyedStore"],
     },
-    channel: { inbound: { ingress: createPluginRuntimeMock().channel.inbound.ingress } },
+    channel: {
+      commands: runtime.channel.commands,
+      inbound: { ingress: runtime.channel.inbound.ingress },
+    },
   } as TelegramRuntime);
 }
 
 export type TelegramIngressMonitorOptions = {
+  config?: OpenClawConfig;
   telegramTransport?: TelegramTransport;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -172,6 +177,8 @@ export async function createIngressMonitor(
   stateDir: string,
   options: TelegramIngressMonitorOptions = {},
 ) {
+  const cfg = options.config ?? defaultConfig;
+  setRuntimeConfigSnapshot(cfg);
   const telegramTransport = options.telegramTransport ?? createBotApiTransport();
   const abortController = new AbortController();
   configureTelegramModuleMocks(stateDir, cfg);

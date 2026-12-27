@@ -1,5 +1,6 @@
 import type { AssistantMessage, ProviderReplayState } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../operator-messages.js";
 import type { AgentMessage } from "../../types.js";
 import { findCutPoint } from "../compaction/compaction.js";
 import {
@@ -207,6 +208,48 @@ it.each([
     expectTranscript(chat, [
       ["user", "Kept question"],
       ["assistant", [text("Kept answer")]],
+    ]);
+  },
+);
+
+it.each([true, false])(
+  "retires a prompt update carried in runtime context only before a restart (restart=%s)",
+  (restart) => {
+    const update = `${SYSTEM_PROMPT_UPDATE_HEADER}\n\n## AGENTS.md\nshare the report`;
+    const carrier = (id: string, parentId: string) =>
+      custom(
+        id,
+        parentId,
+        "openclaw.runtime-context",
+        {
+          source: "openclaw-runtime-context",
+          runtimeContextCarrier: true,
+          fragments: [
+            { kind: "conversation-data", text: "Facts" },
+            { kind: "runtime-instruction", text: update },
+          ],
+        },
+        `Facts\n\n${update}`,
+      );
+    const entries: Entry[] = [
+      user("user", null, "Question"),
+      carrier("old", "user"),
+      assistant("answer", "old", "Answer"),
+      {
+        type: "custom",
+        ...entryBase("boundary", "answer"),
+        customType: "openclaw.system-prompt",
+        data: { restart },
+      },
+      user("next", "boundary", "Next"),
+      carrier("new", "next"),
+    ];
+    const carriers = buildSessionContext(entries).messages.filter(
+      (message) => message.role === "custom",
+    );
+    expect(carriers.map((message) => message.content)).toEqual([
+      restart ? "Facts" : `Facts\n\n${update}`,
+      `Facts\n\n${update}`,
     ]);
   },
 );

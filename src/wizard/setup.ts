@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -7,6 +8,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveOnboardingSetupTarget } from "../commands/onboard-agent-target.js";
 import * as firstAgentOnboarding from "../commands/onboard-first-agent.js";
 import type { OnboardMode, OnboardOptions } from "../commands/onboard-types.js";
+import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { ConfigMutationConflictError } from "../config/config.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
@@ -58,10 +60,12 @@ export async function runSetupWizard(
   opts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  requestWelcome?: typeof requestOnboardingWelcome,
 ) {
   await runWizardWithPromptNavigation(
     prompter,
-    async (navigationPrompter) => await runSetupWizardOnce(opts, runtimeInput, navigationPrompter),
+    async (navigationPrompter) =>
+      await runSetupWizardOnce(opts, runtimeInput, navigationPrompter, requestWelcome),
   );
 }
 
@@ -69,6 +73,7 @@ async function runSetupWizardOnce(
   initialOpts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  requestWelcome?: typeof requestOnboardingWelcome,
 ) {
   let opts = initialOpts;
   const runtime = runtimeInput ?? defaultRuntime;
@@ -310,6 +315,7 @@ async function runSetupWizardOnce(
       formatQuickstartGatewaySummary(
         quickstartGateway,
         quickstartGateway.hasExisting && !hasExplicitQuickstartGatewayOverrides,
+        opts.gatewayBindDisplay,
       ),
       "QuickStart",
     );
@@ -540,6 +546,7 @@ async function runSetupWizardOnce(
     opts.agentName,
     prompter,
     opts.nonInteractive,
+    { skipUi: opts.skipUi },
   );
   let nextConfig: OpenClawConfig = applyLocalSetupWorkspaceConfig(
     baseConfig,
@@ -555,7 +562,9 @@ async function runSetupWizardOnce(
       opts,
       prompter,
       runtime,
-      pendingAgent: firstAgent && { ...firstAgent, workspaceDir },
+      pendingAgent: hasAuthoredRoster
+        ? undefined
+        : { name: firstAgent?.name ?? "main", workspaceDir },
       preserveExistingModelSelection: keepExistingModelConfig,
       assertCurrent: assertConfigCurrent,
     });
@@ -571,6 +580,9 @@ async function runSetupWizardOnce(
     secretInputMode: opts.secretInputMode,
     prompter,
   });
+  if (allowWorkspaceChange) {
+    await fs.mkdir(workspaceDir, { recursive: true });
+  }
   const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
   const onboardingAgent = await ensureOnboardingAgent({
     config: gateway.nextConfig,
@@ -599,6 +611,7 @@ async function runSetupWizardOnce(
   const modelAuth = await completeSetupModelAuth({
     config: nextConfig,
     baseConfig: preModelAuthConfig,
+    sourceConfig: currentSetupSnapshot.sourceConfig,
     stagedCandidate: stagedModelAuth,
     opts,
     prompter,
@@ -753,6 +766,7 @@ async function runSetupWizardOnce(
     opts,
     baseConfig,
     hadExistingConfig: snapshot.exists,
+    requestWelcome,
     nextConfig,
     workspaceDir: onboardingTarget.workspaceDir,
     settings: gateway.settings,
@@ -760,7 +774,9 @@ async function runSetupWizardOnce(
     runtime,
   });
   await acknowledgeMigrationPromotion?.();
-  if (finalizeResult.launchedTui) {
+  if (finalizeResult.requestedServiceFailed) {
+    runtime.exit(1);
+  } else if (finalizeResult.launchedTui) {
     runtime.exit(0);
   }
 }

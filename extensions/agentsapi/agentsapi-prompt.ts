@@ -94,7 +94,7 @@ export async function buildAgentsApiInstructions(
     params.disableTools !== true &&
     params.delegationCapability !== "report_only" &&
     params.sourceReplyDeliveryMode !== "message_tool_only";
-  return joinSections([
+  const instructions = joinSections([
     environment.type === "openai_hosted"
       ? OPENAI_HOSTED_ENVIRONMENT_INSTRUCTIONS
       : `${SELF_HOSTED_ENVIRONMENT_INSTRUCTIONS}\n\nYour executor workspace directory is ${JSON.stringify(environment.workspace_directory)}.`,
@@ -148,6 +148,9 @@ export async function buildAgentsApiInstructions(
     params.gitCoauthorPrompt,
     params.extraSystemPrompt,
   ]);
+  // The native session retains its initial instructions. Keep model guidance
+  // inside the replaceable prompt, before history or per-turn input is added.
+  return params.runtimePlan?.prompt.formatModelProfileInstructions?.(instructions) ?? instructions;
 }
 
 export async function buildAgentsApiTurnInput(

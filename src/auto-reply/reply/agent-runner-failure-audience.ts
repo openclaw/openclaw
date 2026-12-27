@@ -9,6 +9,7 @@ import {
 } from "../../agents/failover-error.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  appendFailoverErrorDetail,
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
@@ -18,6 +19,11 @@ import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
+import { readGatewayCredentialFailure } from "../../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../../shared/provider-run-failure-presentation.js";
 import type { TemplateContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
 
@@ -31,6 +37,19 @@ type ExternalFailureConversationContext = Pick<
 export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
   const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
   return chatType === "group" || chatType === "channel";
+}
+
+export function appendAudienceFailureDetail(
+  text: string,
+  error: unknown,
+  ctx: ExternalFailureConversationContext,
+  config?: OpenClawConfig,
+): string {
+  const shared = isNonDirectConversationContext(ctx);
+  if (!isProviderErrorDetailsEnabled(config, shared ? "group" : "direct")) {
+    return isFailoverError(error) ? stripProviderErrorDetails(text) : text;
+  }
+  return appendFailoverErrorDetail(text, error, shared);
 }
 
 function formatSharedRetryTime(
@@ -100,10 +119,19 @@ export function resolveSharedProviderFailureText(params: {
       : undefined;
   const credentialReason =
     ownCause && facts.reason !== "context_overflow" ? resolveCredentialReason(error) : undefined;
+  const gateway = blockingAttempt
+    ? readGatewayCredentialFailure(
+        blockingAttempt.error,
+        blockingAttempt.code,
+        blockingAttempt.status,
+      )
+    : facts.specificProviderAccessFailure;
   const reason =
-    facts.code === API_KEY_EXPIRED_ERROR_CODE
-      ? "expired_key"
-      : (blockingAttempt?.reason ?? credentialReason ?? facts.reason);
+    gateway === "gateway_credential_missing" || gateway === "gateway_provider_not_in_session"
+      ? gateway
+      : facts.code === API_KEY_EXPIRED_ERROR_CODE
+        ? "expired_key"
+        : (blockingAttempt?.reason ?? credentialReason ?? facts.reason);
   const selected = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;

@@ -22,7 +22,7 @@ import {
 import { PORTABLE_PLUGIN_ICON_PATH } from "../plugins/portable-icon-paths.js";
 import { AVATAR_MAX_BYTES, isSupportedLocalAvatarExtension } from "../shared/avatar-policy.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
-import { TEMPLATE_BOOTSTRAP_FILE_NAMES } from "./manifest-contract.js";
+import { TEMPLATE_BOOTSTRAP_FILE_NAMES, TEMPLATE_SCRIPTS } from "./manifest-contract.js";
 import { buildTemplateProject, extractBuiltTemplateArtifact } from "./project-build.js";
 import { TemplateProjectError } from "./project.js";
 import { parseTemplateMarkdown } from "./reader.js";
@@ -133,7 +133,7 @@ function parseProposal(content: string): TemplateDraftDocument {
       "The draft must contain a name, semantic version, scope, CLAW.md manifest, and text files. An avatar, when present, must be a workspace-relative image path.",
     );
   }
-  if (Object.values(value.scope).some((item) => !item.trim())) {
+  if (value.scope && Object.values(value.scope).some((item) => !item.trim())) {
     throw new TemplateProjectError(
       "incomplete_draft",
       "Describe the input, job, output, and authority boundary before reviewing.",
@@ -398,12 +398,14 @@ export async function prepareTemplateDraft(params: {
     files: selectedFiles,
   };
   const name = `@${params.publisher}/${proposal.name}`;
-  const manifest = `${proposal.manifest.trimEnd()}\n\n## Portable workflow\n\n${Object.entries(
-    proposal.scope,
-  )
-    .map(([key, value]) => `### ${key.charAt(0).toUpperCase()}${key.slice(1)}\n\n${value.trim()}`)
-    .join("\n\n")}\n`;
-  const files: Array<{ path: string; content: string | Buffer }> = [
+  const manifest = proposal.scope
+    ? `${proposal.manifest.trimEnd()}\n\n## Portable workflow\n\n${Object.entries(proposal.scope)
+        .map(
+          ([key, value]) => `### ${key.charAt(0).toUpperCase()}${key.slice(1)}\n\n${value.trim()}`,
+        )
+        .join("\n\n")}\n`
+    : proposal.manifest;
+  const files: Array<{ path: string; content: string | Buffer; executable?: true }> = [
     {
       path: "package.json",
       content: `${JSON.stringify({ name, version: proposal.version, openclaw: { template: "CLAW.md" } }, null, 2)}\n`,
@@ -437,16 +439,21 @@ export async function prepareTemplateDraft(params: {
     await mkdir(project, { mode: 0o700 });
     const root = await fsSafeRoot(project);
     for (const file of files) {
-      await root.create(file.path, file.content, { mkdir: true, mode: 0o600 });
+      await root.create(file.path, file.content, {
+        mkdir: true,
+        mode: file.executable ? 0o700 : 0o600,
+      });
     }
-    const built = await buildTemplateProject(project, staging.path("template.tgz"));
+    const built = await buildTemplateProject(project, staging.path("template.tgz"), "clawhub");
     await using extracted = await extractBuiltTemplateArtifact(built.artifact);
     const archiveRoot = await fsSafeRoot(extracted.packageRoot);
     const workspaceFiles = [
       ...Object.entries(draftManifest.workspace.bootstrapFiles).flatMap(([path, entry]) =>
         entry ? [{ path, source: entry.source }] : [],
       ),
-      ...draftManifest.workspace.files,
+      ...draftManifest.workspace.files.filter(
+        (file) => !built.files.includes(TEMPLATE_SCRIPTS + "/" + file.path),
+      ),
     ];
     const publishedFiles: TemplatesDraftsReviewResult["files"] = [];
     for (const path of built.files) {
@@ -466,7 +473,9 @@ export async function prepareTemplateDraft(params: {
         symlinks: "reject",
         hardlinks: "reject",
       });
-      const content = new TextDecoder("utf-8", { fatal: true }).decode(read.buffer);
+      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        read.buffer,
+      );
       assertPortableContent(path, content);
       publishedFiles.push({ path, content, ...mapped });
     }
@@ -474,6 +483,7 @@ export async function prepareTemplateDraft(params: {
       name,
       version: proposal.version,
       scope: proposal.scope,
+      skippedBinaryFiles: proposal.skippedBinaryFiles,
       description,
       displayName,
       items,

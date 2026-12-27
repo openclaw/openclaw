@@ -18,28 +18,19 @@ verification.
 
 `bidi` mode supports the shared GPT-Live voice and native agent delegation.
 Use the [shared Live configuration](/plugins/meeting-plugins#configure-teams-or-zoom)
-under `plugins.entries.zoom-meetings.config`. Browser participant audio is
-captured separately from native assistant-microphone injection, so Live can
-hear interruptions while speaking.
+under `plugins.entries.zoom-meetings.config`. Live can hear interruptions while
+it is speaking.
 
 ## Handle Zoom policy and manual actions
 
-The browser adapter chooses **Join from browser**, fills the guest name, turns
-the camera off, configures the microphone, and clicks **Join**. It grants the
-`app.zoom.us` origin microphone and speaker-selection permissions before
-navigation. In-call state uses Zoom's Leave control.
+The plugin chooses **Join from browser**, fills the guest name, turns the camera
+off, sets the microphone for the selected mode, and joins the meeting.
 
 Zoom can disable browser join or require authentication, email verification, a
 passcode, CAPTCHA completion, host admission, or browser device permissions.
 The plugin reports these as `manualAction`. Complete the requested step in the
 same OpenClaw Chrome profile, then retry status or speech. It does not bypass
 Zoom policy.
-
-The Zoom Web App was live-validated in 2026.8.1 with an official test meeting
-through the interstitial, iframe guest-name entry, microphone/camera controls,
-browser and macOS media permissions, in-call detection, live captions, and
-host-ended detection. Lobby and authentication states retain text fallbacks when no stable
-DOM identifier is available.
 
 ## Tool and Gateway surface
 

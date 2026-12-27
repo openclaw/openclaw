@@ -195,6 +195,11 @@ export function queuePluginNativeAdmissionPublication(
   data: PluginSourceAdmissionPublication,
   publish: (publication: PluginSourceAdmissionPublication) => Promise<boolean>,
 ): void {
+  if (state.captureStorage.stateDir !== state.publicationStateDir) {
+    // The run owns these captures and may remove them independently of the index.
+    // Keep the live receipts, but never persist paths into another state directory.
+    return;
+  }
   const roots = [...state.roots].filter((root) => data.receipt.nativeNamespaces[root.directory]);
   const publication = {
     data,

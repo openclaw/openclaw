@@ -3,7 +3,6 @@ import { mkdir } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { AdmittedRunContext } from "../../src/agents/admitted-run-context.js";
@@ -12,6 +11,7 @@ import type {
   SessionControllerInput,
   SessionControllerMailbox,
 } from "../../src/sessions/session-controller.contracts.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -132,12 +132,6 @@ function assertRedeliveryRejected(count: number): void {
   }
 }
 
-async function collect(): Promise<void> {
-  for (let pass = 0; pass < 4; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
 function liveCount(refs: readonly WeakRef<object>[]): number {
   return refs.filter((reference) => reference.deref() !== undefined).length;
 }
@@ -157,7 +151,7 @@ try {
   }
   cleanupMailboxes();
   completed = 0;
-  await collect();
+  await collectGarbage(4);
   const beforeHeap = process.memoryUsage().heapUsed;
   const checkpoints: Array<{
     retainedInputs: number;
@@ -188,7 +182,7 @@ try {
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
       sampledBytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
     }
-    await collect();
+    await collectGarbage(4);
     const memory = process.memoryUsage();
     const retainedInputs = liveCount(inputRefs);
     const retainedContexts = liveCount(contextRefs);
@@ -231,7 +225,7 @@ try {
     }
   }
   cleanupMailboxes();
-  await collect();
+  await collectGarbage(4);
   const afterCleanup = {
     inputs: liveCount(inputRefs),
     contexts: liveCount(contextRefs),

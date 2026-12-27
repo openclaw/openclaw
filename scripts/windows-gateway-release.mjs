@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
 
 const core = "openclaw/openclaw";
@@ -90,21 +91,32 @@ function report(message) {
   }
 }
 
-function authorize(workflow) {
+async function authorize(workflow) {
   const workflows = [workflow].flat();
-  const current = api(`repos/${core}/actions/runs/${currentId}`);
-  requireValue(
-    process.env.GITHUB_REPOSITORY === core &&
-      current.repository.full_name === core &&
-      current.head_repository.full_name === core &&
-      current.event === "workflow_dispatch" &&
-      workflows.some((name) => current.path === `.github/workflows/${name}`) &&
-      current.head_sha === process.env.GITHUB_SHA &&
-      current.status === "in_progress" &&
-      String(current.run_attempt) === process.env.GITHUB_RUN_ATTEMPT &&
-      (workflow !== requestWorkflow || current.head_branch === "main"),
-    "The executing release request is no longer current or does not use the canonical workflow.",
-  );
+  let current;
+  for (let read = 1; ; read++) {
+    current = api(`repos/${core}/actions/runs/${currentId}`);
+    requireValue(
+      process.env.GITHUB_REPOSITORY === core &&
+        current.repository.full_name === core &&
+        current.head_repository.full_name === core &&
+        current.event === "workflow_dispatch" &&
+        workflows.some((name) => current.path === `.github/workflows/${name}`) &&
+        current.head_sha === process.env.GITHUB_SHA &&
+        String(current.id) === currentId &&
+        String(current.run_attempt) === process.env.GITHUB_RUN_ATTEMPT &&
+        (workflow !== requestWorkflow || current.head_branch === "main"),
+      "The executing release request is no longer current or does not use the canonical workflow.",
+    );
+    if (current.status === "in_progress") {
+      break;
+    }
+    requireValue(
+      workflow !== requestWorkflow && current.status === "queued" && read < 4,
+      "The executing release request is not in progress. Inspect the parent run before recovery.",
+    );
+    await delay(2000);
+  }
   const release = api(`repos/${core}/releases/tags/${tag}`);
   requireValue(
     release.tag_name === tag && !release.draft && release.prerelease === (channel === "beta"),
@@ -157,6 +169,7 @@ async function main() {
   const mode = process.argv[2];
   requireValue(mode === "request" || mode === "publish", "Use request or publish.");
   if (mode === "request") {
+    await authorize(["openclaw-release-publish.yml", "openclaw-release-promote.yml"]);
     const existing = previousRequests();
     requireValue(
       existing.every((run) => run.display_title === title),
@@ -169,7 +182,6 @@ async function main() {
       );
       return;
     }
-    authorize(["openclaw-release-publish.yml", "openclaw-release-promote.yml"]);
     record({ state: "request-dispatch-attempted" });
     const id = dispatch(core, requestWorkflow, { tag, release_sha: sha });
     record({ state: "requested", requestRunId: id });
@@ -179,7 +191,7 @@ async function main() {
     return;
   }
 
-  const current = authorize(requestWorkflow);
+  const current = await authorize(requestWorkflow);
   requireValue(
     current.run_attempt === 1,
     "Do not rerun a Gateway release request. Recover the packaging/Store run IDs in its retained evidence.",
@@ -190,7 +202,7 @@ async function main() {
     `A prior request owns this Gateway release: ${runUrl(core, previous?.id)}. Recover its downstream runs instead.`,
   );
   const packagingHead = api(`repos/${packaging}/git/ref/heads/main`).object.sha;
-  authorize(requestWorkflow);
+  await authorize(requestWorkflow);
   record({ state: "build-dispatch-attempted", packagingHead });
   const buildId = dispatch(packaging, buildWorkflow, {
     openclaw_ref: sha,

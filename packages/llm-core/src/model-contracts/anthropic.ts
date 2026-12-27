@@ -58,12 +58,19 @@ export const CLAUDE_HAIKU_55_THINKING_PROFILE = {
   defaultLevel: "medium",
 } as const;
 
-export function resolveClaudeHaiku55ModelIdentity(ref: ClaudeModelRef): string | undefined {
-  const normalized = resolveClaudeModelIdentity(ref);
-  if (normalized === "haiku" || normalized === "haiku-5-5") {
-    return "claude-haiku-5-5";
+function resolveClaude55Identity(
+  normalized: string,
+  family: "haiku" | "sonnet" | "opus",
+): string | undefined {
+  if (normalized === family || normalized === `${family}-5-5`) {
+    return `claude-${family}-5-5`;
   }
-  return /^claude-haiku-5-5(?=$|[^a-z0-9])/.test(normalized) ? normalized : undefined;
+  const match = /^claude-(haiku|sonnet|opus)-5-5(?=$|[^a-z0-9])/.exec(normalized);
+  return match?.[1] === family ? normalized : undefined;
+}
+
+export function resolveClaudeHaiku55ModelIdentity(ref: ClaudeModelRef): string | undefined {
+  return resolveClaude55Identity(resolveClaudeModelIdentity(ref), "haiku");
 }
 
 export function resolveClaudeModelIdentity(ref: ClaudeModelRef): string {
@@ -75,6 +82,12 @@ export function resolveClaudeModelIdentity(ref: ClaudeModelRef): string {
     : modelId;
   const normalized = unprefixed.replace(/[._\s]+/g, "-");
   const match = /(?:^|[-/])(claude-[^/]+)$/.exec(normalized);
+  if (normalized === "opus" || normalized === "sonnet") {
+    return `claude-${normalized}-5-6`;
+  }
+  if (normalized === "opus-5-6" || normalized === "sonnet-5-6") {
+    return `claude-${normalized}`;
+  }
   return match?.[1] ?? normalized;
 }
 
@@ -141,6 +154,7 @@ const CLAUDE_ASSISTANT_PREFILL = releases(
 );
 
 const CLAUDE_WITHOUT_FAST_MODE = releases(
+  release("claude-opus-5-6", "claude-sonnet-5-6"),
   String.raw`claude-(?:3|haiku-4|sonnet-4|opus-4(?!-8(?!\d)))`,
   release("claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
   release("claude-fable-5", "claude-fable-5-1"),
@@ -190,9 +204,17 @@ export function requiresClaudeMandatoryAdaptiveThinking(ref: ClaudeModelRef): bo
   return id !== undefined && !CLAUDE_OPTIONAL_THINKING.test(id);
 }
 
+export function resolveClaudeOpusSonnet56ModelIdentity(ref: ClaudeModelRef) {
+  const id = resolveClaudeModelIdentity(ref);
+  if (/^claude-opus-5-6(?=$|[^a-z0-9])/.test(id)) {
+    return "claude-opus-5-6";
+  }
+  return /^claude-sonnet-5-6(?=$|[^a-z0-9])/.test(id) ? "claude-sonnet-5-6" : undefined;
+}
+
 export function resolveClaudeSonnet5ModelIdentity(ref: ClaudeModelRef): string | undefined {
   const normalized = resolveClaudeModelIdentity(ref);
-  const sonnet55Identity = resolveClaudeSonnet55ModelIdentity(ref);
+  const sonnet55Identity = resolveClaude55Identity(normalized, "sonnet");
   if (sonnet55Identity) {
     return sonnet55Identity;
   }
@@ -203,11 +225,7 @@ export function resolveClaudeSonnet5ModelIdentity(ref: ClaudeModelRef): string |
 }
 
 export function resolveClaudeSonnet55ModelIdentity(ref: ClaudeModelRef): string | undefined {
-  const normalized = resolveClaudeModelIdentity(ref);
-  if (normalized === "sonnet" || normalized === "sonnet-5-5") {
-    return "claude-sonnet-5-5";
-  }
-  return /^claude-sonnet-5-5(?=$|[^a-z0-9])/.test(normalized) ? normalized : undefined;
+  return resolveClaude55Identity(resolveClaudeModelIdentity(ref), "sonnet");
 }
 
 export function requiresClaudeBetweenToolsThinking(ref: ClaudeModelRef): boolean {
@@ -216,22 +234,18 @@ export function requiresClaudeBetweenToolsThinking(ref: ClaudeModelRef): boolean
 
 export function resolveClaudeOpus5ModelIdentity(ref: ClaudeModelRef): string | undefined {
   const normalized = resolveClaudeModelIdentity(ref);
-  const opus55Identity = resolveClaudeOpus55ModelIdentity(ref);
+  const opus55Identity = resolveClaude55Identity(normalized, "opus");
   if (opus55Identity) {
     return opus55Identity;
   }
-  if (normalized === "opus" || normalized === "opus-5") {
+  if (normalized === "opus-5") {
     return "claude-opus-5";
   }
   return matchClaudeModelIdentity(normalized, /(?:^|-)claude-opus-5(?=$|[^a-z0-9])/);
 }
 
 export function resolveClaudeOpus55ModelIdentity(ref: ClaudeModelRef): string | undefined {
-  const normalized = resolveClaudeModelIdentity(ref);
-  if (normalized === "opus" || normalized === "opus-5-5") {
-    return "claude-opus-5-5";
-  }
-  return /^claude-opus-5-5(?=$|[^a-z0-9])/.test(normalized) ? normalized : undefined;
+  return resolveClaude55Identity(resolveClaudeModelIdentity(ref), "opus");
 }
 
 export function isReleasedAdaptiveClaudeGeneration(ref: ClaudeModelRef): boolean {
@@ -244,6 +258,25 @@ export function isReleasedAdaptiveClaudeGeneration(ref: ClaudeModelRef): boolean
       modelId,
     )
   );
+}
+
+export function resolveClaudeMessagesThinkingProfile(ref: ClaudeModelRef) {
+  if (resolveClaudeOpusSonnet56ModelIdentity(ref)) {
+    return CLAUDE_FABLE_5_THINKING_PROFILE;
+  }
+  if (resolveClaudeHaiku55ModelIdentity(ref)) {
+    return CLAUDE_HAIKU_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeOpus55ModelIdentity(ref)) {
+    return CLAUDE_OPUS_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeSonnet55ModelIdentity(ref)) {
+    return CLAUDE_SONNET_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeFable5ModelIdentity(ref)) {
+    return CLAUDE_FABLE_5_THINKING_PROFILE;
+  }
+  return undefined;
 }
 
 export function supportsClaudeAdaptiveThinking(ref: ClaudeModelRef): boolean {

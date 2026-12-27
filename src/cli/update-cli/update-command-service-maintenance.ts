@@ -46,6 +46,7 @@ import {
   assertGatewayServiceAdmissionUnchanged,
   serviceInspectionWarningMessage,
   GatewayServiceUpdateOwnershipError,
+  inspectedUpdateUserUnit,
   isUpdateServiceManagerAvailable,
   observedSystemdManagerUid,
   readGatewayServiceStateForUpdate,
@@ -585,6 +586,7 @@ async function stopManagedServiceBeforeMutableUpdate(
       stoppedAtMs = Date.now();
       await service.stop({
         env: currentState.env,
+        updateUserUnit: inspectedUpdateUserUnit(currentState),
         ...(inspected.serviceSystemdIdentity
           ? { systemdIdentity: inspected.serviceSystemdIdentity }
           : {}),

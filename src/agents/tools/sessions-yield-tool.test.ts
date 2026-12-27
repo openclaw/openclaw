@@ -302,7 +302,7 @@ describe("sessions_yield steered user input acknowledgment", () => {
   });
 
   it.each([
-    { label: "no steer", steer: false, replyAfter: false, replyBefore: false },
+    { label: "no steer", steer: false, replyAfter: false },
     { label: "a steer answered after it arrived", steer: true, replyAfter: true },
   ])("does not ask with $label", async ({ steer, replyAfter }) => {
     const { onYield, execute, operation } = setupSteered();

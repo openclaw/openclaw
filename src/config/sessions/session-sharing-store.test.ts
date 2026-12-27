@@ -30,8 +30,8 @@ import { readSessionMembersInWorker } from "./session-sharing-store.js";
 import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
 import { addSessionMember, removeSessionMember } from "./session-sharing-store.native.js";
 
-function memberRow(identityId: string, addedAt: number, addedBy = "owner") {
-  return { identityId, addedBy, addedAt };
+function memberRow(identityId: string, addedAt: number) {
+  return { identityId, addedBy: "owner", addedAt };
 }
 
 type Scope = { agentId: string; env: NodeJS.ProcessEnv; sessionKey: string };

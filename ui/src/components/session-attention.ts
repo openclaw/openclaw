@@ -38,6 +38,7 @@ export function createSessionAttention(
   questions: ReturnType<typeof createQuestionPromptState>,
   host: HTMLElement,
   presented: () => boolean,
+  onSnoozeWake?: () => void,
 ) {
   const gateway = projectGateway(context.gateway);
   const overlays = projectOverlays(context.overlays);
@@ -56,7 +57,10 @@ export function createSessionAttention(
       setClock((revision) => revision + 1);
     }
   };
-  const wake = createSessionSnoozeWake(invalidateDeadline);
+  const wake = createSessionSnoozeWake(() => {
+    onSnoozeWake?.();
+    invalidateDeadline();
+  });
   onSettled(() => {
     let client: ApplicationContext["gateway"]["snapshot"]["client"] | undefined;
     const synchronize = () => {

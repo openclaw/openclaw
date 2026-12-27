@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import os
 import Testing
 @testable import OpenClawChatUI
 
@@ -281,6 +282,93 @@ struct ChatViewModelOlderHistoryTests {
         #expect(reader.messages.first?.id == retainedID)
         let saved = await cache.loadHistoryPage(sessionKey: "main", agentID: nil, cursor: "before-m3")
         #expect(saved?.flatMap { $0.content.compactMap(\.text) } == ["after edit"])
+    }
+
+    @Test @MainActor
+    func `confirming an unchanged cached page publishes its provenance`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let embed = #"[embed url="https://youtu.be/AbCdEfGhI_1" /]"#
+        let newest = [historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "before-m3")]
+        let older = ["before-m3": historyPage([historyRow(embed, id: "m1", seq: 1)])]
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let (_, warm) = self.fixture(newest: newest, older: older, cache: databases.store(gatewayID: "gateway"))
+        #expect(await warm.refreshHistoryAfterRun().applied)
+        #expect(await warm.loadOlderHistory())
+        warm.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        let gate = OlderHistoryGate()
+        let (_, reader) = self.fixture(
+            newest: newest,
+            older: older,
+            gate: gate,
+            cache: reopened.store(gatewayID: "gateway"))
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while Self.texts(reader).count != 2, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let row = try #require(reader.messages.first)
+        #expect(reader.isProvisionalHistoryRow(row.id))
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = reader.isProvisionalHistoryRow(row.id) } onChange: {
+            changed.withLock { $0 = true }
+        }
+        await gate.open()
+        #expect(await load.value)
+        #expect(changed.withLock { $0 })
+        let confirmed = try #require(reader.messages.first)
+        #expect(confirmed.id == row.id)
+        #expect(!reader.isProvisionalHistoryRow(confirmed.id))
+        #expect(confirmed.presentingYouTubeEmbeds(restoredFromCache: false).content.contains { $0.preview != nil })
+    }
+
+    @Test(arguments: ["original", "edited", "removed"]) @MainActor
+    func `cached full message retry ignores restored activity but not edits or removal`(result: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let cache = databases.store(gatewayID: "gateway")
+        func reply(_ text: String) -> AnyCodable {
+            AnyCodable([
+                "role": "assistant", "content": [["type": "text", "text": text]], "timestamp": 1000,
+                "__openclaw": ["id": "m1", "seq": 1, "truncated": true] as [String: Any],
+            ] as [String: Any])
+        }
+        let activity = try JSONDecoder().decode([OpenClawChatHistoryActivity].self, from: Data("""
+        [{"messageId":"m1","items":[{"itemId":"tool","kind":"tool","phase":"end","title":"Read","status":"ok"}]}]
+        """.utf8))
+        let cached = await OpenClawChatViewModel.decodeMessages([reply("original")], activity: activity)
+        #expect(cached.first?.activity?.count == 1)
+        await cache.storeHistoryPage(cached, sessionKey: "main", agentID: nil, cursor: "page", depth: 0)
+        let confirmed = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: result == "removed" ? [] : [reply(result)],
+            thinkingLevel: "off", activity: activity, hasMore: false)
+        let log = OlderHistoryCursorLog()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard let cursor else { return historyPage([historyRow("latest", id: "m2", seq: 2)], olderCursor: "page") }
+            await log.append(cursor)
+            if await log.cursors.count == 1 { throw URLError(.timedOut) }
+            return confirmed
+        })
+        let reader = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        #expect(await reader.loadOlderHistory())
+        #expect(reader.olderHistoryLoadFailed)
+        #expect(reader.messages.first?.isTruncated == true)
+        #expect(reader.messages.first?.activity == nil)
+        let revision = reader.fullMessageRevision(for: "m1")
+        #expect(await reader.loadOlderHistory())
+        #expect(!reader.olderHistoryLoadFailed)
+        #expect((reader.fullMessageRevision(for: "m1") == revision) == (result == "original"))
+        if result != "removed" { #expect(reader.messages.first?.activity?.count == 1) }
     }
 
     @Test(arguments: [true, false]) @MainActor

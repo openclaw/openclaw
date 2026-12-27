@@ -153,6 +153,24 @@ export const skillsHandlers: GatewayRequestHandlers = {
       }
       const page = await searchClawHubSkillsPage(params);
       registerClawHubCatalogIconUrls(page.results.map((result) => result.icon ?? undefined));
+      if (params.query?.trim()) {
+        page.results = page.results.map((row) => ({
+          score: row.score,
+          slug: row.slug,
+          displayName: row.displayName,
+          registry: row.registry,
+          ownerHandle: row.ownerHandle,
+          installRef: row.installRef,
+          installOnly: row.installOnly,
+          trustState: row.trustState,
+          official: row.official ?? undefined,
+          categories: row.categories,
+          summary: row.summary ?? undefined,
+          icon: row.icon,
+          version: row.version || undefined,
+          updatedAt: row.updatedAt ?? undefined,
+        }));
+      }
       respond(true, page, undefined);
     },
     (error) => errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)),

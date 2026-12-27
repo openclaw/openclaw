@@ -202,10 +202,7 @@ openclaw-connection-page
 }
 
 .connection-actions__buttons {
-  display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-2);
 }
 
 .connection-session-field {

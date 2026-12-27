@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
 const USAGE =
   "Usage: node gmail-normalize.mjs triage --account ADDRESS --input THREAD.json [--input ...] [--output PATH|-]\n" +
@@ -369,7 +370,8 @@ const link = (account, threadId) =>
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const excerpt = (text) => {
   const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > EXCERPT ? flat.slice(0, EXCERPT) + "…" : flat;
+  const cap = /[\uDC00-\uDFFF]/.test(flat[EXCERPT] ?? "") ? EXCERPT - 1 : EXCERPT;
+  return flat.length > EXCERPT ? flat.slice(0, cap) + "…" : flat;
 };
 const named = (entry) => (entry.name ? entry.name + " <" + entry.address + ">" : entry.address);
 
@@ -533,18 +535,7 @@ async function run(argv) {
     process.stdout.write(USAGE);
     return;
   }
-  const options = new Map();
-  const inputs = [];
-  for (let index = 0; index < rest.length; index += 2) {
-    if (!rest[index]?.startsWith("--") || rest[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    if (rest[index] === "--input") {
-      inputs.push(rest[index + 1]);
-    } else {
-      options.set(rest[index].slice(2), rest[index + 1]);
-    }
-  }
+  const { options, repeated: inputs } = parseIngestOptions(rest, "input");
   const account = (options.get("account") ?? "").trim().toLowerCase();
   if (!account.includes("@")) {
     throw new Error("--account ADDRESS is required");

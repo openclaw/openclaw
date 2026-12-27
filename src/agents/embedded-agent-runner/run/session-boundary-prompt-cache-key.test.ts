@@ -30,6 +30,17 @@ describe("resolveSessionBoundaryPromptCacheKey", () => {
     }
   });
 
+  it("isolates materialized wire targets without invalidating ordinary keys", () => {
+    const selected = resolveSessionBoundaryPromptCacheKey(scope);
+    const routed = (wireModelId: string, promptCacheKey?: string) =>
+      resolveSessionBoundaryPromptCacheKey({ ...scope, wireModelId, promptCacheKey });
+    expect(routed(scope.modelId)).toBe(selected);
+    expect(routed("wire-a")).not.toBe(selected);
+    expect(routed("wire-a")).not.toBe(routed("wire-b"));
+    expect(routed("wire-b")).toBe(routed("wire-b"));
+    expect(routed("wire-b", "caller")).toBe("caller");
+  });
+
   it("preserves an explicit caller cache key", () => {
     expect(resolveSessionBoundaryPromptCacheKey({ ...scope, promptCacheKey: "caller-key" })).toBe(
       "caller-key",

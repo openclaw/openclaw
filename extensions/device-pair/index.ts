@@ -208,10 +208,9 @@ function encodeSetupCode(payload: SetupPayload): string {
 
 function buildPairingFlowLines(stepTwo: string): string[] {
   return [
-    "1) Open the iOS app → Settings → Gateway",
+    "1) In the OpenClaw iOS app, open Settings → Gateway and tap Add Gateway or Upgrade access. If the QR scanner is already open, tap Paste setup code instead.",
     `2) ${stepTwo}`,
     "3) Back here, run /pair approve",
-    "4) If this code leaks or you are done, run /pair cleanup",
   ];
 }
 
@@ -224,7 +223,9 @@ function buildSecurityNoticeLines(params: {
   const securityPrefix = params.markdown ? "- " : "";
   const importantLine = params.markdown
     ? `**Important:** Run ${cleanupCommand} after pairing finishes.`
-    : `IMPORTANT: After pairing finishes, run ${cleanupCommand}.`;
+    : params.kind === "setup code"
+      ? `IMPORTANT: Run ${cleanupCommand} when you’re done with this setup code.`
+      : `IMPORTANT: After pairing finishes, run ${cleanupCommand}.`;
   return [
     `${securityPrefix}Security: single-use bootstrap token`,
     `${securityPrefix}Expires: ${formatDurationMinutes(params.expiresAtMs)}`,
@@ -244,10 +245,14 @@ function buildQrFollowUpLines(autoNotifyArmed: boolean): string[] {
     : ["After scanning, run `/pair approve` to complete pairing."];
 }
 
-function formatSetupReply(payload: SetupPayload, authLabel: string): string {
+function formatSetupReply(
+  payload: SetupPayload,
+  authLabel: string,
+  heading = "Pairing setup code generated.",
+): string {
   const setupCode = encodeSetupCode(payload);
   return [
-    "Pairing setup code generated.",
+    heading,
     "",
     ...buildPairingFlowLines("Paste the setup code below and tap Connect"),
     "",
@@ -268,7 +273,7 @@ function formatSetupInstructions(expiresAtMs: number): string {
   return [
     "Pairing setup code generated.",
     "",
-    ...buildPairingFlowLines("Paste the setup code from my next message and tap Connect"),
+    ...buildPairingFlowLines("Paste the setup code from the next message and tap Connect"),
     "",
     ...buildSecurityNoticeLines({
       kind: "setup code",
@@ -599,9 +604,11 @@ export default definePluginEntry({
           }
 
           return {
-            text:
-              "QR image delivery is not available on this channel, so I generated a pasteable setup code instead.\n\n" +
-              formatSetupReply(payload, authLabel),
+            text: formatSetupReply(
+              payload,
+              authLabel,
+              "Use the setup code below instead of a QR image.",
+            ),
           };
         }
         const channel = ctx.channel;

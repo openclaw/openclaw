@@ -1,3 +1,5 @@
+import { assertExtensionOriginCommand } from "./extension-origin-barrier.js";
+
 export function createRelayCommandHandler({
   send,
   isCurrent,
@@ -48,6 +50,7 @@ export function createRelayCommandHandler({
           reply({ type: "result", seq, result: {} });
           return;
         case "cdp": {
+          assertExtensionOriginCommand(message.method, message.params);
           const assertAttachment = captureDebugger(message.tabId);
           const epoch = captureAccess(message.tabId, message.method);
           if (typeof message.method === "string" && message.method.startsWith("Input.")) {

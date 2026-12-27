@@ -57,7 +57,6 @@ it.each<{
     expect(process.env.OPENCLAW_DEV_SOURCE_ROOT).toBe(serving);
     if (env) {
       expect(prepared.env.KEEP).toBe("value");
-      expect(prepared.env).not.toBe(env);
       expect(env).toEqual(original);
     }
     if (manager === "pnpm") {

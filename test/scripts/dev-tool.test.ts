@@ -86,12 +86,12 @@ it.each([
 
 describe("lint parity", () => {
   it.each([
-    ["bun", "const unused = 1;", false],
-    ["oxlint", "const unused = 1;", false],
-    ["bun", "export const used = 1;", true],
+    ["bun", "const unused = 1;", false, "parity:0"],
+    ["oxlint", "const unused = 1;", false, "parity:0"],
+    ["bun", "export const used = 1;", true, "invalid/id"],
   ] as const)(
     "CI compares diagnostics with override %s and source %s",
-    (override, source, matches) => {
+    (override, source, matches, evidenceId) => {
       const root = createTempDir("lint-parity-");
       symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), "junction");
       writeFileSync(
@@ -114,10 +114,13 @@ describe("lint parity", () => {
             CI: "true",
             OPENCLAW_LINT_TOOL: override,
             OPENCLAW_BUN_PATH: resolveTestNodeExecPath(),
+            OPENCLAW_CI_STATIC_EVIDENCE: "1",
+            OPENCLAW_CI_STATIC_EVIDENCE_ID: evidenceId,
           },
         },
       );
       expect(result.status).toBe(matches ? 0 : 1);
+      expect(result.stderr).not.toContain("[oxlint:timing]");
       if (matches) {
         expect(result.stderr).not.toContain("[lint] parity failed");
       } else {

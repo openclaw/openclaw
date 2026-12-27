@@ -283,6 +283,8 @@ it.each([false, true])(
 
 const linuxCleanupCases = [
   "recognized",
+  "mapping-changed",
+  "help",
   "unsupported",
   "external",
   "shadowed",
@@ -308,8 +310,9 @@ it.each(linuxCleanupCases)(
     mockProcessPlatform("linux");
     const label =
       kind === "unsupported" ? "clawdbot-gateway-custom.service" : "clawdbot-gateway.service";
-    const service = fileService("linux", label, "user", true);
-    inventory([service]);
+    const mixed = kind === "recognized" || kind === "mapping-changed";
+    const service = fileService("linux", label, "user", !mixed);
+    inventory([{ ...service, marker: mixed ? "openclaw" : "clawdbot" }]);
     const available = vi
       .spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable")
       .mockResolvedValue(!kind.startsWith("offline"));
@@ -331,7 +334,7 @@ it.each(linuxCleanupCases)(
         "/usr/bin/node",
         kind.endsWith("worker")
           ? "/srv/clawdbot-tools/dist/entry.js"
-          : "/opt/clawdbot/dist/entry.js",
+          : `/opt/${mixed ? "openclaw/lib/node_modules/" : ""}clawdbot/dist/entry.js`,
         "gateway",
         "--port",
         "18789",
@@ -344,6 +347,9 @@ it.each(linuxCleanupCases)(
       },
       sourcePath: service.sourcePath,
     };
+    if (kind === "help") {
+      command.programArguments = ["/bin/sh", "-c", "/opt/clawdbot/clawdbot.mjs --help gateway"];
+    }
     read.mockResolvedValue(command);
     if (kind === "offline-incomplete") {
       read.mockImplementation(async (_, options) => {
@@ -409,6 +415,13 @@ it.each(linuxCleanupCases)(
     }
     const runtime = makeDoctorIo();
     const prompts = makeDoctorPrompts();
+    if (kind === "mapping-changed") {
+      prompts.confirmRuntimeRepair.mockImplementationOnce(async () => {
+        expect(read).toHaveBeenCalledTimes(1);
+        read.mockImplementation(async (_, opts) => (opts?.requireHostLauncher ? null : command));
+        return true;
+      });
+    }
     await withEnvAsync(
       { OPENCLAW_SERVICE_REPAIR_POLICY: kind === "external" ? "external" : undefined },
       () => scan(false, runtime, prompts),
@@ -436,7 +449,7 @@ it.each(linuxCleanupCases)(
       });
       expectNoteContaining(label, "Legacy gateway removed");
     } else {
-      expect(prompts.confirmRuntimeRepair).toHaveBeenCalledTimes(kind === "changed" ? 1 : 0);
+      expect(prompts.confirmRuntimeRepair).toHaveBeenCalledTimes(kind.endsWith("changed") ? 1 : 0);
       expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
       expect(mocks.note.mock.calls.some(([, title]) => title === "Legacy gateway removed")).toBe(
         false,

@@ -35,7 +35,7 @@ import type {
   OpenClawPluginToolAuthQuery,
   OpenClawPluginToolDelivery,
 } from "../plugins/tool-types.js";
-import { resolvePluginTools, resolvePluginToolsSteps } from "../plugins/tools.js";
+import { resolvePluginTools } from "../plugins/tools.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
@@ -65,13 +65,16 @@ import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
+import { bindSessionExec } from "./plugin-session-exec.js";
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { markToolExecutionRefused } from "./tool-effect-receipt.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { listsFixedToolSet } from "./tool-search-config.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { readGatewayNodeInvokePolicyDenial } from "./tools/gateway-transport-errors.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { hasProviderAuthForTool } from "./tools/model-config.helpers.js";
 import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
@@ -112,6 +115,28 @@ function registerNodeToolElicitation(
   });
   const release = registry.mcpElicitation.register({ id, node, signal: stopSignal, handle });
   return { id, [Symbol.dispose]: release };
+}
+
+function returnNodeInvokePolicyDenialAsRefusal(
+  execute: AnyAgentTool["execute"],
+): AnyAgentTool["execute"] {
+  return async (...args) => {
+    try {
+      return await execute(...args);
+    } catch (error) {
+      const reason = readGatewayNodeInvokePolicyDenial(error);
+      if (reason === undefined) {
+        throw error;
+      }
+      return markToolExecutionRefused(
+        {
+          content: [{ type: "text" as const, text: reason }],
+          details: { status: "blocked", reason },
+        },
+        { kind: "blocked", reason },
+      );
+    }
+  };
 }
 
 function isAgentToolResult(value: unknown): value is AgentToolResult<unknown> {
@@ -326,28 +351,18 @@ type PluginToolOptions = {
 export async function resolveOpenClawPluginToolsForOptionsAsync(
   params: PluginToolOptions,
 ): Promise<AnyAgentTool[]> {
-  const steps = resolveOpenClawPluginToolSteps(params);
-  let step = steps.next();
-  while (!step.done) {
-    await step.value;
-    step = steps.next();
-  }
-  return step.value;
+  const prepared = preparePluginTools(params);
+  const resolved = await resolvePluginTools(prepared.resolution, "async");
+  prepared.resolution.assertInvocationCurrent?.();
+  return finishPluginTools(prepared, resolved);
 }
 
 export function resolveOpenClawPluginToolsForOptions(params: PluginToolOptions): AnyAgentTool[] {
-  const steps = resolveOpenClawPluginToolSteps(params);
-  const step = steps.next();
-  if (!step.done) {
-    void step.value.catch(() => {});
-    throw new Error("Workspace preparation is pending; use asynchronous tool construction.");
-  }
-  return step.value;
+  const prepared = preparePluginTools(params);
+  return finishPluginTools(prepared, resolvePluginTools(prepared.resolution));
 }
 
-function* resolveOpenClawPluginToolSteps(
-  params: PluginToolOptions,
-): Generator<Promise<void>, AnyAgentTool[], void> {
+function preparePluginTools(params: PluginToolOptions) {
   const inputConfig = params.resolvedConfig ?? params.options?.config;
   const availabilityConfig = selectLiveRuntimeConfig(inputConfig);
   const followsRuntimeConfig =
@@ -510,6 +525,17 @@ function* resolveOpenClawPluginToolSteps(
     ...pluginToolInputs,
     bindExecutionCapabilities(assertCurrent, signal, entry) {
       const capabilities = bindExecutionCapabilities(assertCurrent, signal);
+      const { pluginExecutionAuthority: authority, resolveSessionExec: resolve } =
+        params.options ?? {};
+      if (authority && resolve && !sandbox?.enabled && entry.workspaceAccess === "execute") {
+        capabilities.sessionExec = bindSessionExec({
+          owner: assertCurrent,
+          authority,
+          resolve,
+          assertCurrent,
+          signals: [signal, params.options?.abortSignal],
+        });
+      }
       if (
         scopedSandbox &&
         (entry.pluginId !== scopedSandbox.pluginId || !entry.names.includes(scopedSandbox.toolName))
@@ -546,23 +572,43 @@ function* resolveOpenClawPluginToolSteps(
         }
       : {}),
   };
-  const pluginTools = applySkillLibraryGrant(
-    captureAgentWorkspaceReadiness(pluginToolInputs.context.sessionKey)
-      ? yield* resolvePluginToolsSteps(resolution)
-      : resolvePluginTools(resolution),
-    params.options,
+  return {
+    resolution,
+    options: params.options,
+    availabilityConfig,
+    resolveCurrentRuntimeConfig,
+    existingToolNames,
     runtimeRegistry,
-    listsFixedToolSet(pluginToolInputs.context.sessionKey),
+    nodeAgentSessionKey: pluginToolInputs.context.sessionKey,
+  };
+}
+
+function finishPluginTools(
+  prepared: ReturnType<typeof preparePluginTools>,
+  resolved: AnyAgentTool[],
+): AnyAgentTool[] {
+  const {
+    options,
+    availabilityConfig,
+    resolveCurrentRuntimeConfig,
+    existingToolNames,
+    runtimeRegistry,
+    nodeAgentSessionKey,
+  } = prepared;
+  const pluginTools = applySkillLibraryGrant(
+    resolved,
+    options,
+    runtimeRegistry,
+    listsFixedToolSet(nodeAgentSessionKey),
   );
   for (const tool of pluginTools) {
     existingToolNames.add(tool.name);
   }
-  const nodeAgentSessionKey = pluginToolInputs.context.sessionKey;
   const existingNormalized = new Set([...existingToolNames].map(normalizeToolPolicyName));
   const isTakenToolName = (name: string) => existingNormalized.has(name) || isKnownCoreToolId(name);
-  const allowlist = createPluginToolAllowlist(params.options?.pluginToolAllowlist);
+  const allowlist = createPluginToolAllowlist(options?.pluginToolAllowlist);
   const denylist = compileGlobPatterns({
-    raw: params.options?.pluginToolDenylist,
+    raw: options?.pluginToolDenylist,
     normalize: normalizeToolPolicyName,
   });
   const entries: MaterializedNodeToolEntry[] = [];
@@ -691,6 +737,9 @@ function* resolveOpenClawPluginToolSteps(
         return descriptor.mcp ? setMcpCodeModeGuestResultFromAgentResult(result) : result;
       },
     };
+    if (descriptor.mcp) {
+      tool.execute = returnNodeInvokePolicyDenialAsRefusal(tool.execute);
+    }
     if (mcpTool && availabilityConfig?.mcp?.apps?.enabled) {
       bindAgentToolExecutionLocation(tool, {
         kind: "gateway",

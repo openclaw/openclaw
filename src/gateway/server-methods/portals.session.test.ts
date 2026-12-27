@@ -1,10 +1,11 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
 import { portalHandlers } from "./portals.js";
 
-function fixture() {
+function fixture(config: OpenClawConfig = { tools: { profile: "full" } }) {
   const binding = {
     sessionKey: "agent:main:preview",
     agentId: "main",
@@ -73,6 +74,7 @@ function fixture() {
       params: { sessionKey: binding.sessionKey, environmentId: binding.environmentId, ...params },
       respond,
       context: {
+        getRuntimeConfig: () => config,
         workerEnvironmentService: environments,
         portalService: service,
         broadcast: f.broadcast,
@@ -86,6 +88,23 @@ function fixture() {
 }
 
 describe("session-scoped attached worker portals", () => {
+  it("reports a deployment action-policy denial as forbidden before opening a carrier", async () => {
+    const f = fixture({
+      tools: { gatewayPolicy: { allow: ["portal"], actions: { portal: ["list"] } } },
+    });
+    expect(await f.invoke("open", { port: 3000 })).toMatchObject([
+      false,
+      undefined,
+      {
+        code: "FORBIDDEN",
+        message: expect.stringContaining(
+          "Ask a Gateway admin to change the Gateway-wide tool policy.",
+        ),
+      },
+    ]);
+    expect(f.environments.openNodePortal).not.toHaveBeenCalled();
+  });
+
   it("closes a padded owned id while rejecting a padded foreign id", async () => {
     const f = fixture();
     await f.invoke("open", { port: 3000 });
@@ -178,12 +197,10 @@ describe("session-scoped attached worker portals", () => {
     "rejects %s before publishing a portal and releases any prepared carrier",
     async (reason, retire) => {
       const f = fixture();
-      const entered = createDeferred();
-      const finish = createDeferred();
+      const gate = createEnteredGate();
       if (retire) {
         f.environments.openNodePortal.mockImplementationOnce(async () => {
-          entered.resolve();
-          await finish.promise;
+          await gate.hold();
           return { close: f.close, connect: f.connect };
         });
       } else if (reason === "not dedicated") {
@@ -198,9 +215,9 @@ describe("session-scoped attached worker portals", () => {
         reason !== "missing admission",
       );
       if (retire) {
-        await entered.promise;
+        await gate.entered;
         f[retire]();
-        finish.resolve();
+        gate.release();
       }
       const response = await opening;
       expect(response?.[0]).toBe(false);

@@ -57,6 +57,7 @@ suite.define(() => {
               prepared++;
               return {
                 latestRevision: current.revision,
+                dictationConflict: false,
                 signature: current.text,
                 onCurrentWins: () => {
                   currentWins = true;

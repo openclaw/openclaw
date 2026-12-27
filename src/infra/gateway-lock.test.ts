@@ -674,6 +674,28 @@ it("bounds a live owner's wait at five minutes and names state ownership", async
   expect(sleep).toHaveBeenCalled();
 });
 
+it.each(["agent-embedded", "sqlite-maintenance"] as const)(
+  "tells restart health that the state owner is %s",
+  async (role) => {
+    const env = await makeEnv();
+    mockProcessIdentity(["openclaw", "gateway"]);
+    await withLock(env, { platform: "darwin", role, timeoutMs: 30 }, async () => {
+      const options = {
+        ...observation(env),
+        includeEmbedded: true,
+        requireInspection: true,
+      } as const;
+      await expect(readActiveGatewayLockIdentity(options)).resolves.toMatchObject({
+        pid: process.pid,
+        role: "agent-embedded",
+      });
+      await expect(
+        readActiveGatewayLockIdentity({ ...options, includeMaintenance: true }),
+      ).resolves.toMatchObject({ pid: process.pid, role });
+    });
+  },
+);
+
 it("observes embedded custody only when requested", async () => {
   const env = await makeEnv();
   const options = observation(env);

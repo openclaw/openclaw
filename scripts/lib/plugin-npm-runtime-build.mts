@@ -11,8 +11,10 @@ import {
 import {
   collectPluginSourceEntries,
   collectTopLevelPublicSurfaceEntries,
+  normalizePackageEntry,
   pluginRuntimeExtension,
   resolvePluginRuntimeFormat,
+  toPackageRuntimeEntry,
 } from "./bundled-plugin-build-entries.mjs";
 import { assertRealOutputRoot } from "./output-root-guard.mjs";
 import { createPluginInventoryModuleRefsPlugin } from "./plugin-inventory-module-refs.mts";
@@ -45,6 +47,9 @@ const BUNDLED_SDK_EXPORTS: Record<string, Record<string, string[]>> = {
       "resolvePluginRoutePathContext",
       "isProtectedPluginRoutePathFromContext",
     ],
+  },
+  "openclaw/plugin-sdk/provider-http": {
+    "packages/ai/src/providers/google-vertex-endpoint.ts": ["resolveGoogleVertexOrigin"],
   },
   "openclaw/plugin-sdk/channel-mention-gating": {
     "src/channels/mention-gating.ts": ["resolveBotThreadMentionPolicy"],
@@ -196,15 +201,6 @@ function isPublishablePluginPackage(packageJson: PluginPackageJson) {
     packageJson.openclaw?.release?.publishToNpm === true ||
     packageJson.openclaw?.release?.publishToClawHub === true
   );
-}
-
-function normalizePackageEntry(value: unknown) {
-  return typeof value === "string" ? value.trim().replaceAll("\\", "/") : "";
-}
-
-export function toPackageRuntimeEntry(entry: string, runtimeFormat: RuntimeBuildFormat = "esm") {
-  const normalized = normalizePackageEntry(entry).replace(/^\.\//u, "");
-  return `./dist/${normalized.replace(/\.[^.]+$/u, pluginRuntimeExtension(runtimeFormat))}`;
 }
 
 function collectExternalDependencyNames(packageJson: PluginPackageJson) {

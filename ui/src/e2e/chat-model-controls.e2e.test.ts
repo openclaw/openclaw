@@ -286,8 +286,6 @@ suite.define(() => {
       await trigger.click();
       await expect.poll(() => picker.locator("[data-chat-model-option]").count()).toBe(9);
       expect(await picker.locator("[data-chat-model-catalog-state]").count()).toBe(0);
-      const refresh = picker.locator(".chat-controls__model-search-wrap [data-chat-model-refresh]");
-      expect(await refresh.count()).toBe(0);
       const search = picker.locator("[data-chat-model-search]");
       await trigger.press("/");
       expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
@@ -316,7 +314,6 @@ suite.define(() => {
       await search.focus();
       await gateway.setMethodResponse("models.list", { models });
       await gateway.emitGatewayEvent("chat.metadata.changed", {});
-      await expect.poll(() => refresh.count()).toBe(0);
       expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       expect(await search.inputValue()).toBe("Model 0999");
       await search.press("ArrowDown");

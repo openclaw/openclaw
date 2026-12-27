@@ -178,16 +178,24 @@ export function SessionLinkView(props: {
       ? "missing"
       : (summary()?.state ?? "missing");
   const updating = () => state() === "updating";
+  const canRetry = () =>
+    props.onSummaryRetry &&
+    summary()?.canEnsure === true &&
+    (state() === "unavailable" || state() === "stale");
   const feedback = () => {
     switch (state()) {
       case "updating":
         return summary()?.text ? "" : t("activityFeed.recapUpdating");
       case "stale":
         return t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapMissing");
-      case "unavailable":
-        return t(
-          summary()?.text ? "activityFeed.recapRefreshFailed" : "activityFeed.recapUnavailable",
-        );
+      case "unavailable": {
+        const row = props.row;
+        const failed = row.status === "failed" || row.status === "timeout" || row.lastRunError;
+        if (summary()?.text || row.hasMessages === false || (failed && !row.suppressErrorNotice)) {
+          return "";
+        }
+        return row.lastAssistantMessage?.text ?? "";
+      }
       case "missing":
         return t("activityFeed.recapMissing");
       default:
@@ -323,12 +331,12 @@ export function SessionLinkView(props: {
                   {t("activityFeed.recapUpdating")}
                 </span>
               ) : undefined}
-              {feedback() ? (
+              {feedback() || canRetry() ? (
                 <div class="activity-feed__note">
-                  <span role={updating() ? "status" : undefined}>{feedback()}</span>
-                  {props.onSummaryRetry &&
-                  summary()?.canEnsure === true &&
-                  (state() === "unavailable" || state() === "stale") ? (
+                  {feedback() ? (
+                    <span role={updating() ? "status" : undefined}>{feedback()}</span>
+                  ) : undefined}
+                  {canRetry() ? (
                     <button
                       class="activity-feed__note-action"
                       onClick={() => props.onSummaryRetry?.(props.row)}

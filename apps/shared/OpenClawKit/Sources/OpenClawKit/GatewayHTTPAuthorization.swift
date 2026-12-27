@@ -1,6 +1,5 @@
 import Foundation
 
-/// Composes credentials for Gateway-owned HTTP routes without replacing a proxy login.
 public enum GatewayHTTPAuthorization {
     public static let header = "X-OpenClaw-Gateway-Authorization"
 
@@ -9,7 +8,6 @@ public enum GatewayHTTPAuthorization {
         return !authorization.lowercased().hasPrefix("bearer ")
     }
 
-    /// The current authenticated connection selects transport; mutations are never retried here.
     public static func authorize(
         _ original: URLRequest,
         credential: String,

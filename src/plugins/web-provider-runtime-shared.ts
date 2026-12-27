@@ -31,6 +31,7 @@ import {
   pluginRuntimeLoaderLogger,
 } from "./runtime/load-context.js";
 import { getCurrentPluginToolInspection, samePluginToolSource } from "./tool-inspection-state.js";
+import type { WebProviderOrigin } from "./web-provider-resolution-shared.js";
 
 export type ResolvePluginWebProvidersParams = {
   config?: PluginLoadOptions["config"];
@@ -40,8 +41,7 @@ export type ResolvePluginWebProvidersParams = {
   includeUnloadedCandidates?: boolean;
   providerId?: string;
   mode?: "runtime" | "setup";
-  origin?: PluginManifestRecord["origin"];
-  sandboxed?: boolean;
+  origin?: WebProviderOrigin;
   manifestRecords?: readonly PluginManifestRecord[];
   installRecords?: PluginLoadOptions["installRecords"];
   pendingStateMigrations?: PluginLoadOptions["pendingStateMigrations"];
@@ -131,7 +131,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         env,
         onlyPluginIds: params.onlyPluginIds,
         origin: params.origin,
-        sandboxed: params.sandboxed,
         ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
       }) ?? [];
     const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
@@ -196,7 +195,6 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
       env,
       onlyPluginIds: params.onlyPluginIds,
       origin: params.origin,
-      sandboxed: params.sandboxed,
       ...(manifestRecords ? { manifestRecords } : {}),
     }),
   );
@@ -211,10 +209,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     ? allowlistedPluginIds
     : discoveredPluginIds;
   const onlyPluginIds =
-    params.config !== undefined ||
-    params.onlyPluginIds !== undefined ||
-    params.origin !== undefined ||
-    params.sandboxed === true
+    params.config !== undefined || params.onlyPluginIds !== undefined || params.origin !== undefined
       ? candidatePluginIds
       : undefined;
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;

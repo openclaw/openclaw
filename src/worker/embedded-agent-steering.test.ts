@@ -37,7 +37,12 @@ function steeringSource() {
   return {
     source,
     receipts,
-    deliver: (steerIdentity: string, text = steerIdentity, runtimeContext?: string) =>
+    deliver: (
+      steerIdentity: string,
+      text = steerIdentity,
+      runtimeContext?: string,
+      steeringTiming?: "after-tool",
+    ) =>
       onFrame?.({
         type: "event",
         event: "worker.turn.steer",
@@ -45,6 +50,7 @@ function steeringSource() {
           ...target,
           steerIdentity,
           text,
+          ...(steeringTiming ? { steeringTiming } : {}),
           ...(runtimeContext
             ? { runtimeContext: [{ kind: "conversation-data" as const, text: runtimeContext }] }
             : {}),
@@ -60,7 +66,7 @@ function steeringSource() {
 }
 
 function heldTool() {
-  const started = createDeferredCore();
+  const started = createDeferredCore<AbortSignal | undefined>();
   const release = createDeferredCore();
   return {
     started,
@@ -70,8 +76,8 @@ function heldTool() {
       label: "held_tool",
       description: "held_tool",
       parameters: Type.Object({}),
-      execute: async () => {
-        started.resolve();
+      execute: async (_id: string, _args: unknown, signal?: AbortSignal) => {
+        started.resolve(signal);
         await release.promise;
         return { content: [{ type: "text" as const, text: "tool done" }], details: {} };
       },
@@ -126,30 +132,44 @@ describe("worker turn steering window", () => {
     expect(session.agent.hasQueuedMessages()).toBe(false);
   });
 
-  it("gives the model a steer's runtime context with its user turn", async () => {
-    const { source, deliver } = steeringSource();
-    const held = heldTool();
-    const requests = recordRequests((model, index) =>
-      index === 1 ? toolCall(model, held.tool.name) : text(model, `answer ${index}`),
-    );
-    const { session } = await createTestSession({ customTools: [held.tool] });
+  it.each([undefined, "after-tool"] as const)(
+    "delivers the worker correction and context at the requested boundary (%s)",
+    async (timing) => {
+      const { source, deliver, receipts } = steeringSource();
+      const held = heldTool();
+      const requests = recordRequests((model, index) =>
+        index === 1 ? toolCall(model, held.tool.name) : text(model, `answer ${index}`),
+      );
+      const { session } = await createTestSession({
+        customTools: [{ ...held.tool, interruptible: true }],
+      });
 
-    const run = runSteerableWorkerPrompt(session, source, () =>
-      session.agent.prompt([{ role: "user", content: "work", timestamp: Date.now() }]),
-    );
-    await held.started.promise;
-    deliver("steer-1", "Continue the OpenClaw runtime event.", "CHILD-RESULT-ONLY-IN-CONTEXT");
-    await settle();
-    held.release.resolve();
-    await run;
+      const run = runSteerableWorkerPrompt(session, source, () =>
+        session.agent.prompt([{ role: "user", content: "work", timestamp: Date.now() }]),
+      );
+      const signal = await held.started.promise;
+      deliver(
+        "steer-1",
+        "Continue the OpenClaw runtime event.",
+        "CHILD-RESULT-ONLY-IN-CONTEXT",
+        timing,
+      );
+      try {
+        await expect.poll(() => receipts).toEqual([["steer-1", "queued"]]);
+      } finally {
+        held.release.resolve();
+      }
+      await run;
 
-    expect(requests).toHaveLength(2);
-    expect(requests[0]).not.toContain("CHILD-RESULT-ONLY-IN-CONTEXT");
-    expect(requests[1]?.split("CHILD-RESULT-ONLY-IN-CONTEXT")).toHaveLength(2);
-    expect(JSON.stringify(session.agent.state.messages)).not.toContain(
-      "CHILD-RESULT-ONLY-IN-CONTEXT",
-    );
-  });
+      expect(requests).toHaveLength(2);
+      expect(signal?.aborted).toBe(timing === undefined);
+      expect(requests[0]).not.toContain("CHILD-RESULT-ONLY-IN-CONTEXT");
+      expect(requests[1]?.split("CHILD-RESULT-ONLY-IN-CONTEXT")).toHaveLength(2);
+      expect(JSON.stringify(session.agent.state.messages)).not.toContain(
+        "CHILD-RESULT-ONLY-IN-CONTEXT",
+      );
+    },
+  );
 
   it("refuses input that arrives after the run closes, before its terminal", async () => {
     const { source, deliver, receipts } = steeringSource();

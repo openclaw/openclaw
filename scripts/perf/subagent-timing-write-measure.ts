@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
 import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -34,10 +35,7 @@ const source = "src/agents/subagents/registry/subagent-registry-helpers.ts";
 const sourceHash = createHash("sha256")
   .update(readFileSync(values["owner-dir"] ? path.resolve(values["owner-dir"], source) : source))
   .digest("hex");
-if (values["owner-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["owner-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["owner-dir"]);
 const [
   { withOpenClawTestState },
   { openOpenClawAgentDatabase, runOpenClawAgentWriteTransaction },

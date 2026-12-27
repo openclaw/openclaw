@@ -127,6 +127,16 @@ export async function finalizeCronCompletionAnnouncement(params: {
       sessionTarget: params.job.sourceConversation ? params.job.sessionTarget : undefined,
       sourceConversation: params.job.sourceConversation,
     });
+    if (resolved.ok) {
+      delivery.resolved = {
+        channel: resolved.channel,
+        to: resolved.to,
+        accountId: resolved.accountId,
+        threadId: resolved.threadId,
+        source: resolved.mode === "implicit" ? "last" : "explicit",
+        ok: true,
+      };
+    }
     if (!resolved.ok && requiresExternalCronDelivery(plan, resolved)) {
       throw resolved.error;
     }
@@ -203,7 +213,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         jobId: params.job.id,
         runStartedAt: params.runStartedAtMs,
         conversation,
-        payloads: labelCronDeliveryPayloads(normalized.payload, params.job),
+        payloads: labelCronDeliveryPayloads(normalized.payload, params.job, cfg),
         signal: abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });
@@ -234,7 +244,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
       `cron: ${params.label} delivery failed`,
     );
     deliveryState.error = deliveryError;
-    if (params.traceResolvedFailure) {
+    if (params.traceResolvedFailure && !delivery.resolved) {
       delivery.resolved = {
         channel: plan.channel,
         to: plan.to,

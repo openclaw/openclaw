@@ -39,7 +39,10 @@ import {
   witnessIdentifierSchema as identifier,
   witnessSchema,
 } from "./openclaw-migration-witness.schema.js";
-import { AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+  AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { assertCurrentStateRuntimeSchema } from "./openclaw-state-db-fast-path.js";
 import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
@@ -54,7 +57,11 @@ const ADDITIVE_AGENT_TABLES = new Map([
   ["agent_tool_usage", AGENT_TOOL_USAGE_SCHEMA_VERSION],
   ["trajectory_archive_runs", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
   ["trajectory_archive_state", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
+  ["session_transcript_cold_cleanup_marks", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
+  ["transcript_report_runs", AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION],
+  ["transcript_report_run_coverage", AGENT_TRANSCRIPT_REPORT_RUNS_SCHEMA_VERSION],
 ]);
+const FIRST_USE_AGENT_TABLES = new Set(["session_transcript_cold_cleanup_marks"]);
 
 const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
   Object.entries({
@@ -122,7 +129,10 @@ function parseOpenClawMigrationWitness(value: unknown): OpenClawMigrationWitness
           "session_key_contract",
           "session_canonical_validation_pending",
           ...[...ADDITIVE_AGENT_TABLES]
-            .filter(([, version]) => witness.schemaVersion >= version)
+            .filter(
+              ([table, version]) =>
+                witness.schemaVersion >= version && !FIRST_USE_AGENT_TABLES.has(table),
+            )
             .map(([table]) => table),
         ]
       : witness.role === "global"

@@ -38,6 +38,7 @@ import {
   shouldHandleTelegramExecApprovalRequest,
 } from "./exec-approvals.js";
 import { escapeTelegramHtml } from "./format.js";
+import { markdownCodeFence } from "./markdown-fence.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
 import {
   editMessageReplyMarkupTelegram,
@@ -109,9 +110,15 @@ function buildPendingPayload(params: {
             "one",
           )}/approve/${encodeURIComponent(params.request.id)}`
         : undefined;
+    // The change is sent as Markdown. Fence it, as exec commands are, so links, images or
+    // emphasis in a config value cannot hide part of it.
+    const fence = markdownCodeFence(view.operationSummary);
     const lines = [
       "🔒 OpenClaw change requires approval",
-      `Change: ${view.operationSummary}`,
+      "Change:",
+      fence,
+      view.operationSummary,
+      fence,
       `Agent: ${view.agentId ?? "unknown"}`,
       `Expires in: ${formatExecApprovalExpiresIn(params.request.expiresAtMs, params.nowMs)}`,
     ];

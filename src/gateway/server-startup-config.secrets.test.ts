@@ -2,9 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createInfoWarnErrorLogger as mockLogSecretsForTest } from "../../test/helpers/mock-logger.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles.js";
 import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import {
@@ -12,6 +11,7 @@ import {
   setRuntimeAuthProfileStoreSnapshot,
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import { writePersistedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { refResolutionError } from "../secrets/resolve-errors.js";
 import { associateSecretResolutionErrorOwners } from "../secrets/runtime-degraded-state.js";
@@ -56,7 +56,17 @@ const PREFLIGHT_RELOAD = {
   publishFailureAsDegraded: true,
 } as const;
 const RESOLVED_GATEWAY_TOKEN = "resolved-gateway-token";
-const autoCleanupTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const autoCleanupTempDirs = createTempDirTracker();
+afterEach(async () => {
+  if (autoCleanupTempDirs.dirs.size === 0) {
+    return;
+  }
+  const { cleanupSessionStateForTest } = await import("../test-utils/session-state-cleanup.js");
+  for (const stateDir of autoCleanupTempDirs.dirs) {
+    await cleanupSessionStateForTest({ stateDir });
+  }
+  autoCleanupTempDirs.cleanup();
+});
 
 type SecretOwner = NonNullable<PreparedSecretsRuntimeSnapshot["degradedOwners"]>[number];
 
@@ -516,18 +526,13 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
     const activator = makeActivator({ activateRuntimeSecretsSnapshot: activateSnapshot });
     const activate = activator.activatePreparedSnapshotIfCurrent;
     activateSnapshot(initial);
-    const holding = createDeferred();
-    const unlock = createDeferred();
-    const readEntered = createDeferred();
-    const finishRead = createDeferred();
+    const holdingGate = createEnteredGate();
+    const readGate = createEnteredGate();
     const first = activate(
       initial,
       getActiveSecretsRuntimeSnapshotRevisionState(),
       RELOAD,
-      async () => {
-        holding.resolve();
-        await unlock.promise;
-      },
+      holdingGate.wait,
     );
     let pending:
       | Promise<{ value?: PreparedSecretsRuntimeSnapshot | null; error?: unknown }>
@@ -538,7 +543,7 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
     let sourceCurrent = false;
     let admissionCurrent = true;
     try {
-      await holding.promise;
+      await holdingGate.entered;
       pending = activate(
         candidate,
         getActiveSecretsRuntimeSnapshotRevisionState(),
@@ -547,8 +552,7 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
         () => sourceCurrent && admissionCurrent,
         async () => {
           readStarted = true;
-          readEntered.resolve();
-          await finishRead.promise;
+          await readGate.hold();
           sourceCurrent = true;
         },
       ).then(
@@ -557,8 +561,8 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
       );
       await Promise.resolve();
       expect(readStarted).toBe(false);
-      unlock.resolve();
-      await readEntered.promise;
+      holdingGate.release();
+      await readGate.entered;
       expect(publish).not.toHaveBeenCalled();
       expect(getActiveSecretsRuntimeSnapshotState()?.config).toEqual(initial.config);
       if (scenario === "secrets changed") {
@@ -573,7 +577,7 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
       if (scenario === "admission closed") {
         admissionCurrent = false;
       }
-      finishRead.resolve();
+      readGate.release();
       const result = await pending;
       expect(result).toMatchObject({ value: scenario === "same source" ? candidate : null });
       expect(publish).toHaveBeenCalledTimes(scenario === "same source" ? 1 : 0);
@@ -587,8 +591,8 @@ it.each(["same source", "secrets changed", "credentials changed", "admission clo
           .config,
       );
     } finally {
-      unlock.resolve();
-      finishRead.resolve();
+      holdingGate.release();
+      readGate.release();
       await Promise.all([first, pending]);
     }
   },

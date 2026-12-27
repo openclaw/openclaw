@@ -7,6 +7,7 @@ import {
 import type { RuntimeEnv } from "../../runtime.js";
 import type { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import type { createGatewayDispatchStartupTrace } from "../startup-trace.js";
+import { toOptionString } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
 import { resolveGatewayRunOptions } from "./run-options.js";
 import { getGatewayRunRuntimeHooks } from "./runtime-hooks.js";
@@ -80,8 +81,8 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .addOption(new Option("--tailscale-reset-on-exit").hideHelp())
     .addOption(
       new Option(
-        "--dangerously-allow-sessions-as-user <agent-id>",
-        "Dangerous: let this agent start sessions as you, with each worker's own permissions",
+        "--dangerously-allow-worker-messages-as-user <agent-id>",
+        "Dangerous. Let this agent start workers with their own permissions and message them as you",
       ).hideHelp(),
     )
     .option(
@@ -135,7 +136,11 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
               }
             }
           }),
-        { deferInspections: !resolved.updateCanary },
+        {
+          deferInspections: !resolved.updateCanary,
+          requiredAgentId: toOptionString(resolved.dangerouslyAllowWorkerMessagesAsUser),
+          updateCanary: resolved.updateCanary === true,
+        },
       );
     });
 }

@@ -13,6 +13,13 @@ import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 
+type AgentReplyPayloads = Array<{
+  text?: string;
+  mediaUrl?: string | null;
+  mediaUrls?: string[];
+  presentation?: unknown;
+}>;
+
 export type GatewayAgentResponse = {
   runId?: string;
   status?: string;
@@ -20,12 +27,7 @@ export type GatewayAgentResponse = {
   reason?: string;
   pendingInputId?: string;
   result?: {
-    payloads?: Array<{
-      text?: string;
-      mediaUrl?: string | null;
-      mediaUrls?: string[];
-      presentation?: unknown;
-    }>;
+    payloads?: AgentReplyPayloads;
     deliveryStatus?: unknown;
     meta?: EmbeddedAgentRunMeta;
     acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
@@ -86,6 +88,10 @@ export async function printGatewayAgentReply(
     }
     return;
   }
+  await printAgentReplyPayloads(payloads, runtime);
+}
+
+export async function printAgentReplyPayloads(payloads: AgentReplyPayloads, runtime: RuntimeEnv) {
   for (const payload of payloads) {
     const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
     const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
@@ -106,11 +112,27 @@ export async function printGatewayAgentReply(
 }
 
 type YieldFollowUp =
-  | { kind: "reply"; payloads?: unknown[] }
+  | { kind: "reply"; payloads?: AgentReplyPayloads }
   | { kind: "failed"; reason: string }
   | { kind: "stopped" }
   | { kind: "timeout" }
   | { kind: "disconnected" };
+
+const RESUME_WAIT_SLICE_MS = 10 * 60_000;
+
+function resumedRunPayloads(run: Record<string, unknown>): AgentReplyPayloads | undefined {
+  if (Array.isArray(run.payloads) && run.payloads.length > 0) {
+    return run.payloads;
+  }
+  const reply = asOptionalRecord(run.terminalReply);
+  if (reply?.disposition === "visible" && typeof reply.text === "string") {
+    return [{ text: reply.text }];
+  }
+  return reply ? [] : undefined;
+}
+
+const noResumedReply = (where: string) =>
+  `No reply came back to this command. If the agent answered, the reply is in ${where}.`;
 
 function messageText(message: unknown): string | undefined {
   return (
@@ -134,9 +156,13 @@ export function createYieldFollower(params: {
   let settledRunId: string | undefined;
   let envelope: object | undefined;
   let gatewayRunId: string | undefined;
+  let awaitingResume = false;
   return {
     get following() {
       return envelope !== undefined;
+    },
+    get stoppedEarly() {
+      return outcome !== undefined && outcome.kind !== "reply";
     },
     onEvent(event: EventFrame, acceptedRunId?: string) {
       const warning = readAcceptedRunWarning(event, acceptedRunId);
@@ -174,35 +200,135 @@ export function createYieldFollower(params: {
       gatewayRunId?: string;
       sessionKey: string | undefined;
       connection: AbortSignal;
-      readRun: (params: { runId: string; timeoutMs?: 0 }) => Promise<unknown>;
+      readRun: (params: { runId: string; timeoutMs?: number; resumed?: true }) => Promise<unknown>;
       printTurnReply?: () => Promise<void>;
       progress?: ProgressReporter;
+      outstandingChildRunIds?: readonly string[];
     }): Promise<boolean> {
       const spawns = input.turn.acceptedSessionSpawns;
-      if (
-        !input.sessionKey ||
-        input.turn.meta?.yielded !== true ||
-        !hasCompletionMessageSessionSpawn(spawns)
-      ) {
+      const yielded = input.turn.meta?.yielded === true;
+      const awaitsChildren =
+        (yielded && hasCompletionMessageSessionSpawn(spawns)) ||
+        Boolean(input.outstandingChildRunIds?.length);
+      const asked = new Set<string>();
+      let resumeRunId = input.gatewayRunId;
+      let readError: string | undefined;
+      const readResumed = async (timeoutMs: number) => {
+        if (!resumeRunId) {
+          return undefined;
+        }
+        asked.add(resumeRunId);
+        try {
+          return asOptionalRecord(
+            await input.readRun({ runId: resumeRunId, resumed: true, timeoutMs }),
+          );
+        } catch (error) {
+          readError = error instanceof Error ? error.message : String(error);
+          return undefined;
+        }
+      };
+      const probe = input.sessionKey && yielded ? await readResumed(0) : undefined;
+      const resumes =
+        (typeof probe?.runId === "string" &&
+          (probe.status === "timeout" || !asked.has(probe.runId))) ||
+        (readError !== undefined && !readError.includes("unexpected property 'resumed'"));
+      if (!input.sessionKey || (!awaitsChildren && !resumes)) {
         buffered.length = 0;
         return false;
       }
       const children = new Set(
-        spawns?.filter((spawn) => spawn.expectsCompletionMessage).map((spawn) => spawn.runId),
+        resumes
+          ? []
+          : [
+              ...(spawns ?? [])
+                .filter((spawn) => spawn.expectsCompletionMessage)
+                .map((s) => s.runId),
+              ...(input.outstandingChildRunIds ?? []),
+            ],
       );
       envelope = input.envelope;
       gatewayRunId = input.gatewayRunId;
+      awaitingResume = resumes;
       input.progress?.done();
       if (!json) {
         await input.printTurnReply?.();
       }
       const waiting = createCliProgress({
-        label: `Waiting on ${children.size === 1 ? "1 subagent" : `${children.size} subagents`}…`,
+        label: resumes
+          ? "Waiting for the agent to resume…"
+          : `Waiting on ${children.size === 1 ? "1 subagent" : `${children.size} subagents`}…`,
         indeterminate: true,
         enabled: !json,
       });
       const done = Promise.withResolvers<YieldFollowUp>();
       let yieldedRunId = gatewayRunId;
+      const resolve = (result: YieldFollowUp) => {
+        outcome = !outcome || outcome.kind === "reply" ? result : outcome;
+        done.resolve(result);
+      };
+      const resolveFailure = (run: Record<string, unknown> | undefined) => {
+        const status = run?.status;
+        if (status === "error" || (status === "timeout" && run?.endedAt !== undefined)) {
+          const reason = run?.error;
+          resolve({
+            kind: "failed",
+            reason:
+              typeof reason === "string" && reason
+                ? reason
+                : `the follow-up ${status === "error" ? "failed" : "was aborted or timed out"}`,
+          });
+          return true;
+        }
+        return false;
+      };
+      if (resumes) {
+        void (async () => {
+          let run: Record<string, unknown> | undefined = probe;
+          let resumedOnce = false;
+          for (;;) {
+            if (!run || outcome) {
+              break;
+            }
+            const runId = String(run.runId);
+            if (run.status === "timeout" && run.endedAt === undefined) {
+              if (!asked.has(runId)) {
+                resumeRunId = runId;
+                resumedOnce = true;
+              }
+              run = await readResumed(RESUME_WAIT_SLICE_MS);
+            } else if (
+              run.status === "ok" &&
+              !asked.has(runId) &&
+              (run.yielded === true || !Array.isArray(run.payloads))
+            ) {
+              resumeRunId = runId;
+              resumedOnce = true;
+              run = await readResumed(RESUME_WAIT_SLICE_MS);
+            } else if (run.status === "error" && run.stopReason === "rpc") {
+              done.resolve({ kind: "stopped" });
+              return;
+            } else if (asked.has(runId) && (!resumedOnce || run.yielded === true)) {
+              resolve({ kind: "reply" });
+              return;
+            } else {
+              if (!resolveFailure(run)) {
+                resolve({ kind: "reply", payloads: resumedRunPayloads(run) });
+              }
+              return;
+            }
+          }
+          if (!run) {
+            resolve(
+              input.connection.aborted
+                ? { kind: "disconnected" }
+                : {
+                    kind: "failed",
+                    reason: `the Gateway could not report it (${sanitizeTerminalText(readError ?? "no answer")}). If the agent answers, the reply will be in session ${input.sessionKey}`,
+                  },
+            );
+          }
+        })();
+      }
       const settle = async (runId: string, phase: unknown) => {
         const run = asOptionalRecord(await input.readRun({ runId }).catch(() => undefined));
         const status = run?.status;
@@ -211,24 +337,16 @@ export function createYieldFollower(params: {
         }
         settledRunId = runId;
         if (status === "ok") {
-          done.resolve({
+          resolve({
             kind: "reply",
             payloads: Array.isArray(run?.payloads) ? run.payloads : undefined,
           });
           return;
         }
-        if (status === "error" || (status === "timeout" && run?.endedAt !== undefined)) {
-          const reason = run?.error;
-          done.resolve({
-            kind: "failed",
-            reason:
-              typeof reason === "string" && reason
-                ? reason
-                : `the follow-up ${status === "error" ? "failed" : "was aborted or timed out"}`,
-          });
+        if (resolveFailure(run)) {
           return;
         }
-        done.resolve(
+        resolve(
           phase === "error"
             ? { kind: "failed", reason: "the follow-up failed" }
             : { kind: "reply" },
@@ -295,15 +413,19 @@ export function createYieldFollower(params: {
       }
       return true;
     },
-    finish(sessionKey: string | undefined): void {
+    finish(sessionKey: string | undefined, cancelledChildren?: readonly string[]) {
       const where = sessionKey ? `session ${sessionKey}` : "the session";
-      if (!outcome || outcome.kind === "reply") {
+      if ((!outcome || outcome.kind === "reply") && !cancelledChildren?.length) {
         if (!json) {
           const text = settledRunId ? chatFinals.get(settledRunId) : undefined;
-          if (text) {
-            runtime.log(text);
+          if (!text) {
+            if (awaitingResume && !outcome?.payloads) {
+              runtime.error?.(noResumedReply(where));
+            }
+            return outcome?.payloads;
           }
-          return;
+          runtime.log(text);
+          return undefined;
         }
         const payloads = outcome?.payloads;
         writeRuntimeJson(
@@ -312,26 +434,36 @@ export function createYieldFollower(params: {
         );
         if (!payloads) {
           runtime.error?.(
-            `The follow-up finished, but its reply could not be read. It is in ${where}.`,
+            awaitingResume
+              ? noResumedReply(where)
+              : `The follow-up finished, but its reply could not be read. It is in ${where}.`,
           );
         }
-        return;
+        return undefined;
       }
       const message =
-        outcome.kind === "stopped"
+        outcome?.kind === "stopped"
           ? `The run in ${where} was stopped. No follow-up reply will arrive.`
-          : outcome.kind === "failed"
+          : outcome?.kind === "failed"
             ? `The follow-up reply failed: ${outcome.reason}`
-            : outcome.kind === "timeout"
-              ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
-              : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
+            : cancelledChildren
+              ? "The run stopped before its subagents finished."
+              : awaitingResume
+                ? `Stopped waiting${outcome?.kind === "timeout" ? ` after ${timeoutSeconds}s` : ""}. The agent's reply will still be added to ${where} when it resumes.`
+                : outcome?.kind === "timeout"
+                  ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
+                  : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
       if (json) {
         const failure = new Error(message);
         recordCliGatewayRunFailure(failure, gatewayRunId);
         writeRuntimeJson(runtime, formatCliJsonFailure(failure));
       }
       runtime.error?.(message);
-      process.exitCode = outcome.kind === "timeout" || outcome.kind === "disconnected" ? 75 : 1;
+      process.exitCode =
+        !cancelledChildren && (outcome?.kind === "timeout" || outcome?.kind === "disconnected")
+          ? 75
+          : 1;
+      return undefined;
     },
   };
 }

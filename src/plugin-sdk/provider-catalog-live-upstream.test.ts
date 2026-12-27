@@ -12,6 +12,7 @@ import {
 import {
   listProviderCatalogSnapshotEntries,
   projectProviderCatalogSnapshotRows,
+  toProjectedCatalogRuntimeModel,
 } from "./provider-catalog-snapshot.internal.js";
 
 const endpoint = "https://models.opencode.ai/api.json";
@@ -149,6 +150,7 @@ it("projects pricing, reasoning, tools, and modalities from object tiers JSON", 
   expect(model).toEqual({
     id: "frontier-model",
     name: "Frontier Model",
+    inference: { chat: true, audioInput: false },
     parameterCount: 4_000_000_000,
     provider: "opencode-go",
     api: "openai-responses",
@@ -294,4 +296,354 @@ it("preserves a standalone feed's zero timer without sharing a finite pending lo
   }
   expect(await noTimer).toMatchObject({ id: "opencode" });
   expect(await bounded).toMatchObject({ id: "opencode" });
+});
+
+it("preserves upstream audio input only on audio-compatible transports", () => {
+  const compatible = project(
+    {
+      id: "omni-model",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  expect(compatible?.input).toEqual(["text", "image", "audio"]);
+
+  const anthropic = project(
+    {
+      id: "claude-model",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/anthropic"),
+  );
+  expect(anthropic?.input).toEqual(["text", "image"]);
+
+  const deniedUpstream = project(
+    {
+      id: "denied-upstream",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      capabilities: { audio_input: { supported: false } },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  expect(deniedUpstream?.input).toEqual(["text", "image"]);
+});
+
+it("reconciles live audio additions and denials on known snapshot rows without attaching public metadata as endpoint-input", async () => {
+  const { resolveAttemptProviderInput } = await import("../agents/model-input.js");
+  const endpointInputSymbol = Symbol.for("openclaw.internal.endpoint-input.v1");
+  const seededText = project(
+    {
+      id: "known-text",
+      modalities: { input: ["text", "image"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  const seededAudio = project(
+    {
+      id: "known-audio",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  const seededAnthropic = project(
+    {
+      id: "known-claude",
+      modalities: { input: ["text", "image"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/anthropic"),
+  );
+  assert(seededText && seededAudio && seededAnthropic);
+  const snapshot = new Map([
+    [seededText.id, { model: seededText }],
+    [seededAudio.id, { model: seededAudio }],
+    [seededAnthropic.id, { model: seededAnthropic }],
+  ]);
+
+  const reconciled = projectProviderCatalogSnapshotRows(
+    [
+      { id: seededText.id, input_modalities: ["text", "image", "audio"] },
+      {
+        id: seededAudio.id,
+        input_modalities: ["text", "image", "audio"],
+        capabilities: { audio_input: { supported: false } },
+      },
+      { id: seededAnthropic.id, input_modalities: ["text", "image", "audio"] },
+    ],
+    snapshot,
+  );
+  const byId = new Map(reconciled.map((model) => [model.id, model]));
+  expect(byId.get(seededText.id)?.input).toEqual(["text", "image", "audio"]);
+  expect(byId.get(seededAudio.id)?.input).toEqual(["text", "image"]);
+  expect(byId.get(seededAnthropic.id)?.input).toEqual(["text", "image"]);
+
+  const runtimeFromPublicAudio = toProjectedCatalogRuntimeModel(seededAudio);
+  assert(runtimeFromPublicAudio);
+  expect(runtimeFromPublicAudio.input).toEqual(["text", "image"]);
+  expect(Reflect.get(runtimeFromPublicAudio, endpointInputSymbol)).toBeUndefined();
+
+  const deniedAdmitted = byId.get(seededAudio.id);
+  assert(deniedAdmitted);
+  expect(
+    resolveAttemptProviderInput(runtimeFromPublicAudio, undefined, {
+      entries: [deniedAdmitted],
+      routeVariants: [deniedAdmitted],
+    }),
+  ).toBeUndefined();
+
+  const runtimeFromTextSeed = toProjectedCatalogRuntimeModel(seededText);
+  assert(runtimeFromTextSeed);
+  const grantedAdmitted = byId.get(seededText.id);
+  assert(grantedAdmitted);
+  expect(
+    resolveAttemptProviderInput(runtimeFromTextSeed, undefined, {
+      entries: [grantedAdmitted],
+      routeVariants: [grantedAdmitted],
+    }),
+  ).toEqual(["text", "image", "audio"]);
+});
+
+it("preserves weak chatEvidence when snapshot reconciliation only denies audio", async () => {
+  const seeded = project({
+    id: "future-embedding",
+    name: "Future Embedding",
+    limit: { context: 8_192, output: 1_024 },
+    modalities: { input: ["text"], output: ["text"] },
+  });
+  assert(seeded);
+  const snapshot = new Map([
+    [
+      seeded.id.toLowerCase(),
+      {
+        model: {
+          ...seeded,
+          inference: { chat: true, chatEvidence: "unlikely" as const },
+        },
+      },
+    ],
+  ]);
+
+  const [audioDeniedOnly] = projectProviderCatalogSnapshotRows(
+    [{ id: "future-embedding", input_modalities: ["text"] }],
+    snapshot,
+  );
+  expect(audioDeniedOnly?.inference).toEqual({
+    chat: true,
+    chatEvidence: "unlikely",
+    audioInput: false,
+  });
+
+  const [explicitChat] = projectProviderCatalogSnapshotRows(
+    [
+      {
+        id: "future-embedding",
+        input_modalities: ["text"],
+        output_modalities: ["text"],
+      },
+    ],
+    snapshot,
+  );
+  expect(explicitChat?.inference).toEqual({
+    chat: true,
+    audioInput: false,
+  });
+
+  const audioSeed = project({
+    id: "dup-omni",
+    name: "Dup Omni",
+    limit: { context: 32_768, output: 4_096 },
+    modalities: { input: ["text", "audio"], output: ["text"] },
+  });
+  assert(audioSeed);
+  const dupSnapshot = new Map([[audioSeed.id.toLowerCase(), { model: audioSeed }]]);
+  const audioRow = { id: "dup-omni", input_modalities: ["text", "audio"] };
+  const deniedRow = { id: "dup-omni", capabilities: { audio_input: { supported: false } } };
+  for (const pair of [
+    [audioRow, deniedRow],
+    [deniedRow, audioRow],
+  ]) {
+    const [projected] = projectProviderCatalogSnapshotRows(pair, dupSnapshot);
+    expect(projected?.input).toEqual(["text"]);
+    expect(projected?.inference).toEqual({ chat: true, audioInput: false });
+  }
+
+  const inactiveDenied = {
+    id: "dup-omni",
+    active: false,
+    capabilities: { completion_chat: false, audio_input: { supported: false } },
+  };
+  for (const pair of [
+    [inactiveDenied, audioRow],
+    [audioRow, inactiveDenied],
+  ]) {
+    const [projected] = projectProviderCatalogSnapshotRows(pair, dupSnapshot);
+    expect(projected?.input).toEqual(["text", "audio"]);
+    expect(projected?.inference?.chat).not.toBe(false);
+    expect(projected?.inference?.audioInput).toBeUndefined();
+  }
+  expect(
+    projectProviderCatalogSnapshotRows([{ id: "dup-omni", active: false }], dupSnapshot),
+  ).toEqual([]);
+
+  const upstreamDenied = project({
+    id: "upstream-denied-audio",
+    name: "Upstream Denied Audio",
+    limit: { context: 32_768, output: 4_096 },
+    modalities: { input: ["text", "image", "audio"], output: ["text"] },
+    capabilities: { audio_input: { supported: false } },
+  });
+  assert(upstreamDenied);
+  expect(upstreamDenied.input).toEqual(["text", "image"]);
+  expect(upstreamDenied.inference).toEqual({ chat: true, audioInput: false });
+  const deniedSnapshot = new Map([[upstreamDenied.id.toLowerCase(), { model: upstreamDenied }]]);
+  const [idOnlyProjected] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-denied-audio" }],
+    deniedSnapshot,
+  );
+  expect(idOnlyProjected?.inference).toEqual({ chat: true, audioInput: false });
+
+  const { resolveAttemptProviderInput } = await import("../agents/model-input.js");
+  assert(idOnlyProjected);
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "opencode",
+        id: "upstream-denied-audio",
+        api: idOnlyProjected.api,
+        baseUrl: idOnlyProjected.baseUrl,
+        input: ["text", "image"],
+      },
+      {
+        models: {
+          providers: {
+            opencode: {
+              api: idOnlyProjected.api,
+              baseUrl: idOnlyProjected.baseUrl,
+              models: [
+                {
+                  id: "upstream-denied-audio",
+                  name: "Upstream Denied Audio",
+                  reasoning: false,
+                  input: ["text", "audio"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 32_768,
+                  maxTokens: 4_096,
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        entries: [idOnlyProjected],
+        routeVariants: [idOnlyProjected],
+      },
+    ),
+  ).toBeUndefined();
+
+  const [liveGranted] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-denied-audio", input_modalities: ["text", "audio"] }],
+    deniedSnapshot,
+  );
+  assert(liveGranted);
+  expect(liveGranted.input).toEqual(["text", "image", "audio"]);
+  expect(liveGranted.inference?.audioInput).toBeUndefined();
+
+  const runtimeFromPublicDenied = toProjectedCatalogRuntimeModel(upstreamDenied);
+  assert(runtimeFromPublicDenied);
+  expect(
+    resolveAttemptProviderInput(runtimeFromPublicDenied, undefined, {
+      entries: [liveGranted],
+      routeVariants: [liveGranted],
+    }),
+  ).toEqual(["text", "image", "audio"]);
+
+  const modalityDenied = project({
+    id: "upstream-modality-text-only",
+    name: "Upstream Modality Text Only",
+    limit: { context: 32_768, output: 4_096 },
+    modalities: { input: ["text", "image"], output: ["text"] },
+  });
+  assert(modalityDenied);
+  expect(modalityDenied.inference).toEqual({ chat: true, audioInput: false });
+  const modalitySnapshot = new Map([[modalityDenied.id.toLowerCase(), { model: modalityDenied }]]);
+  const [modalityIdOnly] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-modality-text-only" }],
+    modalitySnapshot,
+  );
+  assert(modalityIdOnly);
+  expect(modalityIdOnly.inference).toEqual({ chat: true, audioInput: false });
+  const modalityRuntime = toProjectedCatalogRuntimeModel(modalityDenied);
+  assert(modalityRuntime);
+  expect(
+    resolveAttemptProviderInput(
+      modalityRuntime,
+      {
+        models: {
+          providers: {
+            opencode: {
+              api: modalityIdOnly.api,
+              baseUrl: modalityIdOnly.baseUrl,
+              models: [
+                {
+                  id: "upstream-modality-text-only",
+                  name: "Upstream Modality Text Only",
+                  reasoning: false,
+                  input: ["text", "audio"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 32_768,
+                  maxTokens: 4_096,
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        entries: [modalityIdOnly],
+        routeVariants: [modalityIdOnly],
+      },
+    ),
+  ).toBeUndefined();
+  const [modalityReEnabled] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-modality-text-only", input_modalities: ["text", "audio"] }],
+    modalitySnapshot,
+  );
+  expect(modalityReEnabled?.input).toEqual(["text", "image", "audio"]);
+  expect(modalityReEnabled?.inference?.audioInput).toBeUndefined();
+  expect(
+    resolveAttemptProviderInput(
+      runtimeFromPublicDenied,
+      {
+        models: {
+          providers: {
+            opencode: {
+              api: idOnlyProjected.api,
+              baseUrl: idOnlyProjected.baseUrl,
+              models: [
+                {
+                  id: "upstream-denied-audio",
+                  name: "Upstream Denied Audio",
+                  reasoning: false,
+                  input: ["text", "audio"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 32_768,
+                  maxTokens: 4_096,
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        entries: [idOnlyProjected],
+        routeVariants: [idOnlyProjected],
+      },
+    ),
+  ).toBeUndefined();
 });

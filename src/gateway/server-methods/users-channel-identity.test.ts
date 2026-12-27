@@ -3,6 +3,11 @@ import { createServer } from "node:http";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { UsersChannelIdentityResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import {
+  createHostIngressFixture,
+  ingressInput,
+  ingressMessage,
+} from "../../channels/message-access/host-ingress.test-support.js";
 import * as bundledChannels from "../../channels/plugins/bundled.js";
 import { getLoadedChannelPlugin } from "../../channels/plugins/registry.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
@@ -171,6 +176,92 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+async function linkDiscordAccount(signal: AbortSignal) {
+  const completed = createDeferred();
+  const exchangeIdentity = exchange.getMockImplementation()!;
+  exchange.mockImplementationOnce(async (params) => {
+    completed.resolve(waitForAbortSignal(params.signal));
+    return exchangeIdentity(params);
+  });
+  const flow = await start();
+  expect(callback(flow, cookie)).toBe(200);
+  await withinTest(completed.promise, signal);
+  expect((await terminal(flow)).status).toBe("linked");
+}
+
+it("admits Discord messages by current role after browser linking without granting commands or permanent pairing", async ({
+  signal,
+}) => {
+  const senderId = "123456789012345678";
+  const message = ingressMessage("discord", "agent:main:discord:dm:alice", senderId);
+  const { ingress } = createHostIngressFixture("discord", {}, { getRuntimeConfig: () => config });
+  const input = ingressInput(message, {
+    identity: { key: "discordUserId", kind: "stable-id", authentication: "verified" },
+    subject: { stableId: senderId, aliases: { participantKind: "user" } },
+    dmPolicy: "pairing",
+    allowFrom: [],
+    command: { hasControlCommand: false },
+    event: { kind: "message", authMode: "inbound", mayPair: true },
+  });
+  const check = (changes: Partial<typeof input> = {}) =>
+    ingress.resolveStable({ ...input, ...changes });
+  const policy = (roles: string[], currentRole = "maintainer"): OpenClawConfig => ({
+    channels: { discord: { accounts: { Default: { dmAllowRoles: roles } } } },
+    gateway: {
+      roles: {
+        default: currentRole,
+        definitions: {
+          member: {
+            agents: "*",
+            sessions: { others: "view" },
+            scopes: ["operator.sessions.write"],
+          },
+          maintainer: {
+            agents: "*",
+            sessions: { others: "view" },
+            scopes: ["operator.sessions.write"],
+          },
+        },
+      },
+    },
+  });
+  config = policy(["maintainer"]);
+  expect((await check()).senderAccess.decision).toBe("pairing");
+  config = {};
+  await linkDiscordAccount(signal);
+  expect((await check()).senderAccess.decision).toBe("pairing");
+  config = policy(["maintainer"]);
+  const allowed = await check();
+  expect(allowed.senderAccess.allowed).toBe(true);
+  expect((await check({ dmPolicy: "allowlist" })).senderAccess.allowed).toBe(true);
+  expect(
+    (await check({ subject: { stableId: senderId, aliases: { participantKind: "bot" } } }))
+      .senderAccess.allowed,
+  ).toBe(false);
+  expect((await rpc(alice, { action: "status", channelId: "discord" }))[1]).toMatchObject({
+    accounts: [expect.objectContaining({ roleDmAccess: true })],
+  });
+  expect(allowed.commandAccess.authorized).toBe(false);
+  expect((await check({ accountId: "other" })).senderAccess.allowed).toBe(false);
+  expect((await check({ dmPolicy: "disabled" })).senderAccess.allowed).toBe(false);
+  expect(
+    (await check({ event: { ...input.event, kind: "native-command" } })).senderAccess.allowed,
+  ).toBe(false);
+  expect(
+    (await check({ subject: { ...input.subject, authentication: { discordUserId: "asserted" } } }))
+      .senderAccess.allowed,
+  ).toBe(false);
+  config = policy(["maintainer"], "member");
+  expect((await check()).senderAccess.decision).toBe("pairing");
+  expect((await check({ allowFrom: [senderId] })).senderAccess.allowed).toBe(true);
+  config = {};
+  expect(
+    (await rpc(alice, { action: "disconnect", channelId: "discord", accountId: "default" }))[0],
+  ).toBe(true);
+  config = policy(["maintainer"]);
+  expect((await check()).senderAccess.decision).toBe("pairing");
+});
+
 async function mockStatusLinks() {
   const operations = await import("../../state/user-channel-identity-operations.js");
   const list = vi.spyOn(operations, "listCanonicalUserChannelIdentities");
@@ -325,12 +416,6 @@ it("reports and disconnects saved identities without loading an unconfigured cha
 it("allows a configured bundled adapter to link before its channel runtime is registered", async ({
   signal,
 }) => {
-  const completed = createDeferred();
-  const exchangeIdentity = exchange.getMockImplementation()!;
-  exchange.mockImplementationOnce(async (params) => {
-    completed.resolve(waitForAbortSignal(params.signal));
-    return exchangeIdentity(params);
-  });
   const plugin = getLoadedChannelPlugin("discord")!;
   setActivePluginRegistry(createTestRegistry([]));
   config = { channels: { discord: {} } };
@@ -340,10 +425,7 @@ it("allows a configured bundled adapter to link before its channel runtime is re
   expect((await rpc(alice, { action: "status", channelId: "discord" }))[1]).toMatchObject({
     accounts: [{ accountId: "default", available: true }],
   });
-  const flow = await start();
-  expect(callback(flow, cookie)).toBe(200);
-  await withinTest(completed.promise, signal);
-  expect((await terminal(flow)).status).toBe("linked");
+  await linkDiscordAccount(signal);
   expect(await listCanonicalUserChannelIdentities(owner(alice))).toHaveLength(1);
 });
 

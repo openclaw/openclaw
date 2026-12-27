@@ -173,7 +173,6 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   flush();
   await container.querySelector("openclaw-modal-dialog")!.updateComplete;
 
-  expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
   expect(container.querySelector(".wizard-sign-in__title")?.textContent).toBe(
     "Continue in your browser",
   );

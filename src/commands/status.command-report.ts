@@ -222,7 +222,9 @@ export async function buildStatusCommandReportLines(
     );
   }
   if (mismatches.length > 3) {
-    modelSelectionLines.push(theme.muted(`  … +${mismatches.length - 3} more pinned session(s)`));
+    modelSelectionLines.push(
+      theme.muted(`  … +${mismatches.length - 3} more session(s) using a different model`),
+    );
   }
   const channelsColumns = statusChannelsTableColumns;
   const channelsRows = buildStatusChannelsTableRows({
@@ -321,7 +323,10 @@ export async function buildStatusCommandReportLines(
             normalized.startsWith("ok") ||
             normalized.startsWith("configured")
           ? theme.success("OK")
-          : normalized.startsWith("not configured") || normalized.startsWith("disabled")
+          : normalized.startsWith("not configured") ||
+              normalized === "unconfigured" ||
+              normalized.startsWith("unconfigured (") ||
+              normalized.startsWith("disabled")
             ? theme.muted("OFF")
             : normalized.startsWith("linked")
               ? theme.success("LINKED")
@@ -334,8 +339,8 @@ export async function buildStatusCommandReportLines(
   const usageLines = params.usageLines;
   const updateHint = formatUpdateAvailableHint(params.surface.update);
   const footerLines = [
-    "FAQ: https://docs.openclaw.ai/faq",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "FAQ: https://docs.openclaw.ai/help/faq",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
     "Support: https://community.openclaw.ai/",
     ...(updateHint ? ["", theme.warn(updateHint)] : []),
     "Next steps:",

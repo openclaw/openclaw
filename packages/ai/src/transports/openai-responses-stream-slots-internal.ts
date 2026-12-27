@@ -1,4 +1,5 @@
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
+import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
@@ -164,8 +165,7 @@ export function createResponsesOutputTracker(
           if (item.type === "web_search_call" && item.status === "completed") {
             observeCompletedSearch(item.id);
           }
-          terminalHasRefusal ||=
-            item.type === "message" && (item.content ?? []).some((part) => part.type === "refusal");
+          terminalHasRefusal ||= isRefusalMessageItem(item);
         }
         terminalAllowsRetry =
           event.type === "response.completed" &&

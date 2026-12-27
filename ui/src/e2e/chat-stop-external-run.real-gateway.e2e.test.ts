@@ -14,8 +14,9 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { createBackgroundWorkInstance } from "./background-work.real-gateway.test-support.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -137,11 +138,11 @@ function observe(page: Page) {
 
 let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startProvider>>;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 
 async function queuedInputCount(runId: unknown) {
   const history = record(
-    await client.request("chat.history", { sessionKey, inputRunIds: [runId] }),
+    await getClient().request("chat.history", { sessionKey, inputRunIds: [runId] }),
   );
   return record(history?.pendingInputs)?.queuedCount ?? 0;
 }
@@ -149,30 +150,15 @@ async function queuedInputCount(runId: unknown) {
 const suite = createControlUiE2eSuite({
   name: "Composer Stop reaches a run another source started through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
-    const close = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.close(),
-      );
-    try {
-      instance = await createBackgroundWorkInstance(provider.port);
-      await instance.startGateway();
-      return { baseUrl: "http://127.0.0.1:" + instance.port + "/", close };
-    } catch (error) {
-      return runQaGatewayFixture(async (): Promise<never> => {
-        throw error;
-      }, close);
-    }
+    const server = await startChatGatewayServer(
+      () => createBackgroundWorkInstance(provider.port),
+      [() => provider.close()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -185,7 +171,7 @@ suite.define(() => {
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
             const wire = observe(page);
-            await client.request("sessions.create", {
+            await getClient().request("sessions.create", {
               key: sessionKey,
               agentId: "main",
               label: "Stop external run",
@@ -198,7 +184,7 @@ suite.define(() => {
             await composer.waitFor();
             await assertServedUi(page, suite.server.baseUrl);
 
-            await client.request("agent", {
+            await getClient().request("agent", {
               agentId: "main",
               sessionKey,
               message: "A helper finished; summarize its result.",
@@ -207,7 +193,7 @@ suite.define(() => {
             await expect.poll(() => provider.bodies.length).toBe(1);
             await stop.waitFor();
 
-            await client.request("sessions.patch", {
+            await getClient().request("sessions.patch", {
               key: sessionKey,
               toolOverrides: { webSearch: false },
             });

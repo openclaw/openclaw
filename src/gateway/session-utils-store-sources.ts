@@ -26,7 +26,7 @@ import type { GatewaySessionStoreSourceRequest } from "./session-utils-store.typ
 
 type SessionStoreRouting = GatewaySessionStoreSourceRequest["routing"];
 
-export function captureSessionStoreRouting(cfg: OpenClawConfig): SessionStoreRouting {
+function captureSessionStoreRouting(cfg: OpenClawConfig): SessionStoreRouting {
   return withAgentRosterFactsBatch(cfg, () => ({
     agentIds: listConfiguredSessionStoreAgentIds(cfg),
     store: cfg.session?.store,

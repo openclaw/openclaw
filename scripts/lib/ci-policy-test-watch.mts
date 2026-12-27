@@ -3,7 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { matchesGlob, resolve } from "node:path";
 import { vitestDeclaredInputs } from "../../test/vitest/vitest.declared-inputs.ts";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
-import { resolveUiTypeScriptPath } from "../../test/vitest/vitest.ui-paths.mjs";
+import {
+  isControlUiSourcePath,
+  resolveUiTypeScriptPath,
+} from "../../test/vitest/vitest.ui-paths.mjs";
 import { isTestFileTarget, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
   NODE_WORKER_E2E_OWNER_GLOBS,
@@ -140,7 +143,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   ...UI_E2E_OWNER_WATCHES.map(({ testFile, watchGlobs }): PolicyTestWatch => ({
-    testFile: resolveUiTypeScriptPath(testFile),
+    testFile,
     watchGlobs,
     sourceOnly: true,
   })),
@@ -187,6 +190,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "scripts/lib/list-test-files.mts",
       "scripts/lib/test-selector-source-facts.mts",
       "scripts/lib/test-source-term-matcher.mts",
+      "scripts/lib/tooling-test-inventory.mts",
       "scripts/test-projects.test-support.mts",
       "test/scripts/ci-changed-node-test-plan*.test.ts",
       "test/vitest/**",
@@ -448,7 +452,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "extensions/memory-core/src/memory/manager-reads.test.ts",
     "extensions/memory-core/src/memory/manager-search-worker.test.ts",
     "extensions/memory-core/src/memory/manager-startup-close.test.ts",
-    "extensions/memory-core/src/memory/watch-capacity.test.ts",
+    "extensions/memory-core/src/memory/manager.watcher-config.test.ts",
     "extensions/memory-core/src/tools.real-manager.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
@@ -604,18 +608,19 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile,
     watchGlobs: ["src/state/openclaw-state-read.worker.ts"],
   })),
-  ...["src/agents/worktrees/capacity.test.ts", "src/agents/worktrees/service.orphans.test.ts"].map(
-    (testFile): PolicyTestWatch => ({
-      testFile,
-      watchGlobs: [
-        "src/agents/worktrees/capacity.runtime.ts",
-        "src/agents/worktrees/git-worktree-operations.runtime.ts",
-        "src/agents/worktrees/registry-read.worker.ts",
-        "src/infra/git-operation.worker.ts",
-        "src/state/openclaw-state.worker.ts",
-      ],
-    }),
-  ),
+  ...[
+    "src/agents/worktrees/capacity.test.ts",
+    "src/agents/worktrees/service.canonical-paths.test.ts",
+  ].map((testFile): PolicyTestWatch => ({
+    testFile,
+    watchGlobs: [
+      "src/agents/worktrees/capacity.runtime.ts",
+      "src/agents/worktrees/git-worktree-operations.runtime.ts",
+      "src/agents/worktrees/registry-read.worker.ts",
+      "src/infra/git-operation.worker.ts",
+      "src/state/openclaw-state.worker.ts",
+    ],
+  })),
   ...[
     "src/agents/worktrees/empty-source.test.ts",
     "src/agents/worktrees/service.remove-lease.test.ts",
@@ -631,17 +636,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/openclaw-state.worker.ts",
     ],
   })),
-  {
-    testFile: "src/agents/worktrees/service.canonical-paths.test.ts",
-    watchGlobs: [
-      "src/agents/worktrees/git-worktree-operations.runtime.ts",
-      "src/agents/worktrees/registry-read.worker.ts",
-      "src/infra/git-operation.worker.ts",
-      "src/state/openclaw-state.worker.ts",
-    ],
-  },
   ...[
-    "src/auto-reply/reply/commands-login.consent.test.ts",
+    "src/auto-reply/reply/commands-login.reserved-provider.test.ts",
     "src/auto-reply/reply/commands-login.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
@@ -779,10 +775,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "extensions/memory-core/status-api.ts",
     ],
   },
-  {
-    testFile: "src/commands/triage-failure-process.test.ts",
-    watchGlobs: ["scripts/tsx.mjs"],
-  },
   ...[
     "src/config/io.factory.test.ts",
     "src/config/io.observe-freshness.test.ts",
@@ -862,22 +854,11 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   })),
   {
-    testFile: "src/config/sessions/session-accessor.sqlite-reclamation-memory.test.ts",
-    watchGlobs: [
-      "extensions/memory-core/src/memory/manager-index.worker.ts",
-      "extensions/memory-core/src/memory/manager-publication.worker.ts",
-      "extensions/memory-core/src/memory/manager.ts",
-      "src/config/sessions/session-accessor.sqlite-archive.worker.ts",
-      "src/infra/sqlite-store.worker.ts",
-      "src/state/openclaw-agent-execution.worker.ts",
-    ],
-  },
-  {
     testFile: "src/config/sessions/session-transcript-reconcile.lifecycle-phases.test.ts",
     watchGlobs: ["src/config/sessions/session-transcript-reconcile.worker.ts"],
   },
   ...[
-    "src/config/sessions/session-accessor.sqlite-transcript-suffix.test.ts",
+    "src/config/sessions/session-accessor.sqlite-transcript-store.test.ts",
     "src/config/sessions/session-transcript-context-eligibility.test.ts",
     "src/config/sessions/session-transcript-reconcile.native-exit.test.ts",
     "src/config/sessions/session-transcript-reconcile.publication.test.ts",
@@ -1053,13 +1034,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/openclaw-state.worker.ts",
     ],
   },
-  {
-    testFile: "src/gateway/session-companion-context.test.ts",
-    watchGlobs: [
-      "src/config/sessions/session-transcript-projection-publication.worker.ts",
-      "src/config/sessions/session-transcript-reconcile.worker.ts",
-    ],
-  },
   ...[
     "src/gateway/session-history.subagent-visibility.test.ts",
     "src/gateway/session-transcript-readers.markers.test.ts",
@@ -1163,7 +1137,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "src/gateway/worker-environments/repository-project-access.test.ts",
     "src/gateway/worker-environments/store-retention.test.ts",
     "src/gateway/worker-environments/worker-turn-launcher.claim-recovery.test.ts",
-    "src/gateway/worker-environments/worker-turn-rpc.portal.test.ts",
+    "src/gateway/worker-environments/worker-turn-rpc.gateway-tools.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [
@@ -1492,7 +1466,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-merge-qualified-refusal.test.ts",
     "test/scripts/pr-publication.test.ts",
     "test/scripts/pr-workflow-successor.test.ts",
-    "test/scripts/pr-wrappers.test.ts",
+    "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+    "test/scripts/pr-wrapper-anchor.test.ts",
+    "test/scripts/pr-wrapper-dependencies.test.ts",
+    "test/scripts/pr-wrapper-workflow.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [
@@ -1514,7 +1491,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["extensions/imessage/src/chat-db.worker.ts"],
   },
   {
-    testFile: "extensions/logbook/src/store-batch-images.test.ts",
+    testFile: "extensions/logbook/src/store-frame-io.test.ts",
     watchGlobs: ["extensions/logbook/src/store.worker.ts"],
   },
   {
@@ -1699,7 +1676,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "src/agents/embedded-agent-runner/run/attempt-session-replay-cohort.test.ts",
     "src/config/sessions/session-accessor.sqlite-branches.test.ts",
     "src/gateway/session-message-events.test.ts",
-    "src/gateway/worker-environments/worker-turn-execution.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: ["src/config/sessions/session-transcript.worker.ts"],
@@ -1781,7 +1757,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "src/entry.memory-json.test.ts",
     watchGlobs: [
       "extensions/memory-core/src/cli.ts",
-      "extensions/memory-core/src/cli-rem.runtime.ts",
       "extensions/memory-core/src/cli-index-search.runtime.ts",
       "extensions/memory-core/src/tools.ts",
       "extensions/memory-core/src/memory/manager-search-knn.ts",
@@ -1809,7 +1784,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   ...[
     "src/gateway/server-methods/models-auth-login.catalog.integration.test.ts",
-    "src/gateway/server-methods/models-auth-refresh.catalog.integration.test.ts",
+    "src/gateway/server-methods/models-dispatch.lifecycle.integration.test.ts",
     "src/gateway/server-methods/models-dispatch.catalog.integration.test.ts",
     "src/gateway/server-methods/models-list.worker-recovery.integration.test.ts",
   ].map((testFile): PolicyTestWatch => ({
@@ -2293,5 +2268,7 @@ export function resolvePolicyTestTargets(
         ).length > 0
       );
     })
-    .map(({ testFile }) => testFile);
+    .map(({ testFile }) =>
+      isControlUiSourcePath(testFile) ? resolveUiTypeScriptPath(testFile, options.cwd) : testFile,
+    );
 }

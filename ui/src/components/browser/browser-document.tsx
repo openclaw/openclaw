@@ -13,13 +13,13 @@ import { readBrowserTabTarget } from "./browser-target.ts";
 
 registerEnglishCatalog(registerBrowserEnglish);
 
-export type BrowserDocumentViewProps = {
+type BrowserDocumentViewProps = {
   context: ApplicationContext;
   target: Extract<ControlUiFocusTarget, { kind: "browser" }>;
   renderEscape: (label: string) => HTMLElement | null;
 };
 
-export type BrowserDocumentProps = BrowserDocumentViewProps;
+type BrowserDocumentProps = BrowserDocumentViewProps;
 
 export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps | null }) {
   return (

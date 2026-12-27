@@ -68,6 +68,7 @@ function assertSourceFileWithinLimit(relativeFile: string, bytes: number, maxFil
 export async function mapSourceFileContents<T>(
   params: SourceScanParams,
   map: (file: SourceFileContent) => T,
+  includeFile?: (relativeFile: string) => boolean,
 ) {
   const files = (
     await Promise.all(
@@ -76,6 +77,7 @@ export async function mapSourceFileContents<T>(
   )
     .flat()
     .map((filePath) => ({ filePath, relativeFile: normalizeRepoPath(params.repoRoot, filePath) }))
+    .filter(({ relativeFile }) => !includeFile || includeFile(relativeFile))
     .toSorted((left, right) => left.relativeFile.localeCompare(right.relativeFile));
 
   const readFile = params.readFile ?? fs.readFile;

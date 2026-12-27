@@ -180,7 +180,10 @@ function auditConfigMarkdown(
         continue;
       }
       for (const issue of result.issues) {
-        if (!isUnrecognizedKeyMessage(issue.message)) {
+        if (
+          !isUnrecognizedKeyMessage(issue.message) &&
+          !issue.message.startsWith("custom model providers must declare ")
+        ) {
           continue;
         }
         const issueKey = JSON.stringify([issue.path, issue.message]);

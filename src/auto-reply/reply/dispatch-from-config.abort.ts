@@ -1,5 +1,15 @@
+import {
+  isAgentRunResetAbortReason,
+  isAgentRunRestartAbortReason,
+} from "../../agents/run-termination.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
+
+export function throwIfDispatchInterrupted(reason: unknown): void {
+  if (isAgentRunRestartAbortReason(reason) || isAgentRunResetAbortReason(reason)) {
+    throw reason;
+  }
+}
 
 export class DispatchReplyOperationAbortedError extends Error {
   constructor() {

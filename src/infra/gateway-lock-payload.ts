@@ -176,11 +176,13 @@ export function classifyGatewayOwnerProcessNamespace(
       }
     }
   }
-  const sameDarwinBoot =
-    owner.platform === "darwin" &&
-    current.platform === "darwin" &&
-    owner.identity === current.identity;
-  if (owner.host !== current.host && !sameDarwinBoot) {
+  const sameKernelBoot =
+    owner.identity === current.identity &&
+    ((owner.platform === "darwin" && current.platform === "darwin") ||
+      (owner.platform === "linux" &&
+        current.platform === "linux" &&
+        owner.pidNsInode === current.pidNsInode));
+  if (owner.host !== current.host && !sameKernelBoot) {
     return "unknown";
   }
   if (owner.platform === "win32") {

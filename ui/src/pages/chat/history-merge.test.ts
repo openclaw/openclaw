@@ -8,6 +8,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import {
   admitChatSubmission,
   getChatRunOwner,
@@ -80,12 +81,12 @@ function persistedMessage(
   const value = message(role, text, { id, seq });
   return timestamp === undefined ? value : { ...value, timestamp };
 }
-function initialFixture(retain = true) {
-  const sessionKey = "agent:main:initial-image";
+function initialFixture(retain = true, sessionKey = "agent:main:initial-image") {
   const client = {};
   const chatSubmissions = createChatSubmissions();
   const owner = {
     sessionKey,
+    assistantAgentId: "main",
     client,
     chatSubmissions,
     chatMessages: [] as unknown[],
@@ -120,7 +121,11 @@ function initialFixture(retain = true) {
         owner: client,
         sessionKey,
         sessionId: owner.currentSessionId,
-        deliveryKey: chatOutboxDeliveryKey(owner, { sessionKey, agentId: "main" }, "initial-run"),
+        deliveryKey: chatOutboxDeliveryKey(
+          owner,
+          resolveStoredUiConversationIdentity(owner, sessionKey, "main"),
+          "initial-run",
+        ),
         pendingRunId: "initial-run",
         message: deliveredMessage,
       }),
@@ -304,6 +309,46 @@ it("uses one canonical identity for an explicitly unbranched pane", () => {
     agentId: "main",
     activeLeafEntryId: "selected-leaf",
   });
+});
+
+function sendPendingCorrections(owner: Parameters<typeof reduceChat>[0]) {
+  return ["A", "B"].map((runId) => {
+    const edit = message("user", runId, {
+      idempotencyKey: runId + ":user",
+      steerTargetRunId: "original",
+      kind: "pending-send",
+      state: "sending",
+    });
+    reduceChat(owner, { type: "sendPending", runId, message: edit });
+    return edit;
+  });
+}
+
+it.each(["prompt", "reply"])(
+  "keeps visible corrections in order when only the %s remains in history",
+  (anchor) => {
+    const owner = emptyPane();
+    const prompt = message("user", "Prompt", { idempotencyKey: "original:user", seq: 1 });
+    const reply = message("assistant", "Reply", { runId: "original", id: "answer", seq: 2 });
+    const next = message("user", "Next", { idempotencyKey: "next:user", seq: 4 });
+    snapshot(owner, [prompt]);
+    const edits = sendPendingCorrections(owner);
+    const retained = anchor === "prompt" ? prompt : reply;
+    snapshot(owner, [retained, next]);
+    expect(owner.chatMessages).toEqual([retained, ...edits, next]);
+  },
+);
+
+it("preserves the order of corrections when a snapshot confirms the later one first", () => {
+  const owner = emptyPane();
+  const edits = sendPendingCorrections(owner);
+  const saved = message("user", "B", {
+    idempotencyKey: "B:user",
+    steerTargetRunId: "original",
+    seq: 3,
+  });
+  snapshot(owner, [saved]);
+  expect(owner.chatMessages).toEqual([edits[0], saved]);
 });
 
 it("does not revive a consumed delivered copy from the cache or consume foreign provenance", () => {
@@ -511,3 +556,56 @@ it.each(["page", "receipt", "custody-first"] as const)(
     expect(admitChatSubmission(owner, undefined, delivered)).toBe(false);
   },
 );
+
+it("reads a retained global submission using the explicit projection agent", () => {
+  const fixture = initialFixture(false);
+  const owner = { ...fixture.owner, sessionKey: "global", assistantAgentId: "other" };
+  const delivered = expectDefined(
+    owner.chatSubmissions.retain({
+      kind: "delivered",
+      owner: owner.client,
+      sessionKey: "global",
+      agentId: "main",
+      sessionId: owner.currentSessionId,
+      deliveryKey: chatOutboxDeliveryKey(
+        owner,
+        { sessionKey: "global", agentId: "main" },
+        "initial-run",
+      ),
+      pendingRunId: "initial-run",
+      message: fixture.initial.message,
+    }),
+    "retained global input",
+  );
+  snapshot(owner, [authoritativeMessage()], {
+    scope: { sessionKey: "global", agentId: "main", sessionId: owner.currentSessionId },
+  });
+  expect(delivered.pending).toBe(false);
+});
+
+it("does not consume a retained correction for a case-distinct sibling thread", () => {
+  const { owner, initial, deliver } = initialFixture(false, "agent:main:main:thread:$Ab");
+  const correction = {
+    ...initial.message,
+    __openclaw: {
+      ...initial.message["__openclaw"],
+      kind: "pending-send" as const,
+      state: "sending" as const,
+    },
+  };
+  const delivered = deliver(correction);
+  const sibling = {
+    ...owner,
+    sessionKey: "agent:main:main:thread:$ab",
+    currentSessionId: null,
+    chatMessages: [] as unknown[],
+  };
+  reconcileChatInputCustody(sibling, undefined, [
+    { runId: "initial-run", state: "consumed", consumedByEventId: "sibling-event" },
+  ]);
+  expect(delivered.pending).toBe(true);
+  expect(expectDefined(delivered.message, "retained correction")["__openclaw"].state).toBe(
+    "sending",
+  );
+  expect(sibling.chatMessages).toEqual([]);
+});

@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
+import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -29,15 +31,19 @@ import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.j
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
+import { deferLifecycleBlockedDispatchClaim } from "./dispatch-from-config.claim-retry.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import {
   isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
-import { refreshActiveGoalContext } from "./inbound-meta.js";
+import { refreshActiveGoalContext, refreshQueuedThreadStarter } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
-import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  prepareFollowupRunOperatorAuthority,
+} from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
@@ -53,6 +59,8 @@ import type {
   AdmittedFollowupTurn,
   PrepareReplyAgentTurnParams,
   PreparedReplyAgentTurn,
+  ReplyTurnAdmission,
+  ReplyTurnAdmissionParams,
 } from "./reply-turn-admission.types.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.js";
@@ -117,16 +125,46 @@ export async function prepareReplyAgentTurn<TConfigured>(
       normalizeOptionalString(replySessionKey) ?? source.sessionFile;
     const kind = params.kind ?? "queued_followup";
     const sourceSignal = resolveFollowupAbortSignal(params.queued);
+    async function admitClaimedTurn(
+      options: ReplyTurnAdmissionParams,
+    ): Promise<ReplyTurnAdmission> {
+      let expectedDatabaseIncarnation: string | undefined;
+      for (;;) {
+        try {
+          return await admitReplyTurn({
+            ...options,
+            mailboxClaim,
+            expectedDatabaseIncarnation,
+            upstreamAbortSignal:
+              sourceSignal && mailboxClaim
+                ? AbortSignal.any([sourceSignal, mailboxClaim.abortController.signal])
+                : (sourceSignal ?? mailboxClaim?.abortController.signal),
+          });
+        } catch (error) {
+          if (existingClaim || !params.claimSource) {
+            throw error;
+          }
+          const deferred = await deferLifecycleBlockedDispatchClaim(error, mailboxClaim);
+          if (!deferred) {
+            throw error;
+          }
+          expectedDatabaseIncarnation ??= deferred.databaseIncarnation;
+          mailboxClaim = await params.claimSource();
+          if (!mailboxClaim) {
+            return { status: "skipped", reason: "aborted" } as const;
+          }
+        }
+      }
+    }
     const admission = params.providedReplyOperation
       ? {
           status: "owned" as const,
           operation: params.providedReplyOperation,
           sessionEntry: initialEntry,
         }
-      : await admitReplyTurn({
+      : await admitClaimedTurn({
           operatorAuthority,
-          mailboxClaim,
-          rotationEvidence: params.rotationEvidence,
+          rotationEvidence: params.rotationEvidence ?? params.queued.queuedRotationEvidence?.(),
           runId: params.queued.controllerInput?.protocolRunId,
           onDatabaseRegistration: params.defaults.opts?.onDatabaseRegistration,
           providerReviewAcknowledgment: params.defaults.opts?.providerReviewAcknowledgment,
@@ -171,10 +209,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
           resetTriggered: params.resetTriggered === true,
           routeThreadId: params.routeThreadId ?? params.queued.originatingThreadId,
           originatingLeafEntryId: params.queued.turnAdoptionLifecycle?.originatingLeafEntryId,
-          upstreamAbortSignal:
-            sourceSignal && mailboxClaim
-              ? AbortSignal.any([sourceSignal, mailboxClaim.abortController.signal])
-              : (sourceSignal ?? mailboxClaim?.abortController.signal),
         });
     if (admission.status === "skipped") {
       if (admission.error) {
@@ -214,6 +248,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
     let admissionFailed = false;
     let callerOwnsOperation = false;
     let releaseSourceAdmission: (() => Promise<void>) | undefined;
+    let finishQueuedRead: ((approved: boolean) => void) | undefined;
     let principalAuthority: Awaited<ReturnType<typeof prepareReplySystemPrincipalAuthority>>;
     try {
       callerOwnsOperation = params.onOperationOwned?.(operation) === true;
@@ -233,6 +268,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
         agentAccountId: run.agentAccountId,
       });
       assertAdmissionCurrent();
+      // Use the normal session mode for this turn, not a sender tool filter or a saved preference.
+      const automation = run.scheduledAutomation;
+      if (automation?.readOwnerReadOnly) {
+        const ownerReadOnly = await automation.readOwnerReadOnly();
+        assertAdmissionCurrent();
+        if (ownerReadOnly) {
+          run.scheduledAutomation = { ...automation, ownerReadOnly: true };
+          run.permissionMode = "read-only";
+        }
+      }
       run = { ...run, config };
       if (claimQueuedFirst && run.thinkingCatalog?.length) {
         const { getPublishedPreparedModelCatalogOwnerSnapshot } =
@@ -311,6 +356,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           ...(sessionRotated ? { sessionId: operation.sessionId } : {}),
           sessionFile: resolveRunSessionFile(run),
           modelSelectionLocked: activeEntry?.modelSelectionLocked === true,
+          ...sessionModelFallbackSelection(activeEntry, run, params.defaults.opts?.modelOverride),
           ...(sessionRotated || lifecycleRevisionChanged
             ? {
                 cliSessionBindingFacts: undefined,
@@ -333,6 +379,21 @@ export async function prepareReplyAgentTurn<TConfigured>(
         delete run.preparedModelProfile;
       }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
+      const queuedSource =
+        kind === "queued_followup" && sources.length === 1 ? sources[0] : undefined;
+      const prepare = queuedSource?.userTurnTranscriptRecorder?.prepareQueuedMessage;
+      if (queuedSource && prepare) {
+        const refresh = await prepare(operation.abortSignal);
+        finishQueuedRead = refresh?.finish;
+        if (operation.abortSignal.aborted) {
+          const cause = readAgentRunAbortCause(operation.abortSignal.reason);
+          if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
+            await admitFollowupRunLifecycle(queuedSource);
+          }
+        }
+        assertAdmissionCurrent();
+        Object.assign(queued, refresh?.edited);
+      }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
         sessionKey: replySessionKey,
@@ -414,12 +475,22 @@ export async function prepareReplyAgentTurn<TConfigured>(
         return generationRotated;
       };
       const previousCompactionCount = activeEntry?.compactionCount ?? 0;
+      if (kind === "queued_followup" && sources.length === 1 && turn.queued.refreshQueuedMessage) {
+        const edit = await turn.queued.refreshQueuedMessage(turn.queued.prompt);
+        assertAdmissionCurrent();
+        if (edit) {
+          turn.queued.prompt = edit.prompt;
+          turn.queued.transcriptPrompt = edit.transcriptPrompt;
+        }
+      }
       const releaseInput = await prepareReplySourceAdmission({
         operation,
         followupRun: turn.queued,
         recorder: turn.queued.userTurnTranscriptRecorder,
         runId: turn.runId,
       });
+      finishQueuedRead?.(true);
+      finishQueuedRead = undefined;
       const principal = principalAuthority;
       releaseSourceAdmission = async () => {
         try {
@@ -476,6 +547,15 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
         }
       }
+      const starter = queuedSource && turn.queued.turnAdoptionLifecycle?.queuedThreadStarter;
+      if (starter && turn.queued.currentInboundContext && !turn.preflightError) {
+        await refreshQueuedThreadStarter(
+          turn.queued.currentInboundContext,
+          starter,
+          operation.abortSignal,
+        );
+        assertAdmissionCurrent();
+      }
       if (participation?.reply && turn.queued.currentInboundContext?.participationAssessed) {
         const { participationAssessed, ...context } = turn.queued.currentInboundContext;
         turn.queued.currentInboundContext = { ...context, ...participationAssessed };
@@ -521,6 +601,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       return { kind: "admitted", configured, turn } as const;
     } catch (error) {
       admissionFailed = true;
+      finishQueuedRead?.(false);
       const failure = error instanceof Error ? error : new Error(formatErrorMessage(error));
       if (!operation.result) {
         operation.fail("run_failed", failure);

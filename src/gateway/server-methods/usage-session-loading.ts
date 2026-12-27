@@ -13,6 +13,7 @@ import {
   type UsageDailyBucket,
   type UsageCacheStatus,
 } from "../../infra/session-cost-usage.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
 import {
@@ -311,60 +312,80 @@ export function withUsageRequestBudget(
         (signal): signal is AbortSignal => signal !== undefined,
       ),
     );
-    const caller = new AsyncWorkScope();
-    const data = new AsyncWorkScope();
-    const exhausted = new Error(USAGE_BUDGET_HINT);
-    const cancel = () => {
-      caller.beginClose(parent.reason);
-      data.beginClose(parent.reason);
-    };
-    const timer = setTimeout(() => data.beginClose(exhausted), 15_000).unref();
-    parent.addEventListener("abort", cancel, { once: true });
-    if (parent.aborted) {
-      cancel();
-    }
-    const budget: UsageRequestBudget = {
-      hint: USAGE_BUDGET_HINT,
-      exhausted: () => data.signal.reason === exhausted,
-      async read(load, partial) {
-        caller.signal.throwIfAborted();
-        if (budget.exhausted()) {
-          return partial();
-        }
-        try {
-          const result = await racePromiseWithAbortSignal(
-            () => data.track(load),
-            data.signal,
-            (signal) => signal.reason,
-          );
-          caller.signal.throwIfAborted();
-          data.signal.throwIfAborted();
-          return result;
-        } catch (error) {
-          caller.signal.throwIfAborted();
-          if (!budget.exhausted()) {
-            throw error;
-          }
-          return partial();
-        }
-      },
-    };
-    try {
-      await trackAsyncWork(() => caller.track(() => handler(request, budget)));
-    } finally {
-      clearTimeout(timer);
-      if (options.cancelOnReply) {
-        data.beginClose();
-      }
-      void trackAsyncWork(() =>
-        AsyncWorkScope.runWhenAllIdle(
-          () => [data, caller],
-          async () => {
-            await data.drain();
-            await caller.drain();
-          },
-        ),
-      ).finally(() => parent.removeEventListener("abort", cancel));
-    }
+    await runWithUsageRequestBudget(parent, (budget) => handler(request, budget), options);
   };
+}
+
+export async function runWithUsageRequestBudget<T>(
+  parent: AbortSignal,
+  run: (budget: UsageRequestBudget) => Promise<T>,
+  options: { cancelOnReply?: boolean } = {},
+): Promise<T> {
+  const caller = new AsyncWorkScope();
+  const data = new AsyncWorkScope();
+  const exhausted = new Error(USAGE_BUDGET_HINT);
+  const cancel = () => {
+    caller.beginClose(parent.reason);
+    data.beginClose(parent.reason);
+  };
+  const timer = setTimeout(() => data.beginClose(exhausted), 15_000).unref();
+  parent.addEventListener("abort", cancel, { once: true });
+  if (parent.aborted) {
+    cancel();
+  }
+  const budget: UsageRequestBudget = {
+    hint: USAGE_BUDGET_HINT,
+    exhausted: () => data.signal.reason === exhausted,
+    async read(load, partial) {
+      caller.signal.throwIfAborted();
+      if (budget.exhausted()) {
+        return partial();
+      }
+      try {
+        const result = await racePromiseWithAbortSignal(
+          () => data.track(() => runWithRetainedGatewayRootWork(load)),
+          data.signal,
+          (signal) => signal.reason,
+        );
+        caller.signal.throwIfAborted();
+        data.signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        caller.signal.throwIfAborted();
+        if (!budget.exhausted()) {
+          throw error;
+        }
+        return partial();
+      }
+    },
+  };
+  try {
+    return await trackAsyncWork(() => caller.track(() => run(budget)));
+  } finally {
+    clearTimeout(timer);
+    if (options.cancelOnReply) {
+      data.beginClose();
+    }
+    const outerSignal = getAsyncWorkSignal();
+    const cancelOuter = () => {
+      caller.beginClose(outerSignal?.reason);
+      data.beginClose(outerSignal?.reason);
+    };
+    outerSignal?.addEventListener("abort", cancelOuter, { once: true });
+    if (outerSignal?.aborted) {
+      cancelOuter();
+    }
+    void trackAsyncWork(() =>
+      AsyncWorkScope.runWhenAllIdle(
+        () => [data, caller],
+        async () => {
+          await data.drain();
+          await caller.drain();
+        },
+      ),
+    ).finally(() => {
+      parent.removeEventListener("abort", cancel);
+      outerSignal?.removeEventListener("abort", cancelOuter);
+    });
+  }
 }

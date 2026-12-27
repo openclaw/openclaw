@@ -25,6 +25,16 @@ function stripSpecifierSuffix(value) {
   return value.replace(/[?#].*$/u, "");
 }
 
+function mayContainImportEdge(source) {
+  return (
+    source.includes("import") ||
+    source.includes("export") ||
+    source.includes("require") ||
+    source.includes("URL") ||
+    source.includes("\\u")
+  );
+}
+
 function hasRuntimeFileExtension(value, includeTypeScript) {
   const file = path.posix.basename(stripSpecifierSuffix(value));
   return /\.(?:cjs|js|mjs|exe)$/u.test(file) || (includeTypeScript && TS_FILE_RE.test(file));
@@ -105,17 +115,25 @@ function appendImportEdges(
   onStaticImport,
   onLiteralCall,
   onImportOccurrence,
+  onDependencyHints,
   controlUiImports,
 ) {
   const occurrences = onImportOccurrence ? [] : undefined;
+  // A failed script probe can be retried as a module; do not publish it twice.
+  const notifications = onStaticImport || onLiteralCall ? [] : undefined;
+  const dependencyHints = onDependencyHints ? new Set() : undefined;
+  const visitAllStatements = onLiteralCall || onDependencyHints;
   function visit(node) {
     if (node.type === "Identifier" || node.type === "Literal" || node.type === "TemplateElement") {
       return;
     }
-    if (onLiteralCall && node.type === "CallExpression") {
+    if ((onLiteralCall || dependencyHints) && node.type === "CallExpression") {
       const argument = literal(node.arguments[0]);
       if (argument?.startsWith(".")) {
-        onLiteralCall(argument);
+        if (onLiteralCall) {
+          notifications.push([onLiteralCall, argument]);
+        }
+        dependencyHints?.add(argument);
       }
     }
     let kind;
@@ -137,7 +155,10 @@ function appendImportEdges(
               : "static-export";
       }
       if (node.source?.type === "Literal" && typeof node.source.value === "string") {
-        onStaticImport?.(node.source.value);
+        if (onStaticImport) {
+          notifications.push([onStaticImport, node.source.value]);
+        }
+        dependencyHints?.add(node.source.value);
       }
     } else if (
       node.type === "CallExpression" &&
@@ -224,7 +245,12 @@ function appendImportEdges(
       { sourceType: type, allowReturnOutsideFunction: true },
       (statements) => {
         for (const statement of statements) {
-          visit(statement);
+          if (
+            visitAllStatements ||
+            mayContainImportEdge(source.slice(statement.start, statement.end))
+          ) {
+            visit(statement);
+          }
         }
       },
     );
@@ -242,11 +268,23 @@ function appendImportEdges(
       if (occurrences) {
         occurrences.length = 0;
       }
+      if (notifications) {
+        notifications.length = 0;
+      }
+      dependencyHints?.clear();
       scan("module");
+    }
+  }
+  if (notifications) {
+    for (const [notify, specifier] of notifications) {
+      notify(specifier);
     }
   }
   for (const occurrence of occurrences ?? []) {
     onImportOccurrence(occurrence);
+  }
+  if (dependencyHints) {
+    onDependencyHints(dependencyHints);
   }
 }
 
@@ -314,6 +352,7 @@ export function collectPackageDistImports(params) {
       params.onStaticImport,
       params.onLiteralCall,
       params.onImportOccurrence,
+      params.onDependencyHints,
       controlUiImports,
     );
   }

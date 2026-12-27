@@ -3,6 +3,7 @@ import {
   isSystemCreatedSessionRow,
 } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
+import type { ApplicationContext } from "../app/context.ts";
 import { activeSessionAgentStatus } from "../lib/session-attention.ts";
 import {
   sessionMatchesArchivedFilter,
@@ -10,10 +11,16 @@ import {
 } from "../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
+  parseAgentSessionKey,
+  resolveUiConversationIdentity,
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
-  resolveUiSessionNavigationParentKey,
 } from "../lib/sessions/session-key.ts";
+import {
+  canPromoteSidebarSession,
+  resolveUiSessionPlacementParentKey,
+  sidebarChildren,
+} from "../lib/sessions/sidebar-placement.ts";
 
 export function isImplicitHomeLinkedRoot(row: GatewaySessionRow): boolean {
   return (
@@ -32,10 +39,10 @@ export function resolveSidebarSessionParentKey(
   mainSessionKeys: ReadonlySet<string>,
   listedParentKey?: string,
 ): string | undefined {
-  if (row?.sidebarRoot && !isSubagentSessionKey(row.key)) {
+  if ((row?.sidebarRoot || row?.sidebarParentHidden) && !isSubagentSessionKey(row.key)) {
     return undefined;
   }
-  const parentKey = resolveUiSessionNavigationParentKey(row) ?? listedParentKey;
+  const parentKey = resolveUiSessionPlacementParentKey(row) ?? listedParentKey;
   if (
     parentKey &&
     row &&
@@ -45,6 +52,19 @@ export function resolveSidebarSessionParentKey(
     return undefined;
   }
   return parentKey;
+}
+
+export function isSidebarSessionChild(row: GatewaySessionRow, context: ApplicationContext) {
+  const parent = resolveUiSessionPlacementParentKey(row);
+  if (!parent || !isImplicitHomeLinkedRoot(row)) {
+    return canPromoteSidebarSession(row, Boolean(parent));
+  }
+  const main = resolveUiConversationIdentity(
+    { agentsList: context.agents.state.agentsList, hello: context.gateway.snapshot.hello },
+    "main",
+    parseAgentSessionKey(row.key)?.agentId ?? row.agentId,
+  );
+  return canPromoteSidebarSession(row, !areUiSessionKeysEquivalent(main.sessionKey, parent));
 }
 
 export function collectSidebarSessionChildKeys(
@@ -62,7 +82,7 @@ export function collectSidebarSessionChildKeys(
   };
   for (const row of rowsByKey.values()) {
     let keys: Set<string> | undefined;
-    for (const childKey of row.childSessions ?? []) {
+    for (const childKey of sidebarChildren(row)) {
       const parent = resolveSidebarSessionParentKey(
         rowsByKey.get(childKey),
         mainSessionKeys,

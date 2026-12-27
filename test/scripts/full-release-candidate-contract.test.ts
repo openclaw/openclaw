@@ -149,6 +149,16 @@ describe("full release candidate contract", () => {
     }
   });
 
+  it("reads a pre-package-only v3 binding and retains both validator artifacts", () => {
+    const binding = retainedBinding(JSON.parse(CANONICAL_REQUEST_JSON));
+    expect(binding.requestSha256).toBe(CANONICAL_REQUEST_SHA256);
+    expect(validateFullReleaseCandidateBinding(binding)).toEqual(binding);
+    expect(JSON.parse(candidateArtifactJsonFromBinding(binding))).toMatchObject({
+      imageArtifactId: binding.sharedImage.artifact.id,
+      prepublishPluginRegistryArtifactId: binding.prepublishPluginRegistry.artifact.id,
+    });
+  });
+
   it.each([1, 2])("validates retained v%s digests without rewriting them", (version) => {
     const request = {
       ...Object.fromEntries(

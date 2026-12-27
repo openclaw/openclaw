@@ -25,7 +25,7 @@ export type ChatSubagentMobileItem = {
   stop?: ChatSubagentMobileStop;
 };
 
-export type ChatSubagentsMobileListProps = {
+type ChatSubagentsMobileListProps = {
   running: readonly ChatSubagentMobileItem[];
   finished: readonly ChatSubagentMobileItem[];
   runningLabel: string;

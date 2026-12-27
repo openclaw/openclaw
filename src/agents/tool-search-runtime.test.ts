@@ -638,6 +638,25 @@ describe("Tool Search input schemas", () => {
   );
 });
 
+it("prefers an exact id to another entry's bare name within the caller's visibility", async () => {
+  const byName = fakeTool("shared");
+  const byId = fakeTool("other");
+  const { catalogRef, runtime } = createRuntime([byName, byId]);
+  const catalog = catalogRef.current!;
+  const named = catalog.entries.find((entry) => entry.name === byName.name)!;
+  const exact = catalog.entries.find((entry) => entry.name === byId.name)!;
+  catalog.entries = [named, { ...exact, id: "shared" }];
+
+  await runtime.call("shared");
+  expect(byId.execute).toHaveBeenCalledOnce();
+  expect(byName.execute).not.toHaveBeenCalled();
+
+  await runtime.call("shared", {}, { allowedIds: new Set([named.id]) });
+  expect(byName.execute).toHaveBeenCalledOnce();
+  await expect(runtime.callExactId("other")).rejects.toThrow("Unknown tool id: other.");
+  expect(byId.execute).toHaveBeenCalledOnce();
+});
+
 describe("Tool Search catalog indexing", () => {
   it("ranks only effective entries before applying the limit without poisoning other search indexes", async () => {
     const shadowed = fakeTool("shared_harvest");

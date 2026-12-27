@@ -112,8 +112,8 @@ function expectCredential(current: Fixture, key: string) {
   expect([current.readPersisted(), current.read()]).toEqual([credential(key), credential(key)]);
 }
 
-function expectDenied(authority: Fixture["authority"], message = "authority is unavailable") {
-  expect(() => authority.readCurrentCredential()).toThrow(message);
+function expectDenied(authority: Fixture["authority"]) {
+  expect(() => authority.readCurrentCredential()).toThrow("authority is unavailable");
 }
 
 function withCommit(current: Fixture, observe: () => void, operation: () => void) {
@@ -780,6 +780,13 @@ describe("prepared persisted credential readers", () => {
       expect(read?.()).toEqual(credential("local-new"));
       writeLocal();
       expect(read?.()).toEqual(isMain ? undefined : credential("original"));
+      const findPersisted = () =>
+        nativeRuntime.findPersistedAuthProfileCredentialAsync({ agentDir, profileId });
+      expect(
+        await (scoped
+          ? withAuthProfileStoreAgentDir(agentDir, shared.env.OPENCLAW_STATE_DIR, findPersisted)
+          : findPersisted()),
+      ).toEqual(isMain ? undefined : credential("original"));
       shared.write("shared-new");
       expect(read?.()).toEqual(credential("shared-new"));
       shared.remove();

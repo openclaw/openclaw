@@ -2,7 +2,11 @@ import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/r
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { TSchema } from "typebox";
 import type { AgentToolUpdateCallback } from "../agents/runtime/index.js";
-import { bindToolPolicyNames, hasToolActionSelector } from "../agents/tool-operation-identity.js";
+import {
+  bindToolOperationResolver,
+  bindToolPolicyNames,
+  hasToolActionSelector,
+} from "../agents/tool-operation-identity.js";
 import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { compactToolInputHint } from "../agents/tool-schema-hints.js";
 import { jsonResult } from "../agents/tools/common.js";
@@ -260,6 +264,25 @@ export function defineFeaturePlugin<C extends FeatureContract>(
                 ([target]) =>
                   target === name || definition.isToolAvailable?.(target, toolContext) !== false,
               );
+              const selectRoute = (input: unknown) => {
+                const value = validateFeatureValue(
+                  operation.input,
+                  input,
+                  `feature:${contract.pluginId}:${id}:tool-input`,
+                  "input",
+                );
+                for (const [target, project] of availableRoutes) {
+                  if (!isToolOperationAdmitted(policyName(target))) {
+                    continue;
+                  }
+                  // SAFETY: the presentation schema was validated above. Each target validates its own canonical input.
+                  const args = project(value as FeatureInput<C, typeof name>);
+                  if (args !== undefined) {
+                    return { target, args };
+                  }
+                }
+                return undefined;
+              };
               const registered = {
                 name: tool.name,
                 label: tool.label ?? tool.name,
@@ -283,29 +306,27 @@ export function defineFeaturePlugin<C extends FeatureContract>(
                   if (!routes.length) {
                     return jsonResult(await invoke(input, context));
                   }
-                  const value = validateFeatureValue(
-                    operation.input,
-                    input,
-                    `feature:${contract.pluginId}:${id}:tool-input`,
-                    "input",
-                  );
-                  for (const [target, project] of availableRoutes) {
-                    if (!isToolOperationAdmitted(policyName(target))) {
-                      continue;
-                    }
-                    // SAFETY: the presentation schema was validated above. Each target validates its own canonical input.
-                    const args = project(value as FeatureInput<C, typeof name>);
-                    if (args !== undefined) {
-                      return jsonResult(await invokers.get(target)!(args, context));
-                    }
+                  const route = selectRoute(input);
+                  if (!route) {
+                    throw new Error(`No permitted ${tool.name} operation accepts these fields.`);
                   }
-                  throw new Error(`No permitted ${tool.name} operation accepts these fields.`);
+                  return jsonResult(await invokers.get(route.target)!(route.args, context));
                 },
               };
               return routes.length
-                ? bindToolPolicyNames(
-                    registered,
-                    availableRoutes.map(([target]) => policyName(target)),
+                ? bindToolOperationResolver(
+                    bindToolPolicyNames(
+                      registered,
+                      availableRoutes.map(([target]) => policyName(target)),
+                    ),
+                    (input) => {
+                      try {
+                        const route = selectRoute(input);
+                        return route && policyName(route.target);
+                      } catch {
+                        return undefined;
+                      }
+                    },
                   )
                 : registered;
             },

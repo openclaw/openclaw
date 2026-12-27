@@ -65,7 +65,9 @@ export function recordAuthProfileUsageInDatabase(
             previous ?? {},
             {
               lastProbeAt: now,
-              ...(input.inherited ? {} : { lastUsed: reduction.lastUsed }),
+              ...(input.inherited
+                ? { lastInheritedUse: reduction.lastUsed }
+                : { lastUsed: reduction.lastUsed }),
             },
             reduction.modelId,
           )

@@ -4,10 +4,11 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import { resolveModelSelectionFromDirective } from "../auto-reply/reply/directive-handling.model-selection.js";
 import { parseInlineSessionDirectives } from "../auto-reply/reply/directive-handling.parse.js";
@@ -119,7 +120,7 @@ function observeWizardSettlement(signal: AbortSignal) {
     },
     wait: () => withinTest(settled.promise, signal),
     checkpoint: (gate: Promise<void>, message: string) =>
-      withinTest(awaitGateBeforeSettlement(gate, settled.promise, message), signal),
+      waitForGate(gate, settled.promise, message, signal),
     [Symbol.dispose]: () => observer.mockRestore(),
   };
 }
@@ -477,27 +478,22 @@ it("rejects a pin whose identity changed before an awaited account read was acce
     const { authProfileId } = await connectAccount(owner);
     const client = operator(owner);
     const context = accountContext(client);
-    const scanned = createDeferredCore();
-    const consume = createDeferredCore();
+    const scannedGate = createEnteredGate();
     const read = stateReads.executeExistingOpenClawStateRead;
     vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(async (...args) => {
       const result = await read(...args);
       if (args[1].type === "userModelAccounts.summary") {
-        scanned.resolve();
-        await consume.promise;
+        await scannedGate.hold();
       }
       return result;
     });
     const pending = preparePersonalModelAccountSelection({ client, context }, authProfileId);
     const refused = expect(pending).rejects.toBeInstanceOf(ModelAccountConnectAuthorityError);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(scanned.promise, pending, "Pin settled before its account read"),
-        signal,
-      );
+      await scannedGate.waitForEntry(pending, "Pin settled before its account read", signal);
       linkEmail("pin-read-owner@example.test", successor);
     } finally {
-      consume.resolve();
+      scannedGate.release();
     }
     await refused;
   }));
@@ -522,13 +518,11 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
     const context = accountContext(client, undefined, () => clients.has(client));
     const changed = createDeferredCore();
     const settlement = observeWizardSettlement(signal);
-    const committed = createDeferredCore();
-    const deliverCommit = createDeferredCore();
+    const committedGate = createEnteredGate();
     probe.command(stateWorker, async (command, executeOptions, scope) => {
       const result = await scope.execute(command, executeOptions);
       if (command.type === "userProfiles.modelAccount.connect") {
-        committed.resolve();
-        await deliverCommit.promise;
+        await committedGate.hold();
       }
       return result;
     });
@@ -561,13 +555,13 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
       });
       assert(isRecord(started) && typeof started.connectId === "string");
       await settlement.checkpoint(
-        committed.promise,
+        committedGate.entered,
         "Personal account sign-in settled before committing",
       );
       expect(await rpc("users.authConnect.cancel", { connectId: started.connectId })).toEqual({
         status: "cancelled",
       });
-      deliverCommit.resolve();
+      committedGate.release();
       await settlement.checkpoint(
         changed.promise,
         "Personal account sign-in settled without publishing a connected account",
@@ -607,7 +601,7 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
       await expect(staleStatus).rejects.toBeInstanceOf(ModelAccountConnectAuthorityError);
       expect(sql.queries).toEqual([]);
     } finally {
-      deliverCommit.resolve();
+      committedGate.release();
       sql.restore();
       settlement[Symbol.dispose]();
       await service.stop();

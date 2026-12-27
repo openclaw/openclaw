@@ -76,10 +76,10 @@ vi.mock("./cli-runner/execute.runtime.js", () => ({
   executePreparedCliRun: executeMock,
 }));
 
-vi.mock("./cli-runner/cli-live-session-registry.js", () => ({
+vi.mock("./cli-runner/cli-live-session-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cli-runner/cli-live-session-registry.js")>()),
   closeCliLiveSession: closeSessionMock,
   getCliLiveSessionGeneration: vi.fn(() => undefined),
-  hasCliLiveSession: vi.fn(() => false),
   acceptsCliLiveSession: vi.fn(() => false),
 }));
 
