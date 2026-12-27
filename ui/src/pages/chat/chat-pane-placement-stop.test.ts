@@ -207,7 +207,7 @@ describe("chat pane worker stop", () => {
     stop?.click();
     const actions = await waitForConfirmDialogActions();
     expect(document.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "This session stops working on this device. If its latest files can’t be saved first, they’re discarded.",
+      "This session stops working on this device. Unsaved files are discarded.",
     );
     expect(actions.querySelector(".btn.danger [aria-hidden=false]")?.textContent?.trim()).toBe(
       "Stop",
