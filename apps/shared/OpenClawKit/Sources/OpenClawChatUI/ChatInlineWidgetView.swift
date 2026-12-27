@@ -297,8 +297,17 @@ struct ChatInlineWidgetView: View {
     let widgetID: ChatInlineWidgetID
     #if os(iOS)
     @Environment(\.chatWidgetPages) private var widgetPages
+    @Environment(\.chatArtifactStage) private var sharedStage
+    @State private var ownStage = OpenClawChatArtifactStage(coversChat: true)
     @State private var presentation = ChatInlineWidgetPresentation()
-    @State private var expandedHost: ChatInlineWidgetHost?
+
+    private var stage: OpenClawChatArtifactStage {
+        self.sharedStage ?? self.ownStage
+    }
+
+    private var isStaged: Bool {
+        self.stage.artifact?.widgetID == self.widgetID
+    }
     #endif
 
     private var resolverReady: Bool {
@@ -415,10 +424,7 @@ struct ChatInlineWidgetView: View {
                 }
             }
             #if os(iOS)
-            .sheet(item: Binding(
-                get: { self.expandedHost == nil ? self.sharedImage : nil },
-                set: { self.sharedImage = $0 }))
-            { item in
+            .sheet(item: self.$sharedImage) { item in
                 ChatInlineWidgetShareSheet(image: item.image)
             }
             #endif
@@ -461,48 +467,55 @@ struct ChatInlineWidgetView: View {
     private func interactiveWidget(resource: OpenClawChatWidgetResource) -> some View {
         self.renderedWidget(resource: resource)
             .overlay(alignment: .topTrailing) {
-                Button {
-                    self.expandedHost = self.presentation.host
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(OpenClawChatTypography.captionSemiBold)
-                        .frame(width: 28, height: 28)
-                        .modifier(ChatImageViewerGlass())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                if !self.isStaged {
+                    Button(action: self.expand) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(OpenClawChatTypography.captionSemiBold)
+                            .frame(width: 28, height: 28)
+                            .modifier(ChatImageViewerGlass())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(OpenClawChatTheme.assistantText)
+                    .accessibilityLabel("Expand widget")
+                    .accessibilityValue(Text(verbatim: self.widgetTitle ?? ""))
+                    .accessibilityIdentifier("chat-widget-expand")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(OpenClawChatTheme.assistantText)
-                .accessibilityLabel("Expand widget")
-                .accessibilityValue(Text(verbatim: self.widgetTitle ?? ""))
-                .accessibilityIdentifier("chat-widget-expand")
             }
-            .fullScreenCover(item: self.$expandedHost) { host in
-                NavigationStack {
-                    ChatExpandedWidgetDocument(host: host)
-                        .ignoresSafeArea(edges: .bottom)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button {
-                                    self.expandedHost = nil
-                                } label: {
-                                    Image(systemName: "xmark")
-                                }
-                                .accessibilityLabel("Close")
-                                .accessibilityIdentifier("chat-widget-close")
-                            }
-                            ToolbarItem(placement: .primaryAction) {
-                                Menu { self.exportActions } label: {
-                                    Image(systemName: "ellipsis")
-                                }
-                                .accessibilityLabel("More options")
-                                .accessibilityIdentifier("chat-widget-more")
-                            }
-                        }
+            .overlay {
+                if self.isStaged { self.stagedPlaceholder }
+            }
+            .openClawChatArtifactCover(self.ownStage)
+    }
+
+    private var stagedPlaceholder: some View {
+        Button(action: self.stage.reveal) {
+            VStack(spacing: 6) {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(OpenClawChatTypography.body)
+                    .accessibilityHidden(true)
+                if let widgetTitle {
+                    Text(verbatim: widgetTitle)
+                        .font(OpenClawChatTypography.footnote)
+                        .fontWeight(.semibold)
+                        .lineLimit(1)
                 }
-                .sheet(item: self.$sharedImage) { ChatInlineWidgetShareSheet(image: $0.image) }
+                Text("Already open")
+                    .font(OpenClawChatTypography.footnote)
             }
+            .foregroundStyle(OpenClawChatTheme.muted)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat-widget-staged")
+    }
+
+    private func expand() {
+        guard let page = self.presentation.host?.page else { return }
+        self.stage.present(ChatArtifact(title: self.widgetTitle, content: .widget(page)))
     }
     #endif
 
@@ -691,9 +704,6 @@ struct ChatInlineWidgetView: View {
     private func setResolvedResource(_ resource: OpenClawChatWidgetResource?) {
         #if canImport(WebKit) && (os(iOS) || os(macOS))
         if self.resolvedResource != resource || resource == nil {
-            #if os(iOS)
-            self.expandedHost = nil
-            #endif
             self.snapshotRequest = nil
         }
         #endif
@@ -784,7 +794,7 @@ struct ChatInlineWidgetContentProcessRecovery {
 }
 
 @MainActor
-private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDelegate {
+final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDelegate {
     var resource: OpenClawChatWidgetResource {
         didSet {
             if self.resource != oldValue {
@@ -798,6 +808,7 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
     #if os(iOS)
     fileprivate enum DocumentState { case provisional, committed, failed }
     weak var pageRegistry: ChatInlineWidgetPageRegistry?
+    var closeStage: (() -> Void)?
     fileprivate var documentState = DocumentState.provisional {
         // A detached navigation can finish after the reader has stopped scrolling.
         didSet { self.pageRegistry?.retireIneligiblePages() }
@@ -827,6 +838,7 @@ private final class ChatInlineWidgetNavigationDelegate: NSObject, WKNavigationDe
     private func failNavigation() {
         #if os(iOS)
         self.documentState = .failed
+        self.closeStage?()
         #endif
         self.onFailure()
     }
@@ -1001,7 +1013,7 @@ final class ChatInlineWidgetPageRegistry {
     // Two entries cover adjacent cells being replaced in a single List update, without keeping
     // browser history. A completed page stays near its last host for a short scroll back.
     private static let capacity = 2
-    private var entries: [ChatInlineWidgetPage] = []
+    private(set) var entries: [ChatInlineWidgetPage] = []
     private var reader = ChatWidgetReaderPosition(distanceFromEnd: 0, viewportHeight: 0)
 
     func readerMoved(to position: ChatWidgetReaderPosition) {
@@ -1016,24 +1028,36 @@ final class ChatInlineWidgetPageRegistry {
     }
 
     private func shouldRetire(_ page: ChatInlineWidgetPage) -> Bool {
-        guard page.webView.superview == nil else { return false }
+        guard !page.isStaged, page.webView.superview == nil else { return false }
         switch page.delegate.documentState {
         case .failed: return true
         case .provisional: return false
         case .committed:
             // Keep the neighboring screenful on either side. Beyond two viewport heights from
             // the last mount the reader has passed the intervening screenful entirely.
-            return abs(self.reader.distanceFromEnd - page.mountedDistanceFromEnd) > 2 * self.reader.viewportHeight
+            return !page.awaitsRow &&
+                abs(self.reader.distanceFromEnd - page.mountedDistanceFromEnd) > 2 * self.reader.viewportHeight
         }
     }
 
     var scope: ChatInlineWidgetScope? {
         didSet {
             guard self.scope != oldValue else { return }
-            for page in self.entries {
-                page.retireIfDetached()
+            self.retirePages { page in
+                (page.isStaged || page.awaitsRow) && (self.scope == nil || page.id.scope == self.scope)
             }
-            self.entries.removeAll()
+        }
+    }
+
+    func removeAll() {
+        self.retirePages { _ in false }
+    }
+
+    private func retirePages(keeping isKept: (ChatInlineWidgetPage) -> Bool) {
+        let retired = self.entries.filter { !isKept($0) }
+        self.entries.removeAll { !isKept($0) }
+        for page in retired {
+            page.retireIfDetached()
         }
     }
 
@@ -1048,9 +1072,9 @@ final class ChatInlineWidgetPageRegistry {
                 self.entries.append(existing)
                 return existing
             }
-            existing.retireIfDetached()
+            existing.abandon()
         }
-        if self.entries.count == Self.capacity { self.entries.removeFirst().retireIfDetached() }
+        self.trim(to: Self.capacity - 1)
         let page = ChatInlineWidgetPage(widget)
         page.delegate.pageRegistry = self
         page.mountedDistanceFromEnd = self.reader.distanceFromEnd
@@ -1060,7 +1084,26 @@ final class ChatInlineWidgetPageRegistry {
 
     fileprivate func remove(_ id: ChatInlineWidgetID) {
         guard let index = self.entries.firstIndex(where: { $0.id == id }) else { return }
-        self.entries.remove(at: index).retireIfDetached()
+        self.entries.remove(at: index).abandon()
+    }
+
+    fileprivate func claim(_ page: ChatInlineWidgetPage) {
+        guard page.id.scope == self.scope, !self.entries.contains(where: { $0.id == page.id }) else { return }
+        self.entries.append(page)
+    }
+
+    fileprivate func returned(_ page: ChatInlineWidgetPage) {
+        guard let index = self.entries.firstIndex(where: { $0 === page }) else { return }
+        self.entries.append(self.entries.remove(at: index))
+        self.trim(to: Self.capacity)
+    }
+
+    private func trim(to limit: Int) {
+        while self.entries.count(where: { !$0.isStaged }) > limit,
+              let oldest = self.entries.firstIndex(where: { !$0.isStaged })
+        {
+            self.entries.remove(at: oldest).retireIfDetached()
+        }
     }
 
     fileprivate func detached(_ page: ChatInlineWidgetPage) {
@@ -1073,54 +1116,116 @@ final class ChatInlineWidgetPageRegistry {
 }
 
 @MainActor
-private final class ChatInlineWidgetPage {
+final class ChatInlineWidgetPage {
     var mountedDistanceFromEnd: CGFloat = 0
+    private(set) var isStaged = false
+    private(set) var awaitsRow = false
+    fileprivate(set) weak var inlineHost: ChatInlineWidgetContainer?
     let id: ChatInlineWidgetID
     let allowsScripts: Bool
     let webView: WKWebView
     let delegate: ChatInlineWidgetNavigationDelegate
 
-    init(_ widget: ChatInlineWidgetWebView) {
+    fileprivate init(_ widget: ChatInlineWidgetWebView) {
         self.id = widget.widgetID
         self.allowsScripts = widget.allowsScripts
         self.delegate = widget.makeNavigationDelegate()
         self.webView = widget.makeWebView(coordinator: self.delegate)
     }
 
+    private var closeStage: (() -> Void)? {
+        get { self.delegate.closeStage }
+        set { self.delegate.closeStage = newValue }
+    }
+
+    func capture(
+        _ action: ChatInlineWidgetSnapshotRequest.Action,
+        onSnapshot: @escaping @MainActor @Sendable (ChatInlineWidgetSnapshotOutcome) -> Void)
+    {
+        let request = ChatInlineWidgetSnapshotRequest(
+            action: action,
+            generation: UUID(),
+            resource: self.delegate.resource)
+        self.delegate.snapshotCapture.capture(
+            request,
+            from: self.webView,
+            generation: request.generation,
+            resource: request.resource,
+            onSnapshot: onSnapshot)
+    }
+
+    func attach(to container: ChatInlineWidgetContainer) {
+        self.awaitsRow = false
+        container.addSubview(self.webView)
+        container.setNeedsLayout()
+    }
+
+    func stage(onClose close: @escaping () -> Void) {
+        self.isStaged = true
+        self.closeStage = close
+        self.delegate.pageRegistry?.claim(self)
+    }
+
+    func returnInline() {
+        self.isStaged = false
+        self.closeStage = nil
+        self.delegate.snapshotCapture.invalidate()
+        if let inlineHost {
+            self.attach(to: inlineHost)
+        } else {
+            self.awaitsRow = true
+            self.webView.removeFromSuperview()
+            self.detach()
+        }
+        self.delegate.pageRegistry?.returned(self)
+    }
+
+    fileprivate func abandon() {
+        guard self.isStaged else { return self.retireIfDetached() }
+        Task { self.closeStage?() }
+    }
+
+    fileprivate func detach() {
+        self.delegate.snapshotCapture.invalidate()
+        self.delegate.onFailure = {}
+        self.delegate.onSnapshot = { _ in }
+        if let registry = self.delegate.pageRegistry { registry.detached(self) } else { self.retireIfDetached() }
+    }
+
     func retireIfDetached() {
-        guard self.webView.superview == nil else { return }
+        guard !self.isStaged, self.webView.superview == nil else { return }
         ChatInlineWidgetWebView.dismantleWebView(self.webView, coordinator: self.delegate)
+    }
+}
+
+class ChatInlineWidgetContainer: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !self.bounds.isEmpty else { return }
+        for case let webView as WKWebView in self.subviews {
+            webView.frame = self.bounds
+        }
     }
 }
 
 /// Each representable owns its container. SwiftUI can dismantle the old container after the page
 /// has moved into its replacement; that teardown must not cancel the new host's navigation.
 @MainActor
-private final class ChatInlineWidgetHost: UIView, Identifiable {
+private final class ChatInlineWidgetHost: ChatInlineWidgetContainer {
     let page: ChatInlineWidgetPage
-    weak var registry: ChatInlineWidgetPageRegistry?
-    weak var expandedContainer: UIView?
-    var mounted = true
 
-    init(page: ChatInlineWidgetPage, registry: ChatInlineWidgetPageRegistry?) {
+    init(page: ChatInlineWidgetPage) {
         self.page = page
-        self.registry = registry
         super.init(frame: .zero)
-        page.webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        self.attachDocument(to: self)
+        page.inlineHost = self
+        if !page.isStaged { page.attach(to: self) }
     }
 
-    func attachDocument(to container: UIView) {
-        self.page.webView.frame = container.bounds
-        container.addSubview(self.page.webView)
-    }
-
-    func detachDocument() {
+    func dismantle() {
+        if self.page.inlineHost === self { self.page.inlineHost = nil }
+        guard self.page.webView.superview === self else { return }
         self.page.webView.removeFromSuperview()
-        self.page.delegate.snapshotCapture.invalidate()
-        self.page.delegate.onFailure = {}
-        self.page.delegate.onSnapshot = { _ in }
-        if let registry { registry.detached(self.page) } else { self.page.retireIfDetached() }
+        self.page.detach()
     }
 
     @available(*, unavailable)
@@ -1134,48 +1239,23 @@ private final class ChatInlineWidgetPresentation {
     weak var host: ChatInlineWidgetHost?
 }
 
-private struct ChatExpandedWidgetDocument: UIViewRepresentable {
-    let host: ChatInlineWidgetHost
-
-    func makeCoordinator() -> ChatInlineWidgetHost {
-        self.host
-    }
-
-    func makeUIView(context _: Context) -> UIView {
-        let container = UIView()
-        self.host.expandedContainer = container
-        self.host.attachDocument(to: container)
-        return container
-    }
-
-    func updateUIView(_: UIView, context _: Context) {}
-
-    static func dismantleUIView(_ container: UIView, coordinator host: ChatInlineWidgetHost) {
-        guard host.page.webView.superview === container else { return }
-        host.expandedContainer = nil
-        if host.mounted { host.attachDocument(to: host) } else { host.detachDocument() }
-    }
-}
-
 extension ChatInlineWidgetWebView: UIViewRepresentable {
     func makeUIView(context _: Context) -> ChatInlineWidgetHost {
         let page = self.pages?.page(for: self) ?? ChatInlineWidgetPage(self)
-        page.delegate.snapshotCapture.invalidate()
-        let host = ChatInlineWidgetHost(page: page, registry: self.pages)
+        if !page.isStaged { page.delegate.snapshotCapture.invalidate() }
+        let host = ChatInlineWidgetHost(page: page)
         self.presentation?.host = host
         return host
     }
 
     func updateUIView(_ host: ChatInlineWidgetHost, context _: Context) {
-        guard let container = host.page.webView.superview,
-              container === host || container === host.expandedContainer else { return }
+        if host.page.inlineHost === host { host.page.delegate.onFailure = self.onFailure }
+        guard host.page.webView.superview === host else { return }
         self.updateWebView(host.page.webView, coordinator: host.page.delegate)
     }
 
     static func dismantleUIView(_ host: ChatInlineWidgetHost, coordinator _: Void) {
-        host.mounted = false
-        guard host.page.webView.superview === host else { return }
-        host.detachDocument()
+        host.dismantle()
     }
 }
 #elseif os(macOS)
@@ -1199,12 +1279,12 @@ extension ChatInlineWidgetWebView: NSViewRepresentable {
 #endif
 
 #if os(iOS)
-private struct ChatInlineWidgetSharedImage: Identifiable {
+struct ChatInlineWidgetSharedImage: Identifiable {
     let id = UUID()
     let image: UIImage
 }
 
-private struct ChatInlineWidgetShareSheet: UIViewControllerRepresentable {
+struct ChatInlineWidgetShareSheet: UIViewControllerRepresentable {
     let image: UIImage
 
     func makeUIViewController(context _: Context) -> UIActivityViewController {

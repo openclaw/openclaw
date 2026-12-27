@@ -313,7 +313,7 @@ extension OpenClawChatViewModel {
     }
 
     func refreshAfterSessionCut(branchSwitch: Bool) -> Task<Void, Never> {
-        self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+        self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
         self.replyTarget = nil
         self.narration = ChatNarration()
         self.runMessageScopesByRunID.removeAll()
