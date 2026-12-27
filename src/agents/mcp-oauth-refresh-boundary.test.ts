@@ -184,6 +184,7 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     "retains a rotation across a local error %s commit",
     async (when) => {
       seed();
+      let interrupted = false;
       const mutate = oauthStore.mutateMcpOAuthStore;
       using spy = vi
         .spyOn(oauthStore, "mutateMcpOAuthStore")
@@ -195,14 +196,30 @@ describe("real MCP SDK token HTTP and durable owner", () => {
           if (when === "after") {
             await mutate(...args);
           }
+          interrupted = true;
           throw new Error("synthetic local write interruption");
         });
-      const fetchFn = vi.fn<typeof fetch>(async () => tokens());
+      const requests: string[] = [];
+      const body = await tokens().text();
+      const server = createServer((request, response) => {
+        requests.push(request.method ?? "");
+        request.resume();
+        response.writeHead(200, { "content-type": "application/json" }).end(body);
+      });
+      const resourceUrl = await listenLoopback(server);
+      onTestFinished(() => closeHttpServer(server));
+      const guarded = buildMcpOAuthHttpFetch({ resourceUrl, dedicatedConnection: true });
+      const fetchFn = vi.fn<typeof fetch>(async (url, init) => {
+        expect(resolveRequestUrl(url)).toBe(endpoint);
+        return guarded(resourceUrl, init);
+      });
       await expect(refresh(fetchFn)).resolves.toBe("synthetic-new-access");
+      expect(interrupted).toBe(true);
       await reopen();
       expect((await read()).tokens?.refresh_token).toBe("synthetic-new-refresh");
       await expect(refresh(fetchFn)).resolves.toBe("synthetic-new-access");
       expect(fetchFn).toHaveBeenCalledOnce();
+      expect(requests).toEqual(["POST"]);
     },
   );
 
