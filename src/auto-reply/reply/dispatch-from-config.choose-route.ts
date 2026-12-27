@@ -139,6 +139,10 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     finalReplyDeliveryStarted && !requiresDurableToolResultDelivery(payload);
   const { flushPendingCommentaryProgress, noteCommentaryProgress } =
     createDispatchCommentaryProgress({
+      usePlainCommentary: () =>
+        replyOptions?.groupedToolProgress === true &&
+        !shouldRouteToOriginating &&
+        state.sourceReplyDeliveryMode === "message_tool_only",
       shouldSendToolSummaries: shouldSendToolSummariesAsync,
       shouldSuppressDelivery: shouldSuppressProgressDelivery,
       isAborted: () => state.isDispatchOperationAborted(),

@@ -5,6 +5,8 @@ import {
   expect,
   it,
   createProjector,
+  createParams,
+  vi,
 } from "./event-projector.test-harness.js";
 import * as h from "./event-projector.test-harness.js";
 import {
@@ -26,6 +28,209 @@ function execOutput(callId: string, error: string) {
 registerCodexEventProjectorTestLifecycle();
 
 describe("Codex Code Mode transcript projection", () => {
+  it("groups identified subtools without reporting their successful exec transport as a fourth tool", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      groupedToolProgress: true,
+      verboseLevel: "on",
+      onToolResult,
+    });
+    for (const id of ["a", "b", "c"]) {
+      projector.recordDynamicToolCall({ callId: id, tool: "lookup", arguments: {} });
+      projector.recordDynamicToolResult({
+        callId: id,
+        tool: "lookup",
+        success: id !== "b",
+        contentItems: [],
+      });
+    }
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: {
+        type: "custom_tool_call",
+        call_id: "outer",
+        name: "exec",
+        input: "text(await tools.lookup({}))",
+      },
+    });
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: {
+        type: "custom_tool_call_output",
+        call_id: "outer",
+        output: [
+          { type: "input_text", text: "Script completed\nWall time 1.0 seconds\nOutput:\n" },
+        ],
+      },
+    });
+    expect(
+      onToolResult.mock.calls.map(([p]) => [
+        p.channelData?.openclawToolProgressId,
+        p.channelData?.openclawToolActivity?.outcome,
+      ]),
+    ).toEqual([
+      ["tool:a", "running"],
+      ["tool:a", "done"],
+      ["tool:b", "running"],
+      ["tool:b", "failed"],
+      ["tool:c", "running"],
+      ["tool:c", "done"],
+    ]);
+    expect(fixture.result(projector).messagesSnapshot).toContainEqual(
+      expect.objectContaining({ role: "toolResult", toolCallId: "outer" }),
+    );
+  });
+  it.each([
+    { verboseLevel: "off", groupedToolProgress: true, statuses: [], output: false },
+    {
+      verboseLevel: "full",
+      groupedToolProgress: true,
+      statuses: ["running", "failed"],
+      output: true,
+    },
+    { verboseLevel: "on", groupedToolProgress: false, statuses: [undefined], output: false },
+  ] as const)(
+    "retains ordinary policy and diagnostics: $verboseLevel, grouped $groupedToolProgress",
+    async ({ verboseLevel, groupedToolProgress, statuses, output }) => {
+      const onToolResult = vi.fn();
+      const projector = await createProjector({
+        ...(await createParams()),
+        messageChannel: groupedToolProgress ? "matrix" : "telegram",
+        verboseLevel,
+        groupedToolProgress,
+        onToolResult,
+      });
+      projector.recordDynamicToolCall({ callId: "f", tool: "lookup", arguments: {} });
+      projector.recordDynamicToolResult({
+        callId: "f",
+        tool: "lookup",
+        success: false,
+        contentItems: [{ type: "inputText", text: "unique lookup diagnostic" }],
+      });
+      const payloads = onToolResult.mock.calls.map(([p]) => p);
+      expect(
+        payloads.filter((p) => !p.isError).map((p) => p.channelData?.openclawToolActivity?.outcome),
+      ).toEqual(statuses);
+      expect(
+        payloads.some(
+          (p) =>
+            p.isError &&
+            !p.channelData?.openclawToolActivity &&
+            p.text.includes("unique lookup diagnostic"),
+        ),
+      ).toBe(output);
+    },
+  );
+
+  it("retains failed or unrecognized code-mode envelopes rather than swallowing diagnostics", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      verboseLevel: "full",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    for (const [id, body] of [
+      ["one", "Script failed\nWall time 0.0 seconds\nOutput:\nunique rejection"],
+      ["two", "unrecognized runtime diagnostic"],
+    ]) {
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call", call_id: id, name: "exec", input: "unknown()" },
+      });
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call_output", call_id: id, output: body },
+      });
+    }
+    const outputs = onToolResult.mock.calls.map(([p]) => p);
+    expect(
+      outputs.map((p) => p.channelData?.openclawToolActivity?.outcome).filter(Boolean),
+    ).toEqual(["running", "failed", "running", "unknown"]);
+    expect(outputs.filter((p) => !p.channelData?.openclawToolActivity).map((p) => p.text)).toEqual([
+      expect.stringContaining("unique rejection"),
+      expect.stringContaining("unrecognized runtime diagnostic"),
+    ]);
+  });
+
+  it("in full mode skips only empty cell envelopes and keeps original diagnostic output", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      verboseLevel: "full",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    for (const [id, text] of [
+      ["empty", ""],
+      ["detail", "separate cell diagnostic"],
+    ]) {
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call", call_id: id, name: "exec", input: "text(0)" },
+      });
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: {
+          type: "custom_tool_call_output",
+          call_id: id,
+          output: "Script completed\nWall time 0.1 seconds\nOutput:\n" + text,
+        },
+      });
+    }
+    expect(
+      onToolResult.mock.calls.map(([p]) => [p.channelData?.openclawToolProgressId, p.text]),
+    ).toEqual([["tool:detail", expect.stringContaining("separate cell diagnostic")]]);
+  });
+
+  it("recognizes the supported cell-overhead timing suffix in wrapper envelopes", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      verboseLevel: "full",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    const overheadHeader =
+      "\nWall time 1.250 seconds (code-mode 0.750 seconds; overhead 0.500 seconds)\nOutput:\n";
+    const signedHeader =
+      "\nWall time 1.250 seconds (code-mode 1.251 seconds; overhead -0.001 seconds)\nOutput:\n";
+    for (const id of ["signed-empty", "signed-failed"]) {
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call", call_id: id, name: "exec", input: "text(0)" },
+      });
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: {
+          type: "custom_tool_call_output",
+          call_id: id,
+          output:
+            (id === "signed-failed" ? "Script failed" : "Script completed") +
+            signedHeader +
+            (id === "signed-failed" ? "signed overhead failure" : ""),
+        },
+      });
+    }
+    for (const [id, text] of [
+      ["empty", "Script completed" + overheadHeader],
+      ["detail", "Script completed" + overheadHeader + "overhead diagnostic"],
+      ["failed", "Script failed" + overheadHeader + "overhead failure"],
+    ]) {
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call", call_id: id, name: "exec", input: "text(0)" },
+      });
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call_output", call_id: id, output: text },
+      });
+    }
+    const outputs = onToolResult.mock.calls.map(([p]) => p);
+    const texts = outputs.map((p) => p.text);
+    expect(texts.some((text) => text.includes("overhead diagnostic"))).toBe(true);
+    expect(texts.some((text) => text.includes("overhead failure"))).toBe(true);
+    expect(texts.filter((text) => text.includes("Script completed"))).toHaveLength(1);
+    expect(texts.some((text) => text.includes("signed overhead failure"))).toBe(true);
+    expect(outputs.find((p) => p.text.includes("overhead failure"))?.isError).toBe(true);
+    expect(outputs.find((p) => p.text.includes("signed overhead failure"))?.isError).toBe(true);
+  });
+
   it("keeps the canonical apply_patch item when it fails", async () => {
     const projector = await createProjector();
     const outerCallId = "code-mode-patch-exec";

@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../reply-payload.js";
 
 export function createDispatchCommentaryProgress(params: {
+  usePlainCommentary: () => boolean;
   shouldSendToolSummaries: () => Promise<boolean>;
   shouldSuppressDelivery: () => Promise<boolean>;
   isAborted: () => boolean;
@@ -18,7 +19,7 @@ export function createDispatchCommentaryProgress(params: {
       return;
     }
     params.assertCurrent();
-    await params.send({ text: `💬 ${text}` });
+    await params.send({ text: params.usePlainCommentary() ? text : `💬 ${text}` });
   };
   const flushPendingCommentaryProgress = async () => {
     const pending = pendingCommentaryProgress;

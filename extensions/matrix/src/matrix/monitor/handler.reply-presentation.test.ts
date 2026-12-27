@@ -17,7 +17,9 @@ import {
 const sendMessageMatrixMock = vi.hoisted(() =>
   vi.fn<typeof import("../send.js").sendMessageMatrix>(),
 );
-const editMessageMatrixMock = vi.hoisted(() => vi.fn(async () => "$edited"));
+const editMessageMatrixMock = vi.hoisted(() =>
+  vi.fn(async (..._args: Parameters<typeof import("../send.js").editMessageMatrix>) => "$edited"),
+);
 const sendSingleTextMessageMatrixMock = vi.hoisted(() =>
   vi.fn(async () => ({ messageId: "$draft1", roomId: "!room" })),
 );
@@ -159,6 +161,75 @@ describe("matrix monitor handler reply presentation", () => {
       type: "message.presentation",
       version: 1,
     });
+  });
+
+  it("edits one quiet event for repeated DM tools, never folding ordinary replies or full output into it", async () => {
+    const ctx = {
+      cfg: { channels: { matrix: {} } },
+      client: {} as MatrixClient,
+      roomId: "!room:example.org",
+      accountId: "ops",
+      streaming: "partial" as const,
+      replyToMode: "off" as const,
+      logVerboseMessage: vi.fn(),
+    };
+    const draftController = await createMatrixDraftController({
+      ...ctx,
+      groupDirectToolProgress: true,
+      messageId: "$msg",
+      previewToolProgressEnabled: true,
+    });
+    const dispatcher = createMatrixReplyDispatcher({
+      ...ctx,
+      draftController,
+      draftStream: draftController.draftStream,
+      prefixOptions: { responsePrefixContextProvider: () => ({}) },
+      humanDelay: undefined,
+      typingCallbacks: createTypingCallbacks({ start: async () => {}, onStartError: vi.fn() }),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      mediaLocalRoots: [],
+    });
+    const tool = (id: string, name: string, outcome: string) =>
+      dispatcher.deliverReply(
+        {
+          text: name,
+          channelData: {
+            openclawToolProgressId: "tool:" + id,
+            openclawToolActivity: { name, outcome },
+          },
+        },
+        { kind: "tool" },
+      );
+    for (const id of ["a", "b", "c"]) {
+      await tool(id, "read", "running");
+      await tool(id, "read", id === "b" ? "failed" : "done");
+    }
+    expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
+    expect(editMessageMatrixMock.mock.calls.at(-1)?.[2]).toMatch(/× 3.*2 done.*1 failed/);
+    const verboseOutput = {
+      text: "Read: distinct diagnostic",
+      channelData: { openclawToolProgressId: "tool:c" },
+    };
+    await dispatcher.deliverReply(verboseOutput, { kind: "tool" });
+    await tool("d", "read", "running");
+    await tool("e", "search", "running");
+    expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(3);
+    editMessageMatrixMock.mockResolvedValueOnce("");
+    await tool("e", "search", "done");
+    sendSingleTextMessageMatrixMock.mockRejectedValueOnce(new Error("First notice failed"));
+    await tool("f", "lookup", "running");
+    await dispatcher.deliverReply({ text: "Still checking." }, { kind: "tool" });
+    await tool("f", "lookup", "done");
+    expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(4);
+    await dispatcher.deliverReply({ text: "The answer" }, { kind: "final" });
+    draftController.finishToolGroups();
+    expect(sendMessageMatrixMock.mock.calls.map((c) => c[1])).toEqual([
+      "Read: distinct diagnostic",
+      "search",
+      "lookup",
+      "Still checking.",
+      "The answer",
+    ]);
   });
 
   it.each(["controls", "answer"] as const)("edits a live preview for %s", async (kind) => {

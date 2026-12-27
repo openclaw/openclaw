@@ -220,6 +220,10 @@ export async function runEmbeddedFallbackCandidate(
           return !channel || isMarkdownCapableMessageChannel(channel) ? "markdown" : "plain";
         })(),
         toolProgressDetail: turn.toolProgressDetail,
+        groupedToolProgress:
+          turn.opts?.groupedToolProgress === true &&
+          (sourceReplyDeliveryRuntime?.currentMode ??
+            turn.followupRun.run.sourceReplyDeliveryMode) === "message_tool_only",
         toolAuthorityFingerprint: turn.replyOperation?.toolAuthorityFingerprint,
         deferTerminalLifecycle: true,
         onAttemptStart: lifecycleBackstop.beginAttempt,

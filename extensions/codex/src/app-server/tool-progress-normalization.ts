@@ -28,3 +28,37 @@ export function asCodexToolArguments(
 ): Record<string, unknown> | undefined {
   return isJsonObject(value) ? value : undefined;
 }
+
+type ToolSummaryOptions = Pick<EmbeddedRunAttemptParams, "shouldEmitToolResult" | "verboseLevel">;
+
+export function shouldEmitCodexToolSummary(params: ToolSummaryOptions): boolean {
+  return (
+    params.shouldEmitToolResult?.() ??
+    (params.verboseLevel === "on" || params.verboseLevel === "full")
+  );
+}
+
+type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+
+export function projectCodexChannelToolPreview(
+  params: ToolSummaryOptions &
+    Pick<EmbeddedRunAttemptParams, "groupedToolProgress" | "onToolResult">,
+  event: AgentEvent,
+): AgentEvent {
+  const { data } = event;
+  if (
+    !params.groupedToolProgress ||
+    !params.onToolResult ||
+    event.stream !== "item" ||
+    data.kind !== "tool" ||
+    typeof data.toolCallId !== "string" ||
+    data.itemId !== `tool:${data.toolCallId}` ||
+    data.status === "blocked" ||
+    data.approvalId ||
+    data.approvalSlug ||
+    !shouldEmitCodexToolSummary(params)
+  ) {
+    return event;
+  }
+  return { ...event, data: { ...data, suppressChannelProgress: true } };
+}

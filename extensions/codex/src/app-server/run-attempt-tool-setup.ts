@@ -61,6 +61,7 @@ import {
 } from "./scheduled-app-authority.js";
 import { releaseCodexProbeClient } from "./shared-client.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
+import { projectCodexChannelToolPreview } from "./tool-progress-normalization.js";
 import { isCodexWebSocketOpenFailure } from "./transport-websocket.js";
 
 export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
@@ -161,7 +162,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     ...runtimeParams,
     onAgentEvent: (event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0]) => {
       compactionPlanState.record(event);
-      return runtimeParams.onAgentEvent?.(event);
+      return runtimeParams.onAgentEvent?.(projectCodexChannelToolPreview(runtimeParams, event));
     },
     ...(allocateCodexToolOutcomeOrdinal
       ? { allocateToolOutcomeOrdinal: allocateCodexToolOutcomeOrdinal }

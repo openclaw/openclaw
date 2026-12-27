@@ -193,6 +193,7 @@ function prepareParticipant(
         [REPLY_OPERATION_RUN_STATE]: undefined,
         onQueuedFollowupReplyBatch: undefined,
         onQueuedFollowupAdmitted: undefined,
+        createQueuedToolProgress: undefined,
         onQueuedFollowupSettled: undefined,
         queuedDeliveryCorrelations: undefined,
         prepareQueuedOriginReply: undefined,

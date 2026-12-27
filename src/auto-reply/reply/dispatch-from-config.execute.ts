@@ -169,6 +169,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
             ctx,
             {
               ...replyOptions,
+              createQueuedToolProgress: shouldRouteToOriginating
+                ? undefined
+                : replyOptions?.createQueuedToolProgress,
               ...observeAgentRunStart(replyOptions, () => {
                 if (
                   !explicitFollowupStartNotice &&

@@ -23,7 +23,10 @@ import type { HistoryEntry } from "./reply/history.types.js";
 import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-authority.js";
 import type { FollowupQueueDisposition } from "./reply/queue-policy.js";
 import type { TypingController } from "./reply/typing.js";
-import type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types.js";
+import type {
+  AcquireSourceReplySendSlot,
+  SourceReplyDeliveryMode,
+} from "./source-reply-delivery-mode.types.js";
 
 export type { SourceReplyDeliveryMode } from "./source-reply-delivery-mode.types.js";
 export type { FollowupQueueDisposition } from "./reply/queue-policy.js";
@@ -280,6 +283,13 @@ export type GetReplyOptions = {
   onVerboseProgressVisibility?: (isActive: () => boolean) => void;
   onVerboseProgressVisibilityAsync?: (isActive: () => Promise<boolean>) => Promise<void> | void;
   preserveProgressCallbackStartOrder?: boolean;
+  groupedToolProgress?: boolean;
+  createQueuedToolProgress?: () => {
+    acquireSourceReplySendSlot: AcquireSourceReplySendSlot;
+    isFinalDelivered: () => boolean;
+    render: (payload: ReplyPayload) => Promise<"delivered" | "suppressed" | undefined>;
+    close: () => void;
+  };
   onPartialReply?: (
     payload: PartialReplyPayload,
   ) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
@@ -399,6 +409,7 @@ export type GetReplyOptions = {
     adopt: ProgressContinuationCapability["adopt"],
   ) => Promise<boolean> | boolean;
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;
+  acquireSourceReplySendSlot?: AcquireSourceReplySendSlot;
   onObservedReplyDelivery?: () => Promise<void> | void;
   forceToolResultProgress?: boolean;
   disableBlockStreaming?: boolean;

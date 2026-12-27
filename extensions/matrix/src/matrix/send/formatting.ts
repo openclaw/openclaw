@@ -1,6 +1,7 @@
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
 import {
+  formatMatrixToolNotice,
   markdownToMatrixBody,
   markdownToMatrixHtml,
   resolveMatrixMentionsInMarkdown,
@@ -37,9 +38,14 @@ export async function enrichMatrixFormattedContent(params: {
   markdown?: string | null;
   preparedBody?: string;
   includeMentions?: boolean;
+  groupedToolProgress?: boolean;
   tableMode?: MarkdownTableMode;
 }): Promise<void> {
   const markdown = params.markdown ?? "";
+  if (params.groupedToolProgress && params.content.msgtype === MsgType.Notice) {
+    Object.assign(params.content, formatMatrixToolNotice(markdown));
+    return;
+  }
   const body = params.preparedBody ?? markdownToMatrixBody(markdown);
   const { html, mentions } = await (params.includeMentions === false
     ? {

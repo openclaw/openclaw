@@ -248,7 +248,7 @@ export function createMatrixReplyDispatcher(config: {
     draftController.updateDraftFromLatestFullText();
   };
 
-  return {
+  const dispatcher = {
     durable,
     turnDispatcherOptions: {
       ...prefixOptions,
@@ -256,7 +256,10 @@ export function createMatrixReplyDispatcher(config: {
       onReplyStart: typingCallbacks.onReplyStart,
       onIdle: typingCallbacks.onIdle,
     },
-    deliverReply: async (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => {
+    deliverReply: async (
+      payload: ReplyPayload,
+      info: MatrixReplyDispatchInfo,
+    ): Promise<MatrixReplyDeliveryResult> => {
       const createDraftReceipt = (id: string): MessageReceipt =>
         createPreviewMessageReceipt({
           id,
@@ -277,6 +280,15 @@ export function createMatrixReplyDispatcher(config: {
           content,
         };
       };
+      const grouped =
+        info.kind === "tool" ? await draftController.toolGroups?.render(payload) : undefined;
+      if (grouped === "suppressed") {
+        return { visibleReplySent: false, suppression: { reason: "no_visible_result" } };
+      }
+      if (grouped) {
+        return createDraftDeliveryResult(grouped.eventId, grouped.text);
+      }
+      draftController.toolGroups?.boundary();
       const settlesPreview =
         Boolean(draftStream) && info.kind !== "tool" && !payload.isCompactionNotice;
       const ttsSupplement = getReplyPayloadTtsSupplement(payload);
@@ -444,5 +456,19 @@ export function createMatrixReplyDispatcher(config: {
       runtime.error?.(`matrix ${info.kind} reply failed: ${String(err)}`);
     },
     nonFinalReplyDeliveryFailed: () => nonFinalReplyDeliveryFailed,
+  };
+  const groups = draftController.toolGroups;
+  if (!groups) {
+    return dispatcher;
+  }
+  return {
+    ...dispatcher,
+    deliverReply: async (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => {
+      if (info.kind !== "tool") {
+        return await dispatcher.deliverReply(payload, info);
+      }
+      const release = await groups.acquireSendSlot();
+      return await dispatcher.deliverReply(payload, info).finally(release);
+    },
   };
 }

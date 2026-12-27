@@ -39,6 +39,7 @@ import {
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext, refreshQueuedThreadStarter } from "./inbound-meta.js";
+import { resolveFollowupReplyOrigin } from "./origin-routing.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
@@ -491,12 +492,23 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       finishQueuedRead?.(true);
       finishQueuedRead = undefined;
+      let sourceSendSlot =
+        turn.queued.run.sourceReplyDeliveryMode === "message_tool_only"
+          ? params.defaults.opts?.acquireSourceReplySendSlot
+          : undefined;
       const principal = principalAuthority;
       releaseSourceAdmission = async () => {
+        if (sourceSendSlot && operation.acquireSourceReplySendSlot === sourceSendSlot) {
+          delete operation.acquireSourceReplySendSlot;
+        }
         try {
           await releaseInput?.();
         } finally {
-          principal?.release();
+          try {
+            turn.queuedToolProgress?.close();
+          } finally {
+            principal?.release();
+          }
         }
       };
       principalAuthority = undefined;
@@ -595,6 +607,22 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const source = turn.queued.queuedFollowupReplyDisposition;
       if (source?.kind === "deliver" && source.deliver.onYielded) {
         turn.queued.queuedFollowupReplyDisposition = { ...source, sendPolicy: turn.sendPolicy };
+      }
+      if (
+        kind === "queued_followup" &&
+        turn.queued.createQueuedToolProgress &&
+        turn.queued.run.sourceReplyDeliveryMode === "message_tool_only" &&
+        turn.sendPolicy === "allow" &&
+        !source &&
+        !turn.queued.run.internalEventExecution &&
+        turn.queued.currentInboundEventKind !== "room_event" &&
+        resolveFollowupReplyOrigin(turn.queued).sameChannelOrigin
+      ) {
+        turn.queuedToolProgress = turn.queued.createQueuedToolProgress();
+        sourceSendSlot = turn.queuedToolProgress.acquireSourceReplySendSlot;
+      }
+      if (sourceSendSlot) {
+        operation.acquireSourceReplySendSlot = sourceSendSlot;
       }
       queuedFollowupAdmitted = false;
       releaseSourceAdmission = undefined;

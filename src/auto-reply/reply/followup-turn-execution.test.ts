@@ -415,6 +415,75 @@ describe("executeFollowupTurn", () => {
     },
   );
 
+  it("flushes queued grouped commentary before tools and at drain without reusing the closed dispatcher", async () => {
+    const turn = createTurn();
+    turn.queuedToolProgress = {
+      render: vi.fn(),
+      acquireSourceReplySendSlot: async () => () => {},
+      close: vi.fn(),
+      isFinalDelivered: () => false,
+    };
+    const stale = vi.fn();
+    const sent: string[] = [];
+    mockExecution(async ({ opts }) => {
+      const note = (itemId: string, progressText: string) =>
+        opts?.onItemEvent?.({ kind: "preamble", phase: "end", itemId, progressText });
+      await note("1", "Checking.");
+      await opts?.onToolResult?.({ text: "Bash" });
+      await note("1", "Checking.");
+      await note("2", "Both passed.");
+    });
+    const result = await executeTestTurn({
+      turn,
+      opts: { onItemEvent: stale, groupedToolProgress: true, commentaryProgressEnabled: true },
+      onToolResult: async ({ text }) => {
+        sent.push(text ?? "");
+      },
+    });
+    await result.progress.drain();
+    expect(sent).toEqual(["Checking.", "Bash", "Both passed."]);
+    expect(stale).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "serializes queued commentary with an in-flight final (accepted: %s)",
+    async (accepted) => {
+      const turn = createTurn();
+      const events: string[] = [];
+      let final = false;
+      turn.queuedToolProgress = {
+        render: vi.fn(),
+        acquireSourceReplySendSlot: async () => {
+          events.push("acquire");
+          final = accepted;
+          return () => {
+            events.push("release");
+          };
+        },
+        close: vi.fn(),
+        isFinalDelivered: () => final,
+      };
+      mockExecution(async ({ opts }) => {
+        await opts?.onItemEvent?.({
+          kind: "preamble",
+          phase: "end",
+          itemId: "1",
+          progressText: "Checking.",
+        });
+      });
+      const result = await executeTestTurn({
+        turn,
+        opts: { groupedToolProgress: true, commentaryProgressEnabled: true },
+        onToolResult: async () => {
+          await Promise.resolve();
+          events.push("sent");
+        },
+      });
+      await result.progress.drain();
+      expect(events).toEqual(accepted ? ["acquire", "release"] : ["acquire", "sent", "release"]);
+    },
+  );
+
   it("suppresses queued verbose-off preambles with only a static opt-in", async () => {
     const onItemEvent = vi.fn(async () => true as const);
     let preambleVisible: boolean | void = true;
