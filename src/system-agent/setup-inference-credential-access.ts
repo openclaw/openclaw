@@ -24,6 +24,7 @@ import type {
 } from "../agents/auth-profiles/types.js";
 import { recordSetupKeyCheck } from "../agents/auth-profiles/usage.js";
 import { isRejectedApiKeyMessage } from "../agents/failover/message-patterns.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { isMissingSecretRefResolutionError } from "../secrets/resolve-errors.js";
 import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
@@ -33,7 +34,6 @@ import {
   throwIfSetupInferenceCancelled,
   type ActivateSetupInferenceResult,
   type StageContext,
-  type StagedCandidate,
 } from "./setup-inference-core.js";
 
 const rejectedKeyMessages = ["api_key_rejected", "api_key_expired"].map((code) =>
@@ -45,15 +45,19 @@ export type SetupCredentialActivationReceipt = {
   assertCurrent: () => void;
 };
 
-export async function withPreparedSetupCredentialAccess(
+function isFailedActivation(
+  result: unknown,
+): result is Extract<ActivateSetupInferenceResult, { ok: false }> {
+  return typeof result === "object" && result !== null && "ok" in result && result.ok === false;
+}
+
+export async function withPreparedSetupCredentialAccess<T>(
   ctx: StageContext,
-  staged: StagedCandidate,
+  target: { config: OpenClawConfig; modelRef?: string },
   profileId: string,
-  verify: (runtimeCredential?: SetupRuntimeCredential) => Promise<ActivateSetupInferenceResult>,
-  failure: (
-    result: Extract<ActivateSetupInferenceResult, { ok: false }>,
-  ) => ActivateSetupInferenceResult,
-): Promise<ActivateSetupInferenceResult> {
+  verify: (runtimeCredential?: SetupRuntimeCredential) => Promise<T>,
+  failure: (result: Extract<ActivateSetupInferenceResult, { ok: false }>) => T,
+): Promise<T> {
   const { params } = ctx;
   const access = { profileId, agentDir: ctx.agentDir, signal: params.signal };
   return await withSetupCredentialAccess(access, async () => {
@@ -62,7 +66,8 @@ export async function withPreparedSetupCredentialAccess(
     const credential = store.profiles[profileId];
     const check = async (runtimeCredential?: SetupRuntimeCredential) => {
       const result = await verify(runtimeCredential);
-      if (result.ok || credential?.type !== "api_key") {
+      const { config, modelRef } = target;
+      if (!modelRef || !isFailedActivation(result) || credential?.type !== "api_key") {
         return result;
       }
       const rejected =
@@ -76,8 +81,8 @@ export async function withPreparedSetupCredentialAccess(
           store,
           profileId,
           agentDir: ctx.agentDir,
-          config: staged.config,
-          model: parseInferenceRef(staged.modelRef),
+          config,
+          model: parseInferenceRef(modelRef),
           rejected: true,
         });
       }
@@ -89,7 +94,7 @@ export async function withPreparedSetupCredentialAccess(
         : credential?.type === "token"
           ? (credential.tokenRef ?? credential.token)
           : undefined;
-    const ref = parseSecretRef(refInput, staged.config.secrets?.defaults);
+    const ref = parseSecretRef(refInput, target.config.secrets?.defaults);
     if (!credential || !ref) {
       return await check();
     }
@@ -106,7 +111,7 @@ export async function withPreparedSetupCredentialAccess(
     let prepared: Awaited<ReturnType<typeof prepareSecretsRuntimeSnapshot>>;
     try {
       prepared = await prepareSecretsRuntimeSnapshot({
-        config: staged.config,
+        config: target.config,
         agentDirs: [ctx.agentDir],
         includeConfigRefs: false,
         loadAuthStore: () => ({ version: 1, profiles: { [profileId]: structuredClone(source) } }),

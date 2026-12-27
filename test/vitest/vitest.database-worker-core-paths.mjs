@@ -1225,6 +1225,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/system-agent/setup-inference.provider-install-owner.test.ts",
   "src/system-agent/setup-inference.groq-external.integration.test.ts",
   "src/system-agent/setup-inference.cold-catalog.integration.test.ts",
+  "src/system-agent/setup-inference.llmman.integration.test.ts",
   "src/system-agent/setup-inference-activate.test.ts",
   "src/system-agent/setup-inference-activate.errors.test.ts",
   "src/system-agent/setup-inference-activate.utility.test.ts",
