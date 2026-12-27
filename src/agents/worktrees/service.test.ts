@@ -340,6 +340,7 @@ exec git-upload-pack "$1"
 
     it("attaches the branch Git created when the config stays locked", async () => {
       await addRemote(root, repo);
+      await git(repo, "config", "branch.openclaw/config-locked.old.remote", "origin");
       const before = await branches();
       const lock = await holdLock();
       const warnings = createWarnLogCapture("worktree-config-locked");
@@ -434,44 +435,82 @@ exec git-upload-pack "$1"
       }
     });
 
-    it("refuses to attach a branch whose saved upstream is another ref", async () => {
+    it.each<[string, string[], [string, string][]]>([
+      [
+        "two merge entries",
+        ["remote", "merge"],
+        [
+          ["remote", "origin"],
+          ["merge", "refs/heads/main"],
+          ["merge", "refs/heads/release"],
+        ],
+      ],
+      [
+        "the requested base as upstream",
+        ["remote", "merge"],
+        [
+          ["remote", "origin"],
+          ["merge", "refs/heads/main"],
+        ],
+      ],
+      ["only pushRemote", ["pushremote"], [["pushRemote", "origin"]]],
+      ["only rebase", ["rebase"], [["rebase", "true"]]],
+    ])("keeps but does not attach a branch with %s saved", async (_, keys, settings) => {
       await addRemote(root, repo);
-      await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
-      await git(repo, "config", "branch.openclaw/config-conflict.remote", "origin");
-      await git(repo, "config", "branch.openclaw/config-conflict.merge", "refs/heads/release");
+      for (const [key, value] of settings) {
+        await git(repo, "config", "--add", `branch.openclaw/config-saved.${key}`, value);
+      }
       const lock = await holdLock();
       const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
       try {
         await expect(
-          service.create({ repoRoot: repo, name: "config-conflict", baseRef: "origin/main" }),
-        ).rejects.toThrow("already tracks refs/remotes/origin/release, so it was not attached");
+          service.create({ repoRoot: repo, name: "config-saved", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          `it has saved settings (${keys.map((key) => `branch.openclaw/config-saved.${key}`).join(", ")})`,
+        );
         expect(registrations(command)).toEqual(["create"]);
-        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-conflict");
+        expect(await git(repo, "rev-parse", "refs/heads/openclaw/config-saved")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-saved");
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
       } finally {
         await fs.rm(lock, { force: true });
       }
     });
 
-    it("attaches a branch whose saved upstream is the requested base", async () => {
+    it("names the kept branch and a retry that works while the config stays locked", async () => {
       await addRemote(root, repo);
-      await git(repo, "config", "branch.openclaw/config-same.remote", "origin");
-      await git(repo, "config", "branch.openclaw/config-same.merge", "refs/heads/main");
+      await git(repo, "config", "branch.openclaw/config-kept.pushRemote", "origin");
       const lock = await holdLock();
-      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
       try {
-        const created = await service.create({
+        await expect(
+          service.create({ repoRoot: repo, name: "config-kept", baseRef: "origin/main" }),
+        ).rejects.toThrow(
+          "Managed worktree branch openclaw/config-kept was created and kept, but not attached because it has saved settings (branch.openclaw/config-kept.pushremote). Retry with a different worktree name, or omit the name to generate one;",
+        );
+        await expect(
+          service.create({ repoRoot: repo, name: "config-kept", baseRef: "origin/main" }),
+        ).rejects.toThrow("branch already exists: openclaw/config-kept");
+        const renamed = await service.create({
           repoRoot: repo,
-          name: "config-same",
+          name: "config-kept-2",
           baseRef: "origin/main",
         });
-        expect(registrations(command)).toEqual(["create", "attach"]);
-        expect(await upstreamOf(created.path)).toBe("origin/main");
+        expect(await git(renamed.path, "symbolic-ref", "HEAD")).toBe(
+          "refs/heads/openclaw/config-kept-2",
+        );
+        const generated = await service.create({ repoRoot: repo, baseRef: "origin/main" });
+        expect(await git(generated.path, "rev-parse", "HEAD")).toBe(
+          await git(repo, "rev-parse", "origin/main"),
+        );
+        expect(await fs.readFile(lock, "utf8")).toBe("held\n");
       } finally {
         await fs.rm(lock, { force: true });
       }
     });
 
-    it("leaves a branch moved by another writer and returns the lock error", async () => {
+    it("keeps a branch moved by another writer and names the next step", async () => {
       await addRemote(root, repo);
       await git(repo, "config", "core.logAllRefUpdates", "false");
       const moved = await git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved");
@@ -483,7 +522,9 @@ exec git-upload-pack "$1"
       try {
         await expect(
           service.create({ repoRoot: repo, name: "config-moved", baseRef: "origin/main" }),
-        ).rejects.toThrow("could not lock config file");
+        ).rejects.toThrow(
+          /could not lock config file[\s\S]*openclaw\/config-moved was created and kept, but not attached because it no longer points at the requested base\. Retry with a different worktree name/u,
+        );
         expect(registrations(command)).toEqual(["create"]);
         expect(await git(repo, "rev-parse", ref)).toBe(moved);
         expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-moved");

@@ -437,25 +437,30 @@ async function attachConfigLockedBranch(
     options,
   );
   const commit = tip.stdout.trim();
-  if (tip.code !== 0 || base.code !== 0 || commit !== base.stdout.trim()) {
+  if (tip.code !== 0 || base.code !== 0) {
     return undefined;
   }
   const config = path.join(input.commonDir, "config");
-  const tracked = await runGit(
+  const refuse = (reason: string) => ({
+    refusal: `Managed worktree branch ${branch} was created and kept, but not attached because ${reason}. Retry with a different worktree name, or omit the name to generate one; ${config}.lock was left in place.`,
+  });
+  if (commit !== base.stdout.trim()) {
+    return refuse("it no longer points at the requested base");
+  }
+  const prefix = `branch.${branch}.`;
+  const keys = await runGit(
     input.repoRoot,
-    ["for-each-ref", "--format=%(upstream)", `refs/heads/${branch}`],
+    ["config", "--name-only", "--get-regexp", "^branch\\."],
     options,
   );
-  const requested = await runGit(
-    input.repoRoot,
-    ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", baseOperand],
-    options,
-  );
-  const upstream = tracked.stdout.trim();
-  if (tracked.code !== 0 || (upstream && upstream !== requested.stdout.trim())) {
-    return {
-      refusal: `Managed worktree branch ${branch} already tracks ${upstream || "an unknown upstream"}, so it was not attached; retry after ${config}.lock is released.`,
-    };
+  const saved = keys.stdout
+    .split("\n")
+    .filter((key) => key.startsWith(prefix) && !key.slice(prefix.length).includes("."));
+  if (keys.code !== 0 && keys.code !== 1) {
+    return refuse("its saved branch settings could not be read");
+  }
+  if (saved.length > 0) {
+    return refuse(`it has saved settings (${[...new Set(saved)].join(", ")})`);
   }
   const result = await timeWorktreePreparationPhase("registration", () =>
     runGit(
@@ -468,7 +473,7 @@ async function attachConfigLockedBranch(
     return undefined;
   }
   log.warn(
-    `Managed worktree branch ${branch} was created while ${config} was locked, so its upstream settings may be missing or incomplete; ${config}.lock was left in place.`,
+    `Managed worktree branch ${branch} was created while ${config} was locked, so it has no upstream; ${config}.lock was left in place.`,
   );
   return { result, commit };
 }
