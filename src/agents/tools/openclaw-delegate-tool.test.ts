@@ -85,9 +85,9 @@ function delegate(options: Options = {}) {
 it("shows the requesting agent how to connect a provider without asking for a key", () => {
   const { description } = delegate();
   expect(description).toContain("configure model provider <id>");
-  expect(description).toContain(
-    "config set-ref models.providers.<id>.apiKey <source> <ref-id> provider <alias>",
-  );
+  expect(description).toContain("Only with the exact path it returns");
+  expect(description).toContain("config set-ref <path> <source> <ref-id> provider <alias>");
+  expect(description).not.toContain("models.providers.<id>");
   expect(description).toContain("masked entry");
   expect(description).toContain("Never request or echo keys");
 });

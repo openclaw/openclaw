@@ -226,12 +226,12 @@ function providerSteps(input: string): string {
     const path = formatConcreteConfigPath(["models", "providers", stored ?? providerId, "apiKey"]);
     const reference =
       stored || isBuiltInModelProviderOverlayId(providerId)
-        ? ` ${KEY_PRECEDENCE} For a shared Gateway key, set \`${path}\` to its SecretRef.`
+        ? ` ${KEY_PRECEDENCE} For a shared Gateway key, set \`${path}\` to its SecretRef instead of pasting a key.`
         : "";
     const keyOnly = choices.length > 1 ? ` The next steps apply only to “${key.label}”.` : "";
     // An agent-private profile can be absent from Gateway config. Check the agent's store
     // before suggesting the default writer, which can replace that profile in place.
-    const paste = `Masked entry can replace an existing key, including one saved only for this agent. Continue only if the agent has no saved account. On the Gateway host, run \`openclaw models auth paste-api-key --provider ${providerId} --agent AGENT_ID\`. Other agents can inherit credentials saved for \`main\`.`;
+    const paste = `Masked entry can replace an existing key, including one saved only for this agent. Continue only if the agent has no saved account and the Gateway has no shared key or SecretRef for this provider. On the Gateway host, run \`openclaw models auth paste-api-key --provider ${providerId} --agent AGENT_ID\`. Other agents can inherit credentials saved for \`main\`.`;
     return `${inspect} ${signInSteps(choices)}${keyOnly} ${REPLACE_KEY}${reference} ${paste}`;
   }
   if (alias === "endpoint" && official?.id !== id) {

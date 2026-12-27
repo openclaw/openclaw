@@ -595,6 +595,8 @@ it("requires checking the selected agent for keys absent from shared config", ()
   expect(beforePaste).toContain("models auth order get --provider fireworks --agent AGENT_ID");
   expect(beforePaste).toContain("can replace an existing key");
   expect(beforePaste).toContain("only if the agent has no saved account");
+  expect(beforePaste).toContain("the Gateway has no shared key or SecretRef");
+  expect(beforePaste).toContain("instead of pasting a key");
 });
 
 it("explains why a saved profile can still win after a provider SecretRef is saved", async () => {

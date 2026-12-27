@@ -197,7 +197,8 @@ describe("openclaw tool", () => {
   });
 
   it("stages a complete existing provider reference without copying the credential", async () => {
-    const { proposalRef, call } = gatewayFixture({ operatorApprovalOnly: true });
+    const { proposalRef, call, tool } = gatewayFixture({ operatorApprovalOnly: true });
+    expect(tool.description).toContain("for provider setup, only the returned path");
     const ref = { source: "exec", provider: "vault", id: "providers/example/api-key" };
     const path = "models.providers.example.apiKey";
     const args = { action: "config_set_ref", path, ref };
