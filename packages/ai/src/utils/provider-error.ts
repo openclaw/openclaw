@@ -264,8 +264,9 @@ export function projectProviderError(
         break;
       }
       // The SDK wraps this error as "Connection error." although the server answered.
+      // Drop the web page, because its text would be read as a provider error.
       if (cause.code === "invalid_provider_content_type") {
-        localSnapshot = cause;
+        localSnapshot = { message: cause.message, code: cause.code, status: cause.status };
         break;
       }
     }

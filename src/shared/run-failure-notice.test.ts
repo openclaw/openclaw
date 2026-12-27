@@ -252,7 +252,7 @@ describe("provider notice presentation", () => {
       {
         title: "The provider didn't return a model response.",
         description:
-          "Its address returned something else, such as a web page. Check the provider's base URL. OpenAI-compatible servers usually need /v1 at the end.",
+          "Its address returned something else, such as a web page. Check the provider's base URL. OpenAI-compatible servers usually need /v1 at the end. If you can't change it, choose another model or ask whoever manages OpenClaw.",
         recoveries: ["retry", "choose_model"],
       },
     ],
