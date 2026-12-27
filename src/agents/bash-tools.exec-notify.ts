@@ -234,7 +234,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
   const owners = notificationOwners(session);
-  const answerOwed = hasUnansweredUserReplyExecRequestOwner(owners);
+  let answerOwed = false;
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
     runOutsideAsyncWorkScope(() =>
@@ -256,6 +256,9 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
           ),
         );
         session.stallNotice = notice;
+        void notice.accepted.then(() => {
+          answerOwed = hasUnansweredUserReplyExecRequestOwner(owners);
+        });
         void notice.settled.then((outcome) => {
           session.stallNotice = null;
           if (answerOwed && session.resumesYieldedRun) {

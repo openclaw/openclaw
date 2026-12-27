@@ -1690,34 +1690,52 @@ test("an undelivered update does not reopen an answered request", async ({ signa
   expect(expectations).toEqual(["result-required", "optional", "optional"]);
 });
 
-test("a reply to a quiet notice leaves the awaited answer owed", async ({ signal }) => {
+test.for([
+  { queued: "while the answer is owed", commands: ["only"], expects: "result-required" },
+  { queued: "behind the answer", commands: ["first", "only"], expects: "optional" },
+])("a quiet notice queued $queued leaves the exit $expects", async (params, { signal }) => {
+  const { commands, expects } = params;
   const timers = vi.spyOn(globalThis, "setTimeout");
-  const wait = await startYieldedWait("quiet-notice", ["only"], signal);
+  const wait = await startYieldedWait(`quiet-${expects}`, commands, signal);
   const [check] = expectDefined(
-    timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
+    timers.mock.calls.findLast(([, delay]) => delay === 15 * 60_000),
     "quiet-output deadline",
   );
   timers.mockRestore();
-  model.mockImplementationOnce(async (params) => {
-    await admitModelTurn(params);
-    return {
-      payloads: [{ text: "Still running." }],
-      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Still running." } },
-    };
+  const notice = () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+    (check as () => void)();
+    clock.mockRestore();
+  };
+  const reply = (text: string) => ({
+    payloads: [{ text }],
+    meta: { durationMs: 1, terminalReply: { disposition: "visible" as const, text } },
   });
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
-  (check as () => void)();
-  clock.mockRestore();
+  if (commands.length > 1) {
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      notice();
+      return reply("All passed.");
+    });
+    await wait.exit("first");
+  } else {
+    notice();
+  }
+  const prompts: string[] = [];
+  const expectations: Array<string | undefined> = [];
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    prompts.push(params.prompt);
+    expectations.push(params.terminalReplyExpectation);
+    return reply("Still running.");
+  });
+  await vi.waitFor(() => expect(prompts).toHaveLength(1), WAKE_WAIT);
   await completion(signal);
-  let expectation: string | undefined;
-  model.mockImplementationOnce(async (params) => {
-    await admitModelTurn(params);
-    expectation = params.terminalReplyExpectation;
-    return { payloads: [{ text: "All passed." }], meta: { durationMs: 1 } };
-  });
+  expect(prompts[0]).toContain("Exec still running with no output");
   await wait.exit("only");
   await wait.settled();
-  await vi.waitFor(() => expect(expectation).toBe("result-required"), WAKE_WAIT);
+  await vi.waitFor(() => expect(expectations).toHaveLength(2), WAKE_WAIT);
+  expect(expectations[1]).toBe(expects);
 });
 
 test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
