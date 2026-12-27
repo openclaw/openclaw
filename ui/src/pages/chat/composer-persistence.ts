@@ -72,6 +72,18 @@ function matchesStoredMetadata(
   );
 }
 
+function matchesStoredDraft(
+  stored: StoredChatComposerSnapshot | null,
+  revision: number,
+  captured: ChatComposerDraftSnapshot,
+) {
+  return (
+    revision === captured.draftRevision &&
+    stored?.draft === captured.chatMessage &&
+    matchesStoredMetadata(stored, captured.mentions, captured.goalMode, captured.replyTarget)
+  );
+}
+
 function hasDraftInput(snapshot: ChatComposerDraftSnapshot | null) {
   return Boolean(
     snapshot?.chatMessage ||
@@ -172,11 +184,26 @@ export class ChatComposerPersistence {
     return {
       current,
       clearStored: async () => {
-        if (!captured.durable || captured.incognito || !current()) {
+        const durable = captured.durable;
+        if (!durable || captured.incognito) {
           return;
         }
         const store = await loadDurableComposerStore().catch(() => undefined);
-        await store?.retireSubmittedComposerDraft(state, captured, current);
+        const owned = () => current() && isChatComposerOwnerCurrent(state, captured.owner);
+        if (!store || !owned()) {
+          return;
+        }
+        const { snapshot: saved, revisions } = loadCapturedChatComposerState(state, captured.scope);
+        if (
+          saved?.attachmentVersion !== durable.attachmentVersion ||
+          !matchesStoredDraft(saved, revisions.committed, captured)
+        ) {
+          return;
+        }
+        const cleared = await store.retireSubmittedComposerDraft(durable, captured.draftRevision);
+        if (cleared && owned()) {
+          persistCapturedChatComposerStateResult(state, captured, cleared);
+        }
       },
     };
   }
@@ -478,9 +505,7 @@ export class ChatComposerPersistence {
       const storedRevision = revisions.committed;
       if (
         baseline.attachments.length === 0 &&
-        storedRevision === baseline.draftRevision &&
-        stored?.draft === baseline.chatMessage &&
-        matchesStoredMetadata(stored, baseline.mentions, baseline.goalMode, baseline.replyTarget)
+        matchesStoredDraft(stored, storedRevision, baseline)
       ) {
         this.#pending = null;
         this.#clearTimer();

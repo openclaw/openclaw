@@ -3,9 +3,9 @@ import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { StoredAttachment } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
 import type {
+  DurableChatComposerSnapshot,
   DurableComposerDraft,
   DurableComposerDraftScope,
-  writeDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
   loadDurableComposerStore,
@@ -17,15 +17,7 @@ import { draftRecordKey as durableComposerScopeIdentity } from "../../lib/chat/c
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
 import { generateAttachmentId, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
 
-export type DurableChatComposerSnapshot = Omit<
-  DurableComposerDraft,
-  "attachments" | "questionDrafts"
-> &
-  Parameters<typeof writeDurableComposerDraft>[2] & {
-    scope: DurableComposerDraftScope;
-    storedAttachments: StoredAttachment[] | null;
-    storedGoalAttachments?: StoredAttachment[] | null;
-  };
+export type { DurableChatComposerSnapshot } from "../../lib/chat/composer-draft-store.runtime.ts";
 
 type RestoreBaseline = {
   scope: DurableComposerDraftScope;

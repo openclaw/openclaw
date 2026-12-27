@@ -1,14 +1,3 @@
-import {
-  draftMetadata,
-  loadCapturedChatComposerState,
-  persistCapturedChatComposerStateResult,
-} from "../../pages/chat/composer-draft-storage.ts";
-import {
-  isChatComposerOwnerCurrent,
-  type ChatComposerDraftSnapshot,
-  type ChatComposerPersistenceState,
-} from "../../pages/chat/composer-persistence-state.ts";
-import type { DurableChatComposerSnapshot } from "../../pages/chat/durable-composer-persistence.ts";
 import { listen } from "../reactive/listener.ts";
 import { attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
 import type {
@@ -754,47 +743,40 @@ export async function retireDurableComposerDrafts(
   return result.status;
 }
 
+export type DurableChatComposerSnapshot = Omit<
+  DurableComposerDraft,
+  "attachments" | "questionDrafts"
+> &
+  Parameters<typeof writeDurableComposerDraft>[2] & {
+    scope: DurableComposerDraftScope;
+    storedAttachments: StoredAttachment[] | null;
+    storedGoalAttachments?: StoredAttachment[] | null;
+  };
+
 export async function retireSubmittedComposerDraft(
-  state: ChatComposerPersistenceState,
-  captured: ChatComposerDraftSnapshot,
-  current: () => boolean,
-): Promise<void> {
-  const durable = captured.durable;
-  const owned = () => current() && isChatComposerOwnerCurrent(state, captured.owner);
-  if (!durable || captured.incognito || !owned()) {
-    return;
-  }
-  const { snapshot: saved, revisions } = loadCapturedChatComposerState(state, captured.scope);
-  if (
-    revisions.committed !== captured.draftRevision ||
-    !saved ||
-    saved.draft !== captured.chatMessage ||
-    saved.attachmentVersion !== durable.attachmentVersion ||
-    draftMetadata(saved.mentions, saved.goalMode, saved.replyTarget) !==
-      draftMetadata(captured.mentions, captured.goalMode, captured.replyTarget)
-  ) {
-    return;
-  }
-  const revision = nextDraftRevision(captured.draftRevision);
+  durable: DurableChatComposerSnapshot,
+  expectedDraftRevision: number,
+) {
+  const draftRevision = nextDraftRevision(expectedDraftRevision);
   const result = await writeDurableComposerDraft(
     durable.scope,
-    { text: "", attachments: [], revision },
+    { text: "", attachments: [], revision: draftRevision },
     {
       writeId: `admitted:${durable.writeId}`,
       expectedRevision: durable.revision,
       expectedWriteId: durable.writeId,
     },
   );
-  if (result.status === "persisted" && owned()) {
-    persistCapturedChatComposerStateResult(state, captured, {
-      draft: "",
-      mentions: [],
-      goalMode: null,
-      replyTarget: null,
-      draftRevision: revision,
-      expectedDraftRevision: captured.draftRevision,
-    });
-  }
+  return result.status === "persisted"
+    ? {
+        draft: "",
+        mentions: [],
+        goalMode: null,
+        replyTarget: null,
+        draftRevision,
+        expectedDraftRevision,
+      }
+    : undefined;
 }
 
 export function durableComposerWriteArgs(
