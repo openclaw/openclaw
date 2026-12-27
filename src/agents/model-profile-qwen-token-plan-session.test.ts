@@ -154,6 +154,46 @@ function captureCompletion(
   return { host, send, checkCopiedClear };
 }
 
+it.each([false, true])(
+  "leaves provider serializers on the normal merge path (opted in: %s)",
+  async (preserveCopiedClear) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "proxy",
+      provider: "example",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    let serialized = 0;
+    const formatting = {
+      toJSON() {
+        serialized++;
+        return { compact: true };
+      },
+    };
+    const transport = createOpenAICompletionsTransportStreamFn();
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(
+      (target, context, options) =>
+        streamWithPayloadPatch(transport, target, context, options, () => {}, undefined, {
+          preserveCopiedClear,
+        }),
+      [{ extra_body: { reasoning_effort: null, chat_template_kwargs: { formatting } } }],
+    );
+    const { send } = captureCompletion(model, "high");
+    for (const copy of [false, true]) {
+      const sent = await send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return copy ? { ...input } : undefined;
+      });
+      expect(sent).toMatchObject({
+        reasoning_effort: null,
+        chat_template_kwargs: { formatting: { compact: true } },
+      });
+    }
+    expect(serialized).toBe(2);
+  },
+);
+
 it.each(["host", "plain", "opted in"] as const)(
   "keeps configured field order for the %s path",
   async (style) => {
@@ -2357,14 +2397,20 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
-    const missing = await send(stream, (source) => {
-      assert(source && typeof source === "object" && "chat_template_kwargs" in source);
-      const args = source.chat_template_kwargs;
-      assert(args && typeof args === "object");
-      Reflect.deleteProperty(args, "language");
-      return { ...source };
-    });
-    expect(missing).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
+    for (const lock of [false, true]) {
+      const missing = await send(stream, (source) => {
+        assert(source && typeof source === "object" && "chat_template_kwargs" in source);
+        const args = source.chat_template_kwargs;
+        assert(args && typeof args === "object");
+        Reflect.deleteProperty(args, "language");
+        if (lock) {
+          Object.preventExtensions(args);
+        }
+        return { ...source };
+      });
+      expect(missing).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
+      expect(await send(stream)).toEqual(original);
+    }
     for (const style of ["replace", "shared", "remove-original"]) {
       const replaced = await send(stream, (source) => {
         assert(source && typeof source === "object" && "chat_template_kwargs" in source);

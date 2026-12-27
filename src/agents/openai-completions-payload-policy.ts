@@ -92,7 +92,11 @@ function isDataContainer(value: object) {
 // Keys alone do not prove a complete edit. A nested replacement can
 // drop settings or introduce getters that run only at serialization.
 // Validate a whole data field before accepting it, without merging trees.
-function completeCopiedValue(saved: unknown, value: unknown): boolean {
+function completeCopiedValue(
+  saved: unknown,
+  value: unknown,
+  source: "edit" | "configuration" = "edit",
+): boolean {
   const pending = [{ saved, value }];
   // Configured settings are JSON trees. A cycle or repeated reference
   // does not establish an independent copy of two configured fields.
@@ -112,6 +116,11 @@ function completeCopiedValue(saved: unknown, value: unknown): boolean {
       ) {
         return false;
       }
+      continue;
+    }
+    // structuredClone preserves shared settings. A hook edit must instead
+    // prove that each configured field was copied independently.
+    if (source === "configuration" && seen.has(copy)) {
       continue;
     }
     if (
@@ -179,24 +188,6 @@ function retainsCopiedClear(copy: Record<string, unknown>): boolean {
   });
 }
 
-// These are request-local records. Update only the edited data field.
-// Spreading the whole record here runs getters before provider validation.
-function setCopiedOption(target: Record<string, unknown>, key: string, value: unknown) {
-  const field = Object.getOwnPropertyDescriptor(target, key);
-  if (field) {
-    if (field.writable && field.value !== value) {
-      target[key] = value;
-    }
-  } else if (Object.isExtensible(target)) {
-    Object.defineProperty(target, key, {
-      value,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
-}
-
 function captureCopiedEdits(
   original: Record<string, unknown>,
   merged: Record<string, unknown>,
@@ -250,22 +241,24 @@ function captureCopiedEdits(
     if (!mergedTemplate) {
       return;
     }
-    // A shallow copy may still share the merged template. Validate even
-    // shared options against configuration so a partial edit cannot drop keys.
-    const complete = input && retainsConfiguredKeys(configured, input);
-    for (const [key, option] of Object.entries(configured)) {
-      // Template scalars are configured overrides. A missing field must
-      // survive the second merge even when the hook mutated its source.
-      const returned: unknown =
-        complete && option && typeof option === "object"
-          ? Object.getOwnPropertyDescriptor(input, key)?.value
-          : undefined;
-      setCopiedOption(
-        mergedTemplate,
-        key,
-        completeCopiedValue(option, returned) ? returned : structuredClone(option),
-      );
+    // The hook can seal a shared template after deleting configured fields.
+    // Rebuild it on a fresh receiver without running provider getters early.
+    const settings = structuredClone(configured);
+    if (input && retainsConfiguredKeys(configured, input)) {
+      for (const [key, option] of Object.entries(configured)) {
+        const returned: unknown = Object.getOwnPropertyDescriptor(input, key)?.value;
+        if (option && typeof option === "object" && completeCopiedValue(option, returned)) {
+          settings[key] = returned;
+        }
+      }
     }
+    merged.chat_template_kwargs = Object.defineProperties(
+      {},
+      {
+        ...Object.getOwnPropertyDescriptors(mergedTemplate),
+        ...Object.getOwnPropertyDescriptors(settings),
+      },
+    );
   };
 }
 
@@ -288,6 +281,9 @@ function createCopiedClearPolicy(
     // Keep the issued controls local to both merges. Validated copies
     // recover their edits once, just before the first provider patch.
     controlsFor(payload: Record<string, unknown>) {
+      if (!state.enabled) {
+        return undefined;
+      }
       const original = controls.get(payload);
       if (original) {
         controls.delete(payload);
@@ -295,8 +291,18 @@ function createCopiedClearPolicy(
       }
       // A returned copy can become the input of a later payload hook.
       copies.delete(payload);
+      // An observer does not imply that a plugin's controls are data.
+      // Preserve custom serializers and their receivers on the normal merge.
+      const keys = ["thinking", "reasoning", "chat_template_kwargs"];
+      if (
+        [template, ...keys.map((key) => asOptionalRecord(body[key]))].some(
+          (control) => control && !completeCopiedValue(undefined, control, "configuration"),
+        )
+      ) {
+        return undefined;
+      }
       const local = { body: { ...body }, template: template && structuredClone(template) };
-      for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
+      for (const key of keys) {
         const source = asOptionalRecord(body[key]);
         if (source) {
           const control = structuredClone(source);
@@ -327,7 +333,7 @@ function createCopiedClearPolicy(
           if (local) {
             controls.set(replacement, local);
           }
-          if (state.enabled && original && retainsCopiedClear(replacement)) {
+          if (local && original && retainsCopiedClear(replacement)) {
             copies.set(
               replacement,
               captureCopiedEdits(original, replacement, body, template, thinking),
