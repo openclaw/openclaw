@@ -2336,6 +2336,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt","kind":"ui-named-argument","surface":"android","id":"native.android.5e5d2fdf5bb9d763","source":"Connecting…"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt","kind":"ui-named-argument","surface":"android","id":"native.android.dad3625d27b761a4","source":"Offline"},
     {"path":"apps/ios/Sources/Design/OpenClawProComponents.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9bfa90896658ac7f","source":"Needs approval"},
+    {"path":"apps/ios/Sources/Design/OpenClawProComponents.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fa49e465f1c719e4","source":"New Chat"},
     {"path":"apps/ios/Sources/Design/OpenClawProComponents.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9e32d9e6ac78bffc","source":"Request ID: %@"},
     {"path":"apps/ios/Sources/Design/OpenClawProComponents.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.b8fd3263920a001e","source":"OpenClaw"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatWorkspaceConflictRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.16afb8d2870784e2","source":"Conflicts"},

@@ -872,17 +872,27 @@ struct RootTabsPresentationTests {
     }
 
     @Test func `side rail shows only the pages that fit below the bar's buttons`() {
-        func pages(menuButtonTop: CGFloat?, bottom: CGFloat = 636) -> [RootTabs.SidebarDestination] {
-            RootSideRail.pages(
-                pinned: [.sessions, .cron, .usage],
+        func rail(
+            menuButtonTop: CGFloat?,
+            contentBottom: CGFloat = 644,
+            offersShare: Bool) -> (pages: [RootTabs.SidebarDestination], foldsActions: Bool)
+        {
+            let room = RootSideRail.room(
                 menuButtonTop: menuButtonTop,
-                bottom: bottom)
+                contentBottom: contentBottom,
+                offersShare: offersShare)
+            return (RootSideRail.pages(pinned: [.sessions, .cron, .usage], slots: room.slots), room.foldsActions)
         }
 
-        #expect(pages(menuButtonTop: 179) == [.chat, .sessions, .cron, .usage])
-        #expect(pages(menuButtonTop: 269) == [.chat, .sessions])
-        #expect(pages(menuButtonTop: 179, bottom: 360).isEmpty)
-        #expect(pages(menuButtonTop: nil).isEmpty)
+        // Search takes the slot after the last page.
+        #expect(rail(menuButtonTop: 179, offersShare: false) == ([.chat, .sessions, .cron], false))
+        #expect(rail(menuButtonTop: 179, offersShare: true) == ([.chat, .sessions], false))
+        // A Live Activity pushes the menu button down; the chat's buttons fold before navigation leaves.
+        #expect(rail(menuButtonTop: 269, offersShare: false) == ([.chat], false))
+        #expect(rail(menuButtonTop: 269, offersShare: true) == ([.chat], true))
+        // The keyboard leaves room only for the menu button, New Chat and the chat menu.
+        #expect(rail(menuButtonTop: 179, contentBottom: 368, offersShare: true) == ([], true))
+        #expect(rail(menuButtonTop: nil, offersShare: true) == ([], false))
     }
 
     @Test func `drawer content follows reveal and dismiss drag`() {

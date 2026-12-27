@@ -28,6 +28,9 @@ final class RootSidebarPresentation {
     /// Live Activity, without changing the safe area.
     var menuButtonTop: CGFloat?
 
+    /// The bottom of the space above the keyboard or home indicator, in the window.
+    var contentBottom: CGFloat?
+
     init(isPresented: Bool) {
         self.presented = isPresented
         self.isSettledPresented = isPresented
