@@ -242,7 +242,7 @@ export async function probeGatewayStatus(opts: {
       ok: false,
       kind,
       ...(result.gatewayReached ? { gatewayReached: true as const } : {}),
-      ...(!opts.json && result.connectSocketCode
+      ...(result.connectSocketCode
         ? { connectSocketCode: result.connectSocketCode, localTarget }
         : {}),
       ...(result.error === "timeout" && !result.close ? { timedOut: true as const } : {}),
@@ -271,7 +271,7 @@ export async function probeGatewayStatus(opts: {
       ...(isGatewayTransportError(err) && err.kind === "timeout"
         ? { timedOut: true as const }
         : {}),
-      ...(!opts.json && isGatewayTransportError(err) && err.socketCode
+      ...(isGatewayTransportError(err) && err.socketCode
         ? {
             connectSocketCode: err.socketCode,
             localTarget,

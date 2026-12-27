@@ -59,8 +59,15 @@ import { printExtraGatewayServices } from "./status.print-extra-services.js";
 
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
+    const {
+      localTarget: _local,
+      connectSocketCode: _code,
+      requestDispatched: _sent,
+      ...publicRpc
+    } = status.rpc ?? {};
     defaultRuntime.writeJson({
       ...maskStatusCommandLines(status),
+      ...(status.rpc ? { rpc: publicRpc } : {}),
       extraServices: status.extraServices.map(({ sourcePath: _sourcePath, ...service }) => service),
       service: projectDaemonServiceForJson(status.service, { includeDefinitionPaths: false }),
     });

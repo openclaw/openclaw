@@ -382,6 +382,16 @@ describe("printDaemonStatus", () => {
     error: "connect ECONNREFUSED 127.0.0.1:18789",
   };
 
+  it("keeps startup evidence out of gateway status JSON", () => {
+    printDaemonStatus(
+      { gateway, rpc: { ...refusedRpc, requestDispatched: false } },
+      { json: true },
+    );
+    expect(runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ rpc: { ok: false, kind: "connect", error: refusedRpc.error } }),
+    );
+  });
+
   it("defers startup to an external supervisor", () => {
     withEnv({ OPENCLAW_SUPERVISOR_MODE: "external" }, () => {
       printDaemonStatus({ gateway, service: { targetRole: "diagnostic-only" }, rpc: refusedRpc });
