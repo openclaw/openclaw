@@ -16,6 +16,7 @@ export type CronConversationResultParams = {
   idempotencyKey?: string;
   conversation: { sessionKey: string };
   displayOnly?: true;
+  sentToChannel?: true;
   payloads: ReplyPayload[];
   signal?: AbortSignal;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
@@ -40,6 +41,7 @@ export async function commitCronConversationResult(
       ...(params.turn && { turn: params.turn }),
     },
     displayOnly: params.displayOnly,
+    sentToChannel: params.sentToChannel,
     config: params.config,
     signal: params.signal,
     assertCurrent: () => {

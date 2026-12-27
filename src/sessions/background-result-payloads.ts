@@ -12,6 +12,7 @@ import {
   buildAssistantReplyContent,
   hasAssistantDisplayMediaContent,
   hasManagedOutgoingAssistantContent,
+  replaceSentMediaFailures,
 } from "../gateway/server-methods/chat-assistant-content.js";
 import {
   captureWebchatReplyMediaScope,
@@ -43,6 +44,7 @@ export type BackgroundPayloadsCommitParams = {
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
+  sentToChannel?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -75,7 +77,12 @@ export async function commitBackgroundPayloadsToSession(
           signal: params.signal,
           assertCurrent: params.assertCurrent,
         });
-        return hasAssistantDisplayMediaContent(preparedContent) ? preparedContent : undefined;
+        if (!hasAssistantDisplayMediaContent(preparedContent)) {
+          return undefined;
+        }
+        return params.sentToChannel
+          ? replaceSentMediaFailures(preparedContent, payloads)
+          : preparedContent;
       },
       idempotencyKey: params.idempotencyKey,
       provenance: params.provenance,

@@ -118,6 +118,7 @@ export async function dispatchCronDelivery(
   const commitExecutionResult = async (
     payloads: ReplyPayload[],
     sessionKey = params.agentSessionKey,
+    sentToChannel?: true,
   ) => {
     const committed = await (
       await conversationResult.load()
@@ -128,6 +129,7 @@ export async function dispatchCronDelivery(
       runStartedAt: params.runStartedAt,
       conversation: { sessionKey },
       displayOnly: true,
+      sentToChannel,
       payloads,
       signal: params.abortSignal,
       deliveryAttemptFence: params.deliveryAttemptFence,
@@ -429,7 +431,7 @@ export async function dispatchCronDelivery(
       ? undefined
       : deliveredToPersistentExecution(params, state.status);
     if (executionRouteKey) {
-      const error = await commitExecutionResult(deliveryPayloads, executionRouteKey);
+      const error = await commitExecutionResult(deliveryPayloads, executionRouteKey, true);
       if (error) {
         diagnostics = mergeCronRunDiagnostics(
           diagnostics,

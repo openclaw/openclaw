@@ -549,29 +549,20 @@ export async function mirrorDeliveredSourceReplyToTranscript(
             ? {
                 assertCurrent: () => params.abortSignal?.throwIfAborted(),
                 prepareDisplayContent: async () => {
+                  const payloads = plan.map(({ payload }) => payload);
                   const { assistantContent } = await contentRuntime.buildAssistantReplyContent({
                     sessionKey: params.sessionKey,
                     agentId: params.agentId,
-                    payloads: plan.map(({ payload }) => payload),
+                    payloads,
                     mediaAccess: params.mediaAccess,
                     assertCurrent: () => params.abortSignal?.throwIfAborted(),
                     abortSignal: params.abortSignal,
                     includeSensitiveMedia: false,
                   });
                   preparedBlocks = assistantContent ?? [];
-                  if (
-                    deliveryFact?.primaryPlatformMessageId &&
-                    assistantContent?.some((block) => block.type === "attachment_error")
-                  ) {
-                    return [
-                      ...assistantContent.filter((block) => block.type !== "attachment_error"),
-                      {
-                        type: "text",
-                        text: "Attachment sent to the channel. Preview unavailable in chat history.",
-                      },
-                    ];
-                  }
-                  return assistantContent;
+                  return assistantContent && deliveryFact?.primaryPlatformMessageId
+                    ? contentRuntime.replaceSentMediaFailures(assistantContent, payloads)
+                    : assistantContent;
                 },
                 onMessageCommitted: (message, acceptCompletion) => {
                   committed = message.appended;
