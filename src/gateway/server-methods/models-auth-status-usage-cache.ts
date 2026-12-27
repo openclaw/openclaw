@@ -20,7 +20,7 @@ const DEFAULT_USAGE_CACHE_TTL_MS = 60_000;
 
 export type ProviderUsageStatus = Pick<
   ProviderUsageSnapshot,
-  "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId"
+  "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId" | "usageSource"
 >;
 
 type ProviderUsageCacheIdentity = {
@@ -91,6 +91,7 @@ function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUs
       ...(snap.billing?.length ? { billing: snap.billing } : {}),
       ...(snap.accountEmail ? { accountEmail: snap.accountEmail } : {}),
       ...(snap.authProfileId ? { authProfileId: snap.authProfileId } : {}),
+      ...(snap.usageSource ? { usageSource: snap.usageSource } : {}),
     });
   }
   return usageByProvider;
@@ -294,6 +295,8 @@ export async function loadUsageStatusStaleWhileRevalidate(options: {
   if (!summary) {
     return { updatedAt: params.now, providers: [], refreshing: true };
   }
-  const providers = summary.providers.map(({ authProfileId: _authProfileId, ...usage }) => usage);
+  const providers = summary.providers.map(({ authProfileId, ...usage }) =>
+    authProfileId ? { ...usage, usageSource: "profile" as const } : usage,
+  );
   return { ...summary, providers };
 }

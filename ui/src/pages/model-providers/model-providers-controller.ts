@@ -273,7 +273,10 @@ export function createModelProviders(
     canStart: canMutate,
     onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
-    refresh: (providerId) => refresh("replacement", providerId),
+    refresh: (providerId) => {
+      supplemental.retireAccountUsage(presentation().cards, { providerId });
+      return refresh("replacement", providerId);
+    },
   });
   let previousRouteData: ModelProvidersRouteData | undefined;
 
@@ -403,6 +406,7 @@ export function createModelProviders(
         const agentId = state.selectedAgentId;
         if (modelAuthEventInvalidates(event, agentId)) {
           // Credential publications identify the agent, but not the changed profile.
+          supplemental.retireAccountUsage(presentation().cards);
           setCredentialEpoch((epoch) => epoch + 1);
         } else if (!modelCatalogEventInvalidation(event, { agentId })) {
           return;
@@ -581,10 +585,12 @@ export function createModelProviders(
     clearProbe: profileActions.clearProbe,
     setProbeResult,
     refresh: () => refresh("replacement"),
-    onKeySaved: (id) =>
+    onKeySaved: (id) => {
+      supplemental.retireAccountUsage(presentation().cards, { profileId: id });
       setCredentialRevisions((revisions) =>
         new Map(revisions).set(id, (revisions.get(id) ?? 0) + 1),
-      ),
+      );
+    },
     setBusy,
     setMessage,
   });

@@ -165,6 +165,9 @@ pass it to token requests and release resources when it aborts.
     - `billing`: `balance`, `spend`, or `budget` entries; `unit` is an ISO currency or a provider unit such as `credits`
     - `summary`: compact context that fits none of those fields
 
+    If a provider-wide request falls back to a different login, set `usageSource` to `"provider"`
+    and omit the original account’s identity. Only use this fallback when `ctx.requiredAuthProfileId` is absent.
+
     A provider credit is not USD unless the upstream contract says so.
 
   </Tab>

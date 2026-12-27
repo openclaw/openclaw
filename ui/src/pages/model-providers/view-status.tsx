@@ -179,7 +179,23 @@ export function accountUsageMethod(
   return profile.accountUsage ? "usage.account" : undefined;
 }
 
-export function hasIndependentUsageKey(card: ModelProviderCard): boolean {
+export function isOrganizationUsage({ profiles, usage }: ModelProviderCard): boolean {
+  // A saved key can report its own spend alongside its remaining quota.
+  return Boolean(
+    usage?.costHistory ||
+    (usage?.billing?.some((entry) => entry.type === "spend") &&
+      !usage.authProfileId &&
+      !profiles.some((profile) => profile.type === "api_key" && profile.accountUsage)),
+  );
+}
+
+export function hasIndependentUsage(card: ModelProviderCard): boolean {
+  if (card.usage?.usageSource) {
+    return card.usage.usageSource === "provider";
+  }
+  if (card.usage?.authProfileId) {
+    return false;
+  }
   // A provider setting can point at the same saved key that owns an account row.
   return (
     Boolean(card.apiKey) ||
@@ -201,7 +217,7 @@ export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
     card.profiles.some((profile) =>
       accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
     ) &&
-    (card.profiles.length > 1 || hasIndependentUsageKey(card))
+    (card.profiles.length > 1 || hasIndependentUsage(card))
   );
 }
 

@@ -342,6 +342,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
         provider: usage.providerId,
         displayName: provider.displayName,
         windows: usage.windows,
+        ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
         ...(usage.authProfileId ? { authProfileId: usage.authProfileId } : {}),
         ...(usage.summary ? { summary: usage.summary } : {}),
         ...(usage.plan ? { plan: usage.plan } : {}),

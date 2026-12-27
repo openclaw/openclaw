@@ -65,6 +65,8 @@ export type ProviderUsageSnapshot = {
   plan?: string;
   accountEmail?: string;
   authProfileId?: string;
+  /** Distinguishes a saved account from an independent provider reading without revealing a profile ID. */
+  usageSource?: "profile" | "provider";
   error?: string;
 };
 

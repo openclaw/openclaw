@@ -77,6 +77,14 @@ it("routes synthetic usage to the Codex hook with the original OpenAI account co
   expect(mocks.resolve.mock.calls).toMatchObject([[{ provider: "codex", context: auth }]]);
 });
 
+it("keeps an independent provider fallback separate from the requested account", async () => {
+  const fallback = { ...snapshot, usageSource: "provider" as const };
+  mocks.resolve.mockResolvedValueOnce(fallback);
+  const result = await loadProviderUsageSummary({ ...options, env: {} });
+  expect(result.providers).toEqual([fallback]);
+  expect(result.providers[0]?.authProfileId).toBeUndefined();
+});
+
 it("routes plugin fetch through the configured proxy", async () => {
   mocks.fetch.mockResolvedValueOnce(new Response("{}"));
   mocks.resolve.mockImplementationOnce(async ({ context }) => {

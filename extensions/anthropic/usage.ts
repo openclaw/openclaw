@@ -75,7 +75,7 @@ export async function fetchAnthropicUsage(
           "Claude web usage unavailable. Renew the claude.ai session in CLAUDE_AI_SESSION_KEY, CLAUDE_WEB_SESSION_KEY or CLAUDE_WEB_COOKIE, then retry.",
         ))
       : await fetchClaudeUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, !ctx.requiredAuthProfileId);
-    if (snapshot.error) {
+    if (snapshot.error || snapshot.usageSource === "provider") {
       return snapshot;
     }
     const accountEmail = ctx.email;

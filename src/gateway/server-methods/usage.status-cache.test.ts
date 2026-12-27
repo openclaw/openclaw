@@ -282,7 +282,9 @@ describe("usage.status provider usage cache", () => {
       connect: { ...statusClient.connect, scopes: ["operator.admin"] },
     };
     expect((await settledStatus(reader)).providers[0]).not.toHaveProperty("authProfileId");
-    expect((await settledStatus(admin)).providers[0]).not.toHaveProperty("authProfileId");
+    const reading = (await settledStatus(admin)).providers[0];
+    expect(reading).not.toHaveProperty("authProfileId");
+    expect(reading?.usageSource).toBe("profile");
   });
 
   it("returns a cold marker only to capable clients and retains invalidated refresh work", async () => {

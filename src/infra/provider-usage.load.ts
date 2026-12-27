@@ -165,7 +165,7 @@ export async function loadProviderUsageSummary(
                   config,
                   fallbackName: snapshot.displayName,
                 }),
-                authProfileId: auth.authProfileId,
+                authProfileId: snapshot.usageSource === "provider" ? undefined : auth.authProfileId,
               }
             : {
                 provider: auth.provider,

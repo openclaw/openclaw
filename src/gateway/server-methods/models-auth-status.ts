@@ -823,6 +823,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ? {
                   providerId: usageKey,
                   windows: usage.windows,
+                  ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
                   ...(usage.summary ? { summary: usage.summary } : {}),
                   ...(usage.plan ? { plan: usage.plan } : {}),
                   ...(usage.billing?.length ? { billing: usage.billing } : {}),

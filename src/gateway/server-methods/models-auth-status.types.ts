@@ -65,7 +65,7 @@ export type ModelAuthStatusProvider = {
   voiceApiKeyRequired?: true;
   usage?: Pick<
     ProviderUsageSnapshot,
-    "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId"
+    "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId" | "usageSource"
   > & {
     providerId: ProviderUsageSnapshot["provider"];
   };

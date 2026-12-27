@@ -1,8 +1,11 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { requestProviderUsage } from "../../lib/provider-usage-request.ts";
 import type { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
+import type { ModelProviderCard } from "./data.ts";
 import type { ModelProvidersData } from "./load.ts";
+import { accountUsageMethod, hasIndependentUsage, isOrganizationUsage } from "./view-status.tsx";
 
 export class ModelProviderSupplementalLoader {
   private request: AbortController | null = null;
@@ -65,6 +68,56 @@ export class ModelProviderSupplementalLoader {
     ) {
       void this.loadUsage(client);
     }
+  }
+
+  retireAccountUsage(
+    cards: readonly ModelProviderCard[],
+    target?: { providerId?: string; profileId?: string },
+  ): void {
+    const data = this.options.getData();
+    if (!data) {
+      return;
+    }
+    const affected = new Set(
+      cards
+        .filter(
+          (card) =>
+            (!target?.providerId || card.id === canonicalModelAuthProviderId(target.providerId)) &&
+            !hasIndependentUsage(card) &&
+            !isOrganizationUsage(card) &&
+            card.profiles.some(
+              (profile) =>
+                (!target?.profileId || target.profileId === profile.profileId) &&
+                accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
+            ),
+        )
+        .map((card) => card.id),
+    );
+    if (!affected.size) {
+      return;
+    }
+    // Retire only the old readings. A credential change should not poll every provider.
+    const { providerUsage, authStatus } = data;
+    this.options.setData({
+      ...data,
+      providerUsage: providerUsage && {
+        ...providerUsage,
+        providers: providerUsage.providers.filter(
+          (item) => !affected.has(canonicalModelAuthProviderId(item.provider)),
+        ),
+      },
+      authStatus: authStatus && {
+        ...authStatus,
+        providers: authStatus.providers.map((item) => {
+          if (!item.usage || !affected.has(canonicalModelAuthProviderId(item.provider))) {
+            return item;
+          }
+          const { usage: _usage, ...provider } = item;
+          return provider;
+        }),
+      },
+    });
+    this.cancelGeneration();
   }
 
   invalidate(): void {

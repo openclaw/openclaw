@@ -25,8 +25,9 @@ import {
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
   accountUsageMethod,
-  hasIndependentUsageKey,
+  hasIndependentUsage,
   hasSeparateAccountLimits,
+  isOrganizationUsage,
   isProviderUsable,
   needsAuthAttention,
   renderMutationMessage,
@@ -637,16 +638,7 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     keyEditorOpen(props) &&
     message()?.kind === "error" &&
     props.probeResults[card().id]?.status === "auth";
-  const organizationUsage = () => {
-    const { profiles, usage } = card();
-    // A saved key can report its own spend alongside its remaining quota.
-    return (
-      usage?.costHistory ||
-      (usage?.billing?.some((entry) => entry.type === "spend") &&
-        !usage.authProfileId &&
-        !profiles.some((profile) => profile.type === "api_key" && profile.accountUsage))
-    );
-  };
+  const organizationUsage = () => isOrganizationUsage(card());
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
   const shownByAccount = createMemo(() => {
     const { id, profiles, profileProviderIds, usage } = card();
@@ -655,7 +647,8 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
       usage &&
       canonicalModelAuthProviderId(usage.provider) === id &&
       !organizationUsage() &&
-      (usage.authProfileId || (!usage.error && !hasIndependentUsageKey(card()))) &&
+      !usage.error &&
+      !hasIndependentUsage(card()) &&
       profiles.some((profile) => {
         const { profileId } = profile;
         const owner = profileProviderIds[profileId] ?? id;
