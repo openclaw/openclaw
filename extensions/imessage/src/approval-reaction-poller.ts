@@ -14,7 +14,6 @@ import {
 import type { IMessageRpcClient } from "./client.js";
 import { normalizeIMessageGuid } from "./message-guid.js";
 import type { IMessagePayload } from "./monitor/types.js";
-import { normalizeIMessageHandle } from "./targets.js";
 
 const RECENT_CHAT_LIMIT = 50;
 const PER_CHAT_HISTORY_LIMIT = 30;
@@ -59,6 +58,34 @@ async function listRecentChatIds(client: IMessageRpcClient): Promise<number[]> {
   return (result.chats ?? [])
     .map((chat) => normalizeChatId(chat.id))
     .filter((chatId): chatId is number => chatId !== null);
+}
+
+async function readOwnReactionAccount(
+  client: IMessageRpcClient,
+  reactionId: number | null,
+  targetGuid: string,
+): Promise<string | undefined> {
+  if (reactionId === null) {
+    return undefined;
+  }
+  try {
+    const result = await client.request<{ messages?: IMessagePayload[] }>(
+      "messages.after",
+      { since_rowid: reactionId - 1, limit: 1, include_reactions: true },
+      { timeoutMs: 10_000 },
+    );
+    const row = result.messages?.[0];
+    const isSameReaction =
+      row?.id === reactionId &&
+      row.is_from_me === true &&
+      row.is_reaction === true &&
+      row.is_reaction_add !== false &&
+      normalizeIMessageGuid(row.reacted_to_guid ?? "") === normalizeIMessageGuid(targetGuid);
+    return isSameReaction ? (row.destination_caller_id ?? undefined) : undefined;
+  } catch (err) {
+    logVerbose(`imessage: approval reaction lookup failed id=${reactionId}: ${String(err)}`);
+    return undefined;
+  }
 }
 
 export async function pollPendingIMessageApprovalReactions(params: {
@@ -166,6 +193,14 @@ export async function pollPendingIMessageApprovalReactions(params: {
         if (params.signal?.aborted) {
           return;
         }
+        const reactionId = normalizeChatId(reaction.id);
+        const ownAccount =
+          reaction.is_from_me === true
+            ? await readOwnReactionAccount(params.client, reactionId, targetGuid)
+            : undefined;
+        if (params.signal?.aborted) {
+          return;
+        }
         const reactionPayload = ((): IMessagePayload | null => {
           const emoji = reaction.emoji?.trim();
           const sender = reaction.sender?.trim();
@@ -173,11 +208,6 @@ export async function pollPendingIMessageApprovalReactions(params: {
           if (!emoji || !sender || !reactionTargetGuid) {
             return null;
           }
-          const reactionId = normalizeChatId(reaction.id);
-          const promptDestination = message.destination_caller_id;
-          const promptConfirmsLocalSender =
-            reaction.is_from_me === true &&
-            normalizeIMessageHandle(sender) === normalizeIMessageHandle(promptDestination ?? "");
           return {
             ...(reactionId !== null ? { id: reactionId } : {}),
             guid: `reaction:${reactionTargetGuid}:${sender}:${emoji}:${reaction.created_at ?? ""}`,
@@ -188,7 +218,7 @@ export async function pollPendingIMessageApprovalReactions(params: {
             participants: message.participants,
             is_group: message.is_group,
             sender,
-            ...(promptConfirmsLocalSender ? { destination_caller_id: promptDestination } : {}),
+            ...(ownAccount ? { destination_caller_id: ownAccount } : {}),
             is_from_me: reaction.is_from_me,
             text: `${reaction.type ?? "reaction"} "${message.text ?? ""}"`,
             created_at: reaction.created_at,
