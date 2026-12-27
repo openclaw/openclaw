@@ -529,7 +529,10 @@ it("keeps a categorized home child current after its run stops", async () => {
   expect(spinning()).toBe(false);
 });
 
-it("does not read a collapsed parent's children for a categorized chat the roster already lists", async () => {
+it.each([
+  ["the roster already lists", true],
+  ["its open-chat descriptor supplies", false],
+])("does not read a collapsed parent's children for a categorized chat %s", async (_, listed) => {
   const groupedKey = "agent:main:grouped";
   const parent = { ...parentRow, sessionId: "parent-session", childSessions: [groupedKey] };
   const grouped: GatewaySessionRow = {
@@ -540,6 +543,7 @@ it("does not read a collapsed parent's children for a categorized chat the roste
     parentSessionKey: parentKey,
     category: "Planning",
     label: "Grouped chat",
+    owner: { actor: { type: "human", id: "profile-owner" } },
     updatedAt: 2,
   };
   const childList = vi.fn(async () => result([grouped]));
@@ -550,7 +554,7 @@ it("does not read a collapsed parent's children for a categorized chat the roste
     if (method === "sessions.list") {
       return (params as { spawnedBy?: string })?.spawnedBy
         ? childList()
-        : result([parent, grouped]);
+        : result(listed ? [parent, grouped] : [parent]);
     }
     if (method === "sessions.describe") {
       return { session: (params as { key?: string })?.key === parentKey ? parent : grouped };
@@ -559,6 +563,10 @@ it("does not read a collapsed parent's children for a categorized chat the roste
   });
   onTestFinished(() => disposeRoster(roster));
   const { sidebar, data } = roster;
+  if (!listed) {
+    sidebar.setSessionOwnerFilter("profile-owner");
+    await settleLitElement(sidebar);
+  }
   sidebar.activeRouteId = "chat";
   sidebar.sessionKey = groupedKey;
   await waitForFast(() => expect(data.childSessionRowsByParent[parentKey]).toBeDefined());

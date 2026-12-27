@@ -440,7 +440,10 @@ export class SidebarSessionProjection {
       }
     }
     for (const [parentKey, childRows] of Object.entries(sessionData.childSessionRowsByParent)) {
-      if (childRows.some((row) => shown.has(row.key))) {
+      if (
+        sessionData.loadedChildSessionKeys.has(parentKey) &&
+        childRows.some((row) => shown.has(row.key))
+      ) {
         revalidating.add(parentKey);
       }
     }
