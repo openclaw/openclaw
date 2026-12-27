@@ -22,8 +22,20 @@ const LABELED_HTTP_STATUS_RE =
 const ERROR_STATUS_ENVELOPE_RE = /^error\s*[:,]\s*/i;
 // A proxy message can start with a token count. A bare number needs
 // a status delimiter, a response body or HTTP failure text.
-const ATTEMPT_STATUS_LINE_RE =
-  /^\d{3}\s+(?:[:{[]|(?:upstream|unauthorized|forbidden|not found|too many requests|rate limit(?:ed)?|internal server error|bad gateway|service unavailable|gateway timeout)\b)/i;
+const HTTP_FAILURE_TEXT =
+  /upstream|unauthorized|forbidden|not found|too many requests|rate limit(?:ed)?|internal server error|bad gateway|service unavailable|gateway timeout/i;
+const ATTEMPT_STATUS_LINE_RE = new RegExp(
+  "^\\d{3}\\s+(?:[:{[]|(?:" + HTTP_FAILURE_TEXT.source + ")\\b)",
+  "i",
+);
+// HTTP reason phrases can precede complete diagnostic JSON. A validation
+// label before a submitted value must not turn that value into retry advice.
+const RETRY_REASON_PREFIX_RE = new RegExp(
+  "^(?:" +
+    HTTP_FAILURE_TEXT.source +
+    "|bad request|request timeout|resource_exhausted|unprocessable (?:entity|content)):?\\s*(?=[{[])",
+  "i",
+);
 export type ErrorPayload = Record<string, unknown>;
 
 export function isErrorPayloadObject(payload: unknown): payload is ErrorPayload {
@@ -140,7 +152,8 @@ export function retryDetailKeys(response: boolean) {
 // SDKs can serialize an array of errors. Only retry diagnostics use the
 // entire list. Field selection still requires a single response object.
 function readRetryDiagnostic(text: string) {
-  const body = extractErrorHttpStatus(text, "rejection")?.rest ?? text;
+  const status = extractErrorHttpStatus(text, "rejection");
+  const body = status ? status.rest.replace(RETRY_REASON_PREFIX_RE, "") : text;
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;

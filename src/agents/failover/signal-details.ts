@@ -11,10 +11,15 @@ import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejecti
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
 const MAX_FAILOVER_DETAIL_CHARS = 1_000;
 
+function sdkField(record: Record<string, unknown>, key: string) {
+  return record[key];
+}
+
 function collectFailoverDetailCandidates(
   value: unknown,
   candidates: string[],
   seen: Set<object>,
+  read: typeof sdkField,
 ): void {
   if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
     return;
@@ -34,7 +39,7 @@ function collectFailoverDetailCandidates(
     }
     if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
       try {
-        collectFailoverDetailCandidates(JSON.parse(trimmed) as unknown, candidates, seen);
+        collectFailoverDetailCandidates(JSON.parse(trimmed) as unknown, candidates, seen, read);
       } catch {}
     }
     return;
@@ -45,7 +50,7 @@ function collectFailoverDetailCandidates(
   }
   seen.add(record);
   for (const key of FAILOVER_DETAIL_KEYS) {
-    collectFailoverDetailCandidates(ownValue(record, key), candidates, seen);
+    collectFailoverDetailCandidates(read(record, key), candidates, seen, read);
     if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
       return;
     }
@@ -115,14 +120,18 @@ function projectedAttemptBody(source: unknown): string | undefined {
 }
 
 export function extractFailoverSignalDetails(...values: unknown[]): string[] | undefined {
+  return extractDetails(sdkField, values);
+}
+
+function extractDetails(read: typeof sdkField, values: unknown[]): string[] | undefined {
   const candidates: string[] = [];
   const seen = new Set<object>();
   for (const value of values) {
     const body = projectedAttemptBody(value);
     if (body) {
-      collectFailoverDetailCandidates(body, candidates, seen);
+      collectFailoverDetailCandidates(body, candidates, seen, read);
     }
-    collectFailoverDetailCandidates(value, candidates, seen);
+    collectFailoverDetailCandidates(value, candidates, seen, read);
     if (candidates.length >= MAX_FAILOVER_DETAIL_CANDIDATES) {
       break;
     }
@@ -137,14 +146,13 @@ export function readDirectErrorDetails(error: unknown, purpose: "classification"
   if (!record) {
     return undefined;
   }
-  const read = (key: string) =>
-    purpose === "classification" ? record[key] : ownValue(record, key);
-  return extractFailoverSignalDetails(
-    read("param"),
-    read("errorBody"),
-    read("body"),
-    read("detail"),
-    read("error"),
+  const read = purpose === "classification" ? sdkField : ownValue;
+  return extractDetails(read, [
+    read(record, "param"),
+    read(record, "errorBody"),
+    read(record, "body"),
+    read(record, "detail"),
+    read(record, "error"),
     Array.isArray(ownValue(record, "attempts")) ? projectedAttemptBody(record) : undefined,
-  );
+  ]);
 }

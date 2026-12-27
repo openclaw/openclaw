@@ -1232,8 +1232,14 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
-  it("classifies a thrown SDK body getter without reading it during timing", () => {
+  it.each(["outer", "nested"])("keeps %s SDK getters in classification only", (level) => {
     let reads = 0;
+    const message = {
+      get message() {
+        reads++;
+        return "Too many concurrent requests";
+      },
+    };
     class ProviderFailure extends Error {
       status = 400;
       get body() {
@@ -1241,13 +1247,33 @@ describe("formatAssistantErrorText", () => {
         return { error: { message: "Too many concurrent requests" } };
       }
     }
-    const error = new ProviderFailure("Request failed upstream");
+    const error =
+      level === "outer"
+        ? new ProviderFailure("Request failed upstream")
+        : Object.assign(new Error("Request failed upstream"), {
+            status: 400,
+            body: { error: message },
+          });
     expect(resolveFailoverReasonFromError(error)).toBe("rate_limit");
     const classified = reads;
     expect(classified).toBeGreaterThan(0);
     expect(resolveRetryAfterMs(error.message, Date.now(), error)).toBeUndefined();
     expect(reads).toBe(classified);
   });
+
+  it.each(["429 Too Many Requests: ", "503 Service Unavailable\n", "429 RESOURCE_EXHAUSTED: "])(
+    "preserves a structured retry floor after %s",
+    (prefix) => {
+      const body = JSON.stringify({
+        error: {
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+        },
+      });
+      expect(resolveRetryAfterMs(prefix + body)).toBe(75_000);
+      expect(classifyRateLimitWindow(prefix + body)).toEqual({ kind: "long" });
+      expect(resolveRetryAfterMs(prefix + "Invalid value for mode: " + body)).toBeUndefined();
+    },
+  );
 
   it.each([
     ["Your credit balance is too low", "Too many requests", "rate_limit"],
