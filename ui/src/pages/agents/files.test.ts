@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { startConnect } from "../../api/gateway-handshake.test-support.ts";
 import { MockWebSocket } from "../../api/gateway-socket.test-support.ts";
@@ -47,6 +47,7 @@ function createFixture(request: Parameters<typeof createTestGatewayClient>[0]) {
     },
     agentFilesLoading: false,
     agentFileRead: null,
+    agentFileRestoring: null,
     agentFileOutcome: null,
     agentFileEditors: {},
     agentFileConflict: null,
@@ -865,7 +866,103 @@ describe("agent file requests", () => {
     expect(state.agentFileConflict).toBe(confirmed ? null : name);
   });
 
-  it.each(["selection", "onFileReload", "onFileOverwrite"] as const)(
+  it.each(["onFileReload", "onFileOverwrite"] as const)(
+    "pauses same-file actions through a restored read, then admits %s",
+    async (recover) => {
+      const name = "AGENTS.md";
+      const original = "one\r\ntwo";
+      const saved = createDeferred<AgentsFilesSetResult>();
+      const read = createDeferred<AgentsFilesGetResult>();
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(fileResult(original, loadedHash))
+        .mockRejectedValueOnce(conflict())
+        .mockReturnValueOnce(saved.promise)
+        .mockReturnValueOnce(read.promise);
+      const { actions, files, state, editor } = createFixture(request);
+      const select = createFileSelection(state, files);
+      await actions.onSelectFile(name);
+      actions.onFileDraftChange(name, "submitted");
+      expect(await actions.onFileSave(name)).toBe(false);
+      const save = actions.onFileSave(name);
+      select("research");
+      select("main");
+      const restoring = files.load("main");
+      await Promise.resolve();
+
+      const resolved = vi.fn();
+      async function expectPaused() {
+        const attempts = Promise.all([
+          actions.onFileSave(name),
+          actions.onFileReload(name, resolved),
+          actions.onFileOverwrite(name, resolved),
+        ]);
+        expect(await Promise.race([attempts, nextEventLoopTurn()])).toEqual([false, false, false]);
+        await files.load("main", true);
+        expect(state.agents.refreshFiles).not.toHaveBeenCalled();
+        expect(state.agentFileConflict).toBe(name);
+        expect(resolved).not.toHaveBeenCalled();
+      }
+
+      actions.onFileDraftChange(name, "still\nediting");
+      expect(editor()?.draft).toBe("still\r\nediting");
+      await expectPaused();
+      expect(request).toHaveBeenCalledTimes(3);
+
+      saved.resolve({ ok: true, ...fileResult("submitted", writtenHash) });
+      expect(await save).toBe(false);
+      actions.onFileDraftChange(name, "one\ntwo");
+      expect(editor()?.draft).toBe(original);
+      await expectPaused();
+      expect(request.mock.calls.slice(3)).toEqual([
+        ["agents.files.get", { agentId: "main", name }],
+      ]);
+
+      const current = { ...fileResult("on disk", currentHash), workspace: "other" };
+      if (recover === "onFileReload") {
+        read.resolve(current);
+      } else {
+        read.reject(new Error("Read unavailable"));
+      }
+      await restoring;
+      expect(await state.agentFileOutcome).toEqual(
+        recover === "onFileReload" ? { result: true } : { error: "Read unavailable" },
+      );
+      expect(editor()).toMatchObject({
+        draft: original,
+        workspace: "workspace",
+        version: { hash: loadedHash },
+      });
+      expect(request).toHaveBeenCalledTimes(4);
+      request.mockRejectedValueOnce(conflict()).mockResolvedValueOnce(current);
+      expect(await actions.onFileSave(name)).toBe(false);
+      expect(request.mock.calls.at(-1)).toEqual(setCall(original));
+
+      const content = recover === "onFileReload" ? "after reload" : original;
+      request.mockResolvedValueOnce({
+        ok: true,
+        ...current,
+        file: { ...current.file, content, hash: writtenHash },
+      });
+      expect(await actions[recover](name, resolved)).toBe(true);
+      if (recover === "onFileReload") {
+        expect(editor()?.draft).toBe("on disk");
+        actions.onFileDraftChange(name, content);
+        expect(await actions.onFileSave(name)).toBe(true);
+      }
+      expect(resolved).toHaveBeenCalledTimes(1);
+      expect(state.agentFileConflict).toBeNull();
+      expect(request.mock.calls.slice(5)).toEqual([
+        ["agents.files.get", { agentId: "main", name }],
+        [
+          "agents.files.set",
+          { agentId: "main", name, content, expectedWorkspace: "other", expectedHash: currentHash },
+        ],
+      ]);
+    },
+  );
+
+  it.each(["selection", "in-flight GET", "onFileReload", "onFileOverwrite"] as const)(
     "retires a restored file read after a tab switch (%s)",
     async (action) => {
       const name = "AGENTS.md";
@@ -873,13 +970,15 @@ describe("agent file requests", () => {
       const original = "a\r\nb";
       const submitted = "xa\r\nb";
       const saved = createDeferred<AgentsFilesSetResult>();
+      const lateRead = createDeferred<AgentsFilesGetResult>();
+      const recovering = action === "onFileReload" || action === "onFileOverwrite";
       const soul = fileResult("soul");
       const request = vi.fn().mockResolvedValueOnce(fileResult(original, loadedHash));
       const { actions, files, state, editor } = createFixture(request);
       const select = createFileSelection(state, files);
       await actions.onSelectFile(name);
       actions.onFileDraftChange(name, "xa\nb");
-      if (action !== "selection") {
+      if (recovering) {
         request.mockRejectedValueOnce(conflict());
         expect(await actions.onFileSave(name)).toBe(false);
         expect(state.agentFileConflict).toBe(name);
@@ -891,7 +990,14 @@ describe("agent file requests", () => {
       select("main");
       const restoredRead = actions.onSelectFile(name);
       const resolved = vi.fn();
-      const recovery = action === "selection" ? undefined : actions[action](name, resolved);
+      const recovery = recovering ? actions[action](name, resolved) : undefined;
+      const ack = { ok: true as const, ...fileResult(submitted, writtenHash) };
+      if (action === "in-flight GET") {
+        request.mockReturnValueOnce(lateRead.promise);
+        saved.resolve(ack);
+        expect(await save).toBe(false);
+        expect(state.agentFilesLoading).toBe(true);
+      }
 
       request.mockResolvedValueOnce({ ...soul, file: { ...soul.file, name: other, path: other } });
       expect(await actions.onSelectFile(other)).toBe(true);
@@ -906,10 +1012,11 @@ describe("agent file requests", () => {
       } else {
         request.mockRejectedValueOnce(new Error("obsolete AGENTS read"));
       }
-      saved.resolve({ ok: true, ...fileResult(submitted, writtenHash) });
+      saved.resolve(ack);
+      lateRead.resolve(fileResult("obsolete read", currentHash));
       expect(await save).toBe(false);
       expect(await restoredRead).toBe(false);
-      if (action !== "selection") {
+      if (recovering) {
         expect(await recovery).toBe(false);
         expect(state.agentFileConflict).toBe(name);
         expect(resolved).not.toHaveBeenCalled();
@@ -917,7 +1024,8 @@ describe("agent file requests", () => {
       expect(request.mock.calls).toEqual([
         ["agents.files.get", { agentId: "main", name }],
         setCall(submitted),
-        ...(action === "selection" ? [] : [setCall(submitted)]),
+        ...(recovering ? [setCall(submitted)] : []),
+        ...(action === "in-flight GET" ? [["agents.files.get", { agentId: "main", name }]] : []),
         ["agents.files.get", { agentId: "main", name: other }],
       ]);
       expect(state.agentFileActive).toBe(other);

@@ -294,11 +294,17 @@ export function AgentFiles(
   const contentRead = createMemo(() => contentRequest().request ?? undefined, {
     loadingValue: undefined,
   });
+  const restoring = () => {
+    const data = params.readData();
+    return data.agentFileRestoring !== null && data.agentFileRestoring === data.agentFileActive;
+  };
   const loading = () =>
+    restoring() ||
     params.readData().agentFilesLoading ||
     params.listLoading ||
     (params.readData().agentFileRead !== null &&
       (isPending(contentRead) || latest(contentRead) === undefined));
+  const tabsLoading = () => (restoring() ? params.listLoading : loading());
   const [optimisticSaving, setSaving] = createOptimistic(false);
   const saving = () => optimisticSaving() || params.readData().agentFileSaving;
   const savingAction = action(function* (completion: Promise<boolean>, retired: Promise<void>) {
@@ -467,7 +473,7 @@ export function AgentFiles(
                       file.missing && file.expectedAbsent !== true && file.name !== conflictName()
                         ? t("agents.files.missing")
                         : undefined,
-                    disabled: loading(),
+                    disabled: tabsLoading(),
                   })),
                   ariaLabel: t("agents.files.coreFilesTitle"),
                   panelId: "agent-file-panel",
@@ -480,7 +486,7 @@ export function AgentFiles(
                   class="agent-tab-add"
                   aria-label={t("agents.files.addFile")}
                   value={""}
-                  disabled={loading()}
+                  disabled={tabsLoading()}
                   onChange={(e) => {
                     const select = e.currentTarget;
                     const name = select.value;

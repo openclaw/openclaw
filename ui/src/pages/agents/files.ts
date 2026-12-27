@@ -40,6 +40,7 @@ export type AgentFilesState = {
   agentFileActive: string | null;
   agentFilesLoading: boolean;
   agentFileRead: Promise<AgentFileOutcome> | null;
+  agentFileRestoring: string | null;
   agentFileOutcome: Promise<AgentFileOutcome> | null;
   agentFileEditors: Record<string, AgentFileEditor>;
   agentFileConflict: string | null;
@@ -52,6 +53,7 @@ export type AgentFilesViewState = Pick<
   | "agentFileActive"
   | "agentFilesLoading"
   | "agentFileRead"
+  | "agentFileRestoring"
   | "agentFileOutcome"
   | "agentFileEditors"
   | "agentFileSaving"
@@ -194,7 +196,13 @@ async function requestAgentFile(
   const busy = saving ? "agentFileSaving" : "agentFilesLoading";
   const client = state.client;
   const agents = state.agents;
-  if (!client || !state.connected || state[busy] || (saving && !hasAgentFileContent(state, name))) {
+  if (
+    !client ||
+    !state.connected ||
+    state[busy] ||
+    state.agentFileRestoring === name ||
+    (saving && !hasAgentFileContent(state, name))
+  ) {
     return false;
   }
   if (
@@ -211,17 +219,6 @@ async function requestAgentFile(
     state.connected &&
     state.requestGeneration === generation;
   const afterWrite = state.agentFileEditors[name]?.afterWrite;
-  if (afterWrite) {
-    await afterWrite;
-    if (
-      !isConnected() ||
-      state[busy] ||
-      state.agentFileEditors[name]?.afterWrite !== afterWrite ||
-      (operation.kind === "read" && state.agentFileActive !== name)
-    ) {
-      return false;
-    }
-  }
   const completion = Promise.withResolvers<AgentFileOutcome>();
   if (saving) {
     state.agentFileWriteRevisions.set(name, {
@@ -233,14 +230,31 @@ async function requestAgentFile(
   const editor = state.agentFileEditors[name];
   const { version, workspace } = editor ?? {};
   const resolution = operation.kind === "read" ? operation.resolution : undefined;
+  const ownsRead = () => state.agentFileRead === completion.promise;
   const isCurrent = () =>
-    isConnected() && (saving || state.agentFileWriteRevisions.get(name) === revision);
+    isConnected() &&
+    (saving || (ownsRead() && state.agentFileWriteRevisions.get(name) === revision));
   state.agentFileOutcome = completion.promise;
-  if (!saving) {
+  if (saving) {
+    state.agentFileSaving = true;
+  } else {
+    state.agentFileRestoring = afterWrite ? name : null;
     state.agentFileRead = completion.promise;
   }
-  state[busy] = true;
   try {
+    if (afterWrite) {
+      await afterWrite;
+      if (
+        !isCurrent() ||
+        state.agentFileEditors[name]?.afterWrite !== afterWrite ||
+        (!saving && state.agentFileActive !== name)
+      ) {
+        return false;
+      }
+    }
+    if (!saving) {
+      state.agentFilesLoading = true;
+    }
     const res = await client.request<AgentsFilesGetResult | AgentsFilesSetResult | null>(
       saving ? "agents.files.set" : "agents.files.get",
       {
@@ -346,9 +360,11 @@ async function requestAgentFile(
     return false;
   } finally {
     completion.resolve({ result: false });
-    if (isConnected()) {
+    if (isConnected() && (saving || ownsRead())) {
       if (saving) {
         state.agentFileWriteRevisions.set(name, {});
+      } else {
+        state.agentFileRestoring = null;
       }
       state[busy] = false;
     }
@@ -425,10 +441,24 @@ export function createAgentFilePanel(
     isCurrent: (client: GatewayBrowserClient, generation: number, agentId: string) => boolean;
   },
 ) {
+  function selectFile(name: string | null) {
+    if (state.agentFileActive !== name) {
+      if (state.agentFileOutcome === state.agentFileRead) {
+        state.agentFileOutcome = null;
+      }
+      if (state.agentFileRestoring !== null) {
+        state.agentFileRestoring = null;
+        state.agentFileRead = null;
+        state.agentFilesLoading = false;
+      }
+      state.agentFileActive = name;
+    }
+  }
+
   async function selectDefault(agentId: string, force = false) {
     const files = state.agentFilesList?.files ?? [];
     if (!state.agentFileActive || !files.some((file) => file.name === state.agentFileActive)) {
-      state.agentFileActive = files.find((file) => file.name === "AGENTS.md")?.name ?? null;
+      selectFile(files.find((file) => file.name === "AGENTS.md")?.name ?? null);
     }
     if (state.agentFileActive && !state.agents.files(agentId).loading) {
       await loadAgentFileContent(state, agentId, state.agentFileActive, { force });
@@ -450,7 +480,13 @@ export function createAgentFilePanel(
   async function load(agentId: string, force = false) {
     const { client, agents } = state;
     const cached = agents.files(agentId);
-    if (!client || !state.connected || state.agentFilesLoading || cached.loading) {
+    if (
+      !client ||
+      !state.connected ||
+      state.agentFilesLoading ||
+      state.agentFileRestoring !== null ||
+      cached.loading
+    ) {
       return;
     }
     if (cached.list && !force) {
@@ -495,6 +531,7 @@ export function createAgentFilePanel(
     state.agentFileWriteRevisions.clear();
     state.agentFilesLoading = false;
     state.agentFileRead = null;
+    state.agentFileRestoring = null;
     state.agentFileOutcome = null;
     state.agentFileSaving = false;
   }
@@ -545,10 +582,7 @@ export function createAgentFilePanel(
         listLoading: inventory.loading,
         onLoadFiles: (agentId: string) => void load(agentId, true),
         onSelectFile(this: void, name: string) {
-          if (state.agentFileActive !== name && state.agentFileOutcome === state.agentFileRead) {
-            state.agentFileOutcome = null;
-          }
-          state.agentFileActive = name;
+          selectFile(name);
           return selectedAgentId ? loadAgentFileContent(state, selectedAgentId, name) : undefined;
         },
         onFileDraftChange(name: string, content: string) {
