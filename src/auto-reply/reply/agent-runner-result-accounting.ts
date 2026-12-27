@@ -3,6 +3,7 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
+import { isUndeliveredQuietFinal } from "../../agents/embedded-agent-runner/run-entry-terminal.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
@@ -293,6 +294,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       chatType === "group" || chatType === "channel" ? "group" : "direct",
     ),
   });
+  const deferFallbackNotice =
+    execution.status === "ok" &&
+    !fallbackExhausted &&
+    (fallbackTransition.fallbackActive ||
+      fallbackTransition.previousState.selectedModel === fallbackTransition.selectedModelRef) &&
+    !hasDirectlySentBlockReply &&
+    !blockReplyPipeline?.didStream() &&
+    isUndeliveredQuietFinal(runResult, execution.automation?.result?.outcome === "no_change");
+  if (
+    deferFallbackNotice &&
+    !(fallbackTransition.fallbackActive && execution.fallback.liveNotice)
+  ) {
+    fallbackTransition.fallbackCleared = false;
+    fallbackTransition.stateChanged = false;
+  }
   if (fallbackTransition.fallbackCleared) {
     const agentMeta = runResult.meta?.agentMeta;
     const selectedRunSucceeded =
@@ -460,6 +476,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     currentContextSnapshot,
     promptTokens,
     preserveRuntimeModel:
+      deferFallbackNotice ||
       fallbackExhausted ||
       (fallbackTransition.stateChanged
         ? fallbackTransition.nextState

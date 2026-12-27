@@ -837,10 +837,16 @@ it.each([
       expect(context.replyOperation.result).toEqual({ kind: "completed" });
       expect(onAgentRunTerminalOutcome).not.toHaveBeenCalledWith("failed");
     }
-    expect(fixture.read()?.fallbackNotice).toMatchObject({
-      kind: "active",
-      activeModel: "fallback-provider/fallback-model",
-    });
+    const stored = fixture.read();
+    if (kind === "NO_REPLY") {
+      expect(stored?.fallbackNotice).toBeUndefined();
+      expect(stored).toMatchObject({ modelProvider: diagnostic.provider, model: diagnostic.model });
+    } else {
+      expect(stored?.fallbackNotice).toMatchObject({
+        kind: "active",
+        activeModel: "fallback-provider/fallback-model",
+      });
+    }
     expect(fixture.read()?.pendingFinalDelivery).toBeUndefined();
   },
 );

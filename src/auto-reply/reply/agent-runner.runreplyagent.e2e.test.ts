@@ -3390,6 +3390,52 @@ describe("runReplyAgent typing", () => {
     },
   );
 
+  it.each(["delivered", "failed-before-deliver"] as const)(
+    "tracks only a delivered live notice when the backup is silent: %s",
+    async (outcome) => {
+      const session = await makeSessionFixture({ modelProvider: "fixture", model: "primary" });
+      const onBlockReply = vi.fn(() => setBlockReplyDelivery(Promise.resolve({ outcome })));
+      const fallbackSpy = vi
+        .spyOn(modelFallbackModule, "runWithModelFallback")
+        .mockImplementationOnce(
+          makeCompletedFallbackRunner({
+            provider: "fixture",
+            model: "backup",
+            attempts: [
+              { provider: "fixture", model: "primary", reason: "rate_limit", error: "quota" },
+            ],
+          }),
+        );
+      try {
+        state.runEmbeddedAgentMock.mockResolvedValueOnce({
+          payloads: [],
+          meta: {
+            terminalReply: { disposition: "silent" },
+            agentMeta: { provider: "fixture", model: "backup" },
+          },
+        });
+        const { run } = createMinimalRun({
+          ...session,
+          blockStreamingEnabled: true,
+          runOverrides: { provider: "fixture", model: "primary" },
+          opts: { onBlockReply, providerNoticeDeliveryChannel: "whatsapp" },
+        });
+        const result = await run();
+        expect(result ?? []).toEqual([]);
+        expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ isFallbackNotice: true }),
+        );
+        const stored = requireStoredSessionEntry(session.storePath);
+        expect(stored.fallbackNotice?.activeModel).toBe(
+          outcome === "delivered" ? "fixture/backup" : undefined,
+        );
+        expect(stored.model).toBe("primary");
+      } finally {
+        fallbackSpy.mockRestore();
+      }
+    },
+  );
+
   it("sends one fallback notice per backup without blocking the next attempt", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onBlockReply = vi.fn();

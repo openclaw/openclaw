@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
-  clearAutoFallbackPrimaryProbeSelection,
+  clearAutoFallbackPrimaryProbeOverrides,
   entryMatchesAutoFallbackPrimaryProbe,
   hasSessionAutoModelFallbackProvenance,
   resolveAutoFallbackPrimaryProbe,
@@ -109,7 +109,7 @@ export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
   if (!params.storePath) {
     const entry = params.activeSessionStore[params.sessionKey] ?? params.getActiveSessionEntry();
     if (entry && entryMatchesAutoFallbackPrimaryProbe(entry, probe)) {
-      clearAutoFallbackPrimaryProbeSelection(entry);
+      clearAutoFallbackPrimaryProbeOverrides(entry);
       params.activeSessionStore[params.sessionKey] = entry;
     }
     return;
@@ -124,7 +124,7 @@ export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
       }
       const shouldClearAuthProfile =
         resolveSessionAuthProfileOverrideSource(persistedEntry) === "auto";
-      clearAutoFallbackPrimaryProbeSelection(persistedEntry);
+      clearAutoFallbackPrimaryProbeOverrides(persistedEntry);
       return {
         providerOverride: undefined,
         modelOverride: undefined,
@@ -139,7 +139,6 @@ export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
               authProfileOverrideCompactionCount: undefined,
             }
           : {}),
-        fallbackNotice: undefined,
         updatedAt: persistedEntry.updatedAt,
       };
     },
