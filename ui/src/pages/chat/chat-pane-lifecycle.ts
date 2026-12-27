@@ -58,7 +58,6 @@ import {
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
 import * as startupSubscriptions from "./chat-pane-startup-subscriptions.ts";
 import type { ChatPaneInputChanges } from "./chat-pane-state-owner.ts";
-import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { cancelChatModelRecovery } from "./chat-session.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
@@ -455,11 +454,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       pageState,
       mountGatewayOwner,
     );
-    chatState.composerPersistence.start(
-      stagedRevision !== undefined && parkedChatQueueRows(pageState)?.size
-        ? stagedRevision
-        : undefined,
-    );
+    chatState.composerPersistence.start(stagedRevision);
     if (sessionHandoff) {
       this.applySessionHandoff(pageState.sessionKey, sessionHandoff);
     }

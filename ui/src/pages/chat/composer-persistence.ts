@@ -217,8 +217,10 @@ export class ChatComposerPersistence {
         live &&
         isChatComposerOwnerCurrent(live, captured.owner) &&
         pane.#latestDraftRevision === captured.draftRevision &&
-        baseline?.durable?.writeId === durable.writeId &&
+        baseline?.durable &&
         baseline.durable.attachmentVersion === durable.attachmentVersion &&
+        (baseline.durable.writeId === durable.writeId ||
+          baseline.attachments.every((file, index) => file === captured.attachments[index])) &&
         pane.#isUnchanged(live, baseline) &&
         live.chatMessage === captured.chatMessage &&
         !submittedChatInputRecall(live) &&

@@ -6,7 +6,9 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { readDurableComposerDraft } from "../../lib/chat/composer-draft-store.runtime.ts";
+import * as draftReads from "../../lib/chat/composer-draft-store.ts";
 import {
+  draftRecordKey,
   openControlUiDatabase,
   requestResult,
 } from "../../lib/chat/control-ui-database.runtime.ts";
@@ -1682,7 +1684,11 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboard
     page.data = { sessionKey };
     return provider.appendChild(page);
   };
-  const visit = async (page: ReturnType<typeof mountPage>, sessionKey: string) => {
+  const visit = async (
+    page: ReturnType<typeof mountPage>,
+    sessionKey: string,
+    waitForRestore = true,
+  ) => {
     await showSession(page, sessionKey);
     const pane = await vi.waitFor(() =>
       expectDefined(
@@ -1696,7 +1702,9 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboard
         "visible composer",
       ),
     );
-    await pane.composerRestored;
+    if (waitForRestore) {
+      await pane.composerRestored;
+    }
     const state = expectDefined(
       states.mock.results
         .flatMap((result) => (result.type === "return" ? [result.value] : []))
@@ -2104,6 +2112,8 @@ it.each([
 
 it.for([
   "staged repeat",
+  "unpaused repeat",
+  "restoring repeat",
   "cold repeat",
   "changed caption",
   "retyped caption",
@@ -2114,14 +2124,26 @@ it.for([
   async (scenario, { signal }) => {
     vi.stubGlobal("localStorage", createStorageMock());
     const routes = ["agent:main:third", "agent:main:fourth"];
-    const { original, elsewhere, send, mountPage, visit } = mountedAdmissionFixture(routes, true);
+    const { original, elsewhere, send, mountPage, visit, context } = mountedAdmissionFixture(
+      routes,
+      true,
+    );
+    const backing = scenario === "recall backing draft";
+    if (backing) {
+      context.gateway.snapshot.selfUser = {
+        id: "sender",
+        identity: { type: "profile", id: "sender" },
+      };
+    }
     const page = mountPage(original);
     const source = await visit(page, original);
     const caption = "Send this report";
     const edited = "Send the revised report";
     const file = createStagedAttachment("pending-report");
     const firstBytes = "JVBERi0xLjQK";
-    const backing = scenario === "recall backing draft";
+    const paused = scenario !== "unpaused repeat";
+    const restoring = scenario === "restoring repeat";
+    const cold = paused && !restoring && scenario !== "staged repeat";
     const originalText = backing ? "@Alex keep this draft" : caption;
     const mentions = backing
       ? [{ profileId: "alex", start: 0, end: 5, access: "read" as const }]
@@ -2133,7 +2155,8 @@ it.for([
       const button = await vi.waitFor(() => {
         const primary = findPrimaryButton(pane);
         expect(primary.getAttribute("aria-label")).toMatch(/^(Send|Queue) message$/);
-        expect(primary.disabled).toBe(false);
+        const action = state === source.state ? "original Send" : "restored Send";
+        expect(primary.disabled, action).toBe(false);
         return primary;
       });
       const submit = vi.spyOn(state, "handleSendChat");
@@ -2146,7 +2169,9 @@ it.for([
       return { completion: expectDefined(call.value, "submission") };
     };
 
-    source.state.chatRunId = "active-run";
+    if (paused) {
+      source.state.chatRunId = "active-run";
+    }
     source.state.settings = { ...source.state.settings, chatFollowUpMode: "queue" };
     source.state.chatAttachments = [file];
     source.state.handleChatDraftChange(originalText, mentions);
@@ -2173,21 +2198,25 @@ it.for([
       await vi.waitFor(() => expect(input.value).toBe(caption));
     }
     const gate = holdPayloadWrite();
+    const restore = createDeferred();
     const { completion } = await clickSend(source);
     onTestFinished(async () => {
+      restore.resolve();
       gate.release.resolve();
       await completion;
     });
     await enteredBeforeSettling(gate.entered.promise, completion);
-    await source.state.handleAbortChat({ scope: "session", preserveDraft: true });
-    source.state.chatRunId = null;
+    if (paused) {
+      await source.state.handleAbortChat({ scope: "session", preserveDraft: true });
+      source.state.chatRunId = null;
+    }
     const parked = [...(parkedChatQueueRows(source.state) ?? [])];
-    expect(parked).toHaveLength(1);
+    expect(parked).toHaveLength(paused ? 1 : 0);
     for (const route of [elsewhere, ...routes]) {
       await visit(page, route);
     }
     await vi.waitFor(() => expect(source.pane.isConnected).toBe(false));
-    if (scenario !== "staged repeat") {
+    if (cold) {
       const { UI_COMMAND_EVENT } = await import("../../components/panel-toggle-contract.ts");
       expect(
         window.dispatchEvent(
@@ -2198,7 +2227,21 @@ it.for([
         ),
       ).toBe(false);
     }
-    const returned = await visit(page, original);
+    if (restoring) {
+      const read = draftReads.readInitialChatDraft;
+      vi.spyOn(draftReads, "readInitialChatDraft").mockImplementation(async (key) => {
+        const result = await read(key);
+        if (key === draftRecordKey(scope)) {
+          await restore.promise;
+        }
+        return result;
+      });
+    }
+    const returned = await visit(page, original, !restoring);
+    if (restoring) {
+      expect(draftReads.readInitialChatDraft).toHaveBeenCalledWith(draftRecordKey(scope));
+      expect(returned.state.chatAttachments[0]).toBe(file);
+    }
     expect(returned.state).not.toBe(source.state);
     const editor = expectDefined(returned.pane.composerElement, "restored composer");
     await vi.waitFor(() => {
@@ -2206,7 +2249,7 @@ it.for([
       expect(returned.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
         "data:application/pdf;base64," + firstBytes,
       ]);
-      if (scenario !== "staged repeat") {
+      if (cold) {
         expect(returned.state.chatAttachments[0]?.id).not.toBe(file.id);
       }
     });
@@ -2219,7 +2262,15 @@ it.for([
       }
     }
     const second = await clickSend(returned);
+    if (!paused) {
+      gate.release.resolve();
+    }
     const accepted = await withinTest(second.completion, signal);
+    expect(accepted).toBe(changed);
+    if (restoring) {
+      restore.resolve();
+      await returned.pane.composerRestored;
+    }
     const wire = () => send.mock.calls.map(([, params]) => requireRecord(params, "send"));
     const expectedRequest = (message: string, content: string) => ({
       sessionKey: original,
@@ -2227,34 +2278,46 @@ it.for([
       attachments: [{ fileName: "brief.pdf", mimeType: "application/pdf", content }],
     });
     const fresh = changed ? [expectedRequest(editedText, editedBytes)] : [];
-    await vi.waitFor(() => expect(wire()).toMatchObject(fresh));
-    expect(accepted).toBe(changed);
+    if (paused) {
+      await vi.waitFor(() => expect(wire()).toMatchObject(fresh));
+      expect([...(parkedChatQueueRows(returned.state) ?? [])]).toEqual(parked);
+      expect(
+        listStoredChatOutboxes(returned.state)
+          .flatMap(({ queue }) => queue)
+          .map(({ id }) => id),
+      ).not.toContain(parked[0]);
+      gate.release.resolve();
+    }
     expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledTimes(changed ? 2 : 1);
     if (backing) {
       expect(wire()[0]?.mentions).toEqual(mentions);
     }
-    expect([...(parkedChatQueueRows(returned.state) ?? [])]).toEqual(parked);
-    expect(
-      listStoredChatOutboxes(returned.state)
-        .flatMap(({ queue }) => queue)
-        .map(({ id }) => id),
-    ).not.toContain(parked[0]);
-    gate.release.resolve();
     expect(await completion).toBe(true);
     const rows = listStoredChatOutboxes(returned.state).flatMap(({ queue }) => queue);
-    expect(rows.map(({ id }) => id)).toEqual(parked);
-    const resume = await vi.waitFor(() =>
-      expectDefined(
-        returned.pane.querySelector<HTMLButtonElement>("button.chat-queue__resume:not(:disabled)"),
-        "Resume",
-      ),
-    );
-    resume.click();
+    if (paused) {
+      expect(rows.map(({ id }) => id)).toEqual(parked);
+      const resume = await vi.waitFor(() =>
+        expectDefined(
+          returned.pane.querySelector<HTMLButtonElement>(
+            "button.chat-queue__resume:not(:disabled)",
+          ),
+          "Resume",
+        ),
+      );
+      resume.click();
+    }
     const expected = [
       ...fresh,
-      { ...expectedRequest(caption, firstBytes), idempotencyKey: rows[0]!.sendRunId },
+      {
+        ...expectedRequest(caption, firstBytes),
+        ...(paused ? { idempotencyKey: rows[0]!.sendRunId } : {}),
+      },
     ];
-    await vi.waitFor(() => expect(wire()).toMatchObject(expected));
+    await vi.waitFor(() => {
+      expect(wire()).toMatchObject(expected);
+      expect(returned.pane.composerElement?.value).toBe("");
+      expect(returned.state.chatAttachments).toEqual([]);
+    });
     await resumeStoredChatOutboxes(returned.state, chatOutboxDrainDependencies);
     expect(wire()).toHaveLength(expected.length);
     expect(new Set(wire().map(({ idempotencyKey }) => idempotencyKey)).size).toBe(expected.length);

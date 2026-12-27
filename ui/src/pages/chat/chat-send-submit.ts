@@ -825,6 +825,9 @@ async function submitChat(
       return snapshot;
     };
     const payload = attachments ? await prepareOutboxPayload(host, queued) : undefined;
+    if (reservation && original) {
+      reservation.ordered ||= original.resolveOwner() !== host;
+    }
     let recovery =
       earlier && !reservation?.cancelled && payload?.status !== "failed" ? clear() : undefined;
     const failWaiting = (error: string) => {
