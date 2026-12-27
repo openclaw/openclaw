@@ -12,9 +12,8 @@ export function beginPhase(name: string) {
     console.info(`[agent-exec] ${name} ended after ${Math.round(performance.now() - start)} ms`);
 }
 
-export const cli = fileURLToPath(new URL("../../openclaw.mjs", import.meta.url));
-
-export async function createAgentExecSandboxFixture(root: string) {
+export async function createAgentExecSandboxFixture(root: string, releaseCli?: string) {
+  const cli = releaseCli ?? fileURLToPath(new URL("../../openclaw.mjs", import.meta.url));
   const plugin = path.join(root, "plugin");
   const state = path.join(root, "operator");
   const cwd = path.join(root, "review-workspace");
@@ -103,19 +102,43 @@ export async function createAgentExecSandboxFixture(root: string) {
   `,
   );
   const configFile = path.join(state, "openclaw.json");
-  const env = (cleanupTimeoutMs: number): NodeJS.ProcessEnv => ({
-    ...process.env,
-    NODE_ENV: undefined,
-    VITEST: undefined,
-    VITEST_POOL_ID: undefined,
-    VITEST_WORKER_ID: undefined,
-    OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: String(cleanupTimeoutMs),
-    OPENCLAW_STATE_DIR: state,
-    OPENCLAW_CONFIG_PATH: configFile,
-    TMPDIR: temp,
-    TEMP: temp,
-    TMP: temp,
-  });
+  const env = (cleanupTimeoutMs: number): NodeJS.ProcessEnv => {
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_ENV: undefined,
+      VITEST: undefined,
+      VITEST_POOL_ID: undefined,
+      VITEST_WORKER_ID: undefined,
+      OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: String(cleanupTimeoutMs),
+      OPENCLAW_STATE_DIR: state,
+      OPENCLAW_CONFIG_PATH: configFile,
+      TMPDIR: temp,
+      TEMP: temp,
+      TMP: temp,
+    };
+    if (!releaseCli) {
+      return childEnv;
+    }
+    // The live worker selects the case. Its discovery overrides and preloads must
+    // never select source plugins or test behavior for the public installer or CLI.
+    for (const key of Object.keys(childEnv)) {
+      if (/^(?:VITEST(?:_|$)|OPENCLAW_(?:LIVE_|TEST_|E2E_))/iu.test(key)) {
+        delete childEnv[key];
+      }
+    }
+    for (const key of [
+      "LIVE",
+      "NODE_OPTIONS",
+      "OPENCLAW_BUNDLED_PLUGINS_DIR",
+      "OPENCLAW_DISABLE_BUNDLED_PLUGINS",
+      "OPENCLAW_PROMPT_CACHE_ASSERT",
+      "OPENCLAW_STRICT_FAST_REPLY_CONFIG",
+      "OPENCLAW_ALLOW_SLOW_REPLY_TESTS",
+    ]) {
+      delete childEnv[key];
+    }
+    return childEnv;
+  };
   const launch = (phase: string, args: string[], input?: string, cleanupTimeoutMs = 5_000) => {
     const finish = beginPhase(phase);
     const running = promisify(execFile)(process.execPath, [cli, ...args], {
@@ -168,5 +191,5 @@ export async function createAgentExecSandboxFixture(root: string) {
     "direct",
     ...args,
   ];
-  return { cwd, env, id, installProvider, launch, persistent, receipt, reviewArgs, temp };
+  return { cli, cwd, env, id, installProvider, launch, persistent, receipt, reviewArgs, temp };
 }
