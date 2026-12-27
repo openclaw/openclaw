@@ -644,11 +644,15 @@ describe("gateway lock namespaces", () => {
       }
       return;
     }
-    await expect(acquireForTest(env)).rejects.toThrow(
-      startTime === undefined
-        ? /PID 42 is still the holder.*openclaw --profile work gateway recover-lock/u
-        : "The holder 42 is alive on this host, stop it first",
-    );
+    const refusal = await acquireForTest(env).catch((error: unknown) => String(error));
+    if (startTime === undefined) {
+      expect(refusal).toMatch(
+        /stop it only if it is an OpenClaw process that uses this state directory.*openclaw --profile work gateway recover-lock/u,
+      );
+      expect(refusal).not.toContain("gateway stop");
+    } else {
+      expect(refusal).toContain("The holder 42 is alive on this host, stop it first");
+    }
     expect(fsSync.readFileSync(paths.ownerLockPath, "utf8")).toBe(record);
     expect(fsSync.readFileSync(paths.stateLockPath, "utf8")).toBe(record);
   });

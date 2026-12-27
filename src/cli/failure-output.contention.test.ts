@@ -57,6 +57,26 @@ it.each(["nested", "message-only"])(
   },
 );
 
+it("shows only the safe recovery steps when the state owner cannot be confirmed", () => {
+  const cause = new GatewayStateOwnerContentionError(
+    "/synthetic/openclaw.sqlite",
+    undefined,
+    "Recovery steps.",
+    { pid: 42, role: "gateway" },
+    "unconfirmed",
+  );
+  expect(
+    formatCliFailureLines({
+      title: "The CLI command failed.",
+      error: new Error("wrapped", { cause }),
+      env: {},
+    }),
+  ).toEqual([
+    "[openclaw] The CLI command failed.",
+    "[openclaw] Reason: OpenClaw state database is busy at /synthetic/openclaw.sqlite. Recovery steps.",
+  ]);
+});
+
 it("preserves local credential contention without suggesting credential repair", () => {
   const error = new ClientCredentialBusyError(
     "Client credentials are busy; retry after the current owner finishes.",

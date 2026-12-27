@@ -172,6 +172,7 @@ export async function acquireDoctorGatewayMaintenanceOwner(
         error,
         `Doctor waited ${formatDoctorWaitSeconds(performance.now() - startedAt)} for ${describeHolder(error)} to finish; ${error.holderDetail ?? "it is still running."}`,
         error.holder,
+        error.holderLock,
       );
     }
     throw error;

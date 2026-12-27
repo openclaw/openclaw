@@ -95,7 +95,7 @@ export function describeGatewayLockHolder(
       : localState === "unknown"
         ? "Stop the holder before retrying"
         : localState === "unconfirmed"
-          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. Check which program uses that PID. If it is OpenClaw, stop it before retrying. If it is another program and no Gateway uses this state on this host or in a container sharing it, run \`${formatRecoveryCommand("openclaw gateway recover-lock", env)}\` with the same state directory`
+          ? `OpenClaw cannot confirm that PID ${holder.pid} is still the holder. Check which program uses that PID, and stop it only if it is an OpenClaw process that uses this state directory. If it is not, and no other OpenClaw process uses this state on this host or in a container sharing it, run \`${formatRecoveryCommand("openclaw gateway recover-lock", env)}\` with the same state directory`
           : localState === "unverifiable"
             ? "Confirm that no Gateway using this state runs on this host or in a container sharing it"
             : "Run this command inside the Gateway container or with a shared PID namespace";

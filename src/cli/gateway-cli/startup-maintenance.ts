@@ -5,6 +5,7 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage, readErrorName } from "../../infra/errors.js";
 import { GatewayLockError } from "../../infra/gateway-lock.js";
+import { isUnconfirmedStateOwnerError } from "../../infra/gateway-state-owner-errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { isTailscaleRouteOwnershipConflictError } from "../../infra/tailscale-route-ownership-error.js";
@@ -116,9 +117,10 @@ export async function handleGatewayLockFailure(
     hasErrnoCode(err.cause, "EADDRINUSE")
       ? `\nIf another program is using the port, stop it or use a different port: ${formatRecoveryCommand("openclaw gateway run --port <port>")}`
       : "";
-  defaultRuntime.error(
-    `Gateway failed to start: ${errMessage}\nIf the gateway is supervised, stop it with: ${formatRecoveryCommand("openclaw gateway stop")}${portHint}`,
-  );
+  const stopHint = isUnconfirmedStateOwnerError(err.cause)
+    ? ""
+    : `\nIf the gateway is supervised, stop it with: ${formatRecoveryCommand("openclaw gateway stop")}`;
+  defaultRuntime.error(`Gateway failed to start: ${errMessage}${stopHint}${portHint}`);
   try {
     const [{ formatPortDiagnostics }, { inspectPortUsage }] = await Promise.all([
       import("../../infra/ports-format.js"),
