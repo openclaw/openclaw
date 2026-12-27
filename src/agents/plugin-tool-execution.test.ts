@@ -201,6 +201,39 @@ it("checks a native attestation before launching a command for the selected sour
   expect(attest).toHaveBeenCalledOnce();
 });
 
+it("stops registering selected installations when the turn is cancelled", async () => {
+  const { sandbox, snapshot } = sandboxFixture();
+  const first = snapshot.resolvedSkills![0]!;
+  first.resourceRootIdentity = { realPath: first.baseDir, dev: "1", ino: "2" };
+  const second = { ...first, name: "other", filePath: "/managed/other/SKILL.md" };
+  snapshot.resolvedSkills!.push(second);
+  snapshot.skills.push({
+    name: second.name,
+    source: { filePath: second.filePath, fileHost: "gateway" },
+  });
+  sandbox.skillUsagePaths!.push({
+    ...sandbox.skillUsagePaths![0]!,
+    skillName: second.name,
+    skillFile: second.filePath,
+  });
+  const controller = new AbortController();
+  const reason = new Error("Turn stopped");
+  const firstInspection = Promise.withResolvers<null>();
+  const attest = vi.fn(() => firstInspection.promise);
+  sandbox.backend!.attestInstalledSkill = attest;
+  const pending = attestInstalledSkills(sandbox, snapshot, () =>
+    controller.signal.throwIfAborted(),
+  );
+  expect(attest).toHaveBeenCalledOnce();
+  controller.abort(reason);
+  firstInspection.resolve(null);
+  await expect(pending).rejects.toBe(reason);
+  await expect(
+    attestInstalledSkills(sandbox, snapshot, () => controller.signal.throwIfAborted()),
+  ).rejects.toBe(reason);
+  expect(attest).toHaveBeenCalledOnce();
+});
+
 it("runs a command for one installation when another selected installation has changed", async () => {
   const { sandbox, snapshot, capabilities } = sandboxFixture();
   const first = snapshot.resolvedSkills![0]!;

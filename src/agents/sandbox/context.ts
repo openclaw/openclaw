@@ -427,7 +427,11 @@ async function resolveSandboxContextWithAuthority(
                 : undefined);
             const attestedSkills =
               !fsPreparation && backend.attestInstalledSkill && resolvedCfg.scope !== "shared"
-                ? await attestInstalledSkills(sandboxContext, ownedParams.skillsSnapshot)
+                ? await attestInstalledSkills(sandboxContext, ownedParams.skillsSnapshot, () => {
+                    ownedParams.abortSignal?.throwIfAborted();
+                    operatorAuthority?.signal?.throwIfAborted();
+                    streamContext.assertCurrent();
+                  })
                 : undefined;
             ownedParams.assertCurrent?.();
             localWorkspace?.assertCurrent();
