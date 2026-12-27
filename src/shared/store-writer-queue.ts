@@ -62,6 +62,18 @@ const activeStoreWriters = resolveGlobalSingleton(
   () => new AsyncLocalStorage<ActiveStoreWriter>(),
 );
 
+export function captureStoreWriterOwnership(): () => boolean {
+  const owner = activeStoreWriters.getStore();
+  return () => {
+    for (let current = activeStoreWriters.getStore(); current; current = current.parent) {
+      if (current === owner) {
+        return current.active;
+      }
+    }
+    return false;
+  };
+}
+
 export function runOutsideStoreWriterContext<T>(run: () => T): T {
   return activeStoreWriters.exit(run);
 }

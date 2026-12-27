@@ -32,6 +32,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { fnv1aUtf16 } from "../shared/fnv1a.js";
 import { runStoreWriterAcquisitions } from "../shared/store-writer-acquisitions.js";
 import {
+  captureStoreWriterOwnership,
   isActiveStoreWriter,
   runQueuedStoreWrite,
   waitForStoreWriterDrain,
@@ -138,12 +139,19 @@ async function withAvailableWriter<T>(
             });
           waiting.push(entry);
         });
-  const reservation = { index, active: true };
+  const ownsWriter = captureStoreWriterOwnership();
+  let active = true;
+  const reservation = {
+    index,
+    get active() {
+      return active && ownsWriter();
+    },
+  };
   try {
     signal?.throwIfAborted();
     return await writer.run(reservation, run);
   } finally {
-    reservation.active = false;
+    active = false;
     const next = waiting.findIndex(
       (entry) => entry.required === undefined || entry.required === index,
     );
@@ -728,7 +736,12 @@ export async function runOpenClawAgentWriteAdmissions<T>(
         const identity = physicalKey(pathname);
         const representative = representatives.get(identity) ?? pathname;
         representatives.set(identity, representative);
-        physical.set(representative, { ...option, path: representative });
+        if (option.readIdentity && representative !== pathname) {
+          throw new Error("Prepared session read lost its physical FIFO target");
+        }
+        if (!physical.get(representative)?.readIdentity) {
+          physical.set(representative, { ...option, path: representative });
+        }
       }
       selected = physical;
     }
@@ -774,6 +787,14 @@ export async function runOpenClawAgentWriteAdmissions<T>(
           return pathname === undefined
             ? Promise.resolve().then(run)
             : observeWriteAdmission("ordered-read", pathname, undefined, (timing) => {
+                // A pinned reader may already own the other store while awaiting this slot.
+                if (
+                  admission.writer.getStore()?.active &&
+                  !inherited.includes(pathname) &&
+                  admission.queues.get(pathname)?.drainPromise
+                ) {
+                  throw new Error("A PostgreSQL writer cannot wait for another store");
+                }
                 const option = selected.get(pathname)!;
                 if (!option.readIdentity) {
                   return runAgentDatabasePathWriteAdmission(

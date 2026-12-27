@@ -394,7 +394,8 @@ export function createAgentDatabaseExecution(
     } catch (error) {
       const nativeFailure = current.failure();
       const contended = !entered && isSqliteLockError(error);
-      if (generation === current && (nativeFailure || retireNativeOnFailure)) {
+      const failedOpen = !entered && current.existingWriter?.()?.failure();
+      if (generation === current && (nativeFailure || retireNativeOnFailure || failedOpen)) {
         try {
           if (nativeFailure === "native" && !contended && !nativeClosing) {
             acceptedWork.reportTerminal(error);

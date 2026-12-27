@@ -140,8 +140,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   });
 
   it("returns an admitted snapshot read to its writer after another writer becomes free", async () => {
-    const a = chat();
-    const b = chat();
+    const [a, b] = [chat(), chat()] as const;
     const blocked = await hold(a);
     const pending = send(a, "blocked");
     await poll(blocked).toBe(1);
@@ -185,8 +184,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   }
 
   it("orders a relocated actor turn behind the source chat", async () => {
-    const a = chat(),
-      b = chat();
+    const [a, b] = [chat(), chat()] as const;
     const { agentId, sessionKey, sessionId, storePath: databasePath } = b.scope;
     const actor = await actorFor(b);
     const { version } = await actor.read(authority);
@@ -375,21 +373,28 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   });
 
   it("reuses a matching writer on ordered read reentry", async () => {
-    const a = chat();
-    const read = () => state.writer.getStore();
-    const enter = <T>(fn: () => T, index?: number) =>
-      ordered([dbFor(a)], fn, undefined, [a.scope.sessionKey], index);
+    const a = chat(),
+      b = chat(undefined, "secondary");
+    const read = () => state.writer.getStore()!;
+    const enter = <T>(fn: () => T, index?: number, target = a) =>
+      ordered([dbFor(target)], fn, undefined, [target.scope.sessionKey], index);
     await enter(async () => {
-      const held = read()!;
+      const held = read();
       expect(await inTime(enter(read, held.index))).toBe(held);
       expect(state.waiting).toHaveLength(0);
       expect(held.active).toBe(true);
+      const pin = () => enter(read, held.index, b);
+      void track(runOutsideStoreWriterContext(pin));
+      await poll(() => state.waiting.length).toBe(1);
+      const nested = enter(read, undefined, b).catch((error: unknown) => error);
+      expect(await inTime(nested)).toMatchObject({
+        message: "A PostgreSQL writer cannot wait for another store",
+      });
     });
   });
 
   it("orders board and cohort reads after an earlier write to a selected chat", async () => {
-    const a = chat();
-    const b = chat();
+    const [a, b] = [chat(), chat()] as const;
     const { claim: databaseClaim, reader } = await claimFor(a.scope);
     const held = reserve(b);
     try {
@@ -420,8 +425,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   });
 
   it("retains the actor version when another writer becomes available first", async () => {
-    const a = chat();
-    const b = chat();
+    const [a, b] = [chat(), chat()] as const;
     const actor = await actorFor(a);
     try {
       const before = await actor.read(authority);
@@ -448,8 +452,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   });
 
   it("admits database preparation before B without waiting for blocked A", async () => {
-    const a = chat(),
-      b = chat();
+    const [a, b] = [chat(), chat()] as const;
     const blocked = await block(a);
     const prepared = track(prepareOpenClawAgentDatabaseIdentity(dbFor(a), () => {}));
     const write = send(b, "independent");
@@ -529,8 +532,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   });
 
   it("keeps every chat out during store maintenance", async () => {
-    const a = chat(),
-      b = chat();
+    const [a, b] = [chat(), chat()] as const;
     const gates = new Int32Array(new SharedArrayBuffer(16));
     const path = a.scope.storePath;
     const worker = createConformanceWorker(
