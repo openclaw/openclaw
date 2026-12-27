@@ -157,18 +157,24 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       context: context(),
       gateway: currentProps.contextGateway,
       auth: currentProps.gatewayClient?.auth,
+      scope: currentProps.gatewayScope,
+      userId: currentProps.userId,
       presented:
         currentProps.composerPresented !== false &&
         currentProps.canSend &&
+        !context().visibleDraft &&
+        !currentProps.runActive &&
+        !currentProps.startupStatus &&
         !currentProps.queue.some(
           (entry) => entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget,
-        ) &&
-        !currentProps.runActive &&
-        !currentProps.startupStatus,
+        ),
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),
-    ({ context: current, predictions, commands, gateway, presented, auth }, previous) => {
+    (
+      { context: current, predictions, commands, gateway, presented, auth, scope, userId },
+      previous,
+    ) => {
       state.mentionMenu.syncDirectory(current.mentionDirectory);
       const before = previous?.commands;
       if (
@@ -203,11 +209,17 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       const idle =
         Boolean(presented && sessionKey && canCompose && run.onToggleVoice && !submitQueued) &&
         !(run.voiceActive || run.isBusy || run.canStop || voice.dictation.locksComposer) &&
-        !(run.draft || run.hasAttachments || run.preparingAttachments || run.submissionLabel) &&
+        !(run.hasAttachments || run.preparingAttachments || run.submissionLabel) &&
         (run.submitPending
           ? application?.placementStartup?.hasPendingTurn(sessionKey) === false
           : !run.submitDisabledReason);
-      if (previous && (previous.gateway !== gateway || previous.auth !== auth)) {
+      if (
+        previous &&
+        (previous.gateway !== gateway ||
+          previous.auth !== auth ||
+          previous.scope !== scope ||
+          (previous.userId != null && previous.userId !== userId))
+      ) {
         voice.picker.syncCatalog(null, false, sessionKey);
       }
       voice.picker.syncCatalog(client, connected, sessionKey, gateway && idle, gateway);

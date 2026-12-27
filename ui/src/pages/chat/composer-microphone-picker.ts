@@ -18,6 +18,13 @@ import {
   type RealtimeTalkInputDevice,
 } from "./talk/input.ts";
 
+const READY_REFRESH_MS = 30_000;
+const readyRefreshAt = new WeakMap<Promise<TalkCatalogResult>, number>();
+
+function hasFreshReadiness(read: Promise<TalkCatalogResult> | null | undefined): boolean {
+  return read != null && Date.now() < (readyRefreshAt.get(read) ?? 0);
+}
+
 type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
 function keyed(
@@ -184,11 +191,11 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     });
     const ready = switching && canRead && !this.open && readyVoiceByAgent(client).get(agentId);
-    if (ready) {
+    if (ready && hasFreshReadiness(ready)) {
       this.catalogRead = ready;
       this.realtimeStatus = this.dictationStatus = "ready";
     }
-    if (ready || (this.#idle === false && !this.open)) {
+    if (this.catalogRead || (this.#idle === false && !this.open)) {
       this.notify();
       return;
     }
@@ -257,8 +264,18 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (!client || !this.catalogConnected) {
       return;
     }
+    if (automatic && this.#idle) {
+      const owner = this.catalogRequest;
+      await Promise.resolve();
+      if (owner !== this.catalogRequest) {
+        return;
+      }
+    }
     const managed = this.#idle !== undefined;
-    const settled = !this.#retry && this.realtimeStatus !== "unknown";
+    const settled =
+      !this.#retry &&
+      this.realtimeStatus !== "unknown" &&
+      (this.realtimeStatus !== "ready" || hasFreshReadiness(this.catalogRead));
     if (managed && (this.#automaticRead || (automatic && (!this.#idle || settled)))) {
       return;
     }
@@ -363,6 +380,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
         this.#automaticRead = undefined;
         if (this.catalogRead === null) {
           this.refreshOnFocus();
+        } else if (this.catalogRead && !this.#retry && this.realtimeStatus === "ready") {
+          readyRefreshAt.set(this.catalogRead, Date.now() + READY_REFRESH_MS);
         }
         this.notify();
       }
