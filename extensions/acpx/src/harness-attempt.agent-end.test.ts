@@ -3755,6 +3755,23 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       chunks: ["\n⚠ PERMISSION_DENIED (code", " 403): The caller does not have permission."],
       message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
     },
+    {
+      name: "inside the message of a coded error",
+      chunks: ["\n⚠ PERMISSION_DENIED (code 403): The caller", " does not have permission", "."],
+      message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
+    },
+    {
+      name: "between its lines and before a silent wake-up",
+      chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`, "\n\nNO_REPLY"],
+    },
+    {
+      name: "between its lines and before a wake-up without a line break",
+      chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`, "NO_REPLY"],
+    },
+    {
+      name: "between its lines and around a blank chunk before a wake-up",
+      chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`, "\n\n", "NO_REPLY"],
+    },
   ])(
     "recognizes a warning when a usage update arrives $name",
     async ({ chunks, shown = [], message = "Output retries exhausted after 4 attempts" }) => {
@@ -3786,6 +3803,43 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    {
+      name: "a new message completes the format",
+      chunks: [
+        {
+          text: "⚠ agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): One example is:",
+          messageId: "0",
+        },
+        { text: " " },
+        { text: "INVALID_ARGUMENT (code 400): Check the request.", messageId: "1" },
+      ],
+    },
+    {
+      name: "another reply follows a finished warning",
+      chunks: [{ text: `⚠ ${wrappedInvalidArgument}` }, { text: "Try another model." }],
+    },
+  ])("keeps separate replies when $name", async ({ chunks }) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const chunk of chunks) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", ...chunk });
+          await params.onEvent?.(usageUpdate(10_000));
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts[0]?.split(/\s*\n\n/)).toEqual([
+      chunks[0]!.text,
+      chunks.at(-1)!.text,
+    ]);
+  });
 
   it.each([
     `Antigravity printed this:\n⚠ ${generationExhausted}\nTry another model.`,
