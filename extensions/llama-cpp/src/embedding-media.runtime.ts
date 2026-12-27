@@ -9,51 +9,26 @@ import {
 import {
   extractEmbeddingUsage,
   hasNonTextEmbeddingParts,
+  readEmbeddingVectors,
   resolveEmbeddingEndpointUrl,
   resolveEmbeddingProviderSsrFPolicy,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import {
+  createProviderHttpError,
+  readProviderJsonResponse,
+  truncateErrorDetail,
+} from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { LLAMA_CPP_EMBEDDING_MEDIA_ID, LLAMA_CPP_PROVIDER_ID } from "./defaults.js";
 import { audioFormats, embeddingMediaMimeTypes } from "./embedding-media.js";
 import { isManagedLlamaCppMediaProvider } from "./media-config.js";
 
 export function hasInlineMedia(input: EmbeddingInput) {
   return typeof input !== "string" && hasNonTextEmbeddingParts(input);
-}
-
-function readMediaVectors(payload: unknown, count: number): number[][] {
-  const invalid = () =>
-    Object.assign(new Error("Malformed llama.cpp media embedding response."), {
-      code: "INVALID_EMBEDDING_RESPONSE",
-    });
-  const data = isRecord(payload) ? payload.data : undefined;
-  if (!Array.isArray(data) || data.length !== count) {
-    throw invalid();
-  }
-  const indexed = data[0]?.index !== undefined;
-  const vectors: number[][] = [];
-  for (const [position, row] of data.entries()) {
-    const index = indexed ? row?.index : position;
-    const vector = row?.embedding;
-    if (
-      (row?.index !== undefined) !== indexed ||
-      !Number.isInteger(index) ||
-      index < 0 ||
-      index >= count ||
-      vectors[index] !== undefined ||
-      !Array.isArray(vector) ||
-      vector.length === 0 ||
-      !vector.every(Number.isFinite)
-    ) {
-      throw invalid();
-    }
-    vectors[index] = vector;
-  }
-  return vectors;
 }
 
 export function embeddingMedia(
@@ -166,14 +141,40 @@ export function embeddingMedia(
         auditContext: "embedding-provider:llama-cpp",
       });
       try {
+        const label = "llama.cpp media embeddings failed";
         if (!response.ok) {
-          throw new Error(`llama.cpp media embeddings failed: HTTP ${response.status}`);
+          const error = await createProviderHttpError(response, label, {
+            signal,
+            requestHeaders: headers,
+            maxBodyBytes: 4096,
+            statusPrefix: "HTTP ",
+          });
+          error.message = truncateErrorDetail(sanitizeTerminalText(error.message), 480);
+          if (
+            /input \(\d+ tokens\) is too large to process\. increase the physical batch size \(current batch size: \d+\)/iu.test(
+              error.message,
+            ) &&
+            inputs.some(
+              (input) =>
+                typeof input !== "string" &&
+                input.parts?.some(
+                  (part) => part.type === "inline-data" && audioFormats.has(part.mimeType),
+                ),
+            )
+          ) {
+            error.message += " Shorten or split the audio clip and retry indexing.";
+          }
+          throw error;
         }
-        const payload = await readProviderJsonResponse<unknown>(
-          response,
-          "llama.cpp media embeddings failed",
+        const payload = await readProviderJsonResponse<unknown>(response, label, {
+          requestHeaders: headers,
+          signal,
+        });
+        const vectors = readEmbeddingVectors(
+          asOptionalRecord(payload)?.data,
+          inputs.length,
+          "Malformed llama.cpp media embedding response",
         );
-        const vectors = readMediaVectors(payload, inputs.length);
         options?.onUsage?.(extractEmbeddingUsage(payload));
         return vectors;
       } finally {

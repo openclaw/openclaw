@@ -65,8 +65,21 @@ merge a nested value such as voice settings.
     configured model, not a local file path. Local adapters can use the optional
     second argument, `{ config, local, allowPartial }`, to check the selected
     file and the effective partial-mode setting before starting a service.
-    Declare `mediaMimeTypes(modalities)` to restrict the formats counted by
-    read-only status and indexing without starting the provider.
+    Declare `mediaMimeTypes(modalities)` for preflight scans and read-only
+    status without starting the provider. Once available,
+    `runtime.inlineMedia.mimeTypes` replaces that list for the active scan;
+    it is not combined with it. An empty list accepts no formats. Without
+    either list, the scanner applies its usual modality and file checks.
+    Providers should keep both lists consistent and validate actual inputs.
+
+    Set `runtime.inlineMedia.preservesTextEmbeddings` to `true` only if
+    enabling media leaves the text model, preprocessing, dimensions and
+    embedding space unchanged. Existing text vectors must remain valid for
+    both text and media queries. Otherwise omit the flag or return `false`.
+    The flag permits reuse only when the host verifies the old index identity
+    and an additive media-only scope change; it never overrides a forced
+    rebuild or a model, text scope or chunking change.
+
     Omitting media capability means text only. Memory rejects unsupported
     modalities unless the user sets `memory.search.multimodal.allowPartial`.
     The adapter receives only supported, requested `mediaModalities` at creation. The

@@ -511,6 +511,81 @@ describe("llama.cpp provider plugin", () => {
     ]);
   });
 
+  it("reports the physical batch limit only for oversized audio and bounds other worker errors", async () => {
+    const limit =
+      "input (2682 tokens) is too large to process. increase the physical batch size (current batch size: 2048)";
+    const secret = "local-test-credential-never-print";
+    const failures = [limit, `projector unavailable\nBearer ${secret} ${"x".repeat(9000)}`, limit];
+    const release = vi.fn();
+    await withServer(
+      (req, res) => {
+        req.resume();
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: failures.shift(), type: "server_error" } }));
+      },
+      async (origin) => {
+        fixture.providerConfig.baseUrl = origin + "/v1";
+        fixture.providerConfig.apiKey = secret;
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["audio", "image"],
+          acquireLocalService: async () => ({ release }),
+        });
+        const local = expectDefined(provider, "local adapter");
+        const send = (mimeType: string) =>
+          local.embed({ text: "media", parts: [{ type: "inline-data", mimeType, data: "AA==" }] });
+        await expect(send("audio/wav")).rejects.toThrow(
+          /HTTP 500.*2682 tokens.*2048.*shorten or split/i,
+        );
+        const other = await send("audio/wav").catch((error: Error) => error.message);
+        expect(other).toContain("HTTP 500");
+        expect(other).toContain("projector unavailable");
+        expect(other).not.toContain(secret);
+        expect(other).not.toMatch(/shorten|split|[\r\n]/i);
+        expect(other.length).toBeLessThan(600);
+        const image = await send("image/png").catch((error: Error) => error.message);
+        expect(image).toContain("2048");
+        expect(image).not.toMatch(/shorten or split/i);
+        expect(release).toHaveBeenCalledTimes(3);
+      },
+    );
+  });
+
+  it("identifies duplicate response indices through the shared embedding validator", async () => {
+    await withServer(
+      (req, res) => {
+        req.resume();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              { index: 0, embedding: [1] },
+              { index: 0, embedding: [2] },
+            ],
+          }),
+        );
+      },
+      async (origin) => {
+        fixture.providerConfig.baseUrl = origin + "/v1";
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["image"],
+        });
+        const local = expectDefined(provider, "local adapter");
+        const image = {
+          text: "image",
+          parts: [{ type: "inline-data" as const, mimeType: "image/png", data: "AA==" }],
+        };
+        await expect(local.embedBatch([image, image])).rejects.toMatchObject({
+          code: "INVALID_EMBEDDING_RESPONSE",
+          message: expect.stringContaining("duplicate index 0 at position 1"),
+        });
+      },
+    );
+  });
+
   it("rejects redirects and malformed media responses and releases the worker", async () => {
     const release = vi.fn();
     const responses = [
