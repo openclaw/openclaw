@@ -584,6 +584,19 @@ it("resolves an installed provider alias to its canonical key path and protected
   expect(message).not.toContain("plugin install");
 });
 
+it("requires checking the selected agent for keys absent from shared config", () => {
+  const message = guidance("fireworks", {
+    agents: { entries: { main: {}, research: {} } },
+  });
+  const paste = message.indexOf("paste-api-key --provider fireworks --agent AGENT_ID");
+  expect(paste).toBeGreaterThan(0);
+  const beforePaste = message.slice(0, paste);
+  expect(beforePaste).toContain("models auth list --provider fireworks --agent AGENT_ID --json");
+  expect(beforePaste).toContain("models auth order get --provider fireworks --agent AGENT_ID");
+  expect(beforePaste).toContain("can replace an existing key");
+  expect(beforePaste).toContain("only if the agent has no saved account");
+});
+
 it("explains why a saved profile can still win after a provider SecretRef is saved", async () => {
   const provider = "fireworks";
   const profileId = "fireworks:existing";
