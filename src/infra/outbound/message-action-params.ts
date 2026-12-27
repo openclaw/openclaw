@@ -651,7 +651,7 @@ function hasExecLooseningControlText(value: unknown): boolean {
   );
 }
 
-function parseControlParam(value: unknown): unknown {
+export function parseControlParam(value: unknown): unknown {
   if (typeof value !== "string") {
     return value;
   }

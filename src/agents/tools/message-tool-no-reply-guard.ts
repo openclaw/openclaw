@@ -1,6 +1,7 @@
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { SILENT_REPLY_TOKEN, isSilentReplyText } from "../../auto-reply/tokens.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { parseControlParam } from "../../infra/outbound/message-action-params.js";
 import type { SendPayloadParts } from "../../infra/outbound/message-action-send-payload.js";
 import { buildMessagePayload } from "../../infra/outbound/message-action-send.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
@@ -32,13 +33,16 @@ function hasNonTokenText(args: Record<string, unknown>): boolean {
 }
 
 function hasChannelPreparedArgument(args: Record<string, unknown>): boolean {
-  return Object.entries(args).some(
-    ([key, value]) =>
-      !CORE_MESSAGE_TOOL_PARAMS.has(key) &&
-      typeof value === "object" &&
-      value !== null &&
-      Object.keys(value).length > 0,
-  );
+  return Object.entries(args).some(([key, value]) => {
+    if (CORE_MESSAGE_TOOL_PARAMS.has(key)) {
+      return false;
+    }
+    // MCP transports can hand Discord's components over as a JSON string, which Discord parses.
+    const structured = key === "components" ? parseControlParam(value) : value;
+    return (
+      typeof structured === "object" && structured !== null && Object.keys(structured).length > 0
+    );
+  });
 }
 
 export async function isNoReplyOnlySend(

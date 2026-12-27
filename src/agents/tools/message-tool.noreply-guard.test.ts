@@ -77,6 +77,11 @@ describe("message tool NO_REPLY send guard", () => {
     ["the message beside a blank location", { message: "NO_REPLY", location: "" }],
     ["the message beside a whitespace location", { message: "NO_REPLY", location: "   " }],
     [
+      "the message beside components that are not JSON",
+      { message: "NO_REPLY", components: "none" },
+    ],
+    ["the message beside empty JSON components", { message: "NO_REPLY", components: "{}" }],
+    [
       "the message beside a location the sender omits",
       { message: "NO_REPLY", location: { latitude: 48.858844, longitude: 2.294351 } },
     ],
@@ -113,6 +118,13 @@ describe("message tool NO_REPLY send guard", () => {
     [
       "NO_REPLY with Discord components",
       { message: "NO_REPLY", components: { blocks: [{ type: "text", text: "visible" }] } },
+    ],
+    [
+      "NO_REPLY with JSON-stringified Discord components",
+      {
+        message: "NO_REPLY",
+        components: '{"blocks":[{"type":"text","text":"Build 42 passed."}]}',
+      },
     ],
     ["NO_REPLY with Discord embeds", { message: "NO_REPLY", embeds: [{ title: "Build 42" }] }],
     // Known limit: the guard leaves these to the channel. Telegram sends content and Feishu
