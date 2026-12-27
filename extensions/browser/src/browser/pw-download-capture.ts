@@ -155,7 +155,7 @@ async function copyFromBrowser(page: Page, file: string, target: string, signal?
       }
     }
   }
-  const opening = context.newPage();
+  const opening = context.newPage({ background: true });
   const spare = await withTimeout(
     racePromiseWithAbortSignal(opening, signal),
     SETUP_TIMEOUT_MS,
