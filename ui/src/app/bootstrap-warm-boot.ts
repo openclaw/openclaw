@@ -108,17 +108,17 @@ export function subscribeWarmBootConnection(
     if (!scopeMismatch && legacy && profile === undefined && !snapshot.selfProfileFailed) {
       return;
     }
-    const owner = pendingBoot && admittedOwner;
+    const captured = pendingBoot;
     pendingBoot = null;
     if (scopeMismatch || (legacy && legacy.profileId !== profile)) {
       admittedOwner = undefined;
       onRejected();
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
-      if (scopeMismatch && !owner?.recoveryScope) {
+      if (scopeMismatch && !captured?.recoveryScope) {
         void evictWarmBootSnapshots(scope, previousScope);
       }
-      if (owner) {
-        void clearWarmBootState(scope, owner);
+      if (captured) {
+        void clearWarmBootState(scope, bootRecordOwner(captured));
       }
     }
   });

@@ -459,7 +459,7 @@ describe("Control UI boot record", () => {
   );
   it("rejects an unverified legacy profile on terminal profile timeout, not a retry", async () => {
     const { gateway, current, scope, key, rejected } = createConnection();
-    const saved = makeBootRecord(scope);
+    const saved = makeBootRecord(scope, { authMethod: "device-token" });
     localStorage.setItem(key, JSON.stringify(saved));
     disposers.push(subscribeWarmBootConnection(gateway, saved, rejected));
     gateway.connect();
@@ -467,20 +467,22 @@ describe("Control UI boot record", () => {
     client.request
       .mockRejectedValueOnce(errors.retryableGatewayError())
       .mockRejectedValueOnce(errors.gatewayRequestError("CLIENT_TIMEOUT", "Profile timeout"));
-    client.testOptions.onHello?.({
-      type: "hello-ok",
-      protocol: 1,
-      auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "account-b" },
-    });
+    const auth = { role: "operator", scopes: ["operator.read"], recoveryScope: "account-b" };
+    client.testOptions.onHello?.({ type: "hello-ok", protocol: 1, auth });
     await vi.advanceTimersByTimeAsync(29_999);
     expect(rejected).not.toHaveBeenCalled();
     expect(localStorage.getItem(key)).not.toBeNull();
+    const peer = makeBootRecord(scope, { recoveryScope: "account-b" });
+    localStorage.setItem(key + "#token", JSON.stringify(peer));
+    storageChange(key + "#token", { ...peer, savedAt: peer.savedAt - 1 }, peer);
     await vi.advanceTimersByTimeAsync(1);
     const methods = client.request.mock.calls.map(([method]) => method);
     expect(methods).toEqual(["users.self", "users.self"]);
     expect(rejected).toHaveBeenCalledOnce();
     expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem(key + "#token")).toBe(JSON.stringify(peer));
     expect(gateway.snapshot.phase).toBe("connected");
+    expect(gateway.snapshot.selfUser).toBeUndefined();
     expect(client.offlineRecoveryRetired).toBe(false);
   });
   it.each(["unreplaced", "local replacement", "peer replacement"])(
