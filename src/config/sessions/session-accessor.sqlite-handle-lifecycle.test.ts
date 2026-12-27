@@ -190,6 +190,8 @@ describe("SQLite session handle lifecycle", () => {
                   effectiveParentId: parentId,
                   activeMessagePosition: index,
                   idempotencyKey: message.idempotencyKey,
+                  recordTimestampMs: expect.any(Number),
+                  displaySeq: index + 1,
                 },
               ]),
             );
@@ -213,6 +215,70 @@ describe("SQLite session handle lifecycle", () => {
       }
     },
   );
+
+  it("stamps replayed mirror anchors after a compaction with a fixed number of reads", async () => {
+    const timestamp = "2026-10-11T00:00:00.000Z";
+    const message = (index: number) => ({
+      type: "message",
+      id: `compacted-${index}`,
+      timestamp,
+      message: {
+        role: index % 2 ? "assistant" : "user",
+        content: `body ${index}`,
+        idempotencyKey: `compacted-${index}`,
+      },
+    });
+    const compaction = {
+      type: "compaction",
+      id: "compact",
+      firstKeptEntryId: "compacted-20",
+      summary: "Earlier context",
+      tokensBefore: 100,
+      timestamp,
+    };
+    const events = [
+      ...Array.from({ length: 30 }, (_, index) => message(index)),
+      compaction,
+      ...Array.from({ length: 30 }, (_, index) => message(index + 30)),
+    ];
+    await replaceTranscriptEvents(
+      scope,
+      events.map((event, index) =>
+        Object.assign(event, { parentId: events[index - 1]?.id ?? null }),
+      ),
+    );
+    await waitForSessionTranscriptProjection({ agentId: "main", ...scope });
+    const database = openDatabase();
+    const replay = (count: number) =>
+      withSessionTranscriptWriteAssertion(
+        scope,
+        () => {},
+        () =>
+          withTranscriptWriteLock(scope, async (transcript) => {
+            const counter = trackSqliteStatementExecutions(
+              requireNativeSqliteDatabase(database.db),
+              ["reads"],
+              (query) => (query.startsWith("select ") ? "reads" : null),
+            );
+            try {
+              const facts = await transcript.readMessageFacts({
+                idempotencyKeys: Array.from(
+                  { length: count },
+                  (_, index) => `compacted-${59 - index}`,
+                ),
+              });
+              const anchors = [...facts.anchorsByIdempotencyKey.values()];
+              expect(anchors).toHaveLength(count);
+              expect(anchors.every((anchor) => anchor.displaySeq !== undefined)).toBe(true);
+              return counter.counts.reads;
+            } finally {
+              counter.restore();
+            }
+          }),
+      );
+    await replay(1);
+    expect(await replay(30)).toBe(await replay(3));
+  });
 
   it.each([false, true])(
     "limits message facts to the active branch (fallback=%s)",

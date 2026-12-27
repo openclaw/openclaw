@@ -32,6 +32,13 @@ function node(overrides: Partial<DraftEnvironment>): DraftEnvironment {
 describe("device placement projection", () => {
   beforeEach(() => i18n.setLocale("en"));
 
+  it("keeps showing an update while the device restarts", () => {
+    const updateStatus = { requestId: "request-1", phase: "restarting" as const };
+    expect(projectDevicePlacements([node({ status: "unavailable", updateStatus })])).toMatchObject([
+      { remediation: "update-device", updateStatus },
+    ]);
+  });
+
   it.each([
     [
       "ignores prototype capabilities",
@@ -61,7 +68,7 @@ describe("device placement projection", () => {
     [
       "update required",
       { issues: [updateIssue] },
-      "Update this device: run openclaw update, then reconnect. For a headless device, run openclaw node restart.",
+      "Update this device: stop its node, run openclaw update, then start the node again.",
     ],
   ] satisfies [string, Partial<DraftEnvironment>, string | undefined][])(
     "projects %s with one canonical eligibility decision",

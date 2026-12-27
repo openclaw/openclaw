@@ -31,7 +31,7 @@ import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
-import { clearMovedFailureAlertAccount, retargetFailureDelivery } from "./failure-alerts.js";
+import { prepareDeclaredFailureAlert, retargetFailureDelivery } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -243,9 +243,7 @@ export async function add(
       mutation,
       mutationSnapshot,
       (previousJob, nextJob) => {
-        if (clearMovedFailureAlertAccount(state, previousJob, nextJob)) {
-          mutation.options.clearFailureAlertAccount = true;
-        }
+        mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
       },
     )
       .then((prepared) => {
@@ -642,7 +640,7 @@ export async function remove(state: CronServiceState, id: string, opts?: CronRem
       }
       return undefined;
     } catch (error) {
-      const message = `Cron job ${id} was removed, but session cleanup failed: ${String(error)}. Use openclaw sessions list --json, then openclaw sessions delete to retry.`;
+      const message = `Cron job ${id} was removed, but session cleanup failed: ${String(error)}. Stop leftover commands in Processes or on the Gateway computer, then use openclaw sessions list --json and openclaw sessions delete if its chat remains.`;
       state.deps.log.warn({ jobId: id, err: message }, "cron: session cleanup failed");
       return message;
     } finally {

@@ -278,9 +278,12 @@ export class AcpTranslatorAgentEvents {
       if (relay.sessionId !== sessionId || relay.runId !== runId) {
         continue;
       }
-      this.approvalRelays.delete(approvalId);
       if (relay.state === "active") {
-        void this.resolveGatewayApproval(approvalId, "deny");
+        relay.pendingDecision = "deny";
+        relay.permissionRequest?.abort();
+        void this.retryApprovalRelayDecision(relay);
+      } else {
+        this.approvalRelays.delete(approvalId);
       }
     }
   }
@@ -350,7 +353,6 @@ export class AcpTranslatorAgentEvents {
     relay: AcpPendingApprovalRelay,
     approvalEvent: GatewayExecApprovalEvent,
   ): Promise<void> {
-    let resolved = false;
     let decision: GatewayExecApprovalDecision | undefined;
     try {
       let details: GatewayExecApprovalDetails | undefined;
@@ -360,13 +362,12 @@ export class AcpTranslatorAgentEvents {
         });
       } catch (err) {
         if (isApprovalStaleError(err)) {
-          resolved = true;
+          this.completeApprovalRelay(relay);
           return;
         }
         this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
       }
       if (!this.isApprovalRelayActive(relay)) {
-        resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
       }
 
@@ -375,37 +376,44 @@ export class AcpTranslatorAgentEvents {
         event: approvalEvent,
         details,
       });
+      relay.permissionRequest = new AbortController();
       try {
-        const response = await this.connection.request("session/request_permission", request);
+        const response = await this.connection.request("session/request_permission", request, {
+          cancellationSignal: relay.permissionRequest.signal,
+        });
         decision = resolveGatewayDecisionFromPermissionOutcome(response, request.options);
       } catch (err) {
         this.log(`approval relay request failed for ${relay.approvalId}: ${String(err)}`);
       }
-
-      const selectedDecision = this.isApprovalRelayActive(relay) && decision ? decision : "deny";
-      resolved = await this.resolveGatewayApproval(relay.approvalId, selectedDecision);
     } finally {
-      const current = this.approvalRelays.get(relay.approvalId);
-      if (current === relay && current.state === "active") {
-        if (resolved) {
-          current.state = "completed";
-        } else if (decision) {
-          current.pendingDecision = decision;
-        } else {
-          this.approvalRelays.delete(relay.approvalId);
-        }
-      }
+      relay.permissionRequest = undefined;
+    }
+    if (this.isApprovalRelayActive(relay)) {
+      relay.pendingDecision = decision ?? "deny";
+      await this.retryApprovalRelayDecision(relay);
     }
   }
 
   private async retryApprovalRelayDecision(relay: AcpPendingApprovalRelay): Promise<void> {
+    if (relay.resolving) {
+      await relay.resolving;
+    }
     const decision = relay.pendingDecision;
-    if (!decision || !this.isApprovalRelayActive(relay)) {
+    const revoked = !this.isApprovalRelayActive(relay);
+    if (!decision || relay.resolving || (revoked && decision !== "deny")) {
       return;
     }
-    const resolved = await this.resolveGatewayApproval(relay.approvalId, decision);
-    if (!resolved || !this.isApprovalRelayActive(relay)) {
-      return;
+    relay.resolving = this.resolveGatewayApproval(relay.approvalId, decision);
+    const resolved = await relay.resolving;
+    relay.resolving = undefined;
+    if (resolved) {
+      this.completeApprovalRelay(relay);
+    }
+  }
+
+  private completeApprovalRelay(relay: AcpPendingApprovalRelay): void {
+    if (relay.state === "active" && !this.isApprovalRelayActive(relay)) {
+      this.approvalRelays.delete(relay.approvalId);
     }
     relay.pendingDecision = undefined;
     relay.state = "completed";
@@ -445,7 +453,7 @@ export class AcpTranslatorAgentEvents {
       return true;
     } catch (err) {
       this.log(`approval relay resolve failed for ${approvalId}: ${String(err)}`);
-      return false;
+      return isApprovalStaleError(err);
     }
   }
 

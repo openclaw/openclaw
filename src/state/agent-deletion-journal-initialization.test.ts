@@ -1,10 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ensureMemoryIndexSchema } from "../../packages/memory-host-sdk/src/host/memory-schema.js";
 import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareConfigFileWrite } from "../config/backup-rotation.js";
 import { withDeferredPluginMigrationsCurrent } from "../infra/deferred-plugin-migrations.js";
 import * as stateOwners from "../infra/gateway-state-owner.js";
@@ -13,16 +12,16 @@ import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { discoverAgentDatabaseMigrationTargets as discoverTargets } from "../infra/state-migrations.media-persistence-targets.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-persistence.test-support.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { reconstructAgentDeletionJournal } from "./agent-deletion-journal-recovery.js";
+import { useAgentDatabaseDirectories } from "./openclaw-agent-db-lifecycle.test-support.js";
 import {
-  closeOpenClawAgentDatabasesForTest as closeAgentDbsForTest,
   ensureOpenClawAgentDatabaseSchema as ensureAgentSchema,
   openOpenClawAgentDatabase as openAgentDb,
 } from "./openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath as incognitoSqlitePath } from "./openclaw-agent-db.paths.js";
 import { prepareStateDatabaseInitialization } from "./openclaw-state-db-initialization.js";
 import {
-  closeOpenClawStateDatabaseForTest as closeStateDbForTest,
   initializeNativeOpenClawStateDatabase as initializeNativeState,
   openOpenClawStateDatabase as openStateDb,
   runOpenClawStateWriteTransaction as writeState,
@@ -30,11 +29,7 @@ import {
 } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath as stateSqlitePath } from "./openclaw-state-db.paths.js";
 
-afterEach(() => {
-  closeAgentDbsForTest();
-  closeStateDbForTest();
-});
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 const makeEnv = () => ({ OPENCLAW_STATE_DIR: tempDirs.make("journal-initialization-") });
 const legacy = (env: NodeJS.ProcessEnv) =>
   createLegacyDatabaseFixture({ env, eventsBySession: {}, schemaVersion: 19 });
@@ -71,11 +66,11 @@ it.each([
   { entry: "native", existingAgent: true },
 ])(
   "initializes native-only state without inventing deletion history ($entry, existing agent=$existingAgent)",
-  ({ entry, existingAgent }) => {
+  async ({ entry, existingAgent }) => {
     const env = makeEnv();
     if (existingAgent) {
       legacy(env);
-      closeStateDbForTest();
+      await closeStateDatabaseForTest();
     }
     const pathname = stateSqlitePath(env);
     fs.mkdirSync(path.dirname(pathname), { recursive: true });
@@ -193,7 +188,7 @@ it("preserves independently managed external agent bytes when history is reconst
 it("captures checkpoint freshness after earlier config publication and process ownership", async () => {
   const env = makeEnv();
   const originalAgentPath = legacy(env);
-  closeStateDbForTest();
+  await closeStateDatabaseForTest();
   removeState(env);
   const customPath = path.join(tempDirs.make("journal-checkpoint-custom-"), "history.sqlite");
   fs.renameSync(originalAgentPath, customPath);
@@ -232,7 +227,7 @@ it.each(["missing-table", "missing-database-session-store"])(
   async (missing) => {
     const env = makeEnv();
     let agentPath = legacy(env);
-    closeStateDbForTest();
+    await closeStateDatabaseForTest();
     const statePath = stateSqlitePath(env);
     if (missing === "missing-table") {
       const db = new DatabaseSync(statePath);
@@ -252,7 +247,7 @@ it.each(["missing-table", "missing-database-session-store"])(
     for (let operation = 0; operation < 2; operation += 1) {
       const opened = openStateDb({ env });
       expect(journalTable(opened.db)).toBeUndefined();
-      closeStateDbForTest();
+      await closeStateDatabaseForTest();
       const discovery = discover(env, agentPath);
       expect(discovery.targets).toEqual([]);
       expect(discovery.warnings.join("\n")).toContain(
@@ -290,7 +285,7 @@ it("creates a known-empty journal for fresh state with an included config", () =
 
 it.each(["empty-agent-wal", "unresolved-storage-env"] as const)(
   "does not infer empty deletion history from %s",
-  (source) => {
+  async (source) => {
     const env = makeEnv();
     if (source === "empty-agent-wal") {
       const pathname = path.join(env.OPENCLAW_STATE_DIR, "agents/main/agent/openclaw-agent.sqlite");
@@ -304,7 +299,7 @@ it.each(["empty-agent-wal", "unresolved-storage-env"] as const)(
     for (let operation = 0; operation < 2; operation += 1) {
       const opened = openStateDb({ env });
       expect(journalTable(opened.db)).toBeUndefined();
-      closeStateDbForTest();
+      await closeStateDatabaseForTest();
     }
   },
 );

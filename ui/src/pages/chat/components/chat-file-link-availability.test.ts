@@ -152,13 +152,8 @@ it("pre-unlinks cached missing links synchronously and re-links only if later fo
   expect(document.body.querySelector('a[data-file-path="new.ts"]')).not.toBeNull();
 
   const pending = checkFileLinkAvailability(state2, workspace2, current);
-  // Still unlinked (no red flash while pending); uncached anchor carries data-file-stat-pending.
+  // Still unlinked (no red flash while pending).
   expect(document.body.querySelector('span[data-file-path="missing.ts"]')).not.toBeNull();
-  expect(
-    document.body
-      .querySelector('a[data-file-path="new.ts"]')
-      ?.hasAttribute("data-file-stat-pending"),
-  ).toBe(true);
 
   resolveStat?.({
     sessionKey: workspace2.sessionKey,
@@ -170,11 +165,6 @@ it("pre-unlinks cached missing links synchronously and re-links only if later fo
   await pending;
   // Re-linked once the Gateway reports the file now exists, and pending attribute cleared.
   expect(document.body.querySelector('a[data-file-path="missing.ts"]')).not.toBeNull();
-  expect(
-    document.body
-      .querySelector('a[data-file-path="new.ts"]')
-      ?.hasAttribute("data-file-stat-pending"),
-  ).toBe(false);
 });
 
 it("scopes persisted file-link results to Gateway, viewer, agent, and active connections", async () => {

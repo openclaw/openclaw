@@ -32,7 +32,7 @@ const RETAINED_SESSIONS_PER_PANE = 3;
 const SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS = 5_000;
 // Longest the current pane stays up while the target's stored snapshot is read.
 const SESSION_SNAPSHOT_HOLD_MS = 150;
-const SWITCH_HOLD_TIMEOUT_MS = 5_000;
+const SWITCH_HOLD_TIMEOUT_MS = 1_000;
 
 type RetentionBindings = {
   context: () => ApplicationContext | undefined;
@@ -622,15 +622,7 @@ export class ChatPageRetainedSessions {
   }
 
   private hasSettledFrame(pane: ChatPaneElement): boolean {
-    if (pane.switchFrameSettled !== undefined) {
-      return pane.switchFrameSettled;
-    }
-    return (
-      Boolean(pane.transcriptReady) &&
-      !pane.transcriptLoading &&
-      pane.transcriptPositionSettled !== false &&
-      (pane.routeFace ?? "chat") === "chat"
-    );
+    return pane.switchFrameSettled === true;
   }
 
   private isSwitchHoldSource(paneId: string, key: string): boolean {
@@ -661,7 +653,6 @@ export class ChatPageRetainedSessions {
     source.visuallyPresented = true;
     source.presented = true;
     let frame = 0;
-    let settledGeometry: string | undefined;
     const cancelPending = () => {
       cancelAnimationFrame(frame);
       clearTimeout(timeout);
@@ -724,18 +715,8 @@ export class ChatPageRetainedSessions {
         target.setAttribute("aria-hidden", "true");
       }
       if (target?.presented && this.hasSettledFrame(target)) {
-        const geometry = target.readSwitchFrameGeometry?.() ?? null;
-        if (geometry === null) {
-          release();
-          return;
-        }
-        if (geometry === settledGeometry) {
-          release();
-          return;
-        }
-        settledGeometry = geometry;
-      } else {
-        settledGeometry = undefined;
+        release();
+        return;
       }
       frame = requestAnimationFrame(check);
     };

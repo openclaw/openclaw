@@ -16,8 +16,10 @@ import {
   isSubagentSessionKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  shouldDeferImplicitReset,
+} from "../../sessions/session-controller.lifecycle.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
@@ -123,18 +125,14 @@ export async function buildAgentSessionPatch(params: {
     Boolean(params.freshEntry?.sessionId) &&
     params.visibleRequest &&
     isRecoverableTerminalSessionStatus(params.freshEntry?.status);
-  const activeOperation = getSessionControllerOperation(
-    params.canonicalSessionKey,
+  const deferImplicitRollover = shouldDeferImplicitReset(
     captureSessionTarget({
       storeScope: params.storePath,
       sessionKey: params.canonicalSessionKey,
       agentId: params.sessionAgentId,
     }),
+    freshness?.fresh === false ? params.freshEntry?.sessionId : undefined,
   );
-  const deferImplicitRollover =
-    freshness?.fresh === false &&
-    activeOperation?.phase !== "queued" &&
-    activeOperation?.sessionId === params.freshEntry?.sessionId;
   const canReuseSession =
     Boolean(params.freshEntry?.sessionId) &&
     ((freshness?.fresh ?? false) || deferImplicitRollover) &&

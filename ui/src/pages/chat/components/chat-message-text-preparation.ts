@@ -19,7 +19,6 @@ export type MessageTextOptions = {
 
 export type AssistantMessageDisclosure = {
   expanded: boolean;
-  loading?: boolean;
   markdown?: string;
   message?: unknown;
   onRetryFullMessage?: () => void;

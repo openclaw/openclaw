@@ -78,10 +78,6 @@ export class TranscriptEndAnchor {
     }
   }
 
-  get hasPendingReconcile(): boolean {
-    return this.frame !== null || this.pendingReconcile !== null;
-  }
-
   scheduleReconcile(reconcile: () => void, contentSize?: number): void {
     if (contentSize !== undefined) {
       if (contentSize === this.lastObservedContentSize) {

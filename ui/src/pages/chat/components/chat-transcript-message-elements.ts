@@ -4,9 +4,10 @@ type MessageElementRef = (element?: Element) => void;
 
 export function createTranscriptMessageElements(
   entryRefFor: (key: string) => MessageElementRef | undefined,
+  workingIndicatorAdded?: (element: HTMLElement) => void,
 ) {
   const mounted = new Map<string, HTMLElement>();
-  const images = new Set<HTMLImageElement>();
+  const indicators = new Set<HTMLElement>();
   let changed: ((previous: HTMLElement | undefined) => void) | undefined;
   let prepareLayout: (() => (() => void) | undefined) | undefined;
   return {
@@ -14,8 +15,15 @@ export function createTranscriptMessageElements(
     get elements(): ReadonlyMap<string, HTMLElement> {
       return mounted;
     },
-    get images(): Set<HTMLImageElement> {
-      return images;
+    get workingIndicators(): ReadonlySet<HTMLElement> {
+      return indicators;
+    },
+    workingIndicator: (element: HTMLElement): (() => void) => {
+      indicators.add(element);
+      workingIndicatorAdded?.(element);
+      return () => {
+        indicators.delete(element);
+      };
     },
     forKey(key: string): MessageElementRef {
       let registered: HTMLElement | undefined;
@@ -50,7 +58,7 @@ export function createTranscriptMessageElements(
     },
     dispose(): void {
       mounted.clear();
-      images.clear();
+      indicators.clear();
       changed = undefined;
       prepareLayout = undefined;
     },

@@ -14,7 +14,10 @@ function definePluginsPage(routeId: "plugins" | "plugin-settings", surface: Plug
     gcTime: surface === "discovery" ? 0 : undefined,
     loaderDeps: (_context: ApplicationContext, location: RouteLocation) => {
       const routeLocation = pluginsRouteLocation(location);
-      const search = routeLocation.search.replace(/[?&](category|intent)=[^&]*/g, "");
+      const search = new URLSearchParams(routeLocation.search);
+      search.delete("category");
+      search.delete("intent");
+      search.delete("capabilities");
       return `${routeLocation.pathname}\u0000${search}\u0000${routeLocation.hash}`;
     },
     loader: (context: ApplicationContext, options: RouteLoaderOptions) => {

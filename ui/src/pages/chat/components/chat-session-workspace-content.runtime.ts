@@ -162,10 +162,11 @@ function createSessionWorkspaceFileContent(
       root: result.root,
       download,
     };
-    if (selectAssetPreview({ title: name, mimeType: file.mimeType }, "workspace")) {
+    const isAudio = file.mimeType?.startsWith("audio/");
+    if (isAudio || selectAssetPreview({ title: name, mimeType: file.mimeType }, "workspace")) {
       return {
         kind: "attachment",
-        attachmentKind: "document",
+        attachmentKind: isAudio ? "audio" : "document",
         title: name,
         mimeType: file.mimeType,
         sizeBytes: file.size,

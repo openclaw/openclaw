@@ -37,6 +37,7 @@ import { type ChatPaneElement, registerChatPane } from "./chat-pane-elements.ts"
 import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import { routeDraft } from "./route-draft.ts";
 import type { SessionChatRouteData } from "./route-loader.ts";
+import { openSplitPane } from "./side-chat-split.ts";
 
 type RenderedPane = ChatPaneElement & ChatPaneProps;
 
@@ -777,7 +778,7 @@ describe("chat page retained sessions", () => {
     expect(parent.presented).toBe(true);
     expect(
       parent.onPaneSessionChange?.(parent.paneId, "agent:main:late", {
-        splitRight: { draft: "" },
+        splitRight: openSplitPane(""),
       }),
     ).toBe(false);
     expect(loadSettings().chatSplitLayout).toEqual(selected);
@@ -810,7 +811,9 @@ describe("chat page retained sessions", () => {
       } else if (entry === "side-chat") {
         const pane = paneIn(page);
         expect(
-          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, { splitRight: { draft: "" } }),
+          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, {
+            splitRight: openSplitPane(""),
+          }),
         ).toBe(true);
       } else if (entry === "command") {
         command({
@@ -998,13 +1001,11 @@ describe("chat page retained sessions", () => {
     Object.assign(paneA, {
       hasChatThread: true,
       transcriptReady: true,
-      transcriptPositionSettled: true,
       switchFrameSettled: true,
     });
     Object.assign(paneC, {
       hasChatThread: true,
       transcriptReady: true,
-      transcriptPositionSettled: true,
       switchFrameSettled: true,
     });
 
@@ -1019,7 +1020,6 @@ describe("chat page retained sessions", () => {
         hasChatThread: true,
         transcriptReady: false,
         transcriptLoading: true,
-        transcriptPositionSettled: false,
         switchFrameSettled: false,
       });
       // Advance one hold frame so B is marked incoming while A remains held outgoing.
@@ -1053,7 +1053,6 @@ describe("chat page retained sessions", () => {
     Object.assign(paneA, {
       hasChatThread: true,
       transcriptReady: true,
-      transcriptPositionSettled: true,
       switchFrameSettled: true,
     });
 
@@ -1086,7 +1085,6 @@ describe("chat page retained sessions", () => {
     Object.assign(paneA, {
       hasChatThread: true,
       transcriptReady: true,
-      transcriptPositionSettled: true,
       switchFrameSettled: true,
     });
 
@@ -1098,7 +1096,6 @@ describe("chat page retained sessions", () => {
         hasChatThread: true,
         transcriptReady: false,
         transcriptLoading: true,
-        transcriptPositionSettled: false,
         switchFrameSettled: false,
       });
 
@@ -1113,12 +1110,9 @@ describe("chat page retained sessions", () => {
       Object.assign(paneB, {
         transcriptReady: true,
         transcriptLoading: false,
-        transcriptPositionSettled: true,
         switchFrameSettled: true,
-        readSwitchFrameGeometry: () => "settled",
       });
       [...frames.values()].at(-1)?.(32);
-      [...frames.values()].at(-1)?.(48);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
       expect(paneB.hasAttribute("data-switch-incoming")).toBe(false);
       expect(paneB.hasAttribute("inert")).toBe(false);

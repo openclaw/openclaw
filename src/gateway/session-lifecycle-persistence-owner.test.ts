@@ -3,6 +3,9 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 const persistLifecycle = vi.hoisted(() => vi.fn());
+const prepareLifecycle = vi.hoisted(() =>
+  vi.fn((params: unknown) => () => persistLifecycle(params)),
+);
 const ownerStatus = vi.hoisted(() => vi.fn());
 const runtimeConfig = vi.hoisted<{ value: OpenClawConfig }>(() => ({ value: {} }));
 vi.mock("../config/io.js", async (importOriginal) => ({
@@ -12,7 +15,8 @@ vi.mock("../config/io.js", async (importOriginal) => ({
 
 // mock-isolation: Hold persistence settlement without opening a database.
 vi.mock("./session-lifecycle-state.js", () => ({
-  prepareGatewaySessionLifecycleEvent: (params: unknown) => () => persistLifecycle(params),
+  captureSessionLifecycleContext: () => ({}),
+  prepareGatewaySessionLifecycleEvent: prepareLifecycle,
 }));
 vi.mock("../infra/agent-run-registry.js", () => ({
   getAgentRunContextOwnerStatus: ownerStatus,
@@ -40,6 +44,7 @@ const terminal = {
 describe("session lifecycle persistence owner", () => {
   beforeEach(() => {
     runtimeConfig.value = {};
+    prepareLifecycle.mockClear();
     persistLifecycle.mockReset();
     ownerStatus.mockReset().mockReturnValue("active");
   });
@@ -128,6 +133,7 @@ describe("session lifecycle persistence owner", () => {
       });
       const draining = owner.drain();
       try {
+        expect(prepareLifecycle).toHaveBeenCalledOnce();
         expect(persistLifecycle).toHaveBeenCalledOnce();
         releaseStart.resolve();
         await Promise.all([start, end, draining]);

@@ -374,7 +374,13 @@ extension OpenClawChatViewModel {
         return restored
     }
 
-    static func transcriptCacheAgentID(sessionKey: String, agentID: String?) -> String? {
+    public func showRestoredTranscript(_ messages: [OpenClawChatMessage]) {
+        guard !messages.isEmpty else { return }
+        self.paintCachedTranscript(messages, session: self.currentSessionSnapshot())
+        self.showsLatestRowsOnly = true
+    }
+
+    nonisolated static func transcriptCacheAgentID(sessionKey: String, agentID: String?) -> String? {
         guard OpenClawChatSessionKey.agentID(from: sessionKey) == nil else { return nil }
         return ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
     }

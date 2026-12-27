@@ -45,9 +45,9 @@ const DARK_PALETTE = {
 };
 
 const LIGHT_PALETTE = {
-  gradientTop: "#ff7079",
-  gradientBottom: "#ea4c59",
-  antenna: "#ef4b58",
+  gradientTop: "#ff4d4d",
+  gradientBottom: "#991b1b",
+  antenna: "#ff4d4d",
 };
 
 export function createMascotPose(): MascotPose {

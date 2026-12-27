@@ -16,9 +16,9 @@ Quota windows show as `X% left`. Providers without resettable windows show a sum
 
 | Surface                             | Shows                                                                                                                                                                              |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/status` in chats                  | Session tokens, estimated cost (API key models only), and usage for the **current model provider** when available. Missing live counters are filled from the transcript.           |
+| `/status` in chats                  | Session tokens, estimated cost (API key models only), and usage for the **current model provider** when available.                                                                 |
 | `/usage off\|tokens\|full` in chats | Per-response [usage footer](#default-usage-footer-mode).                                                                                                                           |
-| `/usage cost` in chats              | One local cost report. It waits up to ten seconds for pending records. **stale** marks an older count, and **Session n/a** an unavailable one.                                     |
+| `/usage cost` in chats              | A local cost report. **stale** marks an older count, and **Session n/a** an unavailable one.                                                                                       |
 | `openclaw status --usage`           | Full per-provider usage/quota breakdown.                                                                                                                                           |
 | `openclaw models status`            | OAuth/token auth profiles with a usage summary per provider.                                                                                                                       |
 | `openclaw gateway usage-cost`       | Recorded cache state and totals.                                                                                                                                                   |
@@ -26,7 +26,7 @@ Quota windows show as `X% left`. Providers without resettable windows show a sum
 | Control UI context ring             | **Plan usage** for subscription providers: 5-hour, weekly, and model-scoped windows with reset times, plan, and extra-usage credits. API-billed sessions show `Est. cost` instead. |
 | macOS menu bar                      | A "Usage" section below Context. See [Menu bar](/platforms/mac/menu-bar).                                                                                                          |
 
-Since v2026.5.7, `openclaw channels list` no longer prints provider usage.
+In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at midnight 29 days ago in the Gateway's local time.
 
 ## Account-scoped quotas
 
@@ -46,10 +46,10 @@ the saved credential behind a measurement. `usage.status` omits it.
 
 **Usage** opens with the last 30 calendar days. Use **Today**, **7d**, **30d**, **90d**, **1y**, **All**, or the date inputs to change the range. Filter by provider, model, channel, tool, creator, or `key:value` terms. Filters and totals cover every matching session, not only the 50 rows loaded at a time. Exports require complete usage data.
 
-- **Partial totals.** The page shows committed totals at once and updates in the background. Session reports and `usage.cost` read for at most 15 seconds; after that, the report is marked partial. Partial totals are not complete billing totals. Narrow the date range or select one session, then select **Refresh**. Do the same if OpenClaw reaches its memory limit. `usage.cost` returns an unavailable error when no summary is ready in time.
+- **Partial totals.** A report that takes longer than 15 seconds is marked partial, and its totals are incomplete. Narrow the date range or select one session, then select **Refresh**. `usage.cost` returns an unavailable error when no summary is ready in time.
 - **Empty values.** **—** means a session has no usage summary yet. **Unpriced** means the usage has no known price; a recorded zero cost still shows as zero.
 - **Started by** groups usage by session creator, not by turn participant or provider account. Sessions without a recorded creator appear as **Unattributed**.
-- **Mixed-provider sessions.** `modelProvider` and `model` in `sessions.usage` rows are representative metadata. Missing values come from the `usage.modelUsage` entry with the most total tokens. Use the provider breakdown for attribution.
+- **Mixed-provider sessions.** The `modelProvider` and `model` on a `sessions.usage` row name only one of the models used. Use the provider breakdown for attribution.
 
 What counts toward totals depends on the agent database:
 
@@ -57,25 +57,24 @@ What counts toward totals depends on the agent database:
 | ------------------------------------ | ---------------------------------------------------------------------------------------- | -------------------------------------------- |
 | Aborted, rewound, or abandoned turns | Counted                                                                                  | Not counted once removed from the transcript |
 | Deleted sessions                     | Stay in overview totals and `usage.cost`, but leave the session table and channel groups | Only stored transcripts count                |
-| Latency p95                          | Report: the newest 10,000 timed turns. Overview: the largest stored per-quarter value    | The stored per-quarter value                 |
 
-On SQLite, a forked session counts only its own turns. Earlier versions charged a fork again for its copied history; the first full usage refresh after an upgrade recounts forks with intact database transcripts once. Deleted and cold-stored sessions and JSONL transcripts keep their retained totals. If you downgrade and an older version counts copied history again, upgrading again does not repeat the repair.
+On SQLite, a forked session counts only its own turns.
 
 A deleted session's spend is visible to the operator who started it and to roles that see every shared session, unless it was a draft or its visibility was never recorded. Other operators' draft sessions never appear in Usage.
 
-In `sessions.usage`, the detail report's p95 is `aggregates.latency.p95Ms`; `projection: "overview"` returns the overview value. With more than one agent, the report shows the highest per-agent p95. Turns of deleted or cold-stored sessions are outside the detail p95 but still count in the average, minimum, and maximum. A range with only such turns can report 0. Daily latency entries have no `p95Ms`.
+In `sessions.usage`, p95 latency is `aggregates.latency.p95Ms`, from the newest 10,000 timed turns. With more than one agent, it is the highest per-agent value. It leaves out deleted and cold-stored sessions, so a range with only those can report 0. Daily entries have no `p95Ms`. Pass `projection: "overview"` for the overview totals.
 
 ## Usage date ranges
 
-`usage.cost` and `sessions.usage` interpret date ranges in UTC by default. In
-`mode: "specific"`, set a valid IANA `timeZone`, such as `Europe/Vienna`, to follow
-local calendar days and daylight saving changes. It takes precedence over the legacy
-`utcOffset` field.
+`usage.cost` and `sessions.usage` read date ranges in UTC by default. To use local
+calendar days, set `mode: "specific"` and one of these fields:
 
-Without a `timeZone`, a fixed `utcOffset` must be between `UTC-12:00` and `UTC+14:00`,
-inclusive (for example, `UTC+5:30`). An invalid offset returns `INVALID_REQUEST`.
-`usage.cost` treats a blank offset as omitted; `sessions.usage` rejects it, so omit the
-field.
+| Field                | Value                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `timeZone`           | IANA name such as `Europe/Vienna`. Follows daylight saving changes. Takes precedence over `utcOffset`.         |
+| `utcOffset` (legacy) | Fixed offset from `UTC-12:00` to `UTC+14:00`, such as `UTC+5:30`. An invalid offset returns `INVALID_REQUEST`. |
+
+Omit `utcOffset` instead of sending a blank value.
 
 ## Anthropic and OpenAI cost history
 
@@ -87,9 +86,6 @@ Subscription credentials show plan quota windows. Admin credentials show organiz
 | OpenAI    | `OPENAI_ADMIN_KEY` with Usage Dashboard access, and optional `OPENAI_PROJECT_ID` for one project.                                  |
 
 OpenClaw never sends inference credentials from `OPENAI_API_KEY`, provider config, or auth profiles to organization APIs. Provider-reported totals are not combined with local session estimates.
-
-OpenAI Admin token totals already include text, audio, and images. See the
-[OpenAI Completions Usage API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions).
 
 ## Default usage footer mode
 
@@ -195,6 +191,7 @@ Start from the built-in shape, then edit the parts you want to change:
         "when": "context.max_tokens",
         "text": " | 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
       },
+      { "when": "cost.turn_usd_lower_bound", "text": " 💰≥{cost.turn_usd_lower_bound|fixed:4}" },
       { "when": "cost.turn_usd", "text": " 💰{cost.turn_usd|fixed:4}" },
     ],
     "surfaces": {
@@ -209,6 +206,7 @@ Start from the built-in shape, then edit the parts you want to change:
           "when": "context.max_tokens",
           "text": " | 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
         },
+        { "when": "cost.turn_usd_lower_bound", "text": " 💰≥{cost.turn_usd_lower_bound|fixed:4}" },
         { "when": "cost.turn_usd", "text": " 💰{cost.turn_usd|fixed:4}" },
       ],
     },
@@ -234,37 +232,37 @@ Start from the built-in shape, then edit the parts you want to change:
 }
 ```
 
-Each surface is an ordered list of **pieces**; the engine renders each, drops
-empties, and joins survivors with `sep`. A surface with no entry uses
+Each surface is an ordered list of **pieces**. Empty pieces are dropped and the rest are
+joined with `sep`. A surface with no entry uses
 `output.default`.
 
 ### Contract Paths
 
-A piece reads values from the per-turn contract by dot-path. Absent values are
-empty. Provider rate-limit windows are not in this contract.
+A piece reads values for the current turn by dot-path. Absent values are empty. Provider
+quota windows are not available here.
 
-| Path                                                                                | Meaning                                                                                              |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `surface`                                                                           | channel id (`discord`/`telegram`/etc.)                                                               |
-| `agentId` / `chat_type`                                                             | owning agent id / chat surface kind                                                                  |
-| `model.id` / `model.display_name` / `model.provider`                                | model id / display name / provider id                                                                |
-| `model.actual`, `model.resolved_ref`                                                | provider/model ref actually used for the turn                                                        |
-| `model.requested`                                                                   | provider/model ref requested (before fallback)                                                       |
-| `model.reasoning`                                                                   | effort (`off` through `xhigh`)                                                                       |
-| `model.is_fallback` / `model.is_override`                                           | bool: fallback used / model pinned                                                                   |
-| `model.override_source` / `model.auth_mode`                                         | override source label / credential mode (`oauth`, `api-key`, `token`, `mixed`, `aws-sdk`, `unknown`) |
-| `state.fast_mode`                                                                   | bool: fast vs slow                                                                                   |
-| `state.compactions`                                                                 | compaction count for the session                                                                     |
-| `context.max_tokens` / `context.used_tokens` / `context.pct_used`                   | window budget / occupied tokens / 0-100 used                                                         |
-| `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                       |
-| `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                       |
-| `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                 |
-| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample      |
-| `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)           |
-| `cost.turn_usd` / `cost.available`                                                  | estimated turn cost / whether a cost table resolved                                                  |
-| `timing.duration_ms`                                                                | wall-clock turn duration                                                                             |
-| `identity.name` / `identity.emoji` / `identity.avatar`                              | agent identity name / emoji / avatar                                                                 |
-| `session.id`                                                                        | session id                                                                                           |
+| Path                                                                                | Meaning                                                                                               |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `surface`                                                                           | channel id (`discord`/`telegram`/etc.)                                                                |
+| `agentId` / `chat_type`                                                             | owning agent id / chat surface kind                                                                   |
+| `model.id` / `model.display_name` / `model.provider`                                | model id / display name / provider id                                                                 |
+| `model.actual`, `model.resolved_ref`                                                | provider/model ref actually used for the turn                                                         |
+| `model.requested`                                                                   | provider/model ref requested (before fallback)                                                        |
+| `model.reasoning`                                                                   | effort (`off` through `xhigh`)                                                                        |
+| `model.is_fallback` / `model.is_override`                                           | bool: fallback used / model pinned                                                                    |
+| `model.override_source` / `model.auth_mode`                                         | override source label / credential mode (`oauth`, `api-key`, `token`, `mixed`, `aws-sdk`, `unknown`)  |
+| `state.fast_mode`                                                                   | bool: fast vs slow                                                                                    |
+| `state.compactions`                                                                 | compaction count for the session                                                                      |
+| `context.max_tokens` / `context.used_tokens` / `context.pct_used`                   | window budget / occupied tokens / 0-100 used                                                          |
+| `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                        |
+| `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                        |
+| `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                  |
+| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample       |
+| `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)            |
+| `cost.turn_usd` / `cost.available`                                                  | estimated total / whether a total is available; use `cost.turn_usd_lower_bound` when fees are missing |
+| `timing.duration_ms`                                                                | wall-clock turn duration                                                                              |
+| `identity.name` / `identity.emoji` / `identity.avatar`                              | agent identity name / emoji / avatar                                                                  |
+| `session.id`                                                                        | session id                                                                                            |
 
 ### Verbs
 
@@ -292,7 +290,7 @@ Use `{timing.duration_ms|durms}` to show response time.
 - `{ "text": "📚 {context.max_tokens|num}" }`: literal + interpolation.
 - `{ "when": "<path>", "text": "..." }`: render only if the path is truthy.
 - `{ "map": "<path>", "cases": { "true": "⚡", "false": "🐌" } }`: value to glyph (a `_default` case covers unmatched values).
-- `{ "each": "<array-path>", "item": "{label}" }`: iterate an array-valued path (no contract path is an array today).
+- `{ "each": "<array-path>", "item": "{label}" }`: iterate an array-valued path.
 
 <a id="example" />
 
@@ -300,9 +298,9 @@ The built-in template renders, for example, `anthropic🤖sonnet46🌗🐌 | �
 
 ## Providers + credentials
 
-Usage is hidden when no usable provider usage auth can be resolved. Provider plugins
-join by declaring `contracts.usageProviders` and implementing both `resolveUsageAuth`
-and `fetchUsageSnapshot`.
+Usage is hidden when no usable provider usage auth can be resolved. Plugin
+authors add a provider by declaring `contracts.usageProviders` and implementing
+`resolveUsageAuth` and `fetchUsageSnapshot`.
 
 | Provider                                                | Credential                                                                                                                                                                                                                                                                            | Shows                                                                                                                                        |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -317,9 +315,7 @@ and `fetchUsageSnapshot`.
 | **Xiaomi MiMo**                                         | `XIAOMI_API_KEY` (pay-as-you-go) or `XIAOMI_TOKEN_PLAN_API_KEY` (Token Plan)                                                                                                                                                                                                          | No quota windows today                                                                                                                       |
 | **z.ai**                                                | `ZAI_API_KEY` or `Z_AI_API_KEY` via env/config/auth store                                                                                                                                                                                                                             | Token periods, including weekly windows, and monthly tool quotas                                                                             |
 
-MiniMax usage polling uses the host from `models.providers.minimax-portal.baseUrl` or `models.providers.minimax.baseUrl`, otherwise the MiniMax CN host. MiniMax's raw `usage_percent` / `usagePercent` fields mean **remaining** quota; OpenClaw converts them.
-
-Native Claude CLI quota is read only on demand (`/status`, `openclaw status --usage`, Control UI Usage).
+MiniMax usage polling uses the host from `models.providers.minimax-portal.baseUrl` or `models.providers.minimax.baseUrl`, otherwise the MiniMax CN host.
 
 ## Related
 

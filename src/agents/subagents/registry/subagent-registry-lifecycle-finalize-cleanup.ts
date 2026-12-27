@@ -3,6 +3,7 @@ import {
   isGatewayRestartDraining,
 } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
@@ -17,6 +18,7 @@ import {
   clearSubagentPendingDelivery,
   isSubagentDeliveryClosed,
   recordRequesterHandoff,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -337,7 +339,7 @@ export const finalizeResumedAnnounceGiveUp = async (
   const runtimeKey = getSubagentRunRuntimeKey(entry);
   const retryHistory = (delayMs: number, drainDeferrals = 0) => {
     clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
-    const timer = setTimeout(() => {
+    const retry = () => {
       let admitted = false;
       void runWithSubagentCleanupWorkAdmission(() => {
         admitted = true;
@@ -390,7 +392,9 @@ export const finalizeResumedAnnounceGiveUp = async (
             context.scheduledResumeTimers.delete(runtimeKey);
           }
         });
-    }, delayMs);
+    };
+    // A retry arms the next one, so an inherited context would keep every earlier attempt's scope alive.
+    const timer = runInDetachedAsyncContext(() => setTimeout(retry, delayMs));
     timer.unref();
     const scheduled = { timer, historyGeneration: cleanupGeneration };
     context.scheduledResumeTimers.set(runtimeKey, scheduled);
@@ -460,8 +464,9 @@ async function finishSubagentCleanup(
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
   },
 ): Promise<void> {
-  const { cleanup, cleanupGeneration, stateContext, isCurrent } = args;
-  let entry = args.entry;
+  const { cleanupGeneration, stateContext, isCurrent } = args;
+  let entry = getCurrentSubagentRunOwner(context.options.runs, args.entry) ?? args.entry;
+  const cleanup = keepsUndeliveredSubagentResult(entry) ? "keep" : args.cleanup;
   if (cleanup === "delete" && isSubagentDeliveryClosed(entry)) {
     const childSessionCleanup = createSubagentChildSessionCleanup(
       context,

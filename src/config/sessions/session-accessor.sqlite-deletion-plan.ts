@@ -166,20 +166,22 @@ function prepareSessionEntryDeletionInDatabase(
       }
     }
   }
-  const preflightFence = collectSessionAdmissionReferences({
-    database,
-    admissionIdentities: input.admissionIdentities,
-  });
   const admissionSessionIds = historicalGenerationIds.concat(
     entryPlans
       .filter((plan) => params.reclaimColdWithoutArchive || plan.snapshot.coldArchiveSha256)
       .map((plan) => plan.sessionId),
   );
-  for (const sessionId of admissionSessionIds) {
-    if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
-      throw new Error(
-        `cannot delete session history while work is in flight for ${sessionId}; retry after the run completes`,
-      );
+  if (admissionSessionIds.length > 0) {
+    const preflightFence = collectSessionAdmissionReferences({
+      database,
+      admissionIdentities: input.admissionIdentities,
+    });
+    for (const sessionId of admissionSessionIds) {
+      if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
+        throw new Error(
+          `cannot delete session history while work is in flight for ${sessionId}; retry after the run completes`,
+        );
+      }
     }
   }
   return {

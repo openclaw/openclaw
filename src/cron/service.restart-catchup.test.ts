@@ -146,7 +146,7 @@ describe("CronService restart catch-up", () => {
     ["current", "due"],
     ["current", "force"],
   ] as const)(
-    "keeps expired %s one-shot delivery stale for catch-up but fresh and final for Run now (%s)",
+    "delivers a late %s one-shot once after restart (%s)",
     async (sessionTarget, mode) => {
       const restartedAt = Date.now();
       const scheduledAt = restartedAt - 4 * 60 * 60_000;
@@ -168,7 +168,6 @@ describe("CronService restart catch-up", () => {
               stale = resolveStaleCronDeliveryError({
                 job: executionJob,
                 runStartedAt: Date.now(),
-                cfgWithAgentDefaults: {},
               });
               return { status: "ok", delivered: stale === undefined };
             },
@@ -186,9 +185,9 @@ describe("CronService restart catch-up", () => {
         }
         await cron.waitForIdle();
         expect(deps.onEvent).toHaveBeenCalledWith(
-          expect.objectContaining({ action: "finished", delivered: mode === "force" }),
+          expect.objectContaining({ action: "finished", delivered: true }),
         );
-        expect(stale === undefined).toBe(mode === "force");
+        expect(stale).toBeUndefined();
         vi.setSystemTime(restartedAt + 120_000);
         await onTimer(state);
         await cron.waitForIdle();

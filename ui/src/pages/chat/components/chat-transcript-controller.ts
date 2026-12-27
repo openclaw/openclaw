@@ -72,14 +72,21 @@ export function createChatTranscript(
     get hasActiveVirtualRow(): boolean {
       return sessionVirtualizer?.hasActiveVirtualRow ?? false;
     },
+    get awaitingStartRow(): boolean {
+      const key = sessionVirtualizer?.searchReturn.firstMessageKey;
+      return Boolean(
+        key &&
+        sessionVirtualizer?.scrollElement?.scrollTop === 0 &&
+        !sessionVirtualizer.messageElements.elements
+          .get(key)
+          ?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+    },
     get observedScrollTop(): number | null {
       return sessionVirtualizer?.observedScrollTop ?? null;
     },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
-    },
-    get isScrollSettled(): boolean {
-      return sessionVirtualizer?.isScrollSettled ?? false;
     },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
       return sessionVirtualizer?.scrollToEnd(options) ?? false;

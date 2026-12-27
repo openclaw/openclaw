@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -426,6 +426,37 @@ describe("chat pane worker stop", () => {
 });
 
 describe("Machine and Stop owner contracts", () => {
+  it("keeps Move focused for the same placement and uses its latest handler", () => {
+    const first = activePlacementSession();
+    const onMove = vi.fn();
+    const nextMove = vi.fn();
+    const [session, update] = createSignal(first);
+    const view = mountSolid(() =>
+      createComponent(ChatMachine, {
+        get session() {
+          return session();
+        },
+        get onPlacementMove() {
+          return session() === first ? onMove : nextMove;
+        },
+      }),
+    );
+    const move = view.container.querySelector<HTMLButtonElement>(".chat-machine__action")!;
+    move.focus();
+    update({ ...first, label: "Renamed" });
+    flush();
+    expect(document.activeElement).toBe(move);
+    move.click();
+    expect(onMove).not.toHaveBeenCalled();
+    expect(nextMove).toHaveBeenCalledOnce();
+    update({
+      ...first,
+      placement: { ...first.placement, generation: first.placement.generation + 1 },
+    });
+    flush();
+    expect(move.isConnected).toBe(false);
+  });
+
   it.each([false, true])(
     "projects available machine facts and native actions with offline=%s",
     (offline) => {

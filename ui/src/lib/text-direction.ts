@@ -1,4 +1,4 @@
-const RTL_CHAR_REGEX =
+export const RTL_CHAR_REGEX =
   /\p{Script=Hebrew}|\p{Script=Arabic}|\p{Script=Syriac}|\p{Script=Thaana}|\p{Script=Nko}|\p{Script=Samaritan}|\p{Script=Mandaic}|\p{Script=Adlam}|\p{Script=Phoenician}|\p{Script=Lydian}/u;
 
 const DECIMAL_DIGIT_REGEX = /\p{Nd}/u;

@@ -63,17 +63,18 @@ describe("Slack home events", () => {
     });
   });
 
-  it("records Agent View when Slack answers the threadless probe with internal_error", async () => {
+  it.each(["internal_error", "static_prompts_configured"])("Agent View for %s", async (error) => {
     const client = new WebClient();
     vi.spyOn(client.assistant.threads, "setSuggestedPrompts").mockRejectedValue(
-      new WebAPIPlatformError({ ok: false, error: "internal_error" }),
-    );
-    const setSlackSuggestedPrompts = vi.fn<SlackMonitorContext["setSlackSuggestedPrompts"]>(
-      (input) => updateSlackSuggestedPrompts({ ...input, botToken: "", client }),
+      new WebAPIPlatformError({ ok: false, error }),
     );
     const recordSlackAgentView = vi.fn(async () => undefined);
     const { openHome } = createHomeContext({
-      context: { setSlackSuggestedPrompts, recordSlackAgentView },
+      context: {
+        setSlackSuggestedPrompts: (input) =>
+          updateSlackSuggestedPrompts({ ...input, botToken: "", client }),
+        recordSlackAgentView,
+      },
     });
 
     await openHome({ tab: "messages" });

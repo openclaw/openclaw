@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { clearGitHubCredentialVerificationCache } from "../agents/github-oauth-client.js";
 import * as githubOAuthRecords from "../agents/github-oauth-records.js";
 import {
@@ -18,6 +18,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import * as userGitHubConnections from "../state/user-github-connections.js";
 import { updateUserGitHubConnection } from "../state/user-github-connections.test-support.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import {
   configuredOAuthIdentities,
@@ -103,7 +104,7 @@ it("never captures a GitHub App signing key in OAuth device authorization state"
 });
 
 describe("GitHub OAuth real refresh boundary", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = createTempDirTracker();
   const lifecycles: Array<{ stop(): Promise<void> }> = [];
   beforeEach(() => {
     closeOpenClawStateDatabaseForTest();
@@ -113,10 +114,14 @@ describe("GitHub OAuth real refresh boundary", () => {
   afterEach(async () => {
     await Promise.all(lifecycles.splice(0).map((lifecycle) => lifecycle.stop()));
     clearGitHubCredentialVerificationCache();
-    closeOpenClawStateDatabaseForTest();
     vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
+    try {
+      await closeStateDatabaseForTest();
+      tempDirs.cleanup();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   async function fixture(kind: "shared" | "personal") {

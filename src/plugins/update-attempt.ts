@@ -14,6 +14,7 @@ import {
 } from "./install-types.js";
 import type { installPluginFromNpmSpec } from "./install.js";
 import type { installPluginFromMarketplace } from "./marketplace.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import {
   resolveExactNpmSpecVersion,
   resolveNewerExactPinnedClawHubDefaultLine,
@@ -33,7 +34,9 @@ export function formatNewerExactPinnedNpmDefaultLineMessage(params: {
   return (
     `${params.pluginId} is pinned to ${params.recordedSpec} (installed ${params.currentVersion}); ` +
     `registry ${params.newer.registryLine} resolves to ${params.newer.version}. ` +
-    `Pass \`openclaw plugins update ${params.newer.packageName}@${params.newer.registryLine}\` to replace this version pin.`
+    formatOfflinePluginUpdateHint([`${params.newer.packageName}@${params.newer.registryLine}`], {
+      purpose: "to replace this version pin",
+    })
   );
 }
 
@@ -270,6 +273,7 @@ export async function runPluginUpdateAttempt(params: {
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   expectedIntegrity?: string;
   retainInstalled?: Parameters<typeof installPluginFromClawHub>[0]["retainInstalled"];
+  acceptCodePluginUpdate?: (version: string) => boolean;
   clawhubFallbackSpec?: string;
   officialNpmFallback?: { installSpec: string; recordSpec: string; expectedIntegrity?: string };
   trustedSourceLinkedOfficialInstall: boolean;
@@ -336,6 +340,7 @@ export async function runPluginUpdateAttempt(params: {
           spec,
           baseUrl: params.record.clawhubUrl,
           retainInstalled: params.retainInstalled,
+          acceptCodePluginUpdate: params.acceptCodePluginUpdate,
           ...commonInstallOptions,
         });
       },

@@ -141,31 +141,6 @@ function persistedFileLinkKey(
   ]);
 }
 
-export function hasPendingFileLinkInViewport(
-  workspace: SessionWorkspaceState | undefined,
-  viewport: DOMRect,
-): boolean {
-  if (!workspace) {
-    return false;
-  }
-  const checks = checksByWorkspace.get(workspace);
-  if (!checks || checks.waiting.size === 0) {
-    return false;
-  }
-  for (const targets of checks.waiting.values()) {
-    for (const node of targets) {
-      if (!node.isConnected || !node.hasAttribute("data-file-stat-pending")) {
-        continue;
-      }
-      const box = node.getBoundingClientRect();
-      if (box.bottom > viewport.top && box.top < viewport.bottom) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 export function applyCachedFileLinkAvailability(
   state: Pick<
     SessionWorkspaceHost,
@@ -285,9 +260,6 @@ export async function checkFileLinkAvailability(
         unlink(anchor, checks, target);
       }
     } else if (known === "pending") {
-      if (!previous) {
-        anchor.setAttribute("data-file-stat-pending", "");
-      }
       waiting.get(key)?.add(element);
     } else if (known !== undefined) {
       if (previous) {
@@ -295,9 +267,6 @@ export async function checkFileLinkAvailability(
       }
     } else {
       availability.set(key, "pending");
-      if (!previous) {
-        anchor.setAttribute("data-file-stat-pending", "");
-      }
       waiting.set(key, new Set([element]));
       const request = requests.get(sessionKey) ?? { files: [], keys: [] };
       requests.set(sessionKey, request);
@@ -326,7 +295,6 @@ export async function checkFileLinkAvailability(
         for (const [index, key] of batchKeys.entries()) {
           const targets = waiting.get(key);
           waiting.delete(key);
-          targets?.forEach((node) => node.removeAttribute("data-file-stat-pending"));
           if (stale) {
             continue;
           }
@@ -425,7 +393,6 @@ function relink(element: HTMLElement, anchor: HTMLAnchorElement) {
     return;
   }
   const focused = element.ownerDocument.activeElement === element;
-  anchor.removeAttribute("data-file-stat-pending");
   anchor.append(...element.childNodes);
   element.replaceWith(anchor);
   if (focused) {
@@ -441,7 +408,6 @@ function unlink(
   if (!anchor.isConnected) {
     return undefined;
   }
-  anchor.removeAttribute("data-file-stat-pending");
   const text = document.createElement("span");
   text.dataset.filePath = anchor.dataset.filePath;
   text.append(...anchor.childNodes);

@@ -1,21 +1,17 @@
 .chat-split-view.chat-split-view--active-cell
   > .chat-split-view__column
-  > .chat-split-view__cell:not(.chat-split-view__cell--active) {
-  filter: saturate(0.45);
-
-  &
-    .chat-pane__header
-    :is(
-      .chat-pane__nav-toggle,
-      openclaw-session-owner-chip,
-      .chat-pane__participants,
-      .chat-pane__presence,
-      .chat-pane__sharing-menu,
-      .chat-pane__draft-indicator,
-      .chat-pane__actions
-    ) {
-    display: none;
-  }
+  > .chat-split-view__cell:not(.chat-split-view__cell--active)
+  .chat-pane__header
+  :is(
+    .chat-pane__nav-toggle,
+    openclaw-session-owner-chip,
+    .chat-pane__participants,
+    .chat-pane__presence,
+    .chat-pane__sharing-menu,
+    .chat-pane__draft-indicator,
+    .chat-pane__actions
+  ) {
+  display: none;
 }
 
 .chat-pane-cache__pane--visible:has(.agent-chat__input[data-incognito="true"]) {

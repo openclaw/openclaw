@@ -479,7 +479,6 @@ export function projectTranscriptIndex(
           : [item];
       for (const rowItem of rendered) {
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
-        const retainDom = fragment;
         const baseRow = row(rowItem);
         const estimatedSize =
           rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
@@ -501,7 +500,6 @@ export function projectTranscriptIndex(
         rows.push({
           ...baseRow,
           estimatedSize,
-          retainDom,
           prewarm: rowItem.kind === "group" || (fragment && !prepareIdleFrameFragments),
         });
       }

@@ -76,6 +76,7 @@ import {
   createEmbeddedRunHandle,
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
+import { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
@@ -1672,6 +1673,21 @@ describe("runAgentHarnessAttempt", () => {
     expect(classifyCall?.[1]).not.toHaveProperty("operationalRunInstance");
     expect(result.agentHarnessId).toBe("codex");
     expect(result.agentHarnessResultClassification).toBe("empty");
+  });
+
+  it("uses the embedded import loop with the selected plugin for extraction", async () => {
+    registerFailingCodexHarness();
+    const work = new MemoryScribeWork(["daily-notes"]);
+    await runAgentHarnessAttempt({
+      ...createAttemptParams(),
+      completionCheck: { unfinishedPlan: false, memoryScribe: work },
+    });
+    expect(agentRunAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentHarnessRuntimeOverride: "codex",
+        completionCheck: expect.objectContaining({ memoryScribe: work }),
+      }),
+    );
   });
 
   it("surfaces an auto-selected plugin harness failure instead of replaying through OpenClaw", async () => {

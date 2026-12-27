@@ -2,6 +2,7 @@ import { onCleanup } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import {
   chatPaneProperties,
@@ -16,13 +17,14 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 export type { ChatPaneProps } from "./chat-pane-inputs.ts";
 type PaneMethods = Pick<
   ChatPaneRuntime,
+  | "adoptPrefetchedHistory"
   | "prepareForEviction"
   | "discardStagedAttachments"
   | "resumeStagedAttachments"
   | "captureNavigationFace"
   | "focusComposerInput"
+  | "settleSessionSwitch"
   | "stageSelectionComment"
-  | "readSwitchFrameGeometry"
   | "cancelSwitchRevealAnimations"
 > & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
@@ -31,15 +33,16 @@ export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
     | "hasChatThread"
     | "switchFrameSettled"
     | "transcriptLoading"
-    | "transcriptPositionSettled"
     | "transcriptReady"
     | "historyRecovering"
+    | "conversationHidden"
     | "conversationPresented"
     | "hasQueuedMessageEdit"
     | "runActivity"
     | "composerReady"
   > & {
     readonly composerElement: HTMLTextAreaElement | null;
+    readonly composerRestored: Promise<void>;
     readonly headerElement: HTMLElement | null;
   };
 const runtimes = new WeakMap<HTMLElement, ChatPaneRuntime>();
@@ -87,9 +90,9 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       "hasChatThread",
       "switchFrameSettled",
       "transcriptLoading",
-      "transcriptPositionSettled",
       "transcriptReady",
       "historyRecovering",
+      "conversationHidden",
       "conversationPresented",
       "hasQueuedMessageEdit",
       "runActivity",
@@ -98,6 +101,17 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       Object.defineProperty(element, key, { configurable: true, get: () => runtime[key] });
     }
     Object.defineProperties(element, {
+      composerRestored: {
+        configurable: true,
+        get: async () => {
+          const load = runtime.state && getChatHistoryLoadState(runtime.state);
+          if (load?.phase === "in-flight" && load.startup) {
+            await load.promise;
+            await runtime.awaitDomCommit();
+          }
+          await runtime.chatState.composerPersistence.restoring;
+        },
+      },
       composerElement: {
         configurable: true,
         get: () => getChatComposerState(runtime.presentationId).composerTextarea,
@@ -129,14 +143,16 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       void runtime.awaitDomCommit();
     },
     methods: {
+      adoptPrefetchedHistory: (host, history, requestedCursor) =>
+        runtimes.get(host)?.adoptPrefetchedHistory(history, requestedCursor),
       prepareForEviction: (host) => runtimes.get(host)?.prepareForEviction(),
       discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
       captureNavigationFace: (host) => runtimes.get(host)?.captureNavigationFace(),
+      settleSessionSwitch: (host) => runtimes.get(host)?.settleSessionSwitch(),
       stageSelectionComment: (host, annotation) =>
         runtimes.get(host)?.stageSelectionComment(annotation) ?? false,
       focusComposerInput: (host) => runtimes.get(host)?.focusComposerInput() ?? false,
-      readSwitchFrameGeometry: (host) => runtimes.get(host)?.readSwitchFrameGeometry() ?? null,
       cancelSwitchRevealAnimations: (host) => runtimes.get(host)?.cancelSwitchRevealAnimations(),
       startRealtimeTalk: (host, playback) => {
         const pane = runtimes.get(host);

@@ -74,6 +74,8 @@ export function configSelectionFromSearch(pageId: ConfigPageId, search: string):
 
 const FORM_OMITTED_PATHS: readonly string[] = [
   "ui.prefs.locale",
+  "session.maintenance.coldStorage.enabled",
+  "session.maintenance.coldStorage.afterDays",
   "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist",
   "agents.entries.*.tools.exec.allowMachines",
 ];

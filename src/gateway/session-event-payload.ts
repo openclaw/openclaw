@@ -189,6 +189,9 @@ export function buildGatewaySessionSnapshot(params: {
     backgroundProcessCount: sessionRow.backgroundProcessCount ?? null,
     waitingForBackgroundProcess: sessionRow.waitingForBackgroundProcess ?? null,
     yieldWaitReasons: sessionRow.yieldWaitReasons ?? null,
+    ...(omitUnscopedGlobalGoal
+      ? {}
+      : { goalWaitingChildren: sessionRow.goalWaitingChildren ?? null }),
     ...(params.activeRunState == null
       ? {}
       : {
@@ -224,6 +227,8 @@ export function buildGatewaySessionSnapshot(params: {
   }
   if (sessionRow.key === "global" && !params.agentId) {
     delete session.goal;
+    delete session.goalRunState;
+    delete session.goalWaitingChildren;
   }
   if ((sessionRow.key === "global" || sessionRow.key === "unknown") && !params.agentId) {
     delete session.swarm;

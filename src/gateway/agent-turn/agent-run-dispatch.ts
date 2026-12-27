@@ -39,7 +39,7 @@ import {
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { readSessionWatchdogExecStopMessage } from "../../sessions/session-controller.watchdog-error.js";
+import { readSessionWatchdogStopMessage } from "../../sessions/session-controller.watchdog-error.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -99,8 +99,8 @@ export function dispatchAgentRunFromGateway(params: {
   );
   const assertSettlementCurrent = params.assertSettlementCurrent;
   const registeredRunEntry = params.admittedRunEntry;
-  const readWatchdogExecStop = () => {
-    return readSessionWatchdogExecStopMessage(
+  const readWatchdogStop = () => {
+    return readSessionWatchdogStopMessage(
       registeredRunEntry?.input.claim?.operation?.abortSignal.reason,
     );
   };
@@ -398,9 +398,9 @@ export function dispatchAgentRunFromGateway(params: {
           ? (result?.meta?.stopReason ?? "rpc")
           : undefined;
       const timeoutPhase = normalizeAgentRunTimeoutPhase(result?.meta?.timeoutPhase);
-      const watchdogExecStop = readWatchdogExecStop();
+      const watchdogStop = readWatchdogStop();
       const terminalError =
-        watchdogExecStop ?? readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
+        watchdogStop ?? readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
       let terminalOutcome = buildAgentRunTerminalOutcome({
         status:
           aborted || result?.meta?.stopReason === "timeout" || timeoutPhase
@@ -457,7 +457,7 @@ export function dispatchAgentRunFromGateway(params: {
               ? "failed"
               : "completed",
         ...(responseStatus !== "ok" &&
-        (watchdogExecStop ||
+        (watchdogStop ||
           (responseStatus === "error" && isHostMissingReplyNoticeText(terminalOutcome.error)))
           ? { error: terminalOutcome.error }
           : {}),
@@ -474,13 +474,9 @@ export function dispatchAgentRunFromGateway(params: {
         ...(inputProcessingCompleted ? { inputProcessingCompleted: true } : {}),
       };
       const persistTerminalDedupe = () => {
-        const assignment = registeredRunEntry?.adapter.workerAssignment;
         publishReplay({
           ts: Date.now(),
           ok: true,
-          ...(assignment && responseStatus === "ok" && !result?.meta?.yielded
-            ? { workerResult: assignment }
-            : {}),
           payload,
         });
       };
@@ -519,8 +515,8 @@ export function dispatchAgentRunFromGateway(params: {
         controllerAbortCommitted ||
         isGatewayAgentAbortRejection(abortCause, params.abortController.signal);
       const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
-      const watchdogExecStop = readWatchdogExecStop() ?? readSessionWatchdogExecStopMessage(cause);
-      const renderedErr = watchdogExecStop ?? error.message;
+      const watchdogStop = readWatchdogStop() ?? readSessionWatchdogStopMessage(cause);
+      const renderedErr = watchdogStop ?? error.message;
       const stopReason = aborted
         ? resolveGatewayAgentAbortStopReason(params.abortController.signal, abortCause)
         : isAbortError(cause)
@@ -554,7 +550,7 @@ export function dispatchAgentRunFromGateway(params: {
         runId: params.runId,
         status: responseStatus,
         summary: aborted ? "aborted" : renderedErr,
-        ...(watchdogExecStop ? { error: watchdogExecStop } : {}),
+        ...(watchdogStop ? { error: watchdogStop } : {}),
         ...(aborted
           ? {
               stopReason,

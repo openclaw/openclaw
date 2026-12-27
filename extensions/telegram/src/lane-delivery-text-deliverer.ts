@@ -335,6 +335,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             ...(activeSnapshot.sourceTextMode ? { textMode: activeSnapshot.sourceTextMode } : {}),
             buttons,
           });
+          stream.markButtonsReplaced();
           buttonsAttached = true;
         } catch (err) {
           buttonAttachmentError = err;
@@ -420,10 +421,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             btw: _btw,
             ...rest
           } = payload.audioAsVoice === true ? applyTextToPayload(payload, mediaText) : payload;
-          mediaPayload = copyReplyPayloadMetadata(
-            payload,
-            payload.audioAsVoice === true ? { ...rest, spokenText: mediaText } : rest,
-          );
+          mediaPayload = copyReplyPayloadMetadata(payload, rest);
         }
         if (stripButtons || buttons) {
           const channelData = mediaPayload.channelData ?? {};
