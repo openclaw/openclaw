@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { MediaAttachment } from "../../packages/media-understanding-common/src/types.js";
@@ -9,9 +10,27 @@ import { writeExternalFileWithinRoot } from "../infra/fs-safe.js";
 import { runFfmpeg } from "../media/media-services.js";
 import { AudioSharingUnavailableError } from "./audio-transcription-cache.js";
 
-// Ignore metadata and banners: only output diagnostics justify another conversion.
-const FFMPEG_OUTPUT_FULL =
-  /^(?:\[[^\r\n\]]+\] *)?(?:error (?:writing|closing|opening output|muxing)|could not write header|av_interleaved_write_frame\(\))[^\r\n]*: (?:no space left on device|disk quota exceeded)/im;
+function ffmpegOutputFull(stderr: unknown, outputPath: string | undefined): boolean {
+  if (typeof stderr !== "string" || !outputPath) {
+    return false;
+  }
+  // Only CR/LF delimit diagnostics. Unicode separators can occur inside metadata.
+  const lines = stripVTControlCharacters(stderr).split(/[\r\n]+/);
+  return lines.some((line) => {
+    const diagnostic = /: (?:no space left on device|disk quota exceeded)$/i.exec(line);
+    if (!diagnostic) {
+      return false;
+    }
+    // Older FFmpeg reports only the failing path. Never retry an input error.
+    const source = line.slice(0, diagnostic.index);
+    return (
+      source === outputPath ||
+      /^(?:\[[^\]]+\] *)?(?:error (?:writing|closing|opening output|muxing)|could not write header|av_interleaved_write_frame\(\))/i.test(
+        source,
+      )
+    );
+  });
+}
 
 export async function prepareCliAudioInput({
   command,
@@ -40,11 +59,13 @@ export async function prepareCliAudioInput({
     normalizeLowercaseStringOrEmpty(path.extname(attachmentPath)) !== ".wav"
   ) {
     const wavPath = path.join(outputDir, `${path.parse(mediaPath).name}.wav`);
+    let stagingPath: string | undefined;
     await writeExternalFileWithinRoot({
       rootDir: outputDir,
       path: path.basename(wavPath),
       write: async (outputPath) => {
         assertCurrent();
+        stagingPath = outputPath;
         await runFfmpeg([
           "-y",
           "-i",
@@ -62,12 +83,11 @@ export async function prepareCliAudioInput({
       },
     }).catch((cause: unknown) => {
       // FFmpeg reports a full volume on stderr, while output staging can fail with errno.
-      const stderr = asOptionalRecord(cause)?.stderr;
       if (
         pinnedAudio &&
         (hasErrnoCode(cause, "ENOSPC") ||
           hasErrnoCode(cause, "EDQUOT") ||
-          (typeof stderr === "string" && FFMPEG_OUTPUT_FULL.test(stderr)))
+          ffmpegOutputFull(asOptionalRecord(cause)?.stderr, stagingPath))
       ) {
         throw new AudioSharingUnavailableError("Insufficient space for shared WAV", { cause });
       }

@@ -263,7 +263,8 @@ accountsTest(
         await fs.writeFile(output, "partial WAV");
         throw Object.assign(new Error("FFmpeg failed"), {
           exitCode: 1,
-          stderr: "Error writing trailer: No space left on device",
+          stderr:
+            "\x1b[1;35m[out#0/wav @ 0x1234] \x1b[0m\x1b[1;31mError writing trailer: No space left on device\x1b[0m\n",
         });
       }
       if (scratchFull) {
@@ -282,15 +283,28 @@ accountsTest(
         await expect(fs.stat(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
       }
       scratchFull = false;
+      convert.mockImplementationOnce(async (args) => {
+        throw Object.assign(new Error("FFmpeg failed"), {
+          stderr: args.at(-1) + ": No space left on device\n",
+        });
+      });
+      expect(await invoke(0)).toBe("@Alice @Bob alice.wav");
+      convert.mockImplementationOnce(async (args) => {
+        throw Object.assign(new Error("FFmpeg failed"), {
+          stderr: args[args.indexOf("-i") + 1] + ": No space left on device\n",
+        });
+      });
+      expect(await invoke(0)).toBeUndefined();
       convert.mockRejectedValueOnce(
         Object.assign(new Error("Unsupported codec"), {
-          stderr: "Metadata:\n  title: No space left on device\nUnsupported codec",
+          stderr:
+            "Metadata:\n  title: \x1b[31mNo space left on device\x1b[0m\u2028Error writing trailer: No space left on device\nUnsupported codec",
         }),
       );
       expect(await invoke(0)).toBeUndefined();
       expect(await invoke(0)).toBe("@Alice @Bob audio.wav");
       expect(await invoke(1)).toBe("@Alice @Bob audio.wav");
-      expect(await calls()).toBe(3);
+      expect(await calls()).toBe(4);
     } finally {
       convert.mockRestore();
     }
