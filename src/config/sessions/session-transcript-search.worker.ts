@@ -751,13 +751,19 @@ function* readSessionTranscriptSearch(
       }
     }
   } while (substringClauses.size > 0);
+  const pageHits = recentWindow
+    ? takeSessionSpreadSearchHits(hits, limit, (hit) => hit.sessionKey)
+    : hits.slice(0, limit);
+  const lookahead =
+    recentWindow && params.sessionKeys && !scanTruncated && hits.length > limit
+      ? hits.find((hit) => !pageHits.includes(hit))
+      : undefined;
   success = true;
   return {
     found: true,
-    hits: recentWindow
-      ? takeSessionSpreadSearchHits(hits, limit, (hit) => hit.sessionKey)
-      : hits.slice(0, limit),
+    hits: pageHits,
     truncated: hits.length > limit || scanTruncated,
+    ...(lookahead && { truncationSessionKey: lookahead.sessionKey }),
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };
 }

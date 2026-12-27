@@ -1190,6 +1190,7 @@ test.each([
   ["pending update", true],
   ["archive", true],
   ["device archive", true],
+  ["archive beside a truncated page", true],
   ["replace", false],
   ["revoke", false],
   ["archive and revoke", false],
@@ -1204,6 +1205,13 @@ test.each([
       const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
       const visible = await seed("main", "visible", owner, "needle");
+      const truncated = change === "archive beside a truncated page";
+      if (truncated) {
+        await appendTranscriptMessage(
+          { agentId: "main", sessionKey: visible, sessionId: "main-visible" },
+          { message: { role: "user", content: "another needle" } },
+        );
+      }
       const move = change === "archive and move" || change === "placement refresh";
       const text = change === "archive hit" ? "needle" : undefined;
       const others = [
@@ -1248,7 +1256,7 @@ test.each([
       }
       const result = await search(context, identifiedClient(owner), {
         query: "needle",
-        limit: 10,
+        limit: truncated ? 1 : 10,
         scope: {
           agentId: "main",
           excludeDock: true,
@@ -1269,6 +1277,8 @@ test.each([
         expect(result.ok, result.error?.message).toBe(true);
         expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
         expect(result.payload?.sessions?.map((row) => row.key)).toEqual([visible]);
+        expect(result.payload?.truncated).toBe(truncated || undefined);
+        expect(result.payload).not.toHaveProperty("truncationSessionKey");
         expect(calls).toBe(1);
       }
     });
