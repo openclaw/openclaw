@@ -1599,7 +1599,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
-  it.each([
+  it.each<{
+    name: string;
+    agent?: string;
+    events: AcpRuntimeEvent[];
+    text: string;
+    visible: string;
+  }>([
     {
       name: "one visible message split into chunks",
       events: [chunk("Fir"), chunk("st.")],
@@ -1667,6 +1673,75 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       events: [chunk("NO_"), chunk("REPLY"), tool, chunk("NO"), chunk("_REPLY")],
       text: "NO_REPLY",
       visible: "",
+    },
+    ...[
+      { label: "usage_update", event: usage, agent: "antigravity" },
+      { label: "thought", event: thought, agent: "fixture" },
+    ].flatMap(({ label, event, agent }) =>
+      [
+        { suffix: "_REPLY", text: "NO_REPLY", visible: "" },
+        { suffix: "_REPLY{% endraw %}", text: "NO_REPLY", visible: "" },
+        { suffix: "more text", text: "NO\n\nmore text", visible: "NO\n\nmore text" },
+      ].map(({ suffix, text, visible }) => ({
+        name: `NO across ${label} followed by ${suffix}`,
+        agent,
+        events: [chunk("NO"), event, chunk(suffix)],
+        text,
+        visible,
+      })),
+    ),
+    {
+      name: "a silent token split across multiple boundaries",
+      agent: "antigravity",
+      events: [chunk("NO"), usage, chunk("_RE"), thought, chunk("PLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a Liquid tag split across usage_update events after NO_REPLY",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("{% end"), usage, chunk("raw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a Liquid tag split by a thought after NO_REPLY",
+      events: [chunk("NO_REPLY{%"), thought, chunk(" endraw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "separation after an empty chunk following usage_update",
+      agent: "antigravity",
+      events: [chunk("NO"), usage, chunk(""), chunk(" more text")],
+      text: "NO\n\n more text",
+      visible: "NO\n\n more text",
+    },
+    {
+      name: "leading whitespace before usage_update and NO_REPLY",
+      agent: "antigravity",
+      events: [chunk(" "), usage, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a newline after NO_REPLY and usage_update",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("\n")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "separate token fragments across a tool call",
+      events: [chunk("NO"), tool, chunk("_REPLY")],
+      text: "_REPLY",
+      visible: "_REPLY",
+    },
+    {
+      name: "separate token fragments with distinct message IDs",
+      events: [chunk("NO", "one"), thought, chunk("_REPLY", "two")],
+      text: "NO\n\n_REPLY",
+      visible: "NO\n\n_REPLY",
     },
     {
       name: "silent token followed by a split Liquid endraw tag",
@@ -1816,6 +1891,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
     },
     {
+      name: "a visible wake-up after a complete silent reply",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("\n\n"), chunk("Done.")],
+      text: "\n\nDone.",
+      visible: "\n\nDone.",
+    },
+    {
       name: "a visible Antigravity wake-up reply",
       agent: "antigravity",
       events: [chunk("Started."), usage, chunk("\n\nAll "), chunk("done."), usage],
@@ -1859,7 +1941,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       makeInput({ onAgentEvent, onPartialReply }),
       makeRuntime(),
       ["fixture"],
-      "agent" in scenario ? scenario.agent : "fixture",
+      scenario.agent ?? "fixture",
     );
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual(scenario.text ? [scenario.text] : []);

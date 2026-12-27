@@ -624,6 +624,11 @@ export async function runAcpHarnessAttempt(params: {
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
   };
+  const continuesSilentSegment = (delta: string) =>
+    !toolBoundaryPending &&
+    segmentMayBeSilent &&
+    delta.trim() !== "" &&
+    mayBecomeAcpSilentText(segmentText + delta);
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
@@ -1838,7 +1843,7 @@ export async function runAcpHarnessAttempt(params: {
               segmentText &&
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : fallbackBoundary)
+                : fallbackBoundary && !continuesSilentSegment(event.text))
             ) {
               finishSegment();
             }
