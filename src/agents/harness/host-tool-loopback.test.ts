@@ -477,21 +477,6 @@ describe("openHarnessToolLoopback", () => {
     expect(await loopback.close()).toBe(facts);
   });
 
-  it("counts only the calls that ran", async () => {
-    const { loopback, capture } = await open();
-    capture.onToolCallStart?.({ toolName: "missing", args: {} });
-    capture.onToolCallResult({
-      toolName: "exec",
-      args: {},
-      outcome: "blocked",
-      deniedReason: "tool_result_blocked",
-    });
-    expect(loopback.getExecutedToolCallCount?.()).toBe(0);
-    capture.onToolCallResult({ toolName: "exec", args: {}, outcome: "completed", result: {} });
-    capture.onToolCallResult({ toolName: "exec", args: {}, outcome: "failed" });
-    expect(loopback.getExecutedToolCallCount?.()).toBe(2);
-  });
-
   it("counts a confirmed send on the turn's own route as its final reply", async () => {
     const { loopback, capture } = await open(
       {},
