@@ -60,8 +60,8 @@ function replacementWidth(
   const whole = spans[0]!;
   const [start, end] = whole;
   let retained = 0;
-  let copiesPrefix = false;
-  let copiesSuffix = false;
+  let prefixEnd = 0;
+  let suffixStart: number | undefined;
   let offset = 0;
   const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
   for (const token of to.matchAll(substitutions)) {
@@ -105,8 +105,12 @@ function replacementWidth(
       if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
         return { retained, partial: true };
       }
-      copiesPrefix ||= span[0] < start;
-      copiesSuffix ||= span[1] > end;
+      if (span[0] < start) {
+        prefixEnd = retained + Math.min(start, span[1]) - span[0];
+      }
+      if (span[1] > end) {
+        suffixStart ??= retained + Math.max(0, end - span[0]);
+      }
       retained += Math.max(0, Math.min(span[1], prefixSpan[1], length) - span[0]);
       if (span[1] !== prefixSpan[1] || span[1] > length) {
         return { retained, partial: true };
@@ -115,7 +119,7 @@ function replacementWidth(
   }
   retained += to.length - offset;
 
-  return { retained, partial: false, copiesPrefix, copiesSuffix };
+  return { retained, partial: false, prefixEnd, suffixStart };
 }
 
 function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
@@ -335,12 +339,14 @@ function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, 
             break;
           }
           ends[index] = position + shift;
-        } else if (position === end && !(side === 0 && replacement?.copiesSuffix)) {
-          break;
-        } else if (
-          (position === start && !(side === 1 && replacement?.copiesPrefix)) ||
-          (position < end && to.startsWith("$&"))
-        ) {
+        } else if (position === end) {
+          if (side === 1 || replacement?.suffixStart === undefined) {
+            break;
+          }
+          ends[index] = start + shift + replacement.suffixStart;
+        } else if (position === start) {
+          ends[index] = start + shift + side * (replacement?.prefixEnd ?? 0);
+        } else if (to.startsWith("$&")) {
           ends[index] = position + shift;
         } else {
           ends[index] = start + shift + side * width;

@@ -42,6 +42,20 @@ const shared = [
 const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
+  ...[
+    { kind: "whole", from: /draft/, to: "$&$'" },
+    { kind: "numbered", from: /(draft)/, to: "$1$'" },
+    { kind: "named", from: /(?<seed>draft)/, to: "$<seed>$'" },
+  ].map(({ kind, from, to }) => ({
+    outcome: "mixed substitution retains " + kind + " match before copied suffix",
+    raw: "draftanswer",
+    id: "m",
+    bound: 20,
+    live: true,
+    visible: "draftansweranswer",
+    transforms: [{ from, to }],
+    measure: true,
+  })),
   {
     outcome: "substitution copies later suffix instead of the seed",
     raw: "draftanswer",
