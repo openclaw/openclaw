@@ -177,7 +177,12 @@ async function runBrowserDoctor(
       );
       liveReported = true;
       const live = report.checks.find((check) => check.id === "live-snapshot");
-      liveSnapshot = { name: "live-snapshot", ok: live?.status === "pass", detail: live?.summary };
+      const liveHint = !findAttachFailure(report) && live?.fixHint;
+      liveSnapshot = {
+        name: "live-snapshot",
+        ok: live?.status === "pass",
+        detail: liveHint ? `${live?.summary}; ${liveHint}` : live?.summary,
+      };
     } catch (error) {
       getAsyncWorkSignal()?.throwIfAborted();
       liveSnapshot = { name: "live-snapshot", ok: false, detail: String(error) };
@@ -240,7 +245,7 @@ async function runBrowserDoctor(
     });
   }
 
-  if (!liveUnfinished) {
+  if (!liveSnapshot) {
     await probe("profiles", async () => {
       const profiles = await fetchBrowserManagement<{ profiles: ProfileStatus[] }>(
         command,

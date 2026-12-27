@@ -331,7 +331,7 @@ describe("browser manage output", () => {
   };
   const doctorReport = (
     state: "cold" | "helper" | "attached",
-    live?: { status: string; summary?: string },
+    live?: { status: string; summary?: string; fixHint?: string },
   ) => {
     const status = makeStatus({
       running: state !== "cold",
@@ -365,19 +365,41 @@ describe("browser manage output", () => {
       before: doctorReport("cold"),
       live: () => doctorReport("attached", { status: "pass" }),
       running: true,
-      requests: [passive, deep, profiles],
+      requests: [passive, deep],
       failures: [],
     },
     {
       chrome: "closed",
       before: doctorReport("cold"),
       live: () =>
-        doctorReport("helper", { status: "fail", summary: "Could not connect to Chrome" }),
+        doctorReport("helper", {
+          status: "fail",
+          summary: "Could not connect to Chrome",
+          fixHint: "Run openclaw browser start.",
+        }),
       running: true,
-      requests: [passive, deep, profiles],
+      requests: [passive, deep],
       failures: [
         { name: "browser", detail: expect.stringContaining("chrome://inspect") },
         { name: "live-snapshot", detail: "Could not connect to Chrome" },
+      ],
+    },
+    {
+      chrome: "open on a page that browser policy blocks",
+      before: doctorReport("cold"),
+      live: () =>
+        doctorReport("attached", {
+          status: "fail",
+          summary: "browser navigation blocked by policy",
+          fixHint: "Switch the browser to an allowed page.",
+        }),
+      running: true,
+      requests: [passive, deep],
+      failures: [
+        {
+          name: "live-snapshot",
+          detail: "browser navigation blocked by policy; Switch the browser to an allowed page.",
+        },
       ],
     },
     {
@@ -385,7 +407,7 @@ describe("browser manage output", () => {
       before: doctorReport("cold"),
       live: () => doctorReport("attached", { status: "fail", summary: "tab not found" }),
       running: true,
-      requests: [passive, deep, profiles],
+      requests: [passive, deep],
       failures: [{ name: "live-snapshot", detail: "tab not found" }],
     },
     {
@@ -393,7 +415,7 @@ describe("browser manage output", () => {
       before: doctorReport("cold"),
       live: () => doctorReport("attached"),
       running: true,
-      requests: [passive, deep, profiles],
+      requests: [passive, deep],
       failures: [{ name: "live-snapshot" }],
     },
     {

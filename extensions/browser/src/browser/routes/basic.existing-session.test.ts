@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import chromeExtensionManifest from "../../../chrome-extension/manifest.json" with { type: "json" };
 import { useAutoCleanupTempDirTracker } from "../../../test-support.js";
+import { BrowserTabNotFoundError } from "../errors.js";
 import type { ProfileContext } from "../server-context.js";
 import { makeBrowserProfile } from "../server-context.test-harness.js";
 import { createRouteFixture } from "./request.test-support.js";
@@ -246,26 +247,56 @@ describe("basic browser routes", () => {
   });
 
   it.each([
-    ["an allowed page", "about:blank", "pass"],
-    ["a page the browser policy blocks", "http://127.0.0.1:3000/", "fail"],
-  ])("deep doctor applies the page policy to %s", async (_name, url, status) => {
+    {
+      page: "an allowed page",
+      url: "about:blank",
+      snapshots: 1,
+      expected: { status: "pass" },
+    },
+    {
+      page: "a page the browser policy blocks",
+      url: "http://127.0.0.1:3000/",
+      snapshots: 0,
+      expected: {
+        status: "fail",
+        summary: "browser navigation blocked by policy",
+        fixHint: expect.stringContaining("page that browser policy allows"),
+      },
+    },
+    {
+      page: "an allowed page whose tab is gone",
+      url: "about:blank",
+      snapshotError: new BrowserTabNotFoundError(),
+      snapshots: 1,
+      expected: {
+        status: "fail",
+        summary: expect.stringContaining("tab not found"),
+        fixHint: expect.stringContaining("openclaw browser start"),
+      },
+    },
+  ])("deep doctor applies the page policy to $page", async (row) => {
     vi.mocked(probeChromeMcpSnapshot).mockClear();
+    if (row.snapshotError) {
+      vi.mocked(probeChromeMcpSnapshot).mockRejectedValueOnce(row.snapshotError);
+    }
     const state = existingState();
     Object.assign(state.resolved, { ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } });
     const report = await callRoute({
       state,
       forProfile: () => ({
         ...state.forProfile(),
-        ensureTabAvailable: async () => ({ targetId: "7", url }),
+        ensureTabAvailable: async () => ({ targetId: "7", url: row.url }),
       }),
       route: "/doctor",
       query: { profile: "chrome-live", deep: "true" },
     });
-    expect(report.checks).toContainEqual(expect.objectContaining({ id: "live-snapshot", status }));
+    expect(report.checks).toContainEqual(
+      expect.objectContaining({ id: "live-snapshot", ...row.expected }),
+    );
     expect(vi.mocked(probeChromeMcpSnapshot).mock.calls).toEqual(
-      status === "pass"
-        ? [[expect.objectContaining({ assertCurrentUrlAllowed: expect.any(Function) })]]
-        : [],
+      Array.from({ length: row.snapshots }, () => [
+        expect.objectContaining({ assertCurrentUrlAllowed: expect.any(Function) }),
+      ]),
     );
   });
 
