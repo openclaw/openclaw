@@ -377,6 +377,22 @@ describe("devices execution settings", () => {
     expect(rowSelect(section, "main").selectedOptions[0]?.textContent).toContain("paired");
   });
 
+  it("shows a denied SSH binding as unavailable, not as a similarly named device", () => {
+    const section = getSection(
+      renderDevicesContainer({
+        nodes: [
+          { nodeId: "Office-desk", displayName: "Desk", commands: ["system.run"] },
+          { nodeId: "ssh:Office", displayName: "Office", commands: ["system.run"] },
+        ],
+        configForm: agentsConfig({ main: { tools: { exec: { node: "Office" } } } }),
+      }),
+      "Device binding",
+    );
+    const selected = rowSelect(section, "main").selectedOptions[0];
+    expect(selected?.textContent).toContain("Office (");
+    expect(selected?.disabled).toBe(true);
+  });
+
   it("reports node bindings and translates each unbound sentinel", () => {
     const onBindDefault = vi.fn();
     const onBindAgent = vi.fn();

@@ -10,7 +10,12 @@ vi.mock("./gateway.js", () => ({
 
 import { loadNodeExecAvailability } from "../node-exec-availability.js";
 import type { NodeListNode } from "./nodes-utils.js";
-import { listNodes, resolveNodeIdFromList, selectDefaultNodeFromList } from "./nodes-utils.js";
+import {
+  listNodes,
+  resolveAgentNodeId,
+  resolveNodeIdFromList,
+  selectDefaultNodeFromList,
+} from "./nodes-utils.js";
 
 function node({ nodeId, ...overrides }: Partial<NodeListNode> & { nodeId: string }): NodeListNode {
   return {
@@ -165,6 +170,19 @@ describe("listNodes", () => {
     expect(availability.isAvailable("Lab", main)).toBe(false);
     const { agents: _inheritedAgents, ...globalOnly } = inherited(["*"]);
     expect(availability.isAvailable("Lab", { config: globalOnly, agentId: "main" })).toBe(true);
+  });
+
+  it("does not replace a denied SSH machine with a similarly named device", async () => {
+    const desk = node({ nodeId: "Office-desk", displayName: "Desk", connected: true });
+    const office = node({ nodeId: "ssh:Office", displayName: "Office", connected: false });
+    const paired = node({ nodeId: "paired", displayName: "Lab", connected: true });
+    const lab = node({ nodeId: "ssh:Lab", displayName: "Lab", connected: false });
+    const saved = { host: "office.example", user: "dev", port: 22 };
+    gatewayMocks.callGatewayTool.mockResolvedValue({ nodes: [desk, office, paired, lab] });
+    await expect(resolveAgentNodeId({}, "Office")).rejects.toThrow("unknown node");
+    await expect(resolveAgentNodeId({}, "Office", { Office: saved })).resolves.toBe("ssh:Office");
+    await expect(resolveAgentNodeId({}, "Office-desk")).resolves.toBe("Office-desk");
+    await expect(resolveAgentNodeId({}, "Lab")).resolves.toBe("paired");
   });
 
   it("requires an ID when a connected device and SSH machine share a name", () => {

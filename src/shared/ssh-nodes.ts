@@ -1,5 +1,6 @@
 import type { GatewayNodesConfig } from "../config/types.gateway.js";
 import type { NodeListNode } from "./node-list-types.js";
+import { resolveNodeIdFromCandidates, type NodeMatchCandidate } from "./node-match.js";
 
 export const ALL_SSH_MACHINES = "*";
 
@@ -17,4 +18,18 @@ export function visibleNodes(nodes: NodeListNode[], ssh?: GatewayNodesConfig["ss
       !nodeId.startsWith("ssh:") ||
       (ssh && displayName && Object.hasOwn(ssh, displayName) && nodeId === sshNodeId(displayName)),
   );
+}
+
+export function matchesDeniedSshNode(
+  visible: readonly NodeMatchCandidate[],
+  denied: readonly NodeMatchCandidate[],
+  query: string,
+): boolean {
+  return denied.some((node) => {
+    try {
+      return resolveNodeIdFromCandidates([...visible, node], query) === node.nodeId;
+    } catch {
+      return false;
+    }
+  });
 }

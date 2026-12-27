@@ -50,8 +50,8 @@ import {
   extractShellCommandFromArgv,
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
-import { resolveNodeIdFromCandidates } from "../shared/node-match.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
+import { matchesDeniedSshNode } from "../shared/ssh-nodes.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
 import {
   formatNodeInvokeFailureToolResult,
@@ -149,15 +149,8 @@ export async function resolveNodeExecutionTarget(
       `exec host=node requires a paired node (none available). ${params.missingSshAccess ?? "This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available."}`,
     );
   }
-  const matchesDeniedSshNode = (query: string) =>
-    params.deniedSshNodes?.some((denied) => {
-      try {
-        return resolveNodeIdFromCandidates([...nodes, denied], query) === denied.nodeId;
-      } catch {
-        return false;
-      }
-    }) === true;
-  if (params.boundNode && matchesDeniedSshNode(params.boundNode)) {
+  const deniedSshNodes = params.deniedSshNodes ?? [];
+  if (params.boundNode && matchesDeniedSshNode(nodes, deniedSshNodes, params.boundNode)) {
     throw new Error(
       withSshAccess(
         "The default node set for exec is an SSH machine this agent is not allowed to use. Ask an operator to allow it or change the default.",
@@ -170,7 +163,7 @@ export async function resolveNodeExecutionTarget(
   let resolvedRequestedNodeId: string | undefined;
   if (params.requestedNode) {
     try {
-      if (matchesDeniedSshNode(params.requestedNode)) {
+      if (matchesDeniedSshNode(nodes, deniedSshNodes, params.requestedNode)) {
         throw new Error("unknown node");
       }
       resolvedRequestedNodeId = resolveNodeIdFromList(nodes, params.requestedNode);

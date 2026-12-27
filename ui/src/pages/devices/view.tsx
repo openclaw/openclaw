@@ -13,7 +13,11 @@ import {
   type Accessor,
 } from "solid-js";
 import { resolveNodeIdFromCandidates } from "../../../../src/shared/node-match.js";
-import { ALL_SSH_MACHINES, sshNodeId } from "../../../../src/shared/ssh-nodes.js";
+import {
+  ALL_SSH_MACHINES,
+  matchesDeniedSshNode,
+  sshNodeId,
+} from "../../../../src/shared/ssh-nodes.js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
@@ -243,7 +247,10 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        resolvedId = resolveNodeIdFromCandidates(inventory(), value);
+        const denied = props.inventory.filter((node) => !inventory().includes(node));
+        if (!matchesDeniedSshNode(inventory(), denied, value)) {
+          resolvedId = resolveNodeIdFromCandidates(inventory(), value);
+        }
       } catch {}
     }
     const result = targets().map((node) => ({
