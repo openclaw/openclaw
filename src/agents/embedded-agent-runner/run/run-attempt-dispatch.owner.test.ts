@@ -131,6 +131,7 @@ it.each(dispatchCases)(
       "Co-authored-by: ada <20+ada@users.noreply.github.com>";
     vi.mocked(resolveSessionGitCoauthorPrompt).mockResolvedValue(gitCoauthorPrompt);
     await withOpenClawTestState({ label: "harness-owner" }, async (state) => {
+      const pluginRoot = state.path("claude-bundle");
       const config = {
         agents: {
           ownership: "explicit" as const,
@@ -154,6 +155,15 @@ it.each(dispatchCases)(
           },
         },
         session: { scope: "global" as const },
+        ...(skillCatalog === "sandbox"
+          ? {
+              plugins: {
+                allow: ["sandbox-reviewer"],
+                entries: { "sandbox-reviewer": { enabled: true } },
+                load: { paths: [pluginRoot] },
+              },
+            }
+          : {}),
       };
       setRuntimeConfigSnapshot(config);
       let workspaceDir = retirePlacement
@@ -218,12 +228,26 @@ it.each(dispatchCases)(
         );
       }
       const skillDir = path.join(workspaceDir, "skills", "demo");
+      const flatAgentFile = path.join(pluginRoot, "agents", "reviewer.md");
+      const flatAgentInstructions =
+        "---\nname: reviewer\ndescription: Review changes\n---\nReview the submitted changes.\n";
       if (skillCatalog !== "none") {
         await fs.mkdir(skillDir, { recursive: true });
         await fs.writeFile(
           path.join(skillDir, "SKILL.md"),
           "---\nname: demo\ndescription: Demo skill\n---\n\n# Demo\n",
         );
+      }
+      if (skillCatalog === "sandbox") {
+        await fs.mkdir(path.join(pluginRoot, ".claude-plugin"), { recursive: true });
+        await fs.mkdir(path.dirname(flatAgentFile));
+        await fs.writeFile(
+          path.join(pluginRoot, ".claude-plugin", "plugin.json"),
+          JSON.stringify({ name: "sandbox-reviewer" }),
+        );
+        await fs.writeFile(flatAgentFile, flatAgentInstructions);
+        await fs.writeFile(flatAgentFile + ".bak", "Unselected backup");
+        await fs.writeFile(path.join(skillDir, "reference.txt"), "Directory companion");
       }
       const provisioned: string[] = [];
       const setupFile = path.join(workspaceDir, "sandbox-setup.txt");
@@ -431,6 +455,7 @@ it.each(dispatchCases)(
               agentId,
               bundledSkillsDir: state.path("missing-bundled-skills"),
               managedSkillsDir: state.path("missing-managed-skills"),
+              ...(skillCatalog === "sandbox" ? { config } : {}),
             });
       const baselineEntered = createDeferred();
       const baseline = createDeferred();
@@ -466,7 +491,11 @@ it.each(dispatchCases)(
             }
           : {}),
         sessionFile: "global",
-        prompt: remoteSkills ? "Use the skill at /host/skills/demo/SKILL.md." : "hello",
+        prompt: remoteSkills
+          ? "Use the skill at /host/skills/demo/SKILL.md."
+          : skillCatalog === "sandbox"
+            ? `Use "${flatAgentFile}" and "${path.join(skillDir, "reference.txt")}"; leave "${flatAgentFile}.bak" unchanged. Then read ${flatAgentFile}.`
+            : "hello",
         ...(skillsSnapshot ? { skillsSnapshot } : {}),
         ...(remoteSkills
           ? {
@@ -1000,6 +1029,27 @@ it.each(dispatchCases)(
           expect(dispatched?.skillsSnapshot?.prompt).not.toContain(path.join(skillDir, "SKILL.md"));
           expect(params.skillsSnapshot?.prompt).toBe(skillsSnapshot?.prompt);
           expect(sandbox?.workspaceAccess).toBe("rw");
+          assert(dispatched);
+          assert(sandbox?.skillsWorkspaceDir);
+          const sandboxSkillsRoot = "/workspace/.openclaw/sandbox-skills";
+          expect(dispatched.prompt).toBe(
+            `Use "${sandboxSkillsRoot}/skills/agents/SKILL.md" and "${sandboxSkillsRoot}/skills/demo/reference.txt"; leave "${flatAgentFile}.bak" unchanged. Then read ${sandboxSkillsRoot}/skills/agents/SKILL.md.`,
+          );
+          const [flatReference, directoryReference] = [
+            ...dispatched.prompt.matchAll(/"([^"]+)"/gu),
+          ].map((match) => match[1]);
+          assert(flatReference);
+          assert(directoryReference);
+          for (const [reference, content] of [
+            [flatReference, flatAgentInstructions],
+            [directoryReference, "Directory companion"],
+          ] as const) {
+            const stagedPath = path.join(
+              sandbox.skillsWorkspaceDir,
+              path.posix.relative(sandboxSkillsRoot, reference),
+            );
+            expect(await fs.readFile(stagedPath, "utf8")).toBe(content);
+          }
         } else if (skillCatalog === "host") {
           expect(dispatched?.skillsSnapshot?.prompt).toBe(skillsSnapshot?.prompt);
           expect(sandbox).toBeNull();
