@@ -160,7 +160,10 @@ Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` together before you run 
 A plaintext `ws://` Gateway is accepted on loopback, private IP addresses, `.local`, and Tailnet
 `*.ts.net` hosts. For another trusted private DNS name, set `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1` in
 the environment. Otherwise use `wss://`, an SSH tunnel, or Tailscale. `openclaw node install` saves
-this variable for the service.
+this variable for the service and keeps it on later reinstalls to the same Gateway URL. A node
+pointed at a different Gateway must set it again. To remove it, reinstall with it set to an empty
+value; in PowerShell or Command Prompt use a single space, as for `OPENCLAW_WRAPPER` below. If you
+added it to the node's `node.systemd.env` file yourself, it stays there until you remove it.
 
 ## Service (background)
 
@@ -184,7 +187,17 @@ missing or unsupported. To return to automatic selection, run
 `openclaw node install --runtime node --force`.
 
 To start the node through your own executable, set `OPENCLAW_WRAPPER` to its path. It receives
-`node run` and the connection arguments, and must pass them to OpenClaw.
+`node run` and the connection arguments, and must pass them to OpenClaw. The service
+keeps the wrapper when you reinstall it, including with
+`npx -y openclaw@latest node install --force`, and the wrapper takes precedence over `--runtime`
+and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to an empty value:
+`OPENCLAW_WRAPPER= openclaw node install --force`. In PowerShell, set
+`$env:OPENCLAW_WRAPPER = " "` first; in Command Prompt, `set "OPENCLAW_WRAPPER= "`. Remove the
+variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
+
+If an older node service starts through a file that is missing or can't be identified, the
+reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an
+empty value, then reinstall.
 
 If installation reports a runtime check failure, check the executable and working directory named in
 the error. With `runuser`, first change to a directory that the target user can read.

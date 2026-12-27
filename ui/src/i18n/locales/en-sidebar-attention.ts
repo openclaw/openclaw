@@ -12,6 +12,9 @@ const enSidebarAttention = {
     issues: "Notifications",
     issueCount: "{count} notification",
     issueCountPlural: "{count} notifications",
+    newCount: "{count} new notification",
+    newCountPlural: "{count} new notifications",
+    newRow: "New",
     tabs: {
       label: "Notification categories",
       all: "All",

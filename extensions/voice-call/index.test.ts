@@ -222,6 +222,20 @@ it("defaults canonical plugin config to an enabled mock runtime", async () => {
   });
 });
 
+it("restores calls after gateway_start and stops waiting when the service stops first", async () => {
+  const published = setup();
+  await published.service.start(createServiceContext());
+  const publication = vi.mocked(createVoiceCallRuntime).mock.calls[0]?.[0].whenPublished?.();
+  published.gatewayStart();
+  await expect(publication).resolves.toBeUndefined();
+
+  const rejected = setup();
+  await rejected.service.start(createServiceContext());
+  const abandoned = vi.mocked(createVoiceCallRuntime).mock.calls[1]?.[0].whenPublished?.();
+  await rejected.service.stop?.(createServiceContext());
+  await expect(abandoned).rejects.toThrow("no longer running");
+});
+
 it("does not start the webhook runtime for CLI-only plugin loading", async () => {
   vi.stubEnv("OPENCLAW_CLI", "1");
   await setupActive();

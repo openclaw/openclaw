@@ -1,4 +1,4 @@
-import { createMemo, For, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, onSettled, Show, useContext } from "solid-js";
 import { presenceUserKey } from "../../../src/shared/presence-user.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
@@ -21,11 +21,8 @@ import {
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
 import { showsSessionActivity } from "./session-leading-indicator.ts";
-import {
-  createSidebarRenameScope,
-  SidebarRenameScope,
-  orderWhileRenaming,
-} from "./sidebar-rename-order.ts";
+import { SidebarOrderScope, SidebarScrollContext } from "./sidebar-context-controller.ts";
+import type { SidebarOrderHold } from "./sidebar-session-order.ts";
 import { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
@@ -42,15 +39,21 @@ function SessionSection(params: {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section),
     personHeaders = createMemo(() => params.personHeaders);
-  const renameScope = createSidebarRenameScope();
+  const scroll = useContext(SidebarScrollContext);
+  const [editing, setEditing] = createSignal<SidebarOrderHold>();
+  const orderHold = () => {
+    const pointer = scroll?.pointerHold();
+    return editing() ?? (pointer?.section === section().id ? pointer : undefined);
+  };
   const projectRows = createMemo(() =>
     section().project && host().sessionsNestProjectGroups
       ? splitSidebarProjectRows(section().rows)
       : undefined,
   );
   const directRows = () => projectRows()?.direct ?? section().rows;
-  const displayRows = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
-    orderWhileRenaming(directRows(), previous, renameScope.editing),
+  const displayRows: () => readonly SidebarRecentSession[] = createMemo(
+    (previous: readonly SidebarRecentSession[] | undefined) =>
+      orderHold()?.arrange(directRows(), previous ?? []) ?? directRows(),
   );
   const collapsed = createMemo(() =>
     isSidebarSectionCollapsed(section(), host().collapsedSessionSections),
@@ -416,7 +419,7 @@ function SessionSection(params: {
                 role="presentation"
                 style={{ "padding-block-end": sessionWindow.trailingSpace() }}
               >
-                <SidebarRenameScope value={renameScope}>
+                <SidebarOrderScope value={setEditing}>
                   <For each={sessionWindow.rows()} keyed={(session) => session.key}>
                     {(session) => (
                       <SessionTree
@@ -431,7 +434,7 @@ function SessionSection(params: {
                       />
                     )}
                   </For>
-                </SidebarRenameScope>
+                </SidebarOrderScope>
               </div>
             </div>
           ) : undefined}

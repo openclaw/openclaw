@@ -211,6 +211,7 @@ export type AcpRuntimeEvent =
         | "switch_mode"
         | "think"
         | "other";
+      rawInput?: unknown;
     }
   | {
       type: "done";
