@@ -38,7 +38,7 @@ export async function loadFullMessage(
   const owned =
     !messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) &&
     uiConversationMatches(state, scope.sessionKey, sessionKey, agentId, scope.agentId);
-  const sameTranscript = scope.sessionId === scope.displayedSessionId;
+  const sameTranscript = scope.sessionId && scope.sessionId === scope.displayedSessionId;
   const sessionId =
     request.sessionId ??
     (owned && (source || !sameTranscript) ? scope.displayedSessionId : undefined);
@@ -47,7 +47,6 @@ export async function loadFullMessage(
     (!source || (identity && !request.sessionId)) &&
     owned &&
     sameTranscript &&
-    scope.sessionId !== undefined &&
     (sessionId === undefined || sessionId === scope.sessionId) &&
     scope.lifecycleRevision !== undefined
       ? JSON.stringify({ messageId, maxChars, identity, leaf: identity && leaf })
@@ -108,7 +107,7 @@ export async function loadFullMessage(
     const missing =
       (blocks.length - widths.reduce<number>((sum, width) => sum + (width ?? 0), 0)) / count;
     if (missing < 1 || (count > 1 && missing !== 1)) {
-      return null;
+      return result;
     }
     let offset = 0;
     for (const [i, row] of partial.entries()) {
@@ -146,8 +145,7 @@ export async function recoverTranscriptMessage(
   messageId: string,
   current: () => boolean,
 ) {
-  const loader = props.loadFullAssistantMessage;
-  if (!loader || !current()) {
+  if (!props.loadFullAssistantMessage || !current()) {
     return;
   }
   const candidates = props.messages.filter((row) => cappedId(row) === messageId);
@@ -156,7 +154,7 @@ export async function recoverTranscriptMessage(
   const role = asOptionalRecord(source)?.role;
   const persisted = persistedMessageEntryId(source) === messageId;
   const anchored = oversized && persisted && savedReplyKey(source);
-  const result = await loader({
+  const result = await props.loadFullAssistantMessage({
     sessionKey: props.sessionKey,
     ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
     messageId,

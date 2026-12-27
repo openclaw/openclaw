@@ -286,17 +286,17 @@ describe("chat transcript full-message recovery", () => {
       const load = createSidebarFullMessageLoader(state, context.gateway);
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
-      const facts = () => createChatDisplayFacts(cache, state, target);
-      for (const mode of ["load", "remount", "offline"]) {
+      for (const mode of ["load", "warm", "offline"]) {
         const pane = mountTranscript("saved-parts", mode === "offline" ? null : load);
-        Object.assign(pane.props, {
+        await render(pane, {
           messages,
-          displayFacts: mode === "remount" ? undefined : facts(),
+          displayFacts: mode === "warm" ? undefined : createChatDisplayFacts(cache, state, target),
           runActive: true,
           runId: "current",
           stream: "Live answer",
           streamStartedAt: 2000,
         });
+        await vi.dynamicImportSettled();
         await shows(pane, scenario === "commentary" ? "Checking" : "Finished");
         for (const body of [commentary, final]) {
           const input = await searchTranscript(pane, body.slice(0, 8));
@@ -324,8 +324,12 @@ describe("chat transcript full-message recovery", () => {
         expect(await read()).toBeNull();
         const block = (text: string) => ({ type: "text", text });
         const message = { ...base, content: [block(commentary), block(final)] };
+        const combined = { ...base, content: [...message.content, block("more")] };
+        request.mockReturnValueOnce({ sessionId, messages: [messages[0], messages[0]] });
+        request.mockReturnValueOnce({ ok: true, message: combined });
+        expect((await read())?.message).toEqual(combined);
         for (const first of [parts[0], messages[0]]) {
-          state.chatDisplayedLeafEntryId = first === parts[0] ? "single" : "both";
+          state.chatDisplayedLeafEntryId = first === parts[0] ? "next" : "both";
           request.mockReturnValueOnce({ sessionId, messages: [first, messages[0]] });
           request.mockReturnValueOnce({ ok: true, message });
           const restored = first === parts[0] ? first : { ...base, content: [block(commentary)] };
