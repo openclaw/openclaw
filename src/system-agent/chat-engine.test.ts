@@ -130,6 +130,53 @@ it.each([
   expect(followUp.question).toEqual(staged.question);
 });
 
+it.each(["navigation", "text only", "different agent"])(
+  "reports an unapplied approval when the assistant returns %s",
+  async (response) => {
+    const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async ({ systemAgentTool }) => {
+      if (!systemAgentTool) {
+        throw new Error("system agent tool missing");
+      }
+      const tool = createSystemAgentTool(systemAgentTool);
+      const proposal = { action: "create_agent", agentId: "researcher" };
+      if (!systemAgentTool.approvalArmed) {
+        await tool.execute("propose", proposal);
+        return { meta: { durationMs: 1, finalAssistantVisibleText: "Add a researcher?" } };
+      }
+      if (response === "navigation") {
+        await tool.execute("setup", { action: "open_setup", target: "channels" });
+      } else if (response === "different agent") {
+        await tool.execute("apply", { ...proposal, agentId: "writer", approved: true });
+      }
+      return { meta: { durationMs: 1, finalAssistantVisibleText: "Created Researcher." } };
+    });
+    const engine = await verifiedEngine(config, {
+      surface: "gateway",
+      runAgentTurn: runSystemAgentTurn,
+    });
+    const staged = await engine.handle("I need a research assistant");
+    expect(staged.question?.question).toContain("researcher");
+
+    const reply = await engine.handle("yes");
+
+    expect(reply.text).toContain("wasn't applied");
+    expect(reply.applied).toBe(false);
+    expect(reply.text).not.toContain("Created Researcher");
+    expect(reply.text).not.toContain("Open Settings");
+    if (response === "different agent") {
+      expect(reply.text).toContain("Ask for a new proposal");
+      expect(reply.question).toBeUndefined();
+    } else {
+      expect(reply.text).toContain("No to cancel");
+      expect(reply.question).toEqual(staged.question);
+      expect((await engine.handle("no")).question).toBeUndefined();
+    }
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    expect(operationMocks.createAgent).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["no", "skip", "no thanks", "Skip for now"])(
   "consumes a model-staged proposal at the host for %s",
   async (decision) => {

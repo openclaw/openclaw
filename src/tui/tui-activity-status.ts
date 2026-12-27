@@ -19,7 +19,12 @@ export function formatTuiActivityStatusLabel(status: string): string {
 
 export type TuiProgramState = "idle" | "working" | "done" | "error";
 export type TuiRunOutcome = "completed" | "aborted";
-export type SetTuiActivityStatus = (status: string, runOutcome?: TuiRunOutcome) => void;
+export type TuiCompletionCue = "first-event-final" | "post-final";
+export type SetTuiActivityStatus = (
+  status: string,
+  runOutcome?: TuiRunOutcome,
+  cue?: TuiCompletionCue,
+) => void;
 
 const PROGRAM_STATUS_APP = "openclaw";
 

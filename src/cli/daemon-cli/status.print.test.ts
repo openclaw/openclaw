@@ -5,6 +5,7 @@ import type { ExtraGatewayService } from "../../daemon/inspect.js";
 import { createServiceRuntimeInspectionFailure } from "../../daemon/service-runtime.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
 import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
+import { classifyPortListener } from "../../infra/ports-format.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
@@ -401,6 +402,36 @@ describe("printDaemonStatus", () => {
       ).toEqual(["Listening: 127.0.0.1:18789, [::1]:18789"]);
     },
   );
+
+  it("masks secret arguments in JSON without changing the raw listeners", () => {
+    const listener = {
+      pid: 4242,
+      command: "node",
+      commandLine: "openclaw gateway run --token fixture-value",
+    };
+    const plain = { pid: 4243, command: "node", commandLine: "node server.js --port 18789" };
+    const port = { ...emptyPort("busy"), listeners: [listener, plain] };
+    const status = {
+      port,
+      portCli: { ...port, port: 18790 },
+      connections: { port: 18789, established: [{ ...listener, direction: "client" as const }] },
+    };
+    const original = structuredClone(status);
+
+    printDaemonStatus(status, { json: true, deep: true });
+
+    const payload = runtime.writeJson.mock.calls[0]?.[0];
+    const commandLine = expect.stringMatching(/^openclaw gateway run --token \*\*\*/u);
+    const masked = { ...listener, commandLine };
+    expect(payload).toMatchObject({
+      port: { listeners: [masked, plain] },
+      portCli: { port: 18790, listeners: [masked, plain] },
+      connections: { established: [{ ...masked, direction: "client" }] },
+    });
+    expect(JSON.stringify(payload)).not.toContain("fixture-value");
+    expect(status).toEqual(original);
+    expect(classifyPortListener(listener)).toBe("gateway");
+  });
 
   it("preserves Gateway metadata and input while redacting private definitions in JSON", () => {
     const server = { version: "2026.5.6", buildId: "build-2026.5.6", connId: "conn-1" };

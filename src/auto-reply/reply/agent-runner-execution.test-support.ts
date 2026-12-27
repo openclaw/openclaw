@@ -8,6 +8,7 @@ import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/
 import { FailoverError, type FallbackAttemptRecord } from "../../agents/failover-error.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { model as createModelFixture } from "../../agents/model-catalog-fixtures.test-support.js";
+import type { SessionSuspensionParams } from "../../agents/session-suspension.js";
 import {
   initialModelFallbackAttemptOptions,
   type TestModelFallbackRunnerParams,
@@ -342,6 +343,7 @@ export async function loadActualRunCliAgentForTest(): Promise<RunCliAgent> {
 
 export type FallbackRunnerParams = TestModelFallbackRunnerParams & {
   sessionId?: string;
+  onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
   abortSignal?: AbortSignal;
   classifyResult?: (params: {
     result: { payloads?: Array<{ text?: string; isError?: boolean; isReasoning?: boolean }> };

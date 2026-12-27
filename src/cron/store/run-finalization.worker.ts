@@ -1,3 +1,4 @@
+import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -223,7 +224,7 @@ export function finalizeCronRunsInWorker(
             if (admissionDeferred) {
               if (currentJob && ownsRunningMarker) {
                 if (
-                  !completed.request?.preserveCadence &&
+                  (!completed.request?.preserveCadence || keepsLearning(currentJob)) &&
                   currentJob.schedule.kind !== "stream" &&
                   !currentJob.state.runningScheduleChangeId
                 ) {
@@ -251,6 +252,10 @@ export function finalizeCronRunsInWorker(
                     attempts,
                     retryAtMs: windowOpening ?? backoffDeadline,
                   };
+                  if (completed.request?.preserveCadence && keepsLearning(currentJob)) {
+                    currentJob.state.pacedNextRunAtMs = currentJob.state.nextRunAtMs =
+                      currentJob.state.admissionDeferred.retryAtMs;
+                  }
                   if (attempts === 5) {
                     state.deps.log.warn(
                       { jobId: currentJob.id, ...currentJob.state.admissionDeferred },

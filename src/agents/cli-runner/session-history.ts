@@ -17,10 +17,7 @@ import {
   sanitizeContextJsonString,
 } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
-import {
-  matchCliTranscriptRun,
-  resolveInheritedCliForkReplay,
-} from "../../config/sessions/cli-session-binding.js";
+import { resolveInheritedCliForkReplay } from "../../config/sessions/cli-session-binding.js";
 import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
@@ -30,6 +27,7 @@ import { withSessionTranscriptHydrationCaller } from "../../config/sessions/sess
 import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
+import { matchTranscriptRun } from "../../config/sessions/transcript-message-identity.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
@@ -167,11 +165,16 @@ function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): st
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
+export function escapeCliFileReferences(text: string): string {
+  return text.replace(/(?<!\\)@(?=\\.|[^ \t\n\r,;!?()[\]{}.]|\.(?!$|[ \t\n\r]))/gu, "\\@");
+}
+
 export async function prepareCliSessionHistoryInput(
   params: CliForkImageInput & {
     messages: CliSessionReseedMessage[];
     prompt: string;
     maxHistoryChars?: number;
+    escapeFileReferences?: boolean;
     abortSignal?: AbortSignal;
   },
 ) {
@@ -182,16 +185,20 @@ export async function prepareCliSessionHistoryInput(
     return undefined;
   }
 
+  const render = (entry: CliSessionReseedMessage, fallback?: string) => {
+    const line = renderHistoryMessage(entry, fallback);
+    return line && params.escapeFileReferences ? escapeCliFileReferences(line) : line;
+  };
   const firstEntry = params.messages[0];
   const firstIsCompaction = firstEntry?.role === "compactionSummary";
-  const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
+  const summaryRendered = firstIsCompaction ? render(firstEntry) : undefined;
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
   let tailRaw = "";
   const noticeSpans: Array<[start: number, end: number]> = [];
   for (const entry of tailMessages) {
     const media = entry.role === "user" ? entry.images : undefined;
-    const line = renderHistoryMessage(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
+    const line = render(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
     if (line) {
       tailRaw += tailRaw ? "\n\n" : "";
       if (isSchedulerNoticeContextMessage(entry)) {
@@ -210,6 +217,7 @@ export async function prepareCliSessionHistoryInput(
     const split = noticeSpans.find(([start, end]) => cut > start && cut < end);
     const keep = split ? tailRaw.length - split[1] : budget;
     kept = keep > 0 ? sliceUtf16Safe(tailRaw, -keep).trimStart() : "";
+    kept = params.escapeFileReferences ? kept.replace(/^@/u, "") : kept;
     return kept;
   };
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
@@ -648,7 +656,7 @@ function renderCliPreservedTurns(
     const row = modelRow(entry);
     if (
       row === "omit" ||
-      (cursor && matchCliTranscriptRun(entry.message, cursor.runId) !== undefined)
+      (cursor && matchTranscriptRun(entry.message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }
@@ -687,7 +695,7 @@ function renderCliPreservedTurns(
   const isCurrentRequesterInput = (entry: SessionMessageEntry) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
-      matchCliTranscriptRun(entry.message, requester?.runId) === "steer");
+      matchTranscriptRun(entry.message, requester?.runId) === "steer");
   const isRequesterTextInput = (entry: SessionMessageEntry) =>
     isCurrentRequesterInput(entry) ||
     (entry.message.role === "user" && inherited?.userEntryIds.has(entry.id) === true);
@@ -720,6 +728,7 @@ function renderCliPreservedTurns(
           eligible,
           isRequesterInput,
           modelRow,
+          params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
         );
   const candidates =
     freshOpening && !selected.length && params.forkRequesterUserEntryId

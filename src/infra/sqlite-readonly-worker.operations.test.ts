@@ -393,30 +393,38 @@ it("runs a compatible read on free capacity instead of queueing behind an active
   await expect(active).resolves.toEqual(blocker);
 });
 
-it("prefers a live idle compatible reader over one whose idle retirement is closing", async ({
-  signal,
-}) => {
-  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
-  pressure.mockReturnValue(false);
+function createRetirementPool(children?: ChildProcess[]) {
   const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
-  const children: ChildProcess[] = [];
   const pool = createSqliteReadOnlyWorkerPool((launch) => {
     const session = createScopedSqliteReadOnlyWorker(launch);
     sessions.push(session);
-    children.push(lastChild());
+    children?.push(lastChild());
     return session;
   });
   const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
   const readFromPool = () =>
     pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
   const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
-  let releaseClose = () => {};
-  try {
+  async function warmTwoReaders() {
     await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
       expected,
       expected,
     ]);
     expect(sessions).toHaveLength(2);
+  }
+  return { sessions, readFromPool, expected, warmTwoReaders };
+}
+
+it("prefers a live idle compatible reader over one whose idle retirement is closing", async ({
+  signal,
+}) => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(false);
+  const children: ChildProcess[] = [];
+  const { sessions, readFromPool, expected, warmTwoReaders } = createRetirementPool(children);
+  let releaseClose = () => {};
+  try {
+    await warmTwoReaders();
     const firstTransfer = pauseTransfer(children[0]!);
     const onFirst = readFromPool();
     const releaseFirst = await withinTest(
@@ -461,25 +469,11 @@ it("queues on a busy live compatible reader under pressure instead of replacing 
 }) => {
   using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
   pressure.mockReturnValue(false);
-  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
   const children: ChildProcess[] = [];
-  const pool = createSqliteReadOnlyWorkerPool((launch) => {
-    const session = createScopedSqliteReadOnlyWorker(launch);
-    sessions.push(session);
-    children.push(lastChild());
-    return session;
-  });
-  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
-  const readFromPool = () =>
-    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
-  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  const { sessions, readFromPool, expected, warmTwoReaders } = createRetirementPool(children);
   let releaseClose = () => {};
   try {
-    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
-      expected,
-      expected,
-    ]);
-    expect(sessions).toHaveLength(2);
+    await warmTwoReaders();
     const firstTransfer = pauseTransfer(children[0]!);
     const onFirst = readFromPool();
     const releaseFirst = await withinTest(
@@ -515,23 +509,10 @@ it("queues on a busy live compatible reader under pressure instead of replacing 
 it("shares one replacement for compatible reads after pressure retires every reader", async () => {
   using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
   pressure.mockReturnValue(false);
-  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
-  const pool = createSqliteReadOnlyWorkerPool((launch) => {
-    const session = createScopedSqliteReadOnlyWorker(launch);
-    sessions.push(session);
-    return session;
-  });
-  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
-  const readFromPool = () =>
-    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
-  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  const { sessions, readFromPool, expected, warmTwoReaders } = createRetirementPool();
   let releaseClose = () => {};
   try {
-    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
-      expected,
-      expected,
-    ]);
-    expect(sessions).toHaveLength(2);
+    await warmTwoReaders();
     const held = new Promise<void>((resolve) => {
       releaseClose = resolve;
     });
@@ -560,23 +541,10 @@ it("shares one replacement for compatible reads after pressure retires every rea
 it("takes a released slot instead of waiting for a compatible reader still closing", async () => {
   using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
   pressure.mockReturnValue(false);
-  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
-  const pool = createSqliteReadOnlyWorkerPool((launch) => {
-    const session = createScopedSqliteReadOnlyWorker(launch);
-    sessions.push(session);
-    return session;
-  });
-  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
-  const readFromPool = () =>
-    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
-  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  const { sessions, readFromPool, expected, warmTwoReaders } = createRetirementPool();
   let releaseClose = () => {};
   try {
-    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
-      expected,
-      expected,
-    ]);
-    expect(sessions).toHaveLength(2);
+    await warmTwoReaders();
     const close = sessions[0]!.close.bind(sessions[0]);
     const held = new Promise<void>((resolve) => {
       releaseClose = resolve;

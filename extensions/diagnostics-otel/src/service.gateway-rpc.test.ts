@@ -9,12 +9,14 @@ import {
   emitTrustedDiagnosticEventWithPrivateData,
   formatDiagnosticTraceparent,
   getActiveDiagnosticTraceContext,
+  onInternalDiagnosticEvent,
   type DiagnosticTraceContext,
   type DiagnosticEventPrivateData,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import {
   emitInternalDiagnosticEventForTest,
+  emitDiagnosticEventWithTrustedTraceContext,
   createExporterDiagnosticsForTest,
   runWithDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -61,6 +63,237 @@ function expectRpcPoints(
 
 const healthRpc = { type: "gateway.rpc", method: "health" } as const;
 const completed = { durationMs: 100, outcome: "completed" } as const;
+
+async function queuedCopy(probe: DiagnosticTraceContext) {
+  let copiedParent: DiagnosticTraceContext | undefined;
+  const unsubscribe = onInternalDiagnosticEvent((event) => {
+    if (event.type === "message.received") {
+      copiedParent = event.trace;
+    }
+  });
+  try {
+    emit({ type: "message.received", channel: "hook", source: "http", trace: probe });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    unsubscribe();
+  }
+  expect(copiedParent?.spanId).toBe(probe.spanId);
+  expect(copiedParent).not.toBe(probe);
+  return copiedParent!;
+}
+
+test("marks a queued local message parent missing only after eviction", async () => {
+  await startOtelService({ traces: true });
+  const dispatch = (scope: DiagnosticTraceContext) => {
+    const message = { channel: "web", trace: scope };
+    emit({ type: "message.dispatch.started", ...message, source: "web" });
+    emit({ type: "message.processed", ...message, ...completed });
+  };
+  const parent = createDiagnosticTraceContext();
+  dispatch(parent);
+  const copy = await queuedCopy(parent);
+  const child = async () => {
+    const scope = structuredClone(createChildDiagnosticTraceContext(copy));
+    emit({ type: "message.processed", channel: "hook", trace: scope, ...completed });
+    await waitForDiagnosticEventsDrained();
+    return sdk.exporter
+      .getFinishedSpans()
+      .findLast(
+        (span) =>
+          span.name === "openclaw.message.processed" &&
+          span.attributes["openclaw.channel"] === "hook",
+      )!;
+  };
+  const original = spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.message.processed")!;
+  const retained = await child();
+  expect(retained.parentSpanContext?.spanId).toBe(original.spanContext().spanId);
+  expect(retained.attributes["openclaw.parent_missing"]).toBeUndefined();
+  for (let i = 0; i < 1025; i++) {
+    dispatch(createDiagnosticTraceContext());
+  }
+  await waitForDiagnosticEventsDrained();
+  const expired = await child();
+  expect(expired.parentSpanContext).toBeUndefined();
+  expect(expired.attributes["openclaw.parent_missing"]).toBe(true);
+});
+
+test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
+  const parent = createDiagnosticTraceContext();
+  const request = createChildDiagnosticTraceContext(parent, { httpRequest: true });
+  let start:
+    | ((
+        trace: DiagnosticTraceContext,
+        method: string,
+        scheme: "http" | "https",
+      ) => (statusCode?: number) => void)
+    | undefined;
+  let resolve:
+    | ((trace: DiagnosticTraceContext, purpose?: "postgres") => DiagnosticTraceContext | undefined)
+    | undefined;
+  await startOtelService({
+    traces: true,
+    configure(ctx) {
+      const diagnostics = ctx.internalDiagnostics!;
+      ctx.internalDiagnostics = {
+        ...diagnostics,
+        registerTracePropagationBridge(bridge) {
+          start = bridge.startGatewayHttpSpan;
+          resolve = bridge.resolveTraceContext;
+          return diagnostics.registerTracePropagationBridge!(bridge);
+        },
+      };
+    },
+  });
+  const end = start?.(request, "POST", "https");
+  const live = resolve?.(request);
+  const exec = () =>
+    emitDiagnosticEventWithTrustedTraceContext({
+      type: "exec.process.completed",
+      target: "host",
+      mode: "child",
+      commandLength: 12,
+      trace: request,
+      ...completed,
+    });
+  const message = { channel: "web", trace: request };
+  emit({ type: "message.dispatch.started", ...message, source: "http" });
+  const overlapping = { runId: "active", trace: createChildDiagnosticTraceContext(request) };
+  emit({ type: "run.started", ...overlapping });
+  emit({ type: "run.completed", ...overlapping, ...completed });
+  exec();
+  await waitForDiagnosticEventsDrained();
+  const query = createChildDiagnosticTraceContext(request);
+  expect(resolve?.(query, "postgres")?.spanId).toBe(live?.spanId);
+  expect(resolve?.(request)?.spanId).toBe(live?.spanId);
+  expect(
+    spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.exec")?.parentSpanContext?.spanId,
+  ).toBe(live?.spanId);
+  emit({ type: "message.processed", ...message, ...completed });
+  await waitForDiagnosticEventsDrained();
+  expect(resolve?.(request)?.spanId).toBe(live?.spanId);
+  expect(spanNamed(sdk.exporter.getFinishedSpans(), "POST")).toBeUndefined();
+  end?.(503);
+  expect(resolve?.(request)?.spanId).toBe(live?.spanId);
+  start?.(createDiagnosticTraceContext(), "CUSTOM", "http")(404);
+  const run = { runId: "late", trace: createChildDiagnosticTraceContext(request) };
+  emit({ type: "run.started", ...run });
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const server = spanNamed(spans, "POST");
+  expect(server).toMatchObject({
+    kind: SpanKind.SERVER,
+    parentSpanContext: { traceId: parent.traceId, spanId: parent.spanId, isRemote: true },
+    attributes: {
+      "http.request.method": "POST",
+      "http.response.status_code": 503,
+      "url.scheme": "https",
+      "error.type": "503",
+    },
+    status: { code: SpanStatusCode.ERROR },
+  });
+  expect(live?.spanId).toBe(server?.spanContext().spanId);
+  expect(spanNamed(spans, "openclaw.message.processed")?.parentSpanContext?.spanId).toBe(
+    live?.spanId,
+  );
+  expect(spanNamed(spans, "HTTP")).toMatchObject({
+    attributes: { "http.request.method": "_OTHER", "http.response.status_code": 404 },
+    status: { code: SpanStatusCode.UNSET },
+  });
+  const children = spans.filter((span) => span.name === "openclaw.run");
+  expect(children).toHaveLength(2);
+  for (const child of children) {
+    expect(child.parentSpanContext?.spanId).toBe(server?.spanContext().spanId);
+    expect(child.attributes["openclaw.parent_missing"]).toBeUndefined();
+  }
+  const probe = createDiagnosticTraceContext({ httpRequest: true });
+  const forwarded = createDiagnosticTraceContext({
+    httpRequest: true,
+    parentSpanId: "1234567890abcdef",
+  });
+  start?.(forwarded, "POST", "https")(202);
+  const copiedParent = await queuedCopy(probe);
+  start?.(probe, "GET", "http")(200);
+  expect(resolve?.(probe)).toBeDefined();
+  for (let i = 0; i < 1025; i++) {
+    start?.(createDiagnosticTraceContext(), "GET", "http")(200);
+  }
+  expect(resolve?.(probe)).toBeUndefined();
+  expect(resolve?.(request)).toBeUndefined();
+  expect(resolve?.(query, "postgres")).toBeUndefined();
+  expect(resolve?.(run.trace)?.spanId).toBe(children[1]!.spanContext().spanId);
+  exec();
+  const scopes = [
+    createChildDiagnosticTraceContext(request),
+    structuredClone(createChildDiagnosticTraceContext(copiedParent)),
+    structuredClone(createChildDiagnosticTraceContext(probe)),
+    probe,
+    forwarded,
+  ];
+  for (const [index, scope] of scopes.entries()) {
+    const late = { channel: "hook", trace: scope };
+    if (index % 2 === 0) {
+      emit({ type: "message.dispatch.started", ...late, source: "http" });
+    }
+    emit({ type: "message.processed", ...late, ...completed });
+  }
+  await waitForDiagnosticEventsDrained();
+  const lateExec = sdk.exporter
+    .getFinishedSpans()
+    .findLast((span) => span.name === "openclaw.exec")!;
+  expect(lateExec.parentSpanContext).toBeUndefined();
+  expect(lateExec.attributes["openclaw.parent_missing"]).toBe(true);
+  const lateMessages = sdk.exporter
+    .getFinishedSpans()
+    .filter(
+      (span) =>
+        span.name === "openclaw.message.processed" &&
+        span.attributes["openclaw.channel"] === "hook",
+    );
+  expect(lateMessages).toHaveLength(scopes.length);
+  for (const messageSpan of lateMessages) {
+    expect(messageSpan.parentSpanContext).toBeUndefined();
+    expect(messageSpan.attributes["openclaw.parent_missing"]).toBe(true);
+  }
+});
+
+test("marks only unresolved local parents, not intentional roots", async () => {
+  installContext();
+  await startOtelService({ traces: true });
+  const root = createDiagnosticTraceContext();
+  const unrelated = sdk.provider.getTracer("test").startSpan("unrelated");
+  onTestFinished(() => unrelated.end());
+  await context.with(trace.setSpan(context.active(), unrelated), async () => {
+    for (const execTrace of [undefined, createDiagnosticTraceContext()]) {
+      emitDiagnosticEventWithTrustedTraceContext({
+        type: "exec.process.completed",
+        target: "host",
+        mode: "child",
+        commandLength: 12,
+        ...completed,
+        trace: execTrace,
+      });
+    }
+    for (const runTrace of [
+      root,
+      createChildDiagnosticTraceContext(createDiagnosticTraceContext()),
+    ]) {
+      const run = { runId: "example", trace: runTrace };
+      emit({ type: "run.started", ...run });
+      emit({ type: "run.completed", ...run, ...completed });
+    }
+    await waitForDiagnosticEventsDrained();
+  });
+  const runs = sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.run");
+  const execs = sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    undefined,
+  ]);
+  expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);
+});
 
 function installContext() {
   context.disable();
@@ -1000,6 +1233,139 @@ async function startPostgresRpc() {
   return { rpc, worker, traceparent, resolve, emitHostPostgres };
 }
 
+test("only the broker can label PostgreSQL writes without captured statements", async () => {
+  const { rpc, worker, emitHostPostgres } = await startPostgresRpc();
+  const prepare = { ...worker, durationMs: 2, requestClass: "session.turn.prepare" };
+  expectTypeOf<
+    Extract<Parameters<typeof emit>[0], { type: "worker.request" }>
+  >().not.toHaveProperty("databaseEngine");
+  const claimed = { ...prepare, databaseEngine: "postgres" };
+  const privateClaim = { errorMessage: "ignored", workerDatabase: { engine: "postgres" } };
+  emitTrustedDiagnosticEventWithPrivateData(claimed, privateClaim);
+  emitHostPostgres(prepare, { workerDatabase: { engine: "postgres", failed: true } });
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  const database = spanNamed(spans, "openclaw.postgresql.request");
+  expect(database?.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
+  expect(database?.attributes["db.system.name"]).toBe("postgresql");
+  expect(database?.status).toEqual({ code: SpanStatusCode.ERROR });
+  expect(spanNamed(spans, "openclaw.sqlite.request")?.attributes["db.system.name"]).toBe("sqlite");
+  expect(spans).toHaveLength(3);
+});
+
+test.each([
+  ["postgres", "postgresql", "session.entry.patch.commit", "agent"],
+  ["sqlite", "sqlite", "session.nativeBindings.delete", "state"],
+] as const)(
+  "keeps the %s worker owner and its PostgreSQL statements under the enclosing harness",
+  async (requestEngine, system, requestClass, store) => {
+    const { rpc, worker, resolve, emitHostPostgres } = await startPostgresRpc();
+    const harness = {
+      runId: "run",
+      harnessId: "openclaw",
+      trace: createChildDiagnosticTraceContext(rpc.trace),
+    };
+    emit({ ...harness, type: "harness.run.started" });
+    const child = createChildDiagnosticTraceContext(harness.trace);
+    expect(runWithDiagnosticTraceContext(child, getActiveDiagnosticTraceContext)).toBeUndefined();
+    const traceparent = formatDiagnosticTraceparent(resolve?.(child));
+    expect(traceparent).toBeDefined();
+    emitHostPostgres(
+      { ...worker, trace: child, requestClass },
+      {
+        workerDatabase: { engine: requestEngine },
+        postgres: {
+          traceparent: traceparent!,
+          dropped: 0,
+          statements: ["UPDATE", "COMMIT"].map((operation) => ({
+            operation,
+            store,
+            startedAt: Date.now(),
+            durationMs: 0.2,
+            outcome: "ok" as const,
+          })),
+        },
+      },
+    );
+    emit({ ...harness, type: "harness.run.completed", ...completed });
+    emit({ ...rpc, ...dispatched(5) });
+    await waitForDiagnosticEventsDrained();
+    const spans = sdk.exporter.getFinishedSpans();
+    const database = spanNamed(spans, `openclaw.${system}.request`)!;
+    expect(database.attributes["db.system.name"]).toBe(system);
+    expect(database.parentSpanContext?.spanId).toBe(
+      spanNamed(spans, "openclaw.harness.run")!.spanContext().spanId,
+    );
+    expect(database.attributes["openclaw.postgresql.store"]).toBe(
+      requestEngine === "postgres" ? store : undefined,
+    );
+    for (const operation of ["UPDATE", "COMMIT"]) {
+      const statement = spanNamed(spans, operation)!;
+      expect(statement.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
+      expect(statement.attributes).toEqual({
+        "db.system.name": "postgresql",
+        "db.operation.name": operation,
+        "db.query.summary": operation,
+        "openclaw.postgresql.store": store,
+      });
+    }
+  },
+);
+
+test("links live and delayed agent harness runs to the caller's RPC dispatch", async () => {
+  await startOtelService({ traces: true });
+  const caller = {
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    spanId: "00f067aa0ba902b7",
+    traceFlags: "01",
+  };
+  const rpc = {
+    type: "gateway.rpc",
+    method: "agent",
+    trace: createChildDiagnosticTraceContext(caller),
+  } as const;
+  emit({ ...rpc, phase: "received" });
+  const execute = (runId: string) => {
+    const harness = {
+      runId,
+      harnessId: "test",
+      trace: createChildDiagnosticTraceContext(rpc.trace),
+    };
+    const run = { runId, trace: createChildDiagnosticTraceContext(harness.trace) };
+    emit({ ...harness, type: "harness.run.started" });
+    emit({ ...run, type: "run.started" });
+    emit({ ...run, type: "run.completed", ...completed });
+    emit({ ...harness, type: "harness.run.completed", ...completed });
+  };
+  execute("live");
+  await waitForDiagnosticEventsDrained();
+  emit({ ...rpc, ...dispatched(10) });
+  await waitForDiagnosticEventsDrained();
+  execute("late");
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  expect(dispatch.parentSpanContext).toMatchObject({
+    traceId: caller.traceId,
+    spanId: caller.spanId,
+  });
+  const harnesses = spans.filter((span) => span.name === "openclaw.harness.run");
+  expect(harnesses).toHaveLength(2);
+  for (const harness of harnesses) {
+    expect(harness.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
+    expect(harness.spanContext().traceId).toBe(caller.traceId);
+    expect(harness.attributes["openclaw.parent_missing"]).toBeUndefined();
+    const run = spans.find(
+      (span) =>
+        span.name === "openclaw.run" &&
+        span.parentSpanContext?.spanId === harness.spanContext().spanId,
+    );
+    expect(run?.spanContext().traceId).toBe(caller.traceId);
+  }
+});
+
 test("keeps live and retained PostgreSQL dispatch parents out of the plugin trace getter", async () => {
   const { rpc, traceparent, resolve } = await startPostgresRpc();
   const pluginTrace = () =>
@@ -1085,24 +1451,21 @@ test.each(["session.history.read", "state.read"])(
 
 test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
   const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
+  const timing = {
+    store: "agent",
+    namespace: "fixture_agent_0123456789abcdef",
+    outcome: "ok",
+    startedAt: Date.now(),
+    durationMs: 0.2,
+  } as const;
   const postgres: Parameters<typeof emitHostPostgres>[1]["postgres"] = {
     traceparent,
     dropped: 2,
     statements: [
-      {
-        operation: "SELECT",
-        store: "agent",
-        outcome: "ok",
-        startedAt: Date.now(),
-        durationMs: 0.2,
-      },
-      {
-        operation: "INSERT",
-        store: "agent",
-        outcome: "error",
-        startedAt: Date.now(),
-        durationMs: 0.3,
-      },
+      { ...timing, operation: "BEGIN" },
+      { ...timing, operation: "SELECT", collection: "session_nodes" },
+      { ...timing, operation: "INSERT", collection: "session_pending_inputs", outcome: "error" },
+      { ...timing, operation: "ROLLBACK" },
     ],
   };
   emitDiagnosticEvent(worker);
@@ -1112,14 +1475,20 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   const spans = sdk.exporter.getFinishedSpans();
   const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
   const database = spanNamed(spans, "openclaw.postgresql.request")!;
-  expect(spans).toHaveLength(4);
+  expect(spans).toHaveLength(6);
   expect(database.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
   expect(database.parentSpanContext?.isRemote).toBe(false);
   expect(database.attributes["db.system.name"]).toBe("postgresql");
   expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
   expect(database.status).toEqual({ code: SpanStatusCode.UNSET });
-  for (const { operation, outcome } of postgres.statements) {
-    const summary = operation + " agent";
+  expect(database.attributes["openclaw.sqlite.request_class"]).toBe("session.transcript.append");
+  expect(database.attributes["openclaw.postgresql.store"]).toBe("agent");
+  for (const [summary, operation, collection] of [
+    ["BEGIN", "BEGIN"],
+    ["SELECT session_nodes", "SELECT", "session_nodes"],
+    ["INSERT session_pending_inputs", "INSERT", "session_pending_inputs"],
+    ["ROLLBACK", "ROLLBACK"],
+  ] as const) {
     const span = spanNamed(spans, summary)!;
     expect(spans.indexOf(dispatch)).toBeLessThan(spans.indexOf(span));
     expect(spans.indexOf(database)).toBeLessThan(spans.indexOf(span));
@@ -1129,10 +1498,13 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
     expect(span.attributes).toEqual({
       "db.system.name": "postgresql",
       "db.operation.name": operation,
+      "db.namespace": "fixture_agent_0123456789abcdef",
+      "openclaw.postgresql.store": "agent",
+      ...(collection ? { "db.collection.name": collection } : {}),
       "db.query.summary": summary,
     });
     expect(span.status).toEqual({
-      code: outcome === "error" ? SpanStatusCode.ERROR : SpanStatusCode.UNSET,
+      code: operation === "INSERT" ? SpanStatusCode.ERROR : SpanStatusCode.UNSET,
     });
   }
 });
@@ -1180,7 +1552,7 @@ test.each(["session.history.read", "state.read"])(
     expect(database.attributes["openclaw.sqlite.request_class"]).toBe(
       name === "state.read" ? "state-read" : "history-page",
     );
-    expect(spanNamed(spans, "SELECT state")?.parentSpanContext?.spanId).toBe(
+    expect(spanNamed(spans, "SELECT")?.parentSpanContext?.spanId).toBe(
       database.spanContext().spanId,
     );
   },

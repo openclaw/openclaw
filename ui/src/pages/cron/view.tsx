@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { lazy, Loading, Errored, Show } from "solid-js";
 import { SidebarAutomations } from "../../components/app-sidebar-automations.tsx";
 import { AutomationResetReview } from "../../components/automation-reset-review.tsx";
@@ -24,6 +25,14 @@ export function CronView(props: CronProps) {
   const mode = () => (props.editingJob ? "job" : props.createOpen ? "create" : "overview");
   const canCreate = () => props.canCreate ?? props.canManage;
   const sidebarListsJobs = () => sectionListsItems("automations");
+  const disconnected = () =>
+    !props.connected && (props.jobs.length === 0 || !sidebarListsJobs() || props.unresolvedJob);
+  const connectionLabel = () => t(`connection.${props.connectionStatus ?? "connecting"}`);
+  const knownEmpty = () =>
+    props.connected &&
+    props.jobsLoaded &&
+    !props.listError &&
+    !(props.jobs.length > 0 && sidebarListsJobs());
   return (
     <>
       {mode() === "overview" && props.unresolvedJob && props.connected && !props.listError ? (
@@ -39,7 +48,15 @@ export function CronView(props: CronProps) {
       ) : mode() === "overview" && props.listsJobs ? (
         <>
           <OverviewNotices {...props} />
-          <PageAutomations />
+          <PageAutomations
+            offline={
+              <PanelEmptyState
+                icon={<Icon name="automations" />}
+                heading={t("tabs.cron")}
+                description={connectionLabel()}
+              />
+            }
+          />
         </>
       ) : mode() === "overview" ? (
         <>
@@ -47,14 +64,12 @@ export function CronView(props: CronProps) {
           <div class="cron-overview-empty">
             <PanelEmptyState
               icon={<Icon name="automations" />}
-              heading={
-                props.listError || (props.jobs.length > 0 && sidebarListsJobs())
-                  ? t("tabs.cron")
-                  : t("cron.list.emptyTitle")
+              heading={t(knownEmpty() ? "cron.list.emptyTitle" : "tabs.cron")}
+              description={
+                disconnected() ? connectionLabel() : (props.listError ?? t("cron.list.emptyHint"))
               }
-              description={props.listError ?? t("cron.list.emptyHint")}
               action={
-                props.listError ? (
+                props.listError && !disconnected() ? (
                   <button type="button" class="btn btn--sm" onClick={() => void props.onRefresh()}>
                     {t("common.retry")}
                   </button>
@@ -122,7 +137,7 @@ function OverviewNotices(props: CronProps) {
   );
 }
 
-function PageAutomations() {
+function PageAutomations(props: { offline: JSX.Element }) {
   const app = useApplication();
   return (
     <div class="cron-overview-list">
@@ -133,6 +148,7 @@ function PageAutomations() {
             activeRouteId: "cron",
             onNavigate: (route, options) => app.navigate(route, options),
           }}
+          offline={props.offline}
         />
       </SidebarViewBoundary>
     </div>

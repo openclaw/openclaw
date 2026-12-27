@@ -1,9 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
 import type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
+import { readTranscriptRunMetadata } from "./transcript-message-identity.js";
 import type { SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
@@ -33,24 +33,6 @@ export function resolveInheritedCliForkReplay(
     : undefined;
 }
 
-export function readCliTranscriptRunMetadata(message: object) {
-  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
-}
-
-export function matchCliTranscriptRun(
-  message: object,
-  runId: string | undefined,
-): "turn" | "steer" | undefined {
-  if (runId === undefined) {
-    return undefined;
-  }
-  const metadata = readCliTranscriptRunMetadata(message);
-  if (metadata?.steerTargetRunId === runId) {
-    return "steer";
-  }
-  return metadata?.runId === runId ? "turn" : undefined;
-}
-
 export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcriptCursor"]) {
   const localSessionId = normalizeOptionalString(value?.localSessionId);
   const runId = normalizeOptionalString(value?.runId);
@@ -72,7 +54,7 @@ function readCliTranscriptCheckpointId(
   ) {
     return undefined;
   }
-  const meta = readCliTranscriptRunMetadata(entry.message);
+  const meta = readTranscriptRunMetadata(entry.message);
   return meta?.importedFrom === "claude-cli" &&
     meta.cliSessionId === sessionId &&
     typeof meta.externalId === "string"

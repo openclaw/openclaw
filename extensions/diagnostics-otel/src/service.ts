@@ -1,4 +1,11 @@
-import { createNoopMeter, diag, metrics, trace } from "@opentelemetry/api";
+import {
+  createNoopMeter,
+  diag,
+  metrics,
+  ROOT_CONTEXT,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import * as otelCore from "@opentelemetry/core";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
@@ -550,7 +557,12 @@ export function createDiagnosticsOtelService(
       const tracer = active.traceProvider
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
-      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
+      const dispatchSpans = createRpcDispatchSpans();
+      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
+        dispatchSpans,
+        captureContent,
+        sdkPreloaded,
+      });
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
@@ -587,7 +599,6 @@ export function createDiagnosticsOtelService(
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
-      const dispatchSpans = createRpcDispatchSpans();
       active.stopActiveTrustedSpans = () => {
         dispatchSpans.endAll(Date.now());
         diagnosticsTrace.stopActiveTrustedSpans();
@@ -637,7 +648,30 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
+            startSessionObserver(context, purpose) {
+              const { spanId } = context;
+              if (!spanId) {
+                return undefined;
+              }
+              const span = diagnosticsTrace.spanWithDuration(
+                "openclaw.session_observer.run",
+                { "openclaw.purpose": purpose },
+                undefined,
+                { parentContext: ROOT_CONTEXT },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(spanId, span);
+              return (failed) => {
+                if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
+                  return;
+                }
+                if (failed) {
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                diagnosticsTrace.completeTrackedLifecycleSpan(context, span, Date.now());
+              };
+            },
             postgresTraceComment: otel.postgresTraceComment === true,
+            startGatewayHttpSpan: diagnosticsTrace.startGatewayHttpSpan,
             shouldPrepareEvent(event) {
               return (
                 event.type === "model.call.started" ||
@@ -664,7 +698,13 @@ export function createDiagnosticsOtelService(
               const spanContext =
                 (dispatch && trace.getSpanContext(dispatch)) ??
                 diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
-                (retained && trace.getSpanContext(retained));
+                (retained && trace.getSpanContext(retained)) ??
+                (purpose === "postgres" && !traceContext.httpRequest && traceContext.parentSpanId
+                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(
+                      traceContext,
+                      "parent",
+                    )
+                  : undefined);
               return spanContext
                 ? {
                     traceId: spanContext.traceId,
@@ -673,8 +713,8 @@ export function createDiagnosticsOtelService(
                     exportEligible:
                       spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&
-                      diagnosticsTrace.activeTrustedSpans
-                        .get(traceContext.spanId)
+                      diagnosticsTrace
+                        .activeExportedSpan(traceContext.spanId, traceContext.httpRequest)
                         ?.isRecording() === true,
                   }
                 : undefined;

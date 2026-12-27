@@ -13,6 +13,7 @@ import {
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
@@ -183,6 +184,10 @@ export async function withhold(
     await closeQueued(opened, cause, disposition);
   } finally {
     await opened.store.release();
+  }
+  if (opened.pending) {
+    const { agentId, sessionKey } = item.to;
+    emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
   }
 }
 
