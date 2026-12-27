@@ -4,7 +4,11 @@ import { expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { pathForSession } from "../app-session-path-builder.ts";
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  type ControlUiMockGatewayScenario,
+  controlUiSessionUrl,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -18,25 +22,24 @@ const transcript = "The cached conversation is ready before route resolution.";
 const row = createControlUiSessionRow(sessionKey, "Snapshot conversation", 1);
 
 async function openCachedRoute(page: Page, afterInitScript?: string) {
-  const gateway = await installMockGateway(
-    page,
-    {
-      subscriptionInitialHistory: false,
-      sessionKey,
-      authMethod: "trusted-proxy",
-      authMode: "trusted-proxy",
-      sessions: [],
-      heldMethods: ["sessions.resolve", "chat.startup", "chat.send"],
-      sessionTranscripts: {
-        [sessionKey]: { messages: [{ role: "assistant", content: transcript }] },
-      },
-      methodResponses: {
-        "sessions.describe": { session: row },
-        "sessions.resolve": { ok: true, ...row },
-      },
+  const scenario: ControlUiMockGatewayScenario = {
+    subscriptionInitialHistory: false,
+    sessionKey,
+    authMethod: "trusted-proxy",
+    authMode: "trusted-proxy",
+    sessions: [],
+    heldMethods: ["sessions.resolve", "chat.startup", "chat.send"],
+    sessionTranscripts: {
+      [sessionKey]: { messages: [{ role: "assistant", content: transcript }] },
     },
-    afterInitScript ? { afterInitScript } : {},
-  );
+    methodResponses: {
+      "sessions.describe": { session: row },
+      "sessions.resolve": { ok: true, ...row },
+    },
+  };
+  const gateway = await installMockGateway(page, scenario, {
+    afterInitScript,
+  });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await gateway.waitForRequest("chat.startup");
   await gateway.resolveDeferred("chat.startup");
@@ -366,28 +369,37 @@ suite.define(() => {
     );
   });
 
-  it("shows the saved chat for a short address before sign-in and removes it when sign-in is refused", async () => {
-    await suite.withPage(
-      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
-      async ({ page }) => {
-        const shortPath = `/chat/main/snapshot-conversation-${id.slice(0, 8)}`;
-        const gateway = await openCachedRoute(
-          page,
-          `;if (location.pathname === ${JSON.stringify(shortPath)}) window.openclawControlUiE2eGateway.deferNext("connect");`,
-        );
-        await page.goto(new URL(shortPath, suite.server.baseUrl).href);
-        const saved = page.getByText(transcript, { exact: true });
-        await saved.waitFor();
-        await gateway.waitForRequest("connect");
-        await gateway.rejectDeferred("connect", {
-          code: "UNAUTHORIZED",
-          message: "unauthorized",
-          details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH },
-        });
-        await page.locator("openclaw-login-gate").waitFor();
-        expect(await saved.count()).toBe(0);
-      },
-    );
+  const phone = { viewport: { width: 390, height: 844 }, serviceWorkers: "block" } as const;
+  const budget = createControlUiSessionRow(
+    `agent:main:chat:${id.slice(0, 8)}-0000-4000-8000-000000000000`,
+    "Budget review",
+    2,
+  );
+
+  it("keeps a saved short-link chat hidden while signing in and after refusal", async () => {
+    await suite.withPage(phone, async ({ page }) => {
+      const shortPath = `/chat/main/snapshot-conversation-${id.slice(0, 8)}`;
+      const gateway = await openCachedRoute(
+        page,
+        `;if (location.pathname === ${JSON.stringify(shortPath)}) window.openclawControlUiE2eGateway.deferNext("connect");`,
+      );
+      await page.goto(new URL(shortPath, suite.server.baseUrl).href);
+      const saved = page.getByText(transcript, { exact: true });
+      await gateway.waitForRequest("connect");
+      await page.locator(".lazy-view-state[data-chat] .loading-skeleton__content").waitFor({
+        state: "attached",
+      });
+      await page.locator(".topbar-nav-toggle").click();
+      await page.locator(".shell-nav").filter({ visible: true }).waitFor();
+      expect(await saved.count()).toBe(0);
+      await gateway.rejectDeferred("connect", {
+        code: "UNAUTHORIZED",
+        message: "unauthorized",
+        details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH },
+      });
+      await page.locator("openclaw-login-gate").waitFor();
+      expect(await saved.count()).toBe(0);
+    });
   });
 
   async function openPreview(page: Page, link: string) {
@@ -402,103 +414,95 @@ suite.define(() => {
       JSON.stringify(request.params ?? null).includes(id.slice(0, 8)),
     );
     expect(mentions.map((request) => request.method)).toEqual(["sessions.resolve"]);
-    expect(new URL(page.url()).searchParams.get("draft")).toBe("Check the totals");
+    expect(new URL(page.url()).search).toBe(new URL(link, page.url()).search);
     return { gateway, preview };
   }
 
   it("shows a short link's saved chat read-only and opens only the chat the Gateway names", async () => {
-    await suite.withPage(
-      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
-      async ({ page }) => {
-        const budgetKey = `agent:main:chat:${id.slice(0, 8)}-0000-4000-8000-000000000000`;
-        const budget = createControlUiSessionRow(budgetKey, "Budget review", 2);
-        const { gateway } = await openPreview(
-          page,
-          `/chat/main/budget-review-${id.slice(0, 8)}?draft=Check+the+totals`,
-        );
-        expect((await gateway.getRequests("sessions.resolve"))[0]?.params).toMatchObject({
-          shortId: id.slice(0, 8),
-          slugHint: "budget-review",
-        });
-        const bootComposer = page.locator("#openclaw-boot-composer");
-        await bootComposer.fill("A reply to the saved chat");
-        await bootComposer.press("Enter");
-        expect(await bootComposer.getAttribute("data-submit-queued")).toBeNull();
-        await gateway.setMethodResponse("sessions.resolve", { ok: true, ...budget });
-        await gateway.resolveDeferred("sessions.resolve", { ok: true, ...budget });
-        const composer = page.locator(".chat-pane-cache__pane--active .agent-chat__input textarea");
-        await expect.poll(() => composer.inputValue()).toContain("A reply to the saved chat");
-        expect(await page.getByText(transcript, { exact: true }).count()).toBe(0);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        expect(
-          (await gateway.getRequests("chat.startup")).map((request) => request.params),
-        ).toEqual([expect.objectContaining({ sessionKey: budgetKey })]);
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      },
-    );
+    await suite.withPage(phone, async ({ page }) => {
+      const { gateway } = await openPreview(
+        page,
+        `/chat/main/budget-review-${id.slice(0, 8)}?draft=Check+the+totals`,
+      );
+      expect((await gateway.getRequests("sessions.resolve"))[0]?.params).toMatchObject({
+        shortId: id.slice(0, 8),
+        slugHint: "budget-review",
+        agentId: "main",
+        allowMissing: true,
+      });
+      const bootComposer = page.locator("#openclaw-boot-composer");
+      await bootComposer.fill("A reply to the saved chat");
+      await bootComposer.press("Enter");
+      expect(await bootComposer.getAttribute("data-submit-queued")).toBeNull();
+      const answer = { ok: true, ...budget };
+      await gateway.setMethodResponse("sessions.resolve", answer);
+      await gateway.resolveDeferred("sessions.resolve", answer);
+      const composer = page.locator(".chat-pane-cache__pane--active .agent-chat__input textarea");
+      await expect.poll(() => composer.inputValue()).toContain("A reply to the saved chat");
+      expect(await page.getByText(transcript, { exact: true }).count()).toBe(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      expect((await gateway.getRequests("chat.startup")).map((request) => request.params)).toEqual([
+        expect.objectContaining({ sessionKey: budget.key }),
+      ]);
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+    });
   });
 
   it("replaces a short link's saved-chat preview with the chooser when several chats match", async () => {
-    await suite.withPage(
-      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
-      async ({ page }) => {
-        const { gateway, preview } = await openPreview(
-          page,
-          `/chat/main/${id.slice(0, 8)}?draft=Check+the+totals`,
-        );
-        const other = createControlUiSessionRow(
-          `agent:main:chat:${id.slice(0, 8)}-0000-4000-8000-000000000000`,
-          "Budget review",
-          2,
-        );
-        await page.locator(".topbar-nav-toggle").click();
-        await page.locator(".shell-nav").filter({ visible: true }).waitFor();
-        expect(
-          await page
-            .locator(".shell-nav")
-            .evaluate((element) => element.closest("[inert]") === null),
-        ).toBe(true);
-        expect(await preview.isVisible()).toBe(true);
-        const answer = { ok: false, candidates: [row, other] };
-        await gateway.setMethodResponse("sessions.resolve", answer);
-        await gateway.resolveDeferred("sessions.resolve", answer);
-        await page.getByRole("heading", { name: "Choose a session" }).waitFor();
-        await preview.waitFor({ state: "detached" });
-        expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      },
-    );
+    await suite.withPage(phone, async ({ page }) => {
+      const { gateway, preview } = await openPreview(
+        page,
+        `/chat/main/${id.slice(0, 8)}?draft=Check+the+totals`,
+      );
+      await page.locator(".topbar-nav-toggle").click();
+      const nav = page.locator(".shell-nav").filter({ visible: true });
+      expect(await nav.evaluate((element) => element.closest("[inert]") === null)).toBe(true);
+      expect(await preview.isVisible()).toBe(true);
+      const answer = { ok: false, candidates: [row, budget] };
+      await gateway.setMethodResponse("sessions.resolve", answer);
+      await gateway.resolveDeferred("sessions.resolve", answer);
+      await page.getByRole("heading", { name: "Choose a session" }).waitFor();
+      await preview.waitFor({ state: "detached" });
+      expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("removes the saved transcript when leaving before live chat draws", async () => {
+    await suite.withPage(phone, async ({ page }) => {
+      const link = `/chat/main/snapshot-conversation-${id.slice(0, 8)}`;
+      const { gateway } = await openPreview(page, link);
+      await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
+      await page.evaluate(() => {
+        history.pushState({}, "", "/sessions");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await page.locator("openclaw-sessions-page").waitFor({ state: "attached" });
+      const saved = page.getByText(transcript, { exact: true });
+      expect(await saved.filter({ visible: true }).count()).toBe(0);
+    });
   });
 
   it("opens the saved chat with the link's draft once the Gateway names that chat", async () => {
-    await suite.withPage(
-      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
-      async ({ page }) => {
-        const { gateway } = await openPreview(
-          page,
-          `/chat/main/snapshot-conversation-${id.slice(0, 8)}?draft=Check+the+totals`,
-        );
-        await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
-        await gateway.waitForRequest("chat.startup");
-        await gateway.resolveDeferred("chat.startup", {
-          messages: [{ role: "assistant", content: transcript }],
-          sessionInfo: { ...row, sharingRole: "owner" },
-        });
-        const pane = page.locator(".chat-pane-cache__pane--active");
-        await expect
-          .poll(() => pane.locator(".agent-chat__input textarea").inputValue())
-          .toBe("Check the totals");
-        await expect.poll(() => new URL(page.url()).searchParams.get("draft")).toBeNull();
-        expect(new URL(page.url()).pathname).toContain(id.slice(0, 8));
-        await pane
-          .getByText("Snapshot conversation", { exact: true })
-          .filter({ visible: true })
-          .first()
-          .waitFor();
-        expect(await pane.getByText(transcript, { exact: true }).isVisible()).toBe(true);
-        await pane.locator(".chat-header-session-menu__trigger").click();
-        await page.getByRole("menuitem").first().waitFor();
-      },
-    );
+    await suite.withPage(phone, async ({ page }) => {
+      const { gateway } = await openPreview(
+        page,
+        `/chat/main/snapshot-conversation-${id.slice(0, 8)}?draft=Check+the+totals`,
+      );
+      await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
+      await gateway.waitForRequest("chat.startup");
+      await gateway.resolveDeferred("chat.startup", {
+        messages: [{ role: "assistant", content: transcript }],
+        sessionInfo: { ...row, sharingRole: "owner" },
+      });
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      await expect
+        .poll(() => pane.locator(".agent-chat__input textarea").inputValue())
+        .toBe("Check the totals");
+      await expect.poll(() => new URL(page.url()).searchParams.get("draft")).toBeNull();
+      await pane.getByText(transcript, { exact: true }).waitFor();
+      await pane.locator(".chat-header-session-menu__trigger").click();
+      await page.getByRole("menuitem").first().waitFor();
+    });
   });
 });

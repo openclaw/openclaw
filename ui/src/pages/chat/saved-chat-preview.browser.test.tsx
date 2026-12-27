@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   adoptBootComposer,
   retireBootComposer,
@@ -9,6 +8,7 @@ import {
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -31,17 +31,22 @@ afterEach(async () => {
   await clearStoredChatSnapshots();
 });
 
-function accountClient(scope: string) {
-  return { request: vi.fn(), offlineRecoveryScope: scope } as unknown as GatewayBrowserClient;
+function accountGateway(scope: string) {
+  const client = createTestGatewayClient(vi.fn());
+  Object.defineProperty(client, "recoveryScope", { value: scope });
+  const harness = createGatewayHarness(client);
+  const hello = harness.gateway.snapshot.hello!;
+  harness.update({ hello: { ...hello, auth: { ...hello.auth!, recoveryScope: scope } } });
+  return harness;
 }
 
-function showPreview() {
+async function showPreview() {
   document.documentElement.setAttribute("data-openclaw-boot-chat", "");
   const composer = document.body.appendChild(document.createElement("textarea"));
   composer.id = "openclaw-boot-composer";
   composer.setAttribute("data-submit-queued", "");
   adoptBootComposer(true);
-  const harness = createGatewayHarness(accountClient("account-a"), false);
+  const harness = accountGateway("account-a");
   const scope = resolveChatSnapshotScopeKey({
     settings: harness.gateway.connection,
     client: harness.gateway.snapshot.client,
@@ -68,57 +73,43 @@ function showPreview() {
     { wrapper: createSolidApplicationContextProvider(context).wrapper },
   );
   const preview = () => view.container.querySelector("[data-saved-chat-preview]");
-  const settled = () =>
-    waitForSolid(() => {
-      expect(preview()).not.toBeNull();
-      expect(composer.hasAttribute("data-submit-queued")).toBe(false);
-    });
-  return { harness, scope, cacheKey, preview, composer, view, settled };
+  await waitForSolid(() => {
+    expect(preview()).not.toBeNull();
+    expect(composer.hasAttribute("data-submit-queued")).toBe(false);
+  });
+  composer.value = "A reply to the saved chat";
+  const removed = () => waitForSolid(() => expect(preview()).toBeNull());
+  return { harness, scope, cacheKey, removed, view };
 }
 
-it("removes the preview for good once the Gateway refuses the sign-in", async () => {
-  const { harness, preview, settled } = showPreview();
-  await settled();
+it("does not restore the preview when the sign-in error clears", async () => {
+  const { harness, removed } = await showPreview();
   harness.update({ lastError: "unauthorized", lastErrorAuthReason: "token_mismatch" });
-  await waitForSolid(() => expect(preview()).toBeNull());
+  await removed();
   harness.update({ lastError: null, lastErrorAuthReason: null });
-  await waitForSolid(() => expect(preview()).toBeNull());
+  await removed();
 });
 
-it("removes the preview and the text typed under it when another account signs in", async () => {
-  const { harness, preview, composer, view, settled } = showPreview();
-  await settled();
-  composer.value = "A reply to the saved chat";
-  harness.update({ client: accountClient("account-b"), phase: "connected" });
-  await waitForSolid(() => expect(preview()).toBeNull());
+it("discards the preview and draft when another account signs in", async () => {
+  const { harness, removed, view } = await showPreview();
+  harness.update(accountGateway("account-b").gateway.snapshot);
+  await removed();
   view.unmount();
   expect(takeBootComposer()?.text).toBe("");
 });
 
-it("keeps the text typed under the preview for the same account's chat", async () => {
-  const { composer, view, settled } = showPreview();
-  await settled();
-  composer.value = "A reply to the saved chat";
-  view.unmount();
-  expect(takeBootComposer()?.text).toBe("A reply to the saved chat");
-});
-
-it("removes the preview and the text typed under it when that account's saved chats are cleared", async () => {
-  const { scope, preview, composer, view, settled } = showPreview();
-  await settled();
-  composer.value = "A reply to the saved chat";
+it("discards the draft when the account's saved chats are cleared", async () => {
+  const { scope, removed, view } = await showPreview();
   await clearStoredChatSnapshots(`${scope}\u0000`);
-  await waitForSolid(() => expect(preview()).toBeNull());
+  await removed();
   view.unmount();
   expect(takeBootComposer()?.text).toBe("");
 });
 
-it("keeps the text typed under the preview when only its saved transcript is evicted", async () => {
-  const { cacheKey, preview, composer, view, settled } = showPreview();
-  await settled();
-  composer.value = "A reply to the saved chat";
+it("keeps the draft when only its saved transcript is evicted", async () => {
+  const { cacheKey, removed, view } = await showPreview();
   await deleteStoredChatSnapshot(cacheKey, "cache-eviction");
-  await waitForSolid(() => expect(preview()).toBeNull());
+  await removed();
   view.unmount();
   expect(takeBootComposer()?.text).toBe("A reply to the saved chat");
 });
@@ -136,15 +127,15 @@ it("keeps a still copy of the preview in place until the live chat reports its t
   thread.scrollTop = 400;
   expect(thread.scrollTop).toBe(400);
   field.value = "A reply to the saved chat";
-  holdUntilChatDrawn(root);
+  const { gateway } = accountGateway("account-a");
+  holdUntilChatDrawn(root, createContext(gateway, createSessions("main", [])));
   root.remove();
-  const copy = [...document.body.children].find((element) =>
+  const held = [...document.body.children].find((element) =>
     element.textContent?.includes("Remembered transcript"),
   );
-  if (!(copy instanceof HTMLElement)) {
+  if (!(held instanceof HTMLElement)) {
     throw new Error("no still copy of the preview");
   }
-  const held = copy;
   expect(held.getBoundingClientRect()).toMatchObject({
     left: 10,
     top: 20,

@@ -4,6 +4,7 @@ import {
   finishBootFrame,
   ROUTE_TRANSCRIPT_DRAWN_EVENT,
 } from "../../app/boot-composer.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
 import { projectGateway } from "../../lib/reactive/application.ts";
@@ -21,7 +22,19 @@ import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 const PREVIEW_PANE_ID = "saved-chat-preview";
 const HANDOVER_LIMIT_MS = 2000;
 
-export function holdUntilChatDrawn(root: HTMLElement) {
+function signedIn(snapshot: ApplicationGatewaySnapshot) {
+  return (
+    snapshot.phase === "connected" &&
+    !snapshot.accessLost &&
+    !snapshot.lastErrorAuthReason &&
+    snapshot.client?.recoveryScopeReady &&
+    !snapshot.client.offlineRecoveryRetired &&
+    Boolean(snapshot.client.recoveryScope) &&
+    snapshot.client.recoveryScope === snapshot.hello?.auth?.recoveryScope
+  );
+}
+
+export function holdUntilChatDrawn(root: HTMLElement, { router, gateway }: ApplicationContext) {
   const rect = root.getBoundingClientRect();
   const copy = root.cloneNode(true);
   if (!(copy instanceof HTMLElement)) {
@@ -70,10 +83,24 @@ export function holdUntilChatDrawn(root: HTMLElement) {
   }
   const release = () => {
     stopDrawn();
+    stopRoute();
+    stopGateway();
     clearTimeout(limit);
     copy.remove();
   };
   const stopDrawn = listen(document, ROUTE_TRANSCRIPT_DRAWN_EVENT, release);
+  const destination = router.getState().matches[0]?.data;
+  const stopRoute = router.subscribe(({ matches }) => {
+    if (matches[0]?.data !== destination) {
+      release();
+    }
+  });
+  const { hello } = gateway.snapshot;
+  const stopGateway = gateway.subscribe((snapshot) => {
+    if (!signedIn(snapshot) || snapshot.hello !== hello) {
+      release();
+    }
+  });
   const limit = setTimeout(release, HANDOVER_LIMIT_MS);
 }
 
@@ -89,24 +116,10 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
     return previous === true || Boolean(lastErrorAuthReason) || !sameAccount(client);
   });
   const [retiredKey, setRetiredKey] = createSignal<string>();
-  const [outOfSignIn, setOutOfSignIn] = createSignal(false);
   const transcript = createChatTranscript(() => PREVIEW_PANE_ID);
   let root: HTMLDivElement | undefined;
   let shown: HTMLDivElement | undefined;
   onSettled(() => {
-    let active = true;
-    void Promise.resolve(application.gateway.snapshot.client?.connectSent).then(() =>
-      window.setTimeout(() => {
-        if (active) {
-          setOutOfSignIn(true);
-          requestAnimationFrame(() => {
-            if (active) {
-              transcript.update();
-            }
-          });
-        }
-      }, 0),
-    );
     let savedChatsCleared = false;
     const clear = (cacheKey: string) => {
       savedChatsCleared = true;
@@ -133,10 +146,8 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
     unqueue();
     const stopUnqueue = composer && listen(composer, "keydown", unqueue);
     transcript.start();
-    transcript.update();
     finishBootFrame("transcript");
     return () => {
-      active = false;
       stopInvalidation();
       stopUnqueue?.();
       const kept = !savedChatsCleared && sameAccount(application.gateway.snapshot.client);
@@ -148,12 +159,13 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
       const next = application.router.getState().matches[0]?.data as ChatRouteData | undefined;
       if (
         kept &&
+        signedIn(application.gateway.snapshot) &&
         root &&
         shown?.isConnected &&
         next?.kind === "session" &&
         next.sessionKey === props.data.sessionKey
       ) {
-        holdUntilChatDrawn(root);
+        holdUntilChatDrawn(root, application);
       }
       transcript.dispose();
       resetThreadPresentation(PREVIEW_PANE_ID);
@@ -169,9 +181,22 @@ export function SavedChatPreview(props: { data: Extract<ChatRouteData, { kind: "
         composer
         header={false}
         renderContent={() => (
-          <Show when={outOfSignIn() && !retired() && retiredKey() !== props.data.cacheKey}>
+          <Show
+            when={
+              !retired() &&
+              signedIn(gateway.read().snapshot) &&
+              retiredKey() !== props.data.cacheKey
+            }
+          >
             <div
-              ref={(element) => (shown = element)}
+              ref={(element) => {
+                shown = element;
+                requestAnimationFrame(() => {
+                  if (element.isConnected) {
+                    transcript.update();
+                  }
+                });
+              }}
               class="chat saved-chat-preview"
               data-saved-chat-preview=""
             >

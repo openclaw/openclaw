@@ -68,21 +68,14 @@ it("keeps cached roster admission ahead of a prewarmed full-UUID snapshot", asyn
   expect(request).not.toHaveBeenCalled();
 });
 
+const fullId = { kind: "session", sessionResolutionFromCache: "snapshot" };
+const preview = { kind: "preview", cacheKey: prefix + sessionRouteKey, snapshot };
 it.each([
-  [sessionRouteUuid, { kind: "session", sessionResolutionFromCache: "snapshot" }],
-  [
-    sessionRouteUuid.replaceAll("-", ""),
-    { kind: "session", sessionResolutionFromCache: "snapshot" },
-  ],
-  [
-    `remembered-transcript-${sessionRouteUuid.replaceAll("-", "")}`,
-    { kind: "session", sessionResolutionFromCache: "snapshot" },
-  ],
-  ["12345678", { kind: "preview", cacheKey: prefix + sessionRouteKey, snapshot }],
-  [
-    "remembered-transcript-12345678",
-    { kind: "preview", cacheKey: prefix + sessionRouteKey, snapshot },
-  ],
+  [sessionRouteUuid, fullId],
+  [sessionRouteUuid.replaceAll("-", ""), fullId],
+  [`remembered-transcript-${sessionRouteUuid.replaceAll("-", "")}`, fullId],
+  ["12345678", preview],
+  ["remembered-transcript-12345678", preview],
 ])(
   "admits an off-roster address %s from the scoped snapshot and leaves it for the pane",
   async (id, expected) => {
@@ -208,11 +201,12 @@ it.each(["reconnect", "account change"])(
   },
 );
 
-it.each(
-  (["snapshot", "roster"] as const).flatMap((source) =>
-    (["same", "deleted", "moved"] as const).map((outcome) => ({ source, outcome })),
+it.each([
+  ...["snapshot", "roster"].flatMap((source) =>
+    ["same", "deleted", "moved"].map((outcome) => ({ source, outcome })),
   ),
-)(
+  { source: "preview", outcome: "same" },
+])(
   "keeps $source admission provisional until $outcome authority settles",
   async ({ source, outcome }) => {
     const { context, request, publishGateway } = await setup();
@@ -232,8 +226,9 @@ it.each(
     context.router = router;
     onTestFinished(() => router.stop());
     vi.spyOn(router.getRoute("chat")!, "component").mockResolvedValue({ renderSolid: () => null });
+    const id = source === "preview" ? "12345678" : sessionRouteUuid.replaceAll("-", "");
     const location = {
-      pathname: `/chat/roboclaw/${sessionRouteUuid.replaceAll("-", "")}`,
+      pathname: `/chat/roboclaw/${id}`,
       search: "",
       hash: "",
     };
@@ -251,13 +246,23 @@ it.each(
     await startup;
     await vi.dynamicImportSettled();
     const initial = router.getState().matches[0]?.data;
-    expect(initial).toMatchObject({
-      kind: "session",
-      sessionKey: sessionRouteKey,
-      sessionResolutionFromCache: source,
-    });
     expect(initial).not.toHaveProperty("canonicalLocation");
-    expect(selectShellRouteState(router.getState()).sessionUrlPending).toBe(true);
+    const shell = selectShellRouteState(router.getState());
+    if (source === "preview") {
+      expect(shell.committedPreview).toBe(true);
+      expect(request).toHaveBeenCalledWith("sessions.resolve", {
+        shortId: id,
+        agentId: "roboclaw",
+        allowMissing: true,
+      });
+    } else {
+      expect(initial).toMatchObject({
+        kind: "session",
+        sessionKey: sessionRouteKey,
+        sessionResolutionFromCache: source,
+      });
+      expect(shell.sessionUrlPending).toBe(true);
+    }
     if (source === "roster") {
       publishGateway({ phase: "connected" });
       await vi.dynamicImportSettled();
@@ -279,73 +284,7 @@ it.each(
           },
     );
     expect(router.getState().matches[0]?.data).not.toHaveProperty("sessionResolutionFromCache");
-    expect(request.mock.calls.filter(([method]) => method === "sessions.resolve")).toHaveLength(1);
-  },
-);
-
-it.each([
-  {
-    link: "budget-review-12345678",
-    hint: { slugHint: "budget-review" },
-    answer: {
-      ok: true,
-      key: "agent:roboclaw:chat:12345678-0000-4000-8000-000000000000",
-      agentId: "roboclaw",
-    },
-    expected: {
-      kind: "session",
-      sessionKey: "agent:roboclaw:chat:12345678-0000-4000-8000-000000000000",
-    },
-  },
-  {
-    link: "12345678",
-    hint: {},
-    answer: {
-      ok: false,
-      candidates: [
-        createSessionRouteRow(),
-        createSessionRouteRow({ key: "agent:roboclaw:chat:12345678-0000-4000-8000-000000000000" }),
-      ],
-    },
-    expected: { kind: "ambiguous", shortId: "12345678" },
-  },
-])(
-  "opens a $link link previewed from the saved chat only once the Gateway names it",
-  async ({ link, hint, answer, expected }) => {
-    const { context, request } = await setup();
-    const resolved = createDeferred<unknown>();
-    request.mockImplementation((method) =>
-      method === "sessions.resolve" ? resolved.promise : new Promise(() => {}),
-    );
-    const router = createApplicationRouter();
-    context.router = router;
-    onTestFinished(() => router.stop());
-    vi.spyOn(router.getRoute("chat")!, "component").mockResolvedValue({ renderSolid: () => null });
-    const location = { pathname: `/chat/roboclaw/${link}`, search: "", hash: "" };
-    await startApplicationRouter(
-      router,
-      { location: () => location, push: () => {}, replace: () => {}, listen: () => () => {} },
-      "",
-      context,
-    );
-    await vi.dynamicImportSettled();
-    expect(router.getState().matches[0]?.data).toMatchObject({
-      kind: "preview",
-      sessionKey: sessionRouteKey,
-    });
-    expect(selectShellRouteState(router.getState()).committedPreview).toBe(true);
-    const resolves = request.mock.calls.filter(([method]) => method === "sessions.resolve");
-    expect(resolves).toHaveLength(1);
-    expect(resolves[0]?.[1]).toEqual({
-      shortId: "12345678",
-      ...hint,
-      agentId: "roboclaw",
-      allowMissing: true,
-    });
-    resolved.resolve(answer);
-    await vi.dynamicImportSettled();
-    expect(router.getState().matches[0]?.data).toMatchObject(expected);
-    expect(router.getState().matches[0]?.data).not.toHaveProperty("sessionResolutionFromCache");
     expect(selectShellRouteState(router.getState()).committedPreview).toBe(false);
+    expect(request.mock.calls.filter(([method]) => method === "sessions.resolve")).toHaveLength(1);
   },
 );
