@@ -299,8 +299,8 @@
   --radius: 10px;
 
   --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
-  --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle/></svg>");
-  --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle/></svg>");
+  --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
+  --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='42 58' stroke-linecap='round'/></svg>");
   --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
   --spinner-trace-stroke: 1.75px;
 
@@ -350,6 +350,7 @@
   --skeleton-highlight-strength: 12%;
   --skeleton-sweep-width: 50%;
   --skeleton-base-raised: color-mix(in srgb, var(--muted) 15%, transparent);
+  --text-shimmer-duration: 2.4s;
   --motion-sheet-duration: 441ms;
   --motion-sheet: 441ms
     linear(
@@ -410,6 +411,8 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle/></svg>");
+    --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle/></svg>");
+    --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle/></svg>");
     --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle/></svg>");
   }
 }
@@ -1086,9 +1089,37 @@ textarea,
   }
 }
 
-@media (forced-colors: none) {
-  .text-shimmer {
-    -webkit-text-fill-color: var(--text);
+[data-run-motion="offscreen"],
+:root:is(
+    [data-page-hidden],
+    [data-native-window-active="false"],
+    [data-window-blurred]:not([data-native-window-active])
+  )
+  [data-run-motion] {
+  &,
+  &::before,
+  &::after {
+    animation-play-state: paused !important;
+  }
+}
+
+@keyframes text-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .text-shimmer.text-shimmer {
+    background-image: linear-gradient(90deg, var(--muted) 35%, var(--text) 50%, var(--muted) 65%);
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
   }
 }
 

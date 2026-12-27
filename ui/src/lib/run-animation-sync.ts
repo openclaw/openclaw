@@ -3,70 +3,62 @@ import { listen } from "./reactive/listener.ts";
 const MARKS = new Set([
   "activity-pill-frames",
   "activity-pill-wave",
+  "btn-spinner-spin",
   "chat-bubble-dot-pulse",
+  "chat-details-flow",
   "chat-details-pulse",
   "chat-typing-pulse",
+  "chatWorkingClawFlex",
   "chatWorkingClawSnip",
   "chatWorkingDotPulse",
   "custodian-thinking",
-  "run-breathe",
+  "session-run-trace",
+  "text-shimmer",
 ]);
-const BEAT_MS = 400;
 
 export function installRunAnimationSync(): () => void {
-  const onScreen = new Set<Element>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const move = (elements: Iterable<Element>) => {
-    const now = performance.now();
-    const moving = [...elements].flatMap((element) => {
-      const marks = element
-        .getAnimations({ subtree: true })
-        .filter(
-          (mark) =>
-            mark instanceof CSSAnimation &&
-            MARKS.has(mark.animationName) &&
-            mark.effect?.getTiming().iterations === Infinity,
-        );
-      if (marks.length === 0) {
-        onScreen.delete(element);
-        observer.unobserve(element);
-      }
-      return marks.filter(({ playState }) => playState !== "paused");
-    });
-    for (const mark of moving) {
-      mark.playbackRate = 0;
-      mark.currentTime = now - (now % BEAT_MS);
-    }
-    if (timer === undefined && onScreen.size > 0 && !document.hidden) {
-      timer = setTimeout(
-        () => {
-          timer = undefined;
-          move(onScreen);
-        },
-        BEAT_MS + 1 - (now % BEAT_MS),
-      );
-    }
+  const root = document.documentElement;
+  const syncWindow = () => {
+    root.toggleAttribute("data-window-blurred", !document.hasFocus());
+    root.toggleAttribute("data-page-hidden", document.hidden);
   };
-
-  const observer = new IntersectionObserver((entries) => {
-    for (const { isIntersecting, target } of entries) {
-      onScreen[isIntersecting ? "add" : "delete"](target);
-    }
-    move(entries.map(({ target }) => target));
-  });
-  const stopVisibility = listen(document, "visibilitychange", () => move(onScreen));
-  const stopStarts = listen(document, "animationstart", ({ animationName, target }) => {
-    if (MARKS.has(animationName) && target instanceof Element) {
-      const mark = target.closest("svg") ?? target;
-      observer.unobserve(mark);
-      observer.observe(mark);
-    }
-  });
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const { target, intersectionRatio } of entries) {
+        target.setAttribute("data-run-motion", intersectionRatio > 0 ? "visible" : "offscreen");
+      }
+    },
+    { threshold: Number.EPSILON },
+  );
+  const stops = [
+    listen(window, "focus", syncWindow),
+    listen(window, "blur", syncWindow),
+    listen(window, "pageshow", syncWindow),
+    listen(document, "visibilitychange", syncWindow),
+    listen(document, "animationstart", ({ animationName, target }) => {
+      if (MARKS.has(animationName) && target instanceof Element) {
+        observer.observe(target);
+      }
+    }),
+    listen(document, "animationcancel", ({ animationName, target }) => {
+      if (MARKS.has(animationName) && target instanceof Element) {
+        observer.unobserve(target);
+        target.removeAttribute("data-run-motion");
+      }
+    }),
+  ];
+  syncWindow();
   return () => {
-    stopVisibility();
-    stopStarts();
+    for (const stop of stops) {
+      stop();
+    }
     observer.disconnect();
-    clearTimeout(timer);
+    root.removeAttribute("data-window-blurred");
+    root.removeAttribute("data-page-hidden");
+    for (const { effect } of document.getAnimations()) {
+      if (effect instanceof KeyframeEffect) {
+        effect.target?.removeAttribute("data-run-motion");
+      }
+    }
   };
 }

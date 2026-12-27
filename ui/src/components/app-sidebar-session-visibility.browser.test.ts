@@ -232,6 +232,9 @@ it.each([32, 44])(
     });
     expect(first.isConnected).toBe(false);
     expect(scroller.scrollHeight).toBe(totalHeight);
+    scroller.tabIndex = -1;
+    scroller.focus({ preventScroll: true });
+    expect(document.hasFocus()).toBe(true);
     const { top, bottom } = scroller.getBoundingClientRect();
     const marks = (inView: boolean) =>
       [...sidebar.querySelectorAll(".session-glyph__ring")]
@@ -242,12 +245,12 @@ it.each([32, 44])(
         .map((element) => element.getAnimations({ subtree: true })[0]!);
     const times = (inView: boolean) => marks(inView).map((mark) => Number(mark.currentTime));
     await expect
-      .poll(() => [...marks(true), ...marks(false)].every((mark) => mark.playbackRate === 0))
+      .poll(() => marks(false).every((mark) => mark.playState === "paused" && !mark.pending))
       .toBe(true);
     const [shown] = times(true);
     const hidden = times(false);
     expect(hidden.length).toBeGreaterThan(0);
-    await expect.poll(() => times(true)[0], { timeout: 3000 }).toBeGreaterThan(shown! + 800);
+    await expect.poll(() => times(true)[0], { timeout: 3000 }).toBeGreaterThan(shown! + 100);
     expect(times(false)).toEqual(hidden);
     const updateRows = async (patch: Partial<GatewaySessionRow>) => {
       const result = harness.sessions.state.result!;
@@ -266,6 +269,7 @@ it.each([32, 44])(
     expect(getComputedStyle(ring(row(29)!)).animationName).toBe("none");
     await updateRows({ status: "running", icon: "", ...pair });
     await waitForSolid(() => expect(trace(row(29)!).getAnimations()).toHaveLength(1));
+    expect(trace(row(29)!).getAttribute("pathLength")).toBe("100");
     const viewportTop = scroller.getBoundingClientRect().top;
     const anchor = [...sidebar.querySelectorAll<HTMLElement>("[data-session-key]")].find(
       (element) => element.getBoundingClientRect().top >= viewportTop,

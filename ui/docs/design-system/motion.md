@@ -60,38 +60,39 @@ Opt-in decorative motion that should vanish entirely belongs inside `@media (pre
 
 ## Active Work
 
-Work can run for hours, so its marks must cost almost nothing. Rings breathe with `run-breathe`, and `.text-shimmer` shows a label in `--text`, without motion. `ui/src/lib/run-animation-sync.ts` moves every endless work animation on one shared 400ms beat, because a running CSS animation wakes the browser on every screen refresh, even while nothing changes. Add the keyframe name of a new one to its list, and make its duration and delays multiples of 400ms. Loading spinners (`btn-spinner-spin`) are for short waits only.
+Let CSS run work indicators at their own speed. Register each continuous work animation in `ui/src/lib/run-animation-sync.ts`. Its shared observer pauses offscreen marks, and the page pauses them when hidden or unfocused. In the macOS Dashboard, window activation and occlusion determine focus instead of the web view's first responder. Keep queued and completed states static.
 
 ---
 
 ## Shimmer
 
-`base.css` owns the only shimmer. Do not add keyframes, gradients, or per-surface durations.
+`base.css` owns the only two shimmers. Do not add keyframes, gradients, or per-surface durations for either.
 
-| Family      | Use                                          | Keyframe  | Tokens                                                                                                                       |
-| ----------- | -------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Placeholder | `.skeleton`, for content that has not loaded | `shimmer` | `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50% |
+| Family      | Use                                                | Keyframe       | Tokens                                                                                                                       |
+| ----------- | -------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Placeholder | `.skeleton`, for content that has not loaded       | `shimmer`      | `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50% |
+| Label       | `.text-shimmer`, on real text while work is active | `text-shimmer` | `--text-shimmer-duration` 2.4s, ease-in-out, 30% sweep from muted to text and back                                           |
 
 Surfaces may set `--skeleton-base` to fit their background. Everything else is shared.
 
-| Mode                     | `.skeleton`                              |
-| ------------------------ | ---------------------------------------- |
-| `prefers-reduced-motion` | Static block, highlight parked offscreen |
-| `forced-colors`          | Static block, highlight parked offscreen |
+| Mode                     | `.skeleton`                              | `.text-shimmer`           |
+| ------------------------ | ---------------------------------------- | ------------------------- |
+| `prefers-reduced-motion` | Static block, highlight parked offscreen | The element's static text |
+| `forced-colors`          | Static block, highlight parked offscreen | The element's static text |
 
-It animates `transform` only. Apply `.text-shimmer` conditionally from the state that means work is active.
+Both animate compositor or paint properties only: `transform` for `.skeleton::after`, `background-position` for `.text-shimmer`. Apply `.text-shimmer` conditionally from the state that means work is active.
 
 ---
 
 ## Animation Inventory
 
-| Name                   | File              | Duration                        | Purpose                                                                                          |
-| ---------------------- | ----------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `shimmer`              | `base.css`        | `--skeleton-duration`, infinite | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts` |
-| `run-breathe`          | `components.css`  | 4.8s, infinite                  | Active-work rings; opacity, moved by `ui/src/lib/run-animation-sync.ts`                          |
-| Composer border/shadow | `chat/layout.css` | 100ms (`--duration-fast`)       | Focus ring on input area                                                                         |
-| Workboard card glass   | `workboard.css`   | —                               | Static (no animation)                                                                            |
-| Dreams diary reveal    | `dreams.css`      | 1.4s, cubic-bezier              | Entry reveal keyframe with blur-to-clear effect                                                  |
+| Name                   | File              | Duration                            | Purpose                                                                                          |
+| ---------------------- | ----------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `shimmer`              | `base.css`        | `--skeleton-duration`, infinite     | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts` |
+| `text-shimmer`         | `base.css`        | `--text-shimmer-duration`, infinite | `.text-shimmer` background-position sweep on a text-clipped gradient                             |
+| Composer border/shadow | `chat/layout.css` | 100ms (`--duration-fast`)           | Focus ring on input area                                                                         |
+| Workboard card glass   | `workboard.css`   | —                                   | Static (no animation)                                                                            |
+| Dreams diary reveal    | `dreams.css`      | 1.4s, cubic-bezier                  | Entry reveal keyframe with blur-to-clear effect                                                  |
 
 ---
 
