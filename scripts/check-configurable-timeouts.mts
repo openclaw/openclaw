@@ -65,7 +65,7 @@ function cancelsWork(callback: ts.Expression | undefined): boolean {
 
 function fixedTimeouts(source: ts.SourceFile) {
   const constants = new Map<string, ts.Expression>();
-  for (const statement of source.statements) {
+  function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
       for (const entry of statement.declarationList.declarations) {
         if (ts.isIdentifier(entry.name) && entry.initializer) {
@@ -73,7 +73,9 @@ function fixedTimeouts(source: ts.SourceFile) {
         }
       }
     }
+    statement.forEachChild(collectConstants);
   }
+  collectConstants(source);
   function excludeAmbiguousBindings(node: ts.Node): void {
     if (
       ts.isVariableDeclaration(node) ||
@@ -96,6 +98,23 @@ function fixedTimeouts(source: ts.SourceFile) {
   if (constants.size) {
     excludeAmbiguousBindings(source);
   }
+  const requestObjects = new Set<ts.Node>();
+  function collectRequestObjects(node: ts.Node): void {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      for (const argument of node.arguments ?? []) {
+        const value = unwrapExpression(argument);
+        const resolved = ts.isIdentifier(value) ? constants.get(value.text) : value;
+        if (resolved) {
+          const object = unwrapExpression(resolved);
+          if (ts.isObjectLiteralExpression(object)) {
+            requestObjects.add(object);
+          }
+        }
+      }
+    }
+    node.forEachChild(collectRequestObjects);
+  }
+  collectRequestObjects(source);
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
     const node = unwrapExpression(value);
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
@@ -121,8 +140,7 @@ function fixedTimeouts(source: ts.SourceFile) {
   }
   function visit(node: ts.Node) {
     if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
-      const owner = node.parent.parent;
-      if (!ts.isCallExpression(owner) && !ts.isNewExpression(owner)) {
+      if (!requestObjects.has(node.parent)) {
         node.forEachChild(visit);
         return;
       }

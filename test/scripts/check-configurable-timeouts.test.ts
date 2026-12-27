@@ -60,6 +60,11 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "const defaults = { timeoutMs: 1000 }; request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
   );
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");
+  write(
+    "src/local-options.ts",
+    "function send() { const options = { timeoutMs: 1300 }; return request(options); }",
+  );
   write("apps/ios/Client.swift", "request.timeoutInterval = 42");
   write("apps/android/Client.kt", "withTimeout(2_000L) { fetch() }");
   write("apps/linux/worker.py", "request(url, timeout=3)");
@@ -80,5 +85,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",
     "src/extra.ts:3 fixed socket.setTimeout: 8000",
+    "src/fixed-options.ts:1 fixed timeoutMs: 1200",
+    "src/local-options.ts:1 fixed timeoutMs: 1300",
   ]);
 });
