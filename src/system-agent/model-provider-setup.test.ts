@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, expect, it } from "vitest";
 import { resolveDefaultTokenProfileId } from "../agents/auth-profiles/identity.js";
 import {
+  resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
 } from "../agents/model-auth-provider-config.js";
@@ -215,6 +216,43 @@ it.each([true, false])(
       expect(message).toContain("Settings → Models");
       expect(message).toContain("sign-in method");
       expect(message).not.toMatch(/paste-api-key|SecretRef|anthropic:work|synthetic-token/u);
+    });
+  },
+);
+
+it.each(["token", "oauth"] as const)(
+  "checks a bound API key before suggesting sign-in with %s",
+  async (auth) => {
+    await using cache = createPluginCache();
+    const provider = "anthropic";
+    const profileId = "anthropic:work";
+    const cfg: OpenClawConfig = {
+      models: {
+        providers: {
+          [provider]: {
+            baseUrl: "https://models.example.test/v1",
+            models: [],
+            auth,
+            apiKey: profileId,
+          },
+        },
+      },
+    };
+    const selected = await resolveApiKeyForProviderCore({
+      cfg,
+      provider,
+      store: {
+        version: 1,
+        profiles: { [profileId]: { type: "api_key", provider, key: "synthetic-bound" } },
+      },
+    });
+    expect(selected.profileId).toBe(profileId);
+    withPluginCache(cache, () => {
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const message = formatModelProviderSetup(provider);
+      expect(message).toContain("models auth order get --provider anthropic --agent AGENT_ID");
+      expect(message).toContain("models auth list --provider anthropic --agent AGENT_ID --json");
+      expect(message).not.toMatch(/paste-|setup-token|SecretRef|Claude CLI|anthropic:|synthetic-/u);
     });
   },
 );
@@ -574,6 +612,42 @@ it("explains why a saved profile can still win after a provider SecretRef is sav
   expect(reply).toContain("update the credential in use");
   expect(reply).not.toMatch(/synthetic-original|SAVED_KEY|fireworks:existing/u);
 });
+
+it.each(["byteplus", "volcengine"])(
+  "keeps a shared %s login separate from endpoint credentials",
+  async (provider) => {
+    await using cache = createPluginCache();
+    withPluginCache(cache, () => {
+      const plan = provider + "-plan";
+      const config: OpenClawConfig = {
+        models: {
+          providers: {
+            [provider]: {
+              baseUrl: "https://models.example.test/v1",
+              models: [],
+              apiKey: { source: "store", provider: "default", id: "SAVED_KEY" },
+            },
+            [plan]: { baseUrl: "https://models.example.test/plan", models: [] },
+          },
+        },
+      };
+      const check = () => {
+        const reply = formatModelProviderSetup(plan);
+        expect(reply).toContain(`paste-api-key --provider ${provider} `);
+        expect(reply).not.toContain(`models.providers.${provider}.apiKey`);
+        expect(reply).toContain("shared");
+        expect(reply).not.toContain("SAVED_KEY");
+      };
+      check();
+      setRuntimeConfigSnapshot(config, config);
+      expect(resolveProviderConfigSecretInput(config, plan).ref).toBeNull();
+      expect(resolveProviderConfigSecretInput(config, provider).ref).toMatchObject({
+        id: "SAVED_KEY",
+      });
+      check();
+    });
+  },
+);
 
 it("keeps an alias with its own key separate from the shared account", async () => {
   await using cache = createPluginCache();
