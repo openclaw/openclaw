@@ -90,6 +90,7 @@ import type { ReplyPayload } from "../types.js";
 import {
   appendAudienceFailureDetail,
   isNonDirectConversationContext,
+  resolveAudienceFailureModels,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
 } from "./agent-runner-failure-audience.js";
@@ -246,6 +247,7 @@ export function buildExternalRunFailureReply(
     includeDetails?: boolean;
     replayPrevented?: boolean;
     failoverFacts?: ReplyFailoverFacts;
+    connectionFailureModels?: string;
     failureSummary?: ReturnType<typeof resolveReplyFailureSummary>;
     shouldSurfaceToControlUi?: boolean;
   },
@@ -475,7 +477,13 @@ export function buildExternalRunFailureReply(
   const classifiedFailure =
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
-    return { text: classifiedFailure, isGenericRunnerFailure: false };
+    const models = options?.connectionFailureModels;
+    return {
+      text: models
+        ? `⚠️ ${models} request failed: ${classifiedFailure.replace(/^⚠️\s*/u, "")}`
+        : classifiedFailure,
+      isGenericRunnerFailure: false,
+    };
   }
   return {
     text: options?.shouldSurfaceToControlUi
@@ -682,6 +690,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
           includeAuthProfileId: !isNonDirectConversationContext(params.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(params.resolvedVerboseLevel),
           failoverFacts,
+          connectionFailureModels: resolveAudienceFailureModels(failoverFacts, params.sessionCtx),
         },
       );
   if (externalRunFailureReply.isGenericRunnerFailure) {

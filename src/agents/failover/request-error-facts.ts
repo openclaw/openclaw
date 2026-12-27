@@ -43,17 +43,28 @@ function resolveTransportFacts(
 
 // With fallbacks or several providers configured, the connection copy alone does not say which
 // service is down. A fallback summary carries the last attempt's model while its message joins
-// every attempt's error, so name only the models whose own attempt failed to connect.
+// every attempt's error, so name only the models whose own attempt matches the displayed copy.
+// A status in the diagnostic text is a real response, unlike the 408 the timeout reason implies.
 function resolveConnectionFailureModels(
   error: unknown,
   described: { provider?: string; model?: string },
+  rawError: string,
+  displayedCopy: string,
 ): string {
   const attempts = isFailoverError(error) ? error.attempts : undefined;
   if (!attempts?.length) {
-    return modelKey(described.provider ?? "", described.model ?? "");
+    return extractErrorHttpStatus(rawError)
+      ? ""
+      : modelKey(described.provider ?? "", described.model ?? "");
   }
   const refs = attempts
-    .filter((attempt) => resolveTransportFacts(attempt.error ?? "", attempt).transportCopy)
+    .filter((attempt) => {
+      const attemptError = attempt.error ?? "";
+      return (
+        !extractErrorHttpStatus(attemptError) &&
+        resolveTransportFacts(attemptError, attempt).transportCopy === displayedCopy
+      );
+    })
     .map((attempt) => modelKey(attempt.provider, attempt.model))
     .filter(Boolean);
   return [...new Set(refs)].join(", ");
@@ -103,7 +114,6 @@ export function resolveReplyFailoverFacts(
   if (projection && source) {
     copyProviderFailure(projection, source);
   }
-  const failedModels = transportCopy ? resolveConnectionFailureModels(error, described) : "";
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
   const storageCopy = renderAssistantRequestFailureCopy({
     storageFailure: classifyGatewayStorageFailure(error),
@@ -150,6 +160,11 @@ export function resolveReplyFailoverFacts(
     status,
     authMode: described.authMode,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    // Kept out of requestFailureText, which also reaches shared rooms.
+    connectionFailureModels:
+      transportCopy && !storageCopy
+        ? resolveConnectionFailureModels(error, described, rawError, transportCopy)
+        : "",
     requestFailureText:
       storageCopy ??
       (providerDeadline
@@ -170,7 +185,7 @@ export function resolveReplyFailoverFacts(
             projection && { failure: captureApiRejection(rawError, source, projection) },
           )
         : transportCopy
-          ? `⚠️ ${failedModels ? `${failedModels} request failed: ` : ""}${transportCopy} Check the conversation for any completed work before trying again.`
+          ? `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`
           : undefined),
     providerRequestError: resolveProviderRequestFailureCopy({
       rawError: route ? providerDiagnostic : rawError,

@@ -460,6 +460,23 @@ describe("provider failures in configured shared rooms", () => {
     expect(payload.text).toMatch(/Jan(?:uary)? 1, 2099\D+10:00(?::00)?\sAM (?:EST|GMT-5)/iu);
   });
 
+  it("names an unreachable model in a direct chat but not in a room without owners", async () => {
+    const refused = () =>
+      new FailoverError("connect ECONNREFUSED 127.0.0.1:8000", {
+        reason: "timeout",
+        provider: "openai",
+        model: "gpt-5.5",
+        code: "ECONNREFUSED",
+        status: 408,
+      });
+    expect((await replyTo(refused(), dm, [])).text).toMatch(
+      /^⚠️ openai\/gpt-5\.5 request failed: Couldn't connect to the AI service\./u,
+    );
+    const shared = await replyTo(refused(), member, []);
+    expect(shared.text).toMatch(/^⚠️ Couldn't connect to the AI service\./u);
+    expect(shared.text).not.toMatch(privateLabels);
+  });
+
   it("does not use a fallback's reset as a recovery time for billing", async () => {
     const payload = await replyTo(
       createTestFallbackSummaryError({

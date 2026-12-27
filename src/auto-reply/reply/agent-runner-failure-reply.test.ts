@@ -263,7 +263,7 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
 });
 
 it("names the model whose connection failed", () => {
-  const failure = (facts: { provider?: string; model?: string }) =>
+  const failure = (facts: { provider?: string; model?: string; rawError?: string }) =>
     knownReply(
       new FailoverError("Sanitized provider failure", {
         rawError: "connect ECONNREFUSED 127.0.0.1:8000",
@@ -282,6 +282,10 @@ it("names the model whose connection failed", () => {
   );
   // Without a provider or model the copy is unchanged.
   expect(failure({})).toMatch(/^⚠️ Couldn't connect to the AI service\./);
+  // A model that answered with HTTP 408 was reached, so it is not named.
+  expect(
+    failure({ provider: "gpufarm", model: "qwen3.8-27b", rawError: "408 connection error" }),
+  ).toMatch(/^⚠️ Couldn't connect to the AI service\./);
 });
 
 it("names only the fallback attempts that failed to connect", () => {
@@ -338,7 +342,50 @@ it("names only the fallback attempts that failed to connect", () => {
   ]);
   expect(answered).toMatch(/^⚠️ gpufarm\/qwen3\.8-27b request failed: Couldn't connect/);
   expect(answered).not.toContain("backup/llama3.3");
+  // The backup lost an open connection, which the displayed copy does not describe.
+  const reset = chain([
+    refused,
+    {
+      ...refused,
+      provider: "backup",
+      model: "llama3.3",
+      code: "ECONNRESET",
+      error: "read ECONNRESET",
+    },
+  ]);
+  expect(reset).toMatch(/^⚠️ gpufarm\/qwen3\.8-27b request failed: Couldn't connect/);
+  expect(reset).not.toContain("backup/llama3.3");
+  // An HTTP 408 in the diagnostic is a response. The bare status is only implied by the timeout.
+  const status408 = (error: string) =>
+    chain([
+      { ...refused, status: 408 },
+      { provider: "backup", model: "llama3.3", reason: "timeout", status: 408, error },
+    ]);
+  expect(status408("408 connection error")).toMatch(
+    /^⚠️ gpufarm\/qwen3\.8-27b request failed: Couldn't connect/,
+  );
+  expect(status408("connection error")).toMatch(
+    /^⚠️ gpufarm\/qwen3\.8-27b, backup\/llama3\.3 request failed: Couldn't connect/,
+  );
 });
+
+it.each(["group", "channel", undefined])(
+  "keeps model names out of a connection failure without a known direct chat: %s",
+  (ChatType) => {
+    const text = knownReply(
+      new FailoverError("Sanitized provider failure", {
+        rawError: "connect ECONNREFUSED 127.0.0.1:8000",
+        code: "ECONNREFUSED",
+        reason: "timeout",
+        provider: "gpufarm",
+        model: "qwen3.8-27b",
+      }),
+      { ...directContext, ChatType },
+    )?.text;
+    expect(text).toMatch(/^⚠️ Couldn't connect to the AI service\./);
+    expect(text).not.toMatch(/gpufarm|qwen/);
+  },
+);
 
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
 it.each([

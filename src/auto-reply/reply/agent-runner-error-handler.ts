@@ -53,6 +53,7 @@ import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-ex
 import {
   appendAudienceFailureDetail,
   isNonDirectConversationContext,
+  resolveAudienceFailureModels,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
 import {
@@ -476,6 +477,7 @@ export async function handleAgentExecutionError(params: {
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
           replayPrevented: cliTimeout?.observedActivity === true,
           failoverFacts,
+          connectionFailureModels: resolveAudienceFailureModels(failoverFacts, turn.sessionCtx),
           failureSummary,
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
         },

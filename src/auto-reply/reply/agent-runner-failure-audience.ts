@@ -17,6 +17,7 @@ import type { resolveReplyFailoverFacts } from "../../agents/failover/request-er
 import type { ReplyFallbackAttempt } from "../../agents/failover/user-copy.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
 import { readGatewayCredentialFailure } from "../../shared/assistant-error-format.js";
@@ -37,6 +38,14 @@ type ExternalFailureConversationContext = Pick<
 export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
   const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
   return chatType === "group" || chatType === "channel";
+}
+
+// Model names can reveal private provider and deployment aliases, so an unknown chat type gets none.
+export function resolveAudienceFailureModels(
+  facts: ReturnType<typeof resolveReplyFailoverFacts>,
+  ctx: ExternalFailureConversationContext,
+): string {
+  return normalizeChatType(ctx.ChatType) === "direct" ? facts.connectionFailureModels : "";
 }
 
 export function appendAudienceFailureDetail(
