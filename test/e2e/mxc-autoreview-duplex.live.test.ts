@@ -132,30 +132,27 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     resources.defer(() => closeHttpServer(server));
     const provider = buildFakeProvider(api, origin);
     const model = provider.config.models[0]!.id;
-    const config = createConfig(
-      sandboxConfig(state.root),
-      {
-        agents: {
-          defaults: {
-            workspace,
-            skipBootstrap: true,
-            model: { primary: provider.modelRef },
-            models: {
-              [provider.modelRef]: { agentRuntime: { id: "openclaw" } },
-              [provider.smallModelRef]: { agentRuntime: { id: "openclaw" } },
-            },
+    const config = createConfig(sandboxConfig(state.root), {
+      agents: {
+        defaults: {
+          workspace,
+          skipBootstrap: true,
+          model: { primary: provider.modelRef },
+          models: {
+            [provider.modelRef]: { agentRuntime: { id: "openclaw" } },
+            [provider.smallModelRef]: { agentRuntime: { id: "openclaw" } },
           },
         },
-        update: { checkOnStart: false },
-        skills: { load: { watch: false } },
-        models: { providers: { [provider.providerId]: provider.config } },
-        plugins: {
-          allow: ["autoreview", "mxc"],
-          entries: { autoreview: { enabled: true }, mxc: { enabled: true } },
-        },
-        tools: { allow: ["autoreview"], sandbox: { tools: { allow: ["autoreview"] } } },
       },
-    );
+      update: { checkOnStart: false },
+      skills: { load: { watch: false } },
+      models: { providers: { [provider.providerId]: provider.config } },
+      plugins: {
+        allow: ["autoreview", "mxc"],
+        entries: { autoreview: { enabled: true }, mxc: { enabled: true } },
+      },
+      tools: { allow: ["autoreview"], sandbox: { tools: { allow: ["autoreview"] } } },
+    });
     const configFile = path.join(state.root, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
     await fs.writeFile(configFile, JSON.stringify(config));
@@ -179,6 +176,14 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     });
     const specs = vi.spyOn(sandbox.backend, "buildExecSpec");
     const { git, source } = await seedGitWorkspace(sandbox.workspaceDir, state.root);
+
+    const assertNoPublishedFiles = async () => {
+      for (const name of ["report.json", "status.json"]) {
+        await expect(fs.stat(path.join(sandbox.workspaceDir, name))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
+    };
 
     async function diagnoseGitStartup() {
       const commands = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;
@@ -289,6 +294,20 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       );
       if (phase === "allowed") {
         const result = await run.catch(async (error: unknown) => {
+          if (
+            error instanceof Error &&
+            error.message.includes(
+              "Git refused repository ownership. Run Auto Review as the checkout owner or provide a checkout owned by the Windows guest.",
+            )
+          ) {
+            expect(calls).toBe(0);
+            expect(delivered).toBe(0);
+            await assertNoPublishedFiles();
+            console.info(
+              "Git ownership refusal preceded model admission and produced no report or status.",
+            );
+            throw error;
+          }
           if (error instanceof Error && error.message.includes("git symbolic-ref failed")) {
             const checks = await diagnoseGitStartup().catch(() => "diagnostics unavailable");
             throw new Error(`${error.message}. MXC startup checks: ${checks}`, { cause: error });
@@ -316,11 +335,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       expect(calls - before).toBe(phase === "denied" ? 0 : 1);
       expect(delivered).toBe(1);
       expect(await fs.readFile(source, "utf8")).toBe(base);
-      for (const name of ["report.json", "status.json"]) {
-        await expect(fs.stat(path.join(sandbox.workspaceDir, name))).rejects.toMatchObject({
-          code: "ENOENT",
-        });
-      }
+      await assertNoPublishedFiles();
     }
     const helpers = specs.mock.calls.map(([spec]) => spec.argv?.slice(1, 3));
     expect(helpers.filter((args) => args?.join(" ") === "guest stream-v1")).toHaveLength(4);

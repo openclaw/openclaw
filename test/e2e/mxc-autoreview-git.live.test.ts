@@ -17,7 +17,7 @@ import {
 const state = useSandboxRegistryState("mxc-autoreview-git-");
 
 it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT) === true)(
-  "qualifies the isolated Auto Review Git command inside Windows MXC",
+  "checks Git ownership for host and guest-created worktrees inside Windows MXC",
   async () => {
     expect(process.platform).toBe("win32");
     await using resources = new AsyncDisposableStack();
@@ -48,28 +48,45 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
       "-o",
       helper,
     ]);
+    const host = await promisify(execFile)(helper, ["--host-owner"], {
+      cwd: sandbox.workspaceDir,
+      maxBuffer: 1_024,
+      timeout: 10_000,
+    });
     const commands = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;
     const result = await commands.run({
       argv: [helper, native],
       signal: AbortSignal.timeout(60_000),
-      maxOutputBytes: 1_024,
+      maxOutputBytes: 2_048,
     });
-    expect(result.code, "The contained Git comparison must complete").toBe(0);
-    const rows = result.stdout.trim().split(/\r?\n/u);
+    const rows = [host.stdout, result.stdout].flatMap((output) =>
+      output.trim().split(/\r?\n/u).filter(Boolean),
+    );
     for (const row of rows) {
-      expect(row).toMatch(/^[a-z-]+ -?\d+ [a-z-]+$/u);
+      expect(row).toMatch(/^[a-z-]+ (?:-?\d+ )?[a-z-]+$/u);
     }
     console.info(version, rows.join(", "));
-    const cases = rows.map((row) => row.split(" ")[0]);
-    expect(cases.filter((tag) => !tag?.endsWith("-plain-cwd"))).toEqual([
-      "inherited",
-      "nul-nul",
-      "file-nul",
-      "nul-file",
-      "file-file",
-    ]);
-    expect(rows, rows.join(", ")).toContain("inherited 0 expected-head");
-    expect(rows, rows.join(", ")).toContain("file-file 0 expected-head");
+    expect(result.code, "The contained ownership probe must complete").toBe(0);
+    for (const tag of ["host-source", "host-gitdir", "guest-source", "guest-gitdir"]) {
+      const matching = rows.filter((row) => row.startsWith(tag + " "));
+      expect(matching).toHaveLength(1);
+      expect(matching[0]?.split(" ")[1]).toMatch(
+        /^(?:current-user|administrators-(?:member|nonmember|membership-unavailable)|system|other|descriptor-(?:denied|unavailable)|token-unavailable)$/u,
+      );
+    }
+    // A successful independent private worktree does not qualify the original checkout.
+    expect(rows).toContain("original-head 128 repository-ownership");
+    for (const expected of [
+      "guest-private-source current-user",
+      "guest-private-gitdir current-user",
+      "private-init 0 expected",
+      "private-head 0 expected",
+      "private-add 0 expected",
+      "private-index 0 expected",
+      "private-working-copy 0 expected",
+    ]) {
+      expect(rows).toContain(expected);
+    }
   },
   120_000,
 );
