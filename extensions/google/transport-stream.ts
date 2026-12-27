@@ -506,13 +506,12 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     return {
       type: "ready",
       chunks: (async function* () {
-        try {
-          yield* prefetched;
-          yield* chunks;
-        } finally {
-          await chunks.return(undefined);
-        }
+        yield* prefetched;
+        yield* chunks;
       })(),
+      async [Symbol.asyncDispose]() {
+        await chunks.return(undefined);
+      },
     };
   } catch (error) {
     attemptSignal?.clearDeadline();
@@ -738,7 +737,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           kind === "google-generative-ai"
             ? collectGoogleTransportApiKeys(model, options, apiKey)
             : [];
-        const sse =
+        await using sse =
           apiKeys.length > 0
             ? await executeWithApiKeyRotation({
                 provider: model.provider,

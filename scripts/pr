@@ -1417,13 +1417,15 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       echo "Refusing to run unreviewed wrapper code from: $script_parent_dir" >&2
       exit 1
     fi
+    linked_commit=$(pr_git -C "$script_parent_dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || linked_commit=""
     linked_wrapper_revision=$(
-      pr_batch_wrapper_git revisions "$script_parent_dir" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
-    )
-    canonical_wrapper_revision=$(
-      pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
-    )
+      [ -n "$linked_commit" ] &&
+        pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
+    ) || linked_wrapper_revision=""
     if [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+      canonical_wrapper_revision=$(
+        pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
+      ) &&
       [ "$linked_wrapper_revision" = "$canonical_wrapper_revision" ] &&
       pr_git -C "$canonical_repo_root" diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
       pr_bind_git_invocation || exit 1
@@ -1447,16 +1449,18 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       anchor_inventory=$(pr_git -C "$script_parent_dir" show "$anchor_commit:scripts/pr-lib/wrapper-components.txt" 2>/dev/null); then
       # A newer anchor can add helpers outside the caller's inventory. Its own
       # closure governs canonical substitution as well as extraction below.
-      anchor_components=(scripts/pr scripts/pr-lib)
-      while IFS= read -r anchor_component; do
-        anchor_components+=("$anchor_component")
-      done <<< "$anchor_inventory"
-      anchor_wrapper_revision=$(
-        pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
-      )
-      canonical_wrapper_revision=$(
-        pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
-      )
+      if [ "$linked_commit" = "$anchor_commit" ] && [ "$linked_inventory" = "$anchor_inventory" ] && [ -n "$linked_wrapper_revision" ]; then
+        anchor_components=("${pr_wrapper_components[@]}")
+        anchor_wrapper_revision="$linked_wrapper_revision"
+      else
+        anchor_components=(scripts/pr scripts/pr-lib)
+        while IFS= read -r anchor_component; do
+          anchor_components+=("$anchor_component")
+        done <<< "$anchor_inventory"
+        anchor_wrapper_revision=$(
+          pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
+        )
+      fi
     fi
     linked_matches_anchor=0
     if [ -n "$linked_wrapper_revision" ] &&
@@ -1489,6 +1493,9 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
         # to the fetched origin/main anchor, exec-ing it runs exactly the trusted
         # anchor code; announce the substitution so it is never silent.
         if [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
+          canonical_wrapper_revision=$(
+            pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
+          ) &&
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
           pr_git -C "$canonical_repo_root" diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
           hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1

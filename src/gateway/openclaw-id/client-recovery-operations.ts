@@ -254,6 +254,22 @@ export function createClientRecoveryOperations(owner: {
       !trust.subjects.some(({ devices }) => devices.some((device) => device.peerKey === peerKey))
     );
   }
+  /**
+   * The device that a recovery kit replaces: the same account's entry for the same connection key,
+   * whose browser lost its device keys. It keeps its place, so it does not count as another device.
+   */
+  function replacedDevice(
+    subject: Subject,
+    { peerKey, method }: Pick<EnrollmentSelection, "peerKey" | "method">,
+  ) {
+    return method === "kit" ? subject.devices.find((d) => d.peerKey === peerKey) : undefined;
+  }
+  function hasRoom(trust: ClientTrust, subject: Subject, selection: EnrollmentSelection) {
+    return Boolean(
+      replacedDevice(subject, selection) ||
+      (!deviceLimitReached(subject) && availablePeer(trust, selection.peerKey)),
+    );
+  }
   function available(trust: ClientTrust, mlDsa87: string, ed25519?: string) {
     return (
       trust.publicBinding?.ownerKey !== mlDsa87 &&
@@ -585,10 +601,11 @@ export function createClientRecoveryOperations(owner: {
           return { refusal: null };
         }
         const subject = trust.subjects.find((s) => s.registration.accountId === id);
+        const replaced = subject && replacedDevice(subject, selection);
         if (
           subject?.devices.some(
             (device) =>
-              device.peerKey === peerKey ||
+              (device.peerKey === peerKey && device !== replaced) ||
               device.keys.ed25519 === keys.ed25519 ||
               device.keys.mlDsa87 === keys.mlDsa87,
           )
@@ -598,14 +615,14 @@ export function createClientRecoveryOperations(owner: {
         if (!subject || !canRequestEnrollment(subject.registration.role, selection)) {
           return { refusal: "not_available" };
         }
-        if (deviceLimitReached(subject)) {
+        if (!replaced && deviceLimitReached(subject)) {
           return { refusal: "device_limit" };
         }
         if (method === "kit" && !subject.registration.recoveryKey) {
           return { refusal: "no_recovery_kit" };
         }
         // Checked last, so a blocked account can't learn whether someone else holds these keys.
-        if (!availablePeer(trust, peerKey) || !available(trust, keys.mlDsa87, keys.ed25519)) {
+        if (!hasRoom(trust, subject, selection) || !available(trust, keys.mlDsa87, keys.ed25519)) {
           return { refusal: "not_available" };
         }
         const pending = prepareClientRecovery(
@@ -678,8 +695,7 @@ export function createClientRecoveryOperations(owner: {
         const subject = trust.subjects.find((s) => s.pending?.operationId === operationId);
         if (
           !subject?.pending ||
-          deviceLimitReached(subject) ||
-          !availablePeer(trust, subject.pending.peerKey) ||
+          !hasRoom(trust, subject, subject.pending) ||
           !available(trust, subject.pending.keys.mlDsa87, subject.pending.keys.ed25519)
         ) {
           return false;
@@ -697,16 +713,28 @@ export function createClientRecoveryOperations(owner: {
             if (!request) {
               return false;
             }
+            const replaced = replacedDevice(subject, request);
             const device = {
+              ...(replaced?.label ? { label: replaced.label } : {}),
               keys: request.keys,
               peerKey: request.peerKey,
               scopeDigest: request.scopeDigest,
               operationId,
               enrolledAtMs: Date.now(),
-              approvedBy: approval?.approvedBy ?? (request.method === "kit" ? "kit" : "owner"),
+              // Removing the device that approved this browser must still remove it.
+              approvedBy: isIrohEndpointKey(replaced?.approvedBy)
+                ? replaced.approvedBy
+                : (approval?.approvedBy ?? (request.method === "kit" ? "kit" : "owner")),
             };
             const subjects = trust.subjects.map((s) =>
-              s === subject ? { ...s, devices: [...s.devices, device] } : s,
+              s === subject
+                ? {
+                    ...s,
+                    devices: replaced
+                      ? s.devices.map((d) => (d === replaced ? device : d))
+                      : [...s.devices, device],
+                  }
+                : s,
             );
             const next = await advance(trust, trust.binding, subjects);
             if (request.method === "kit") {
@@ -717,7 +745,7 @@ export function createClientRecoveryOperations(owner: {
             }
             await commit({ ...current, client_trust: next }, () => {
               assertSame(registered(), true);
-              assertSame(deviceLimitReached(subject), false);
+              assertSame(hasRoom(trust, subject, request), true);
               assertSame(decide(read()), request);
             });
             return true;
