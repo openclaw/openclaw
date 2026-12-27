@@ -242,7 +242,8 @@ it("keeps an idle chat that cannot be saved running with its files until someone
   expect(placements.get(active.sessionId)).toMatchObject({ state: "active", turnClaim: null });
   expectFilesStay(device);
 
-  await expect(harness.service.reclaim(confirmedStop(active.generation))).resolves.toMatchObject({
+  const resumed = placements.get(active.sessionId);
+  await expect(harness.service.reclaim(confirmedStop(resumed!.generation))).resolves.toMatchObject({
     state: "reclaimed",
   });
   expectFilesDiscarded(device);
