@@ -51,7 +51,10 @@ import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
 import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
-import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
+import {
+  estimateLlmBoundaryTokenPressure,
+  resolvePersistedRequestAnchor,
+} from "./preemptive-compaction.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -173,19 +176,19 @@ export async function runEmbeddedAttemptPromptPhase(
         attempt.clientConversation,
         activeSession.messages,
       );
+      const request = { messages: activeSession.messages, prompt: attempt.prompt };
       const needsHistoryForCompaction =
         current !== undefined &&
         useRequestBoundary &&
-        createFreshLlmBoundaryTokenEstimator({
-          fixedTokenPressure: estimateFixedRequest({
-            systemPrompt: systemPromptText,
-            tools: activeSession.agent.state.tools,
-          }),
-        })({
-          messages: activeSession.messages,
-          prompt: attempt.prompt,
-          imageCount: attempt.images?.length,
-        }) >=
+        Math.max(
+          estimateLlmBoundaryTokenPressure({ ...request, model: attempt.model }),
+          createFreshLlmBoundaryTokenEstimator({
+            fixedTokenPressure: estimateFixedRequest({
+              systemPrompt: systemPromptText,
+              tools: activeSession.agent.state.tools,
+            }),
+          })({ ...request, imageCount: attempt.images?.length }),
+        ) >=
           resolveCompactionThreshold({
             contextWindowTokens,
             reserveTokensFloor: settingsManager.getCompactionReserveTokens(),

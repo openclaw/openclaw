@@ -103,6 +103,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     "forked",
     "engine",
     "large",
+    "measured",
     "unmeasured",
   ];
   it.each(chats)("%s chat", async (kind) => {
@@ -120,7 +121,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     input.attempt.contextTokenBudget = 32_768;
     input.attempt.model = { ...testModel, input: ["text", "image"] };
     const answer = "The preview is at ./preview.png";
-    const reply = createAssistant(testModel, answer);
+    const reply = createAssistant(testModel, answer, "stop", kind === "measured" ? 27_809 : 1);
     if (kind === "unmeasured") {
       reply.usage.contextUsage = { state: "unavailable" };
     }
