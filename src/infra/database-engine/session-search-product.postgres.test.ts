@@ -30,6 +30,7 @@ import {
   reconcileSessionTranscriptIndexes,
   waitForSessionTranscriptIndexReconcile,
 } from "../../config/sessions/session-transcript-reconcile.js";
+import { SESSION_SEARCH_SCAN_WINDOW } from "../../config/sessions/session-transcript-search-policy.js";
 import * as transcriptSearch from "../../config/sessions/session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "../../config/sessions/session-transcript-search.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -334,6 +335,32 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
         },
       ],
     });
+  });
+
+  it("reaches an older CJK refinement behind the recent window", async () => {
+    const travel = scope("travel");
+    await upsertSessionEntryCore(travel, { sessionId: travel.sessionId, updatedAt: 1 });
+    await appendSessionTranscriptMessagesByIdentity({
+      ...travel,
+      messages: [
+        {
+          eventId: "travel-hit",
+          message: { role: "user", content: "京都駅 明日の切符を予約しました" },
+        },
+        ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) => ({
+          eventId: `travel-${index}`,
+          message: { role: "user" as const, content: `routine status update ${index}` },
+        })),
+      ],
+    });
+    const options = {
+      match: "prefix",
+      sessionKeys: [travel.sessionKey],
+      recentWindow: true,
+    } as const;
+
+    expect(await search("予約", options)).toMatchObject({ hits: [], truncated: true });
+    expect(await hitIds("京都駅 予約", options)).toEqual(["travel-hit"]);
   });
 
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {

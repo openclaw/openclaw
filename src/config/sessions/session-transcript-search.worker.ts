@@ -314,8 +314,8 @@ function* readSessionTranscriptSearch(
     const order = recent
       ? sql`${orderedTimestamp} desc, fts_rowid desc`
       : sql`rank ${/* kysely-allow-raw: Capability order is the closed asc/desc union. */ sql.raw(ranking.order)}, ${orderedTimestamp} desc, session_transcript_fts.message_id asc`;
-    const eligibleRows = (rowMatch: typeof match) =>
-      (useFts
+    const eligibleRows = (rowMatch: typeof match, indexed = useFts) =>
+      (indexed
         ? db
             .selectFrom("session_transcript_fts")
             .crossJoin("session_transcript_fts_rows as mapped")
@@ -604,22 +604,39 @@ function* readSessionTranscriptSearch(
         snapshot?.return?.();
       }
     } else {
-      const newestRows = (count: number) =>
-        eligibleRows(expression.and(indexedMatch))
-          .select("mapped.id")
-          .orderBy("mapped.id", "desc")
-          .limit(count);
+      const newestRows = (rowMatch: typeof match, indexed: boolean, count: number) =>
+        executeSqliteQuerySync(
+          database.db,
+          eligibleRows(rowMatch, indexed)
+            .select("mapped.id")
+            .orderBy("mapped.id", "desc")
+            .limit(count),
+        ).rows.map((row) => row.id);
       const recentWindow = params.recentWindow === true && !recent;
       const scanWindowed = recentWindow && substringTerms.length > 0;
       const scannedIds = scanWindowed
-        ? executeSqliteQuerySync(database.db, newestRows(SESSION_SEARCH_SCAN_WINDOW + 1)).rows.map(
-            (row) => row.id,
-          )
+        ? newestRows(expression.and(indexedMatch), useFts, SESSION_SEARCH_SCAN_WINDOW + 1)
         : [];
       if (scanWindowed) {
         scanTruncated = scannedIds.length > SESSION_SEARCH_SCAN_WINDOW;
       }
       const windowIds = scannedIds.slice(0, SESSION_SEARCH_SCAN_WINDOW);
+      if (scanTruncated) {
+        const substringWords = fullText.match(textIndex, {
+          kind: "any",
+          clauses: fullQuery.clauses.filter((clause) => substringTerms.includes(clause.text)),
+        });
+        const seen = new Set(windowIds);
+        for (const id of newestRows(
+          expression.and([...indexedMatch, substringWords]),
+          true,
+          SESSION_SEARCH_SCAN_WINDOW,
+        )) {
+          if (!seen.has(id)) {
+            windowIds.push(id);
+          }
+        }
+      }
       const windowedCandidates = candidates.$if(scanWindowed, (builder) =>
         builder.where((eb) =>
           windowIds.length > 0 ? eb("mapped.id", "in", windowIds) : eb.lit(false),

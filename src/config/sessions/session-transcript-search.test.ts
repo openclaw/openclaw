@@ -833,7 +833,7 @@ describe("searchSessionTranscripts", () => {
     await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
       messageEvent("best", null, {
         role: "user",
-        content: [{ type: "text", text: "projectalpha 明天开会" }],
+        content: [{ type: "text", text: "projectalpha 京都駅 明天开会" }],
       }),
       ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
         messageEvent(`m${index}`, index === 0 ? "best" : `m${index - 1}`, {
@@ -855,6 +855,9 @@ describe("searchSessionTranscripts", () => {
     expect(search("projectalpha 开会", { recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);
+    expect(search("京都駅 开会", { match: "prefix", sessionKeys, recentWindow })).toEqual(
+      expect.objectContaining({ hits: [expect.objectContaining({ messageId: "best" })] }),
+    );
   });
 
   it("rejects empty and oversized queries", () => {
