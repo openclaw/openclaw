@@ -36,7 +36,6 @@ import type {
   EmbeddedSandboxInfo,
 } from "./embedded-agent-runner/types.js";
 import { filterProjectScopedCuratedContextFiles } from "./project-memory-bootstrap.js";
-import { buildPromisedWorkPromptSection } from "./promised-work-prompt.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 import {
   buildProjectContextSection,
@@ -68,7 +67,6 @@ import { buildModelIdentityPromptLine } from "./system-prompt-model-identity.js"
 import { buildOwnerIdentityLine, type OwnerIdDisplay } from "./system-prompt-owner.js";
 import {
   buildCareSection,
-  buildExecutionBiasSection,
   buildMediaGenerationToolLines,
   buildProcessInputLine,
   buildRuntimeContextSection,
@@ -474,9 +472,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     identity: () => "You are a personal assistant running inside OpenClaw.",
     communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
     interaction_style: () => providerSectionOverrides.interaction_style,
-    execution_bias: () =>
-      providerSectionOverrides.execution_bias || (!isMinimal && buildExecutionBiasSection()),
-    promised_work: () => buildPromisedWorkPromptSection(),
+    execution_bias: () => providerSectionOverrides.execution_bias,
     provider_stable_prefix: () => providerStablePrefix,
     runtime_context: () => buildRuntimeContextSection(),
     workspace: () => [directorySection, workspaceOnlyGuidance, workspaceNotes],

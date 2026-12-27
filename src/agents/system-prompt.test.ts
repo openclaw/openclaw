@@ -81,7 +81,7 @@ describe("buildAgentSystemPrompt", () => {
   ])("keeps verified permission recovery guidance in the shared prompt %#", (params) => {
     const prompt = renderPrompt(params);
     expect(prompt).toContain(
-      "Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.",
+      "Permission blocks: name the smallest verified fix (UI path or config key) and who can apply it, then continue unblocked work. Never invent settings or bypass the restriction.",
     );
     expect(prompt.match(/Permission blocks:/g)).toHaveLength(1);
   });
@@ -407,7 +407,7 @@ describe("buildAgentSystemPrompt", () => {
       [
         "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`.",
         "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`",
-        "which deletes rollback copies (`dryRun` previews)",
+        "which deletes rollback copies (explicit request only; `dryRun` previews)",
       ],
       ["models/providers, updates: ask `openclaw`"],
     ],
@@ -970,7 +970,7 @@ describe("system prompt memory and runtime cache boundary", () => {
         runtimeInfo: { channel: "discord", capabilities: ["threadbound-acp-spawn"] },
       },
       { runtimeInfo: { channel: "telegram", capabilities: [] } },
-      [["## Execution Bias"], ["Discord ACP default:"]],
+      [["## Runtime Context"], ["Discord ACP default:"]],
       [
         [
           "claim no binding. Never use a local subagent or PTY for it.",
@@ -991,7 +991,7 @@ describe("system prompt memory and runtime cache boundary", () => {
         proactiveSubagentOrchestration: false,
       },
       { proactiveSubagentOrchestration: true },
-      [["## Execution Bias"], ["## Proactive Sub-Agent Orchestration"]],
+      [["## Runtime Context"], ["## Proactive Sub-Agent Orchestration"]],
       [["## Care", "## Delegation", "Use `sessions_spawn` only when asked"], ["Ultra active"]],
       [
         [
@@ -1018,7 +1018,7 @@ describe("system prompt memory and runtime cache boundary", () => {
           elevated: { allowed: true, fullAccessAvailable: true, defaultLevel: "full" },
         },
       },
-      [["## Execution Bias"], ["Current elevated level:"]],
+      [["## Runtime Context"], ["Current elevated level:"]],
       [
         [
           "Subagents stay sandboxed, without elevated or host access.",

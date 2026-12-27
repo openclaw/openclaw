@@ -14,7 +14,7 @@ scenario:
   docsRefs:
     - docs/concepts/session-tool.md
   codeRefs:
-    - src/agents/promised-work-prompt.ts
+    - src/agents/system-prompt-policy-sections.ts
   gatewayConfigPatch:
     tools:
       sessions:

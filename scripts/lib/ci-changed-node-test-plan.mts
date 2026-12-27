@@ -470,7 +470,7 @@ const BEHAVIOR_DEPENDENCIES = [
   },
   {
     owners: [
-      /^src\/agents\/(?:(?:bootstrap|credential-safety|promised-work|ui-presentation)-prompt|delegation-guidance|system-prompt(?:-[^/.]+)?|tool-search-directory)\.ts$/u,
+      /^src\/agents\/(?:(?:bootstrap|credential-safety|ui-presentation)-prompt|delegation-guidance|system-prompt(?:-[^/.]+)?|tool-search-directory)\.ts$/u,
     ],
     tests: ["src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts"],
   },
