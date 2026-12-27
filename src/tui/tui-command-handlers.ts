@@ -176,7 +176,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   let launchAfterTransition: (() => Promise<void>) | undefined;
   const sendInitialMessage = async (options?: {
     history?: Promise<TuiHistoryLoadResult>;
-    missingAfterRetry?: boolean;
+    withheldReason?: string;
   }) => {
     if (!autoMessage || state.autoMessageSent || !state.isConnected) {
       return;
@@ -184,9 +184,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     state.autoMessageSent = true;
     const target = sessionTransition.active && captureTuiSessionSelection(state);
     const send = async () => {
-      if (options?.missingAfterRetry) {
-        chatLog.addSystem(
-          "initial message not sent — remembered chat deleted; choose a chat and resend",
+      if (options?.withheldReason) {
+        context.returnTextToEditor(
+          autoMessage,
+          `initial message not sent — ${options.withheldReason}; choose a chat and resend`,
         );
       } else if (
         (options?.history && !(await options.history).loaded) ||

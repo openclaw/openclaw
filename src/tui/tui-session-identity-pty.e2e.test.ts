@@ -497,6 +497,8 @@ it("does not send a deferred launch to Home when reconnect finds the remembered 
     );
     expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
     expect(settled.join("\n")).toContain(notice);
+    await fixture.write("\u0003");
+    await fixture.output("cleared input; press ctrl+c again to exit");
     await sendTo(fixture, signal, "manual Home control", "main");
     await fixture.output("PTY_RESPONSE: manual Home control");
     await fixture.write("/session agent:main:picker-target\r");
@@ -506,6 +508,35 @@ it("does not send a deferred launch to Home when reconnect finds the remembered 
     await fixture.containing("local ready", "session picker-target");
     await sendTo(fixture, signal, "manual restored chat control", REMEMBERED_SESSION_KEY);
     expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+  });
+}, 65_000);
+it("keeps the launch message in the input box when the remembered chat is damaged", async ({
+  signal,
+}) => {
+  const stateDir = tempDirs.make("openclaw-tui-damaged-launch-");
+  const initialMessage = "launch for an unknown chat";
+  const draft = "typed while starting";
+  await seedRememberedSession(stateDir);
+  const database = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+  database.prepare("UPDATE config_machine_state SET value_json = '{bad json'").run();
+  database.close();
+  const fixture = await sessionFixture(stateDir, {
+    OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
+    OPENCLAW_TUI_PTY_STARTUP_DELAY_MS: "400",
+  });
+  await withFixture(fixture, async () => {
+    await fixture.write(draft);
+    await fixture.containing(
+      "initial message not sent — remembered chat could not be read; choose a chat and resend",
+      "session main",
+    );
+    await fixture.containing("local ready", initialMessage, draft);
+    expect(
+      (await readFixtureLog(fixture.logPath)).filter((entry) => entry.method === "sendChat"),
+    ).toEqual([]);
+    await fixture.write("\r");
+    const sent = await waitForLogCount(fixture, signal, (entry) => entry.method === "sendChat", 1);
+    expect(markerSends(sent, `${initialMessage}\n${draft}`)).toHaveLength(1);
   });
 }, 65_000);
 it.for([
