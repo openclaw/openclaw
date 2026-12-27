@@ -36,7 +36,6 @@ it("names this call's retained reason when a detached worktree is kept", async (
   read.mockResolvedValueOnce(makeWorktreeRecord("/repo", "worktree-id", { runEndCleanup: stored }));
   await expect(finalize()).rejects.toThrow(`outcome=retained-busy reason=${reason}`);
 
-  // An older stored failure keeps its reason out of the message.
   read.mockResolvedValueOnce(
     makeWorktreeRecord("/repo", "worktree-id", {
       runEndCleanup: { outcome: "failed", at: 1, reason: "earlier failure" },

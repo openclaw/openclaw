@@ -70,7 +70,6 @@ export async function finalizeDetachedSessionWorktree(params: {
   if (retained && retained.removedAt === undefined) {
     const safePath = truncateUtf16Safe(sanitizeForLog(retained.path), 256);
     const cleanup = withReportedCleanupReason(retained.runEndCleanup, reported);
-    // Only this call's retained reason; a stored failure reason can be older.
     const reason =
       cleanup?.reason && cleanup.outcome !== "failed"
         ? ` reason=${truncateUtf16Safe(sanitizeForLog(cleanup.reason), 500)}`

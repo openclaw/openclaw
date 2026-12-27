@@ -362,7 +362,6 @@ export function registerWorktreesCli(program: Command): void {
         }
         if (opts.ifLossless) {
           const { removed, cleanup } = result;
-          // A stored failure reason can be older; retained reasons only come from this call.
           const reason =
             ownerCleanup || cleanup?.outcome !== "failed" ? cleanup?.reason : undefined;
           if (opts.json) {

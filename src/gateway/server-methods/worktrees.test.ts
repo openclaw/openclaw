@@ -343,7 +343,6 @@ it("returns only this call's reason for a kept lossless removal", async () => {
     removed: false,
     cleanup: { ...kept, reason },
   });
-  // A different stored receipt is not this call's, so it keeps its own fields.
   stored.mockResolvedValueOnce({ ...record, runEndCleanup: { ...kept, at: 4 } });
   await expectResult(invoke("remove", { id: record.id, ifLossless: true }), {
     removed: false,
