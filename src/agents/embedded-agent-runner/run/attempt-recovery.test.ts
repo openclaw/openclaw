@@ -959,7 +959,16 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
     },
   );
-  for (const placement of ["adjacent", "deep", "array", "enclosing", "encoded"]) {
+  for (const placement of [
+    "adjacent",
+    "deep",
+    "array",
+    "enclosing",
+    "encoded",
+    "own-error",
+    "child-error",
+    "own-list",
+  ]) {
     it.each([daily, "Retry in 75 seconds.", quotedWait])(
       `keeps the selected quota and wait (${placement}, %s)`,
       async (message) => {
@@ -970,7 +979,13 @@ describe("recoverEmbeddedRunAttempt", () => {
         };
         if (placement === "array") {
           attempt = { status: 429, details: [{ message }] };
-        } else if (placement === "enclosing" || placement === "encoded") {
+        } else if (placement === "deep") {
+          // Five proxy attempts exceed the field reader's four-hop limit.
+          attempt = { status: 429, details: message };
+          for (let i = 0; i < 4; i++) {
+            attempt = { status: 429, details: { attempts: [attempt] } };
+          }
+        } else if (placement !== "adjacent") {
           // Only selected attempts can set the delay. A proxy headline or
           // a superseded attempt must not turn a quoted wait into a stop.
           const proxy = {
@@ -980,12 +995,15 @@ describe("recoverEmbeddedRunAttempt", () => {
               { status: 429, details: "Too many requests." },
             ],
           };
-          attempt.details = placement === "encoded" ? JSON.stringify(proxy) : proxy;
-        } else if (placement === "deep") {
-          // Five proxy attempts exceed the field reader's four-hop limit.
-          attempt = { status: 429, details: message };
-          for (let i = 0; i < 4; i++) {
-            attempt = { status: 429, details: { attempts: [attempt] } };
+          if (placement === "own-error" || placement === "child-error") {
+            attempt = { status: 429, message, error: proxy };
+            if (placement === "child-error") {
+              attempt = { status: 429, details: { attempts: [attempt] } };
+            }
+          } else if (placement === "own-list") {
+            attempt = { status: 429, message, attempts: proxy.attempts };
+          } else {
+            attempt.details = placement === "encoded" ? JSON.stringify(proxy) : proxy;
           }
         }
         const error = new APIError(

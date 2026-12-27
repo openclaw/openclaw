@@ -280,11 +280,14 @@ function cleanDiagnostic(
   if (envelope === undefined) {
     return json;
   }
+  // A named field identifies the entire JSON value, even if the input
+  // contains error keys. An unnamed fragment may itself be a provider error.
   if (
-    echoed &&
-    !(Array.isArray(envelope) ? envelope : [envelope]).some(
-      (item) => isRecord(item) && isFailureFragment(item, "retry"),
-    )
+    echoed === "field" ||
+    (echoed &&
+      !(Array.isArray(envelope) ? envelope : [envelope]).some(
+        (item) => isRecord(item) && isFailureFragment(item, "retry"),
+      ))
   ) {
     result.field ||= echoed === "field";
     return omitRejectedValue(json, purpose);

@@ -703,6 +703,30 @@ describe("formatAssistantErrorText", () => {
     expect(isRateLimitAssistantError(assistant)).toBe(true);
   });
 
+  it.each([
+    '{"error":"too many concurrent requests"}',
+    '{"error":{"message":"timed out"}}',
+    '[{"type":"rate_limit_error","message":"too many requests"}]',
+    '{"attempts":[{"status":429,"details":"too many requests"}]}',
+  ])("separates a named JSON value from a real service failure: %s", (input) => {
+    const prefix = "Invalid value for mode: " + input;
+    for (const [suffix, reason] of [
+      ["", "format"],
+      [". HTTP 429 Too many concurrent requests.", "rate_limit"],
+      [". HTTP 503 Service Unavailable.", "overloaded"],
+    ] as const) {
+      const message = prefix + suffix;
+      const error = new APIError(400, { message }, undefined, new Headers());
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      for (const signal of [{ status: 400, message }, buildAssistantFailoverSignal(assistant)]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason !== "format");
+        expect(signal.message).toContain("Invalid value for mode");
+      }
+    }
+  });
+
   it("keeps transient markers inside rejected values separate from service errors", async () => {
     await fc.assert(
       fc.property(

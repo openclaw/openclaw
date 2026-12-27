@@ -60,6 +60,7 @@ export function selectedRetryText(attempt: Record<string, unknown>): string {
   // each hop without recursion or reopening status and effort selection.
   const parts: string[] = [];
   const pending: unknown[] = [attempt];
+  const selected = new Set<unknown>([attempt]);
   const seen = new Set<object>();
   while (pending.length) {
     const value = pending.pop();
@@ -91,8 +92,14 @@ export function selectedRetryText(attempt: Record<string, unknown>): string {
     }
     const attempts = asOptionalRecord(record.error)?.attempts ?? record.attempts;
     if (Array.isArray(attempts)) {
-      pending.push(attempts.at(-1));
-      continue;
+      const last = attempts.at(-1);
+      selected.add(last);
+      pending.push(last);
+      // A selected attempt keeps its own wait alongside a nested history.
+      // A wrapper contributes only its last attempt, never its headline.
+      if (!selected.has(record)) {
+        continue;
+      }
     }
     for (const key of ATTEMPT_DETAIL_KEYS) {
       if (record[key] != null) {
