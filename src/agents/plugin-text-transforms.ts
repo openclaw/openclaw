@@ -35,7 +35,7 @@ export function mergePluginTextTransforms(
 export function applyPluginTextReplacements(
   text: string,
   replacements?: PluginTextReplacement[],
-  dataRanges?: RuntimeContextDataRange[],
+  dataRanges?: (RuntimeContextDataRange & { retainPrefix?: true })[],
 ): string {
   if (!replacements || replacements.length === 0 || !text) {
     return text;
@@ -64,6 +64,8 @@ export function applyPluginTextReplacements(
           } else if (start < range.end) {
             if (start >= range.start && end <= range.end && range.end + delta > range.start) {
               range.end += delta;
+            } else if (range.retainPrefix && start > range.start) {
+              range.end = start;
             } else {
               dataRanges.splice(i, 1);
             }
@@ -127,7 +129,7 @@ function transformAssistantEventText(
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
     const length = getAssistantEventTimes(next)?.firstTextLength;
-    const prefix = length ? [{ start: 0, end: length }] : undefined;
+    const prefix = length ? [{ start: 0, end: length, retainPrefix: true as const }] : undefined;
     next.delta = applyPluginTextReplacements(next.delta, replacements, prefix);
     if (prefix) {
       updateAssistantTextPrefix(next, prefix[0]?.end ?? 0);

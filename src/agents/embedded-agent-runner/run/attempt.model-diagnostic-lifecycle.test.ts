@@ -471,23 +471,39 @@ describe("model diagnostic lifecycle", () => {
   it.each([
     { buffered: true, transform: "none", expected: "firstlast", bound: 30 },
     { buffered: false, transform: "none", expected: "firstlast" },
-    { buffered: false, transform: "replace", expected: "changedlast" },
-    { buffered: false, transform: "remove", expected: "last", bound: 60 },
+    {
+      buffered: false,
+      transform: "replace",
+      rewrite: { from: "first", to: "changed" },
+      expected: "changedlast",
+    },
+    {
+      buffered: false,
+      transform: "remove",
+      rewrite: { from: "first", to: "" },
+      expected: "last",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "overlap",
+      rewrite: { from: "<tag>", to: "" },
+      first: "first<ta",
+      middle: "g>la",
+      expected: "firstlast",
+    },
     { buffered: false, transform: "opencode", expected: "firstlast" },
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
-    async ({ buffered, transform, expected, bound }) => {
+    async ({ buffered, transform, rewrite, first = "first", middle = "la", expected, bound }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const partial = makeAssistantMessageFixture({ stopReason: "stop" });
       const producer = createAssistantMessageEventStream();
       const events = await collect(async () => {
         let source: StreamFn = () => producer;
-        if (transform === "replace" || transform === "remove") {
-          source = wrapStreamFnTextTransforms({
-            streamFn: source,
-            output: [{ from: "first", to: transform === "remove" ? "" : "changed" }],
-          });
+        if (rewrite) {
+          source = wrapStreamFnTextTransforms({ streamFn: source, output: [rewrite] });
         } else if (transform === "opencode") {
           source = createOpenCodeResponsesStreamWrapper({
             provider: "opencode",
@@ -504,11 +520,11 @@ describe("model diagnostic lifecycle", () => {
         producer.push({
           type: "text_delta",
           contentIndex: 0,
-          delta: "first",
+          delta: first,
           ...(buffered ? { buffered: true } : {}),
         });
         now += 10;
-        producer.push({ type: "text_delta", contentIndex: 0, delta: "la" });
+        producer.push({ type: "text_delta", contentIndex: 0, delta: middle });
         now += 20;
         producer.push({
           type: "text_delta",

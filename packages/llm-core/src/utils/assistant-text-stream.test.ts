@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { collect } from "../../../../test/helpers/async-iterable.js";
 import type { AssistantMessageEvent } from "../types.js";
+import { copyAssistantEventTimes, getAssistantEventTimes } from "./event-stream.js";
 import { assistantStream } from "./stream.test-support.js";
 
 function fixture() {
@@ -14,6 +15,28 @@ function fixture() {
 }
 
 describe("queued assistant text appends", () => {
+  it("bounds an unknown replayed slice at the last contributing append", async () => {
+    const { stream, append, message } = fixture();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockReturnValue(20);
+      append("prefix");
+      clock.mockReturnValue(90);
+      append("answer");
+      stream.end(message);
+    } finally {
+      clock.mockRestore();
+    }
+    const [queued] = await collect(stream);
+    assert.isDefined(queued);
+    expect(queued).toMatchObject({ delta: "prefixanswer" });
+    const replay = { type: "text_delta", delta: "answer" };
+    copyAssistantEventTimes(queued, replay, true);
+    expect(replay).toMatchObject({ buffered: true });
+    expect(getAssistantEventTimes(replay)?.first).toBe(90);
+    expect(getAssistantEventTimes(queued)?.first).toBe(20);
+  });
+
   it("coalesces unread text without mutation and freezes it at each terminal state", async () => {
     for (const terminal of ["done", "end", "error"] as const) {
       const { message, stream, append } = fixture();

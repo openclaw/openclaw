@@ -52,12 +52,13 @@ export function copyAssistantEventTimes(
   target: Record<string, unknown>,
   replayed = false,
 ): void {
-  if (replayed && typeof target.delta === "string") {
+  const buffered = replayed && typeof target.delta === "string";
+  if (buffered) {
     target.buffered = true;
   }
   const times = assistantEventTimes.get(source);
   if (times) {
-    assistantEventTimes.set(target, times);
+    assistantEventTimes.set(target, buffered ? { first: times.last, last: times.last } : times);
   }
 }
 
