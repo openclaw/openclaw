@@ -144,13 +144,33 @@ const AGY_BACKEND_ERROR =
   /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP \d{3}\): .*: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_GENERATION_EXHAUSTED =
   /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
+const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
+const AGY_CODED_START = /^[A-Z][A-Z_]*(?: \(|$)/;
 // The second line may still be streaming, so any prefix of it counts.
-const matchAgyNotice = (text: string) => {
+const execAgyNotice = (text: string) => {
   const notice = AGY_TWO_LINE_NOTICE.exec(text);
   const line = notice?.[2];
   return line && (line.startsWith(AGY_EXHAUSTED_LINE) || AGY_EXHAUSTED_LINE.startsWith(line))
     ? notice
     : AGY_NOTICE.exec(text);
+};
+// Display text gains a paragraph break at each usage update, which can split an error.
+// `streamed` is the text as Antigravity sent it, so an error it holds whole still matches.
+const matchAgyNotice = (text: string, streamed: string) => {
+  const shown = execAgyNotice(text);
+  if (shown) {
+    return { index: shown.index, body: shown[1] ?? "" };
+  }
+  const body = execAgyNotice(streamed)?.[1];
+  const index = text.lastIndexOf("⚠");
+  return body &&
+    index >= 0 &&
+    !body.includes("⚠") &&
+    (body.startsWith(AGY_EXECUTOR_PREFIX) ||
+      AGY_EXECUTOR_PREFIX.startsWith(body) ||
+      AGY_CODED_START.test(body))
+    ? { index, body }
+    : undefined;
 };
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
@@ -607,6 +627,7 @@ export async function runAcpHarnessAttempt(params: {
   let preToolFallbackText = "";
   let publishedLength = 0;
   let segmentText = "";
+  let streamedText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
@@ -633,7 +654,7 @@ export async function runAcpHarnessAttempt(params: {
       return joinedText();
     }
     const joined = joinedText().trimEnd();
-    const notice = matchAgyNotice(joined);
+    const notice = matchAgyNotice(joined, streamedText);
     if (!notice) {
       return joined;
     }
@@ -1860,11 +1881,16 @@ export async function runAcpHarnessAttempt(params: {
                 ? event.messageId !== segmentMessageId
                 : fallbackBoundary)
             ) {
+              // Only a new message or a new warning starts a paragraph in the sent text.
+              if ((event.messageId && segmentMessageId) || event.text.trimStart().startsWith("⚠")) {
+                streamedText += "\n\n";
+              }
               finishSegment();
             }
             if (toolBoundaryPending) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
+                streamedText = "";
                 preToolEmitted = false;
                 if (text.trim()) {
                   preToolFallbackText = text;
@@ -1877,6 +1903,7 @@ export async function runAcpHarnessAttempt(params: {
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
+            streamedText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
@@ -1931,8 +1958,8 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? matchAgyNotice(text) : null;
-      const body = notice?.[1] ?? "";
+      const notice = antigravity ? matchAgyNotice(text, streamedText) : undefined;
+      const body = notice?.body ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
       const exhausted = AGY_GENERATION_EXHAUSTED.exec(body);
       if (
@@ -2007,6 +2034,7 @@ export async function runAcpHarnessAttempt(params: {
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
       requestTextStart = text.length;
+      streamedText = "";
       requestToolStart = toolUpdates.size;
       turn.text = AGY_RETRY_PROMPT;
       turn.requestId = retryRequestId(requestId);
