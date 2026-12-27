@@ -150,8 +150,24 @@ exec "$anchor/scripts/pr" "$@"
       if (parked) {
         parkCanonicalOffAnchor(fixture);
       }
-      const result = runWrapper(fixture, [...(parked ? [] : ["--dev-wrapper"]), command, "123"]);
+      const trace = join(fixture.root, "revisions.trace");
+      const args = [...(parked ? [] : ["--dev-wrapper"]), command, "123"];
+      const result = runWrapper(fixture, args, "linked", {
+        env: { ...fixture.env, GIT_TRACE2_EVENT: trace },
+      });
       expect(result.status).toBe(1);
+      const canonical = realpathSync(fixture.canonical);
+      const scans = jsonLines(trace).filter(
+        ({ event, argv }) => event === "start" && argv.includes("ls-tree") && argv.includes("-t"),
+      );
+      const canonicalScans = scans.filter(
+        ({ argv }) => argv.includes(canonical) && argv.includes("HEAD"),
+      );
+      expect(canonicalScans).toHaveLength(1);
+      const scansAt = (dir: string) =>
+        scans.filter(({ argv }) => argv.includes(join(dir, "scripts")));
+      expect(scansAt(fixture.linked)).toHaveLength(2);
+      expect(scansAt(canonical)).toHaveLength(parked ? 0 : 2);
       expect(result.stderr).toContain(
         parked
           ? "running wrapper code materialized from the refs/remotes/origin/main trust anchor"

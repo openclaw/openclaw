@@ -444,3 +444,45 @@ it("resolves a late Plivo request alias to the terminal snapshot after restart",
   expect(provider.hangupCalls).toHaveLength(1);
   expect(provider.startListeningCalls).toEqual([]);
 });
+
+it("restores open calls under new settings only after publication admits the call store", async () => {
+  const storePath = createTestStorePath();
+  await writeCallsToStore(storePath, [makePersistedCall({ answeredAt: Date.now() - 120_000 })]);
+  const admittedState = createVoiceCallStateRuntimeForTests();
+  let admitted = false;
+  const state: VoiceCallStateRuntime["state"] = {
+    ...admittedState,
+    openKeyedStoreV2: (options) => {
+      if (!admitted) {
+        throw new Error('Plugin "voice-call" runtime is no longer active.');
+      }
+      return admittedState.openKeyedStoreV2(options);
+    },
+  };
+  let publish = () => {};
+  const published = new Promise<void>((resolve) => {
+    publish = resolve;
+  });
+  const provider = new FakeProvider();
+  const config = normalizeVoiceCallConfig({
+    enabled: true,
+    provider: "plivo",
+    fromNumber: "+15550000000",
+    maxDurationSeconds: 60,
+  });
+  const manager = registerTestManagerCleanup(
+    new CallManager(config, storePath, undefined, state, () => published),
+  );
+  const initializing = manager.initialize(provider, "https://example.com/voice/webhook");
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
+  expect(provider.hangupCalls).toEqual([]);
+  expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(1);
+
+  admitted = true;
+  publish();
+  await initializing;
+  await expectExpired(manager, provider, storePath);
+});

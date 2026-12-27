@@ -281,11 +281,21 @@ stream. A truncated body must fail the download and leave the Gateway running.
 Retire it when the unpatched release passes the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
-The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958) processes
-and acknowledges `CB:status` so subsequent messages keep flowing. Verify that a
-receiving socket acknowledges a status and delivers the next message. Keep the
-separate directory-only socket check in `extensions/whatsapp/src/session.test.ts`,
-which verifies that the listener is removed.
+The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
+ships in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
+Run `extensions/whatsapp/src/baileys-status.test.ts` to check that a receiving
+socket acknowledges an empty status and delivers the next message, both live
+and after reconnecting. The directory-only check in
+`extensions/whatsapp/src/session.test.ts` verifies that the listener is removed.
+
+Before upgrading, check that the candidate connects to the
+[Crabline test server](https://github.com/openclaw/crabline/pull/410#issuecomment-7904250535).
+Crabline reported connection failures with 7.0.2 through 7.2.1. Check
+`extensions/whatsapp/src/creds-files.ts` and the account migration tests against
+the candidate’s file layout. Baileys 7.1.0 introduced
+[per-file backups](https://github.com/WhiskeySockets/Baileys/blob/v7.1.0/packages/baileys/src/Utils/use-multi-file-auth-state.ts#L143-L154).
+Version 7.2.0 added the
+[`message-secret` category](https://github.com/WhiskeySockets/Baileys/blob/v7.2.0/packages/baileys/src/Types/Auth.ts#L120).
 
 `ghostty-web@0.4.0` releases the selection manager’s document mousedown
 listener and retained target on disposal. It also adds an optional terminal
@@ -328,9 +338,11 @@ constructing a host Function. Execution remains in the target browser; ordinary
 functions, method shorthand, and async methods retain Playwright's normalization.
 The package extension supplies Acorn, and the root and browser plugin packages
 bundle the patched runtime for npm installs. Remove the patch, extension, and
-exact-version guard only after both repairs pass without the patch. Test
+exact-version guard only after both repairs pass without the patch.
+Run `pnpm test:e2e:browser-mcp` to check
 [callback serialization](https://github.com/microsoft/playwright/issues/42293)
-with host string compilation disabled.
+in Chromium with host string compilation disabled. The Browser MCP workflow
+runs the same callbacks on the pinned Bun build.
 
 The same Playwright patch removes graceful-fs's obsolete process-wide `cwd` and
 `chdir` cache. Importing the browser runtime leaves those functions owned by the

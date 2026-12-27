@@ -126,7 +126,7 @@ function NoticeBody(props: { text: string }) {
       class="chat-text chat-notice__body"
       dir={detectTextDirection(props.text)}
       markdown={props.text}
-      options={{ codeBlockChrome: "none" }}
+      options={{ codeBlockChrome: "none", codeBlockInteraction: "wrap" }}
     />
   );
 }

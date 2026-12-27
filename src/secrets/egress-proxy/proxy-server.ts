@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import type { ServerResponse, IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
@@ -47,6 +47,9 @@ import {
 
 const PROXY_AUTH_USERNAME = "openclaw";
 const PROXY_AUTH_REALM = "OpenClaw secret egress";
+const MAX_ENDED_TOKENS = 1024;
+const ACCESS_ENDED_BODY =
+  "Secret egress proxy access ended with the command that started this program. Start the program again.\n";
 
 export type SecretEgressProxyAuditEvent = {
   kind: "forwarded" | "refused";
@@ -111,6 +114,10 @@ function parseConnectTarget(rawTarget: string | undefined): ConnectTarget {
   return { hostname: normalizeHostname(target.hostname), port };
 }
 
+function hashToken(token: Buffer): string {
+  return createHash("sha256").update(token).digest("base64");
+}
+
 function parseBasicProxyToken(header: string | string[] | undefined): Buffer | undefined {
   if (typeof header !== "string") {
     return undefined;
@@ -137,9 +144,9 @@ function parseBasicProxyToken(header: string | string[] | undefined): Buffer | u
   return bytes.length === 32 && bytes.toString("base64url") === token ? bytes : undefined;
 }
 
-function sendProxyAuthRequired(socket: Duplex): void {
+function sendProxyAuthRequired(socket: Duplex, body: string): void {
   socket.end(
-    `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="${PROXY_AUTH_REALM}"\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(REFUSAL_BODY)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${REFUSAL_BODY}`,
+    `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="${PROXY_AUTH_REALM}"\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`,
   );
 }
 
@@ -265,6 +272,7 @@ export async function startSecretEgressProxyServer(params: {
       ? undefined
       : new Set(params.allowedHosts.map(normalizeHostname));
   const registrations = new Set<RegisteredProcess>();
+  const endedTokens = new Set<string>();
   const acquireBody = createSecretEgressBodyBudget();
   const sockets = new Set<Socket>();
   let stopped = false;
@@ -295,6 +303,10 @@ export async function startSecretEgressProxyServer(params: {
   };
   const revokeRegistration = (registered: RegisteredProcess) => {
     registrations.delete(registered);
+    endedTokens.add(hashToken(registered.token));
+    if (endedTokens.size > MAX_ENDED_TOKENS) {
+      endedTokens.delete(endedTokens.values().next().value!);
+    }
     registered.sentinelBindings.clear();
     registered.upstreamTlsAgent.destroy();
     registered.upstreamHttpAgent?.destroy();
@@ -344,6 +356,17 @@ export async function startSecretEgressProxyServer(params: {
       }
     }
     return "invalid-proxy-auth";
+  };
+
+  const authRefusalBody = (headers: IncomingHttpHeaders): string => {
+    const candidate = parseBasicProxyToken(headers["proxy-authorization"]);
+    const ended =
+      candidate &&
+      (endedTokens.has(hashToken(candidate)) ||
+        [...registrations].some(
+          (registered) => !registered.isActive() && timingSafeEqual(candidate, registered.token),
+        ));
+    return ended ? ACCESS_ENDED_BODY : REFUSAL_BODY;
   };
 
   const parseRequestTarget = (
@@ -510,13 +533,14 @@ export async function startSecretEgressProxyServer(params: {
     const authorization = authorize(request.headers);
     if (typeof authorization === "string") {
       auditUnsubstitutedRequest(host, authorization);
+      const body = authRefusalBody(request.headers);
       response.writeHead(407, {
         "Proxy-Authenticate": `Basic realm="${PROXY_AUTH_REALM}"`,
         Connection: "close",
-        "Content-Length": Buffer.byteLength(REFUSAL_BODY),
+        "Content-Length": Buffer.byteLength(body),
         "Content-Type": "text/plain; charset=utf-8",
       });
-      response.end(REFUSAL_BODY);
+      response.end(body);
       request.resume();
       return;
     }
@@ -551,7 +575,7 @@ export async function startSecretEgressProxyServer(params: {
       const authorization = authorize(request.headers);
       if (typeof authorization === "string") {
         auditUnsubstitutedRequest(target.hostname, authorization);
-        sendProxyAuthRequired(clientSocket);
+        sendProxyAuthRequired(clientSocket, authRefusalBody(request.headers));
         return;
       }
       ownResource(authorization, clientSocket);

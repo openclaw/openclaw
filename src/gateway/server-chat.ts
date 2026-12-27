@@ -22,6 +22,7 @@ import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agen
 import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
+import { STALLED_TURN_NOTICE_TEXT } from "../sessions/session-controller.watchdog-error.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import {
@@ -460,9 +461,11 @@ export function createAgentEventHandler({
               ? "timeout"
               : (readChatErrorKind(evt.data.errorKind) ??
                 resolveChatErrorKindFromError(evt.data.error));
-          const terminalAbortErrorMessage = readToolValidationErrorSummary(
-            evt.data.toolErrorSummary,
-          );
+          const terminalAbortErrorMessage =
+            readToolValidationErrorSummary(evt.data.toolErrorSummary) ??
+            (evt.data.errorNotice === STALLED_TURN_NOTICE_TEXT
+              ? STALLED_TURN_NOTICE_TEXT
+              : undefined);
           const terminalSuppressErrorNotice = evt.data.suppressErrorNotice === true;
           const terminalAssistantTranscriptIdempotencyKey = readStringValue(
             evt.data.assistantTranscriptIdempotencyKey,
