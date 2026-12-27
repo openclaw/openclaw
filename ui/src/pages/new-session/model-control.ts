@@ -148,8 +148,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 modelSelectionPolicy: result.modelSelectionPolicy,
                 catalog: result.models,
               });
-              this.applyModelSelection(selection);
+              this.applyModelSelection({ ...selection, thinkingLevel: this.thinkingLevel });
             }
+            this.reconcileCurrentThinking();
             this.restoringPreference = false;
             this.notify();
           }
@@ -173,6 +174,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 this.cyberAccessProgram = this.pendingPreference.cyberAccessProgram;
               }
             }
+            this.reconcileCurrentThinking();
             this.restoringPreference = false;
             this.updateMetadataState({ ...this.metadataState, status: "error" });
           }
@@ -523,6 +525,21 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return isDraftAccountModelAvailable(this.draftAccount, this.catalog, this.agentRuntime);
   }
 
+  private reconcileCurrentThinking() {
+    if (this.metadataState.retired) {
+      return;
+    }
+    this.reconcileThinkingLevel(
+      {
+        agent: this.pendingAgent,
+        defaults: this.pendingContext?.sessions.state.result?.defaults,
+        modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
+        catalog: this.catalog,
+      },
+      this.effectiveModel,
+    );
+  }
+
   private restorePreference() {
     const policy = this.metadataState.modelSelectionPolicy;
     const linkedModel =
@@ -589,6 +606,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.pendingSelectionGeneration = this.selectionGeneration;
     if (this.metadataState.status === "ready") {
       this.restorePreference();
+    } else if (this.metadataState.status === "error") {
+      this.reconcileCurrentThinking();
     }
     this.notify();
   }
@@ -640,6 +659,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         model: buildQualifiedChatModelValue(target.model, target.provider),
       };
     }
+    this.reconcileCurrentThinking();
     this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
     this.onDraftSelectionChange?.();
     this.notify();

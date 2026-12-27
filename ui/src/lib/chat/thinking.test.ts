@@ -7,6 +7,7 @@ import {
   resolveCurrentThinkingLevel,
   resolveThinkingCommandArgOptionsForSession,
   resolveThinkingLevelInput,
+  resolveThinkingProfileForSession,
 } from "./thinking.ts";
 
 type SelectParams = Parameters<typeof resolveChatThinkingSelectState>[0];
@@ -266,3 +267,115 @@ it("offers only confirmed effort levels and puts Ultra last once, regardless of 
     select({ session: { thinkingDefault: "medium", thinkingLevels: fallback } }).selection,
   ).toMatchObject({ kind: "anchored", index: 0, source: "default", displayLabel: "Default" });
 });
+
+it("uses confirmed catalog levels over a startup fallback roster with an auto runtime", () => {
+  const entry = model({
+    agentRuntime: { id: "harness", source: "implicit" },
+    thinkingLevels: ["low", "medium", "high"].map((id) => ({ id, label: id })),
+    thinkingDefault: "medium",
+  });
+  const session = {
+    ...sessionFor(entry),
+    agentRuntime: { id: "auto", source: "implicit" as const },
+    thinkingLevel: "high",
+    thinkingLevels: [
+      { id: "high", label: "high", fallback: true },
+      { id: "ultra", label: "ultra" },
+    ],
+  };
+  const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
+  expect(state.options.map(({ value }) => value)).toEqual(["low", "medium", "high"]);
+  expect(state.selection).toMatchObject({ kind: "anchored", value: "high", index: 2 });
+});
+
+it("uses a partially confirmed catalog over a startup fallback roster", () => {
+  const entry = model({
+    agentRuntime: { id: "harness", source: "implicit" },
+    thinkingLevels: [
+      { id: "off", label: "off", fallback: true },
+      { id: "low", label: "low" },
+      { id: "high", label: "high" },
+    ],
+  });
+  const session = {
+    ...sessionFor(entry),
+    agentRuntime: { id: "auto", source: "implicit" as const },
+    thinkingLevel: "high",
+    thinkingLevels: [
+      { id: "medium", label: "medium", fallback: true },
+      { id: "ultra", label: "ultra" },
+    ],
+  };
+  const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
+  expect(state.options.map(({ value }) => value)).toEqual(["low", "high"]);
+  expect(state.selection).toMatchObject({ kind: "anchored", value: "high", index: 1 });
+});
+
+it.each([{ ids: [] as string[] }, { ids: ["ultra"] }])(
+  "does not carry a placeholder default into recovered levels %j",
+  ({ ids }) => {
+    const entry = model({ thinkingLevels: ids.map((id) => ({ id, label: id })) });
+    const session = {
+      ...sessionFor(entry),
+      thinkingDefault: "medium",
+      thinkingLevels: [{ id: "medium", label: "medium", fallback: true }],
+    };
+    const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
+    expect(state.inherited.value).toBe("");
+  },
+);
+
+it.each([undefined, { agentRuntime: { id: "auto", source: "implicit" as const } }])(
+  "promotes levels of the inherited runtime, not the primary one, for session %j",
+  (session) => {
+    const levels = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+    const entry = model({
+      agentRuntime: { id: "primary", source: "model" },
+      thinkingLevels: levels(["low", "high"]),
+      runtimeChoices: [
+        {
+          agentRuntime: { id: "alternative", source: "model" },
+          thinkingLevels: levels(["low", "medium"]),
+        },
+      ],
+    });
+    const profile = resolveThinkingProfileForSession(
+      session,
+      {
+        modelProvider: entry.provider,
+        model: entry.id,
+        contextTokens: null,
+        agentRuntime: { id: "alternative", source: "defaults" },
+        thinkingLevels: [{ id: "high", label: "high", fallback: true }],
+      },
+      [entry],
+    );
+    expect(profile?.thinkingLevels?.map(({ id }) => id)).toEqual(["low", "medium"]);
+  },
+);
+
+it.each([
+  { configured: "high", expected: "high" },
+  { configured: "xhigh", expected: "medium" },
+])(
+  "recovers choices for a session that supplies only the default $configured",
+  ({ configured, expected }) => {
+    const entry = model({
+      thinkingLevels: ["low", "medium", "high"].map((id) => ({ id, label: id })),
+      thinkingDefault: "medium",
+    });
+    const session = { ...sessionFor(entry), thinkingDefault: configured };
+    const state = select({
+      catalog: [entry],
+      sessionsResult: roster(session, {
+        ...sessionFor(entry),
+        thinkingLevels: [
+          { id: "medium", label: "medium", fallback: true },
+          { id: "ultra", label: "ultra" },
+        ],
+      }),
+    });
+    expect(state.options.map(({ value }) => value)).toEqual(["low", "medium", "high"]);
+    expect(state.inherited.value).toBe(expected);
+  },
+);

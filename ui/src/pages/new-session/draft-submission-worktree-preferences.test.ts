@@ -389,7 +389,12 @@ it.each(["read", "save", "transport", "browser"] as const)(
 const acceptedWarnings = (warning: { mock: { calls: Parameters<typeof toast.showToast>[] } }) =>
   warning.mock.calls.filter(([notice]) => notice.message === acceptedNameWarning.message);
 
-const models = ["gpt-5.6-luna", "gpt-5.6-sol"].map((id) => ({ id, name: id, provider: "openai" }));
+const models = ["gpt-5.6-luna", "gpt-5.6-sol"].map((id) => ({
+  id,
+  name: id,
+  provider: "openai",
+  thinkingLevels: [{ id: "high", label: "high" }],
+}));
 const decodePreference = (entry: unknown) =>
   decodeIdentityPreferences({ "new-session.v1:main": entry });
 const hasPreference = (entry: unknown, key: string, value: string) =>

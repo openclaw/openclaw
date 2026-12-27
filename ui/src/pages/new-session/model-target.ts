@@ -118,9 +118,15 @@ export function resolveDraftModelControls(params: {
   );
   const entry = selectedTarget?.entry ?? defaultTarget?.entry;
   const contextWindow = selection.contextWindow || entry?.contextWindowDefault;
-  const thinkingProfile = resolveThinkingProfileForSession(
-    resolveDraftThinkingTarget(defaultTarget, policy?.restricted ? undefined : agent),
+  const inherited = resolveDraftInheritedThinking(
+    defaultTarget,
+    metadata.catalog,
+    policy?.restricted ? undefined : agent,
     policy?.restricted ? undefined : defaults,
+  );
+  const thinkingProfile = resolveThinkingProfileForSession(
+    inherited.session,
+    inherited.defaults,
     metadata.catalog,
   );
   const modelCatalogState: ChatModelCatalogState = {
@@ -179,6 +185,47 @@ function resolveDraftThinkingTarget(
     thinkingOptions: agent?.thinkingOptions,
     thinkingDefault: agent?.thinkingDefault ?? runtimeEntry?.thinkingDefault,
     thinkingLevel: selection?.thinkingLevel || undefined,
+  };
+}
+
+function resolveDraftInheritedThinking(
+  target: DraftModelTarget | null,
+  catalog: ModelCatalogEntry[],
+  agent?: GatewayAgentRow,
+  defaults?: SessionsListResult["defaults"],
+) {
+  const roster = resolveDraftThinkingTarget(target, agent);
+  const matchingDefaults =
+    defaults?.model === roster.model && defaults?.modelProvider === roster.modelProvider
+      ? defaults
+      : undefined;
+  const agentRuntime =
+    agent?.agentRuntime ?? matchingDefaults?.agentRuntime ?? target?.entry?.agentRuntime;
+  const row = resolveThinkingProfileForSession(
+    {
+      model: roster.model,
+      modelProvider: roster.modelProvider,
+      agentRuntime,
+    },
+    undefined,
+    catalog,
+  );
+  if (!row?.thinkingLevels) {
+    return { session: roster, defaults, unconfirmed: true };
+  }
+  const rosterDefault = agent?.thinkingDefault ?? matchingDefaults?.thinkingDefault;
+  const confirmed = row.thinkingLevels.some(
+    (level) => !level.fallback && level.id === rosterDefault,
+  );
+  return {
+    session: {
+      ...roster,
+      agentRuntime,
+      thinkingLevels: row.thinkingLevels,
+      thinkingOptions: undefined,
+      thinkingDefault: confirmed ? rosterDefault : row.thinkingDefault,
+    },
+    defaults: undefined,
   };
 }
 
@@ -320,6 +367,7 @@ export function reconcileDraftModelSelection(params: {
   thinkingLevel: string;
   fastMode?: FastMode;
   modelSwitch?: boolean;
+  confirmedThinkingOnly?: boolean;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
@@ -379,19 +427,32 @@ export function reconcileDraftModelSelection(params: {
   if (!params.thinkingLevel) {
     return { ...selection, thinkingLevel: "", repaired };
   }
+  const inherited = selected
+    ? undefined
+    : resolveDraftInheritedThinking(defaultTarget, params.catalog, agent, defaults);
   const thinkingProfile = resolveThinkingProfileForSession(
-    resolveDraftThinkingTarget(selectedTarget ?? defaultTarget, selected ? undefined : agent, {
-      agentRuntime: params.agentRuntime,
-    }),
-    selected ? undefined : defaults,
+    inherited?.session ??
+      resolveDraftThinkingTarget(selectedTarget, undefined, {
+        agentRuntime: params.agentRuntime,
+      }),
+    inherited?.defaults,
     params.catalog,
   );
-  const authoritativeLevels = thinkingProfile?.thinkingLevels;
+  const authoritativeLevels =
+    params.confirmedThinkingOnly && targetEntry && inherited?.unconfirmed
+      ? undefined
+      : thinkingProfile?.thinkingLevels;
   const normalizedThinking = normalizeThinkingOptionValue(params.thinkingLevel);
   const supported = authoritativeLevels?.some(
-    (level) => normalizeThinkingOptionValue(level.id) === normalizedThinking,
+    (level) =>
+      !(params.confirmedThinkingOnly && level.fallback) &&
+      normalizeThinkingOptionValue(level.id) === normalizedThinking,
   );
-  if (targetEntry?.reasoning === false || (authoritativeLevels !== undefined && !supported)) {
+  const rejected =
+    authoritativeLevels !== undefined || (params.confirmedThinkingOnly && targetEntry)
+      ? !supported
+      : targetEntry?.reasoning === false;
+  if (rejected) {
     return { ...selection, thinkingLevel: "", repaired: true };
   }
   return {
