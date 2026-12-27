@@ -52,6 +52,27 @@ const catalogParams = {
 const projectRows = (rows: readonly unknown[], fallback: ModelProviderConfig) =>
   rows.length ? fallback.models : [];
 
+async function requestBudgets(
+  model: NonNullable<ReturnType<ModelRegistry["find"]>>,
+): Promise<number[]> {
+  expect(model.api).toBe("anthropic-messages");
+  const anthropic = { ...model, api: "anthropic-messages" as const };
+  const budgets: number[] = [];
+  for (const reasoning of ["off", "max"] as const) {
+    const { params } = await buildAnthropicRequest(
+      anthropic,
+      { messages: [] },
+      resolveAnthropicTransportOptions(anthropic, { reasoning }),
+      "transport",
+      false,
+      false,
+    );
+    assert(params.max_tokens !== undefined);
+    budgets.push(params.max_tokens);
+  }
+  return budgets;
+}
+
 afterEach(() => {
   vi.useRealTimers();
   clearLiveCatalogCacheForTests();
@@ -183,21 +204,7 @@ describe("strict catalog acquisition", () => {
       const model = registry.find(providerId, id);
       assert(model);
       expect(model.maxTokens).toBe(expectedModelLimit);
-      const budgets: number[] = [];
-      for (const reasoning of ["off", "max"] as const) {
-        const anthropic = { ...model, api };
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          resolveAnthropicTransportOptions(anthropic, { reasoning }),
-          "transport",
-          false,
-          false,
-        );
-        assert(params.max_tokens !== undefined);
-        budgets.push(params.max_tokens);
-      }
-      expect(budgets).toEqual(expectedBudgets);
+      expect(await requestBudgets(model)).toEqual(expectedBudgets);
     },
   );
 
@@ -311,21 +318,7 @@ describe("strict catalog acquisition", () => {
       const model = registry.find(providerId, id);
       assert(model);
       expect(model).toMatchObject({ api, baseUrl: seedBaseUrl ?? baseUrl, maxTokens: 65_536 });
-      const budgets: number[] = [];
-      for (const reasoning of ["off", "max"] as const) {
-        const anthropic = { ...model, api };
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          resolveAnthropicTransportOptions(anthropic, { reasoning }),
-          "transport",
-          false,
-          false,
-        );
-        assert(params.max_tokens !== undefined);
-        budgets.push(params.max_tokens);
-      }
-      expect(budgets).toEqual(expected);
+      expect(await requestBudgets(model)).toEqual(expected);
     },
   );
 
