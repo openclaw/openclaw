@@ -8,14 +8,14 @@ const mocks = vi.hoisted(() => ({
   resolved: vi.fn(),
   started: vi.fn(),
   log: vi.fn(),
+  account: vi.fn((accountId: string) => ({ accountId, cfg })),
+  admit: vi.fn(({ runLocal }: { runLocal: () => Promise<unknown> }) => runLocal()),
 }));
+const exitCode = process.exitCode;
 const cfg = { channels: { matrix: { encryption: true } } };
 const client = {};
 
-vi.mock("./runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./runtime.js")>()),
-  getMatrixRuntime: () => ({ config: { current: () => cfg } }),
-}));
+vi.mock("openclaw/plugin-sdk/cli-state-owner", () => ({ runWithLocalStateOwner: mocks.admit }));
 vi.mock("./matrix/actions/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./matrix/actions/client.js")>()),
   withResolvedActionClient: mocks.resolved,
@@ -28,13 +28,7 @@ vi.mock("./matrix/direct-management.js", async (importOriginal) => ({
 }));
 vi.mock("./cli-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./cli-shared.js")>()),
-  resolveMatrixCliAccountContext: (accountId: string) => ({ accountId }),
-  runMatrixCliCommand: (async (options, command) => {
-    const result = await command.run();
-    return options.json
-      ? console.log(JSON.stringify(result))
-      : command.onText(result, options.verbose === true);
-  }) satisfies typeof import("./cli-shared.js").runMatrixCliCommand,
+  resolveMatrixCliAccountContext: mocks.account,
 }));
 
 const room = {
@@ -76,10 +70,34 @@ beforeEach(() => {
     directContentAfter: { "@peer:example.org": ["!dm:example.org"] },
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  process.exitCode = exitCode;
+  mocks.account.mockReset();
+  vi.restoreAllMocks();
+});
+
+it.each(["inspect", "repair"])("%s handles account errors in JSON and text", async (name) => {
+  const action = name === "inspect" ? "inspection" : "repair";
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const failure = new Error("\x1b[31munknown account\x1b[0m");
+  mocks.account.mockImplementation(() => {
+    throw failure;
+  });
+  await expect(run(name, "--json")).rejects.toBe(failure);
+  await run(name);
+  expect(error).toHaveBeenCalledExactlyOnceWith(`Direct room ${action} failed: unknown account`);
+  expect(process.exitCode).toBe(1);
+});
+
+it("skips account resolution when the Gateway owns state", async () => {
+  mocks.admit.mockRejectedValueOnce(new Error("owner refused"));
+  await expect(run("inspect", "--json")).rejects.toThrow("owner refused");
+  expect(mocks.account).not.toHaveBeenCalled();
+});
 
 it.each(["inspect", "repair"] as const)("%s client lifecycle and projection", async (name) => {
   const repair = name === "repair";
+  vi.spyOn(process.stdout, "write").mockImplementation(mocks.log);
   await run(name, repair ? "--verbose" : "--json");
   expect(repair ? mocks.started : mocks.resolved).toHaveBeenCalledWith(
     { accountId: "ops", cfg },
