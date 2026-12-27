@@ -146,6 +146,7 @@ const AGY_BACKEND_ERROR =
 const AGY_GENERATION_EXHAUSTED =
   /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
 const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
+const AGY_EXHAUSTED_START = `${AGY_EXECUTOR_PREFIX}A response attempt was discarded due to a generation error\n${AGY_EXHAUSTED_LINE}`;
 const AGY_CODED_START = /^[A-Z][A-Z_]*(?: \(|$)/;
 // The second line may still be streaming, so any prefix of it counts.
 const matchAgyNotice = (text: string) => {
@@ -159,7 +160,7 @@ const matchAgyNotice = (text: string) => {
 // ends `segment`, rather than a new reply or a silent wake-up.
 const continuesAgyError = (segment: string, next: string) => {
   const before = matchAgyNotice(segment)?.[1];
-  if (before === undefined || (next.trim() && mayBecomeAcpSilentText(next))) {
+  if (before === undefined) {
     return false;
   }
   // No error contains a blank line, and only the exhausted one has a second line.
@@ -180,7 +181,17 @@ const continuesAgyError = (segment: string, next: string) => {
       !/^\s*\n/.test(next)
     );
   }
+  if (body !== undefined && AGY_EXHAUSTED_START.startsWith(body)) {
+    return true;
+  }
+  // Antigravity writes codes in capitals like the silent token, so half a code outranks its start.
+  const chunk = next.trim();
+  const splitsCode = before.startsWith(AGY_EXECUTOR_PREFIX) && /[A-Z_]$/.test(segment);
+  const silent =
+    isSilentReplyText(plainSilentLine(next)) ||
+    (chunk && !splitsCode && chunk === chunk.toUpperCase() && mayBecomeAcpSilentText(next));
   return (
+    !silent &&
     body !== undefined &&
     !body.includes("⚠") &&
     (body.startsWith(AGY_EXECUTOR_PREFIX) ||
@@ -2083,7 +2094,13 @@ export async function runAcpHarnessAttempt(params: {
       outcome = await consumeAcpTurnStream(stream);
       assertActive();
       finishSegment();
-      backendError = takeBackendError(false);
+      const answered =
+        text.length > requestTextStart ||
+        toolUpdates.size > requestToolStart ||
+        outcome.terminalStatus === "cancelled" ||
+        promptStop.signal.aborted;
+      // A silent or empty continuation does not settle the error it was sent for.
+      backendError = takeBackendError(false) ?? (answered ? undefined : backendError);
     }
     decideSteerGate("closed");
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
