@@ -3,7 +3,7 @@ import type { ModelsListResult } from "../../../packages/gateway-protocol/src/sc
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot as publishedOwner } from "../../agents/prepared-model-catalog.js";
-import { ensureGatewayPreparedModelRuntimeReady } from "../../agents/prepared-model-runtime.js";
+import * as runtime from "../../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
@@ -13,6 +13,7 @@ import {
 import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
+import { catalogReplacementPending } from "./chat-metadata-model-list.js";
 import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
 import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
@@ -68,6 +69,7 @@ export async function prepareSessionModelsList({
       : undefined;
   return (currentConfig: OpenClawConfig) => {
     const { modelRef: turnModel, auth } = runtimeOwnership ?? {};
+    const owned = !scope?.turnModel?.unsupportedChat && (auth === "native" || turnModel);
     const projected =
       params.view !== "provider-config"
         ? {
@@ -122,7 +124,7 @@ export async function prepareSessionModelsList({
         discovered,
         cfg: currentConfig,
         agentId,
-        scope: scope && (auth === "native" || turnModel) ? { ...scope, turnModel } : scope,
+        scope: scope && owned ? { ...scope, turnModel } : scope,
         draft: params.sessionKey ? undefined : params.recordingTarget,
         operatorModelPolicy: presentation?.modelPolicy,
         result,
@@ -141,14 +143,13 @@ export async function prepareChatComposerMetadata(
 ) {
   const { agentId, sessionKey, requesterProfileId } = readScope;
   assertCurrent();
-  const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId });
-  void recovery.catch(() => undefined);
+  void runtime.ensureGatewayPreparedModelRuntimeReady({ agentId }).catch(() => undefined);
   const params = { agentId, sessionKey, view: "configured", preparedOnly: true } as const;
   const request = { agentId, requesterProfileId, readScope, includeManualSelection: true, params };
   const retained = await context.readPreparedModelsList?.(request, { retainedOnly: true });
-  if (!retained) {
-    await recovery;
-    assertCurrent();
+  assertCurrent();
+  if (!retained && catalogReplacementPending(context.getRuntimeConfig(), agentId)) {
+    throw new runtime.PreparedModelRuntimeOwnerNotPublishedError("Model catalog updating. Retry.");
   }
   const source = { context, client, publicationScope: readScope, assertCurrent };
   const read = await prepareSessionModelsList({ ...source, retained, request });

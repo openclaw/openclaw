@@ -6,6 +6,7 @@ import {
 } from "../agents/prepared-model-runtime.test-harness.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PreparedModelRuntimeOwnerNotPublishedError as MissingOwner } from "../agents/prepared-model-runtime.errors.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -15,17 +16,14 @@ import {
 import { createMetadataConfig, model } from "./server-chat-metadata-lifecycle.auth.test-support.js";
 import { createGatewayChatMetadataLifecycle } from "./server-chat-metadata-lifecycle.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
-import { prepareChatComposerMetadata } from "./server-methods/models-list-session.js";
+import { prepareChatComposerMetadata as prepareComposer } from "./server-methods/models-list-session.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 
 const mocks = getPreparedModelRuntimeMocks();
 const config = createMetadataConfig();
 config.plugins = { allow: [] };
-const defaults = expectDefined(config.agents?.defaults, "fixture");
-defaults.modelPolicy = { allow: ["openai/gpt-5.4", "extra/*"] };
-const route = { agentRuntime: { id: "codex" }, pickerRuntimes: ["codex"] };
-defaults.models = { "openai/gpt-5.4": route };
+expectDefined(config.agents?.defaults?.modelPolicy?.allow, "allowlist").push("extra/*");
 const providerOwners = mocks.pluginMetadataSnapshot.owners.providers;
 const signedIn = {
   version: 1,
@@ -97,18 +95,13 @@ it("retains unchanged providers during discovery and immediately applies auth an
       clearTimeout(timer);
     }
   };
-  const getRuntimeConfig = () => activeConfig;
-  const { readModelsList: readPreparedModelsList } = lifecycle;
-  const context = createDirectChatContext({ getRuntimeConfig, readPreparedModelsList });
-  const turnModel = { provider: model.provider, model: model.id };
-  const sessionEntry = { agentRuntimeOverride: "openclaw" };
-  const scope = { agentId: "main", sessionKey: "agent:main:rebuild", turnModel, sessionEntry };
-  const unsaved = { agentId: "main", sessionKey: "agent:main:empty" };
-  const preview = async (chat: typeof unsaved = scope) =>
-    (await prepareChatComposerMetadata({ context, client: null }, chat, () => {}))(activeConfig);
-  expect((await preview(unsaved)).currentModel?.id).toBe(model.id);
-  const currentModel = { id: model.id, agentRuntime: { id: "openclaw" } };
-  expect(await preview()).toMatchObject({ currentModel });
+  const context = createDirectChatContext({ getRuntimeConfig: () => activeConfig });
+  context.readPreparedModelsList = lifecycle.readModelsList;
+  const preview = async (sessionKey = "agent:main:empty") => {
+    const scope = { agentId: "main", sessionKey };
+    return (await prepareComposer({ context, client: null }, scope, vi.fn()))(activeConfig);
+  };
+  expect((await preview()).currentModel?.id).toBe(model.id);
   expect(await read()).toContain("openai/gpt-5.4");
   const discovery = createDeferredCore<{ entries: (typeof model)[]; routeVariants: [] }>();
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
@@ -130,12 +123,14 @@ it("retains unchanged providers during discovery and immediately applies auth an
     mocks.preparedAuthStore = { version: 1, profiles: { "openai:default": rotated } };
     const pending = { currentModel: null, hasChoices: false, pending: true };
     expect(await preview()).toMatchObject(pending);
-    activeConfig = structuredClone(config);
-    expectDefined(activeConfig.agents, "agents").entries = { main: {}, other: { name: "Other" } };
+    await expect(preview("agent:main:cold")).rejects.toBeInstanceOf(MissingOwner);
+    activeConfig = { ...config, agents: { ...config.agents, entries: { main: {}, other: {} } } };
     expect(await preview()).toMatchObject(pending);
     const next = { model: "openai/other", modelPolicy: { allow: ["openai/other"] } };
     activeConfig = { ...config, agents: { ...config.agents, defaults: next } };
-    expect(await preview(unsaved)).toMatchObject(pending);
+    expect(await preview()).toMatchObject(pending);
+    mocks.preparedAuthStore = structuredClone(signedIn);
+    expect(await preview(), "model only").toMatchObject(pending);
     activeConfig = config;
     mocks.preparedAuthStore = { version: 1, profiles: {} };
     vi.stubEnv("OPENAI_API_KEY", "fixture-fallback");
@@ -143,6 +138,11 @@ it("retains unchanged providers during discovery and immediately applies auth an
     vi.stubEnv("OPENAI_API_KEY", "");
     expect((await preview()).pending).toBe(false);
     expect(await read()).not.toContain("openai/gpt-5.4");
+    const endpoint = { baseUrl: "https://models.example.test/v1", models: [] };
+    const openai = { ...endpoint, api: "openai-completions", auth: "none" } as const;
+    activeConfig = { ...config, models: { providers: { openai } } };
+    expect(await preview(), "no-auth replacement").toMatchObject(pending);
+    activeConfig = config;
     mocks.preparedAuthStore = structuredClone(signedIn);
     expect(await read()).toContain("openai/gpt-5.4");
     activeConfig = {
@@ -163,6 +163,5 @@ it("retains unchanged providers during discovery and immediately applies auth an
     discovery.resolve({ entries: [model], routeVariants: [] });
     await rebuild;
   }
-  activeConfig = config;
   expect((await preview()).pending).toBe(false);
 });

@@ -452,22 +452,22 @@ describe("models.list plugin metadata handoff", () => {
         result.models.find((model) => `${model.provider}/${model.id}` === CLAUDE_MODEL)?.available,
       ).toBe(true);
       if (view === "configured" && !cliOnly) {
-        const cfg: OpenClawConfig = { agents: { entries: { main: { models: claudeModels() } } } };
+        const cfg = { agents: { entries: { main: { models: claudeModels() } } } };
         const context = createModelsListTestContext({ cfg, catalog: [] });
         context.readPreparedModelsList = async () => result;
-        const selected = async (model: string, unsupportedChat?: true) => {
+        const id = "claude-opus-5";
+        const selected = async (model = id, unsupportedChat?: true) => {
           const turnModel = { provider: "claude-cli", model, unsupportedChat };
           const scope = { agentId: "main", sessionKey: "agent:main:composer", turnModel };
-          return (await prepareComposer({ context, client: null }, scope, () => {}))(cfg);
+          return (await prepareComposer({ context, client: null }, scope, vi.fn()))(cfg);
         };
-        const id = "claude-opus-5";
         const currentModel = { provider: "anthropic", id, agentRuntime: { id: "claude-cli" } };
-        expect(await selected(id)).toMatchObject({ currentModel });
+        expect(await selected()).toMatchObject({ currentModel });
         const absent = { currentModel: null, recording: { supported: false } };
         expect(await selected("missing")).toMatchObject(absent);
         expect(await selected(id, true)).toMatchObject(absent);
         delete result.models[0]?.agentRuntime;
-        expect(await selected(id)).toMatchObject(absent);
+        expect(await selected()).toMatchObject(absent);
       }
     },
   );

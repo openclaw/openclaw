@@ -46,7 +46,6 @@ afterAll(async () => {
   minimalGatewayEnv?.restore();
 });
 
-const other = { id: "alternate", name: "Alternate" };
 const boundaryConfig = (missingOwner = false) =>
   ({
     agents: {
@@ -62,7 +61,7 @@ const boundaryConfig = (missingOwner = false) =>
       providers: {
         openai: {
           baseUrl: "https://openai.example.com/v1",
-          models: [{ id: "gpt-boundary", name: "GPT Boundary" }, other],
+          models: [{ id: "gpt-boundary", name: "GPT Boundary" }],
         },
       },
     },
@@ -132,15 +131,14 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
   }
   const sessionKey = "agent:main:composer";
   const compact = await rpcReq(gateway.ws, "chat.metadata", { sessionKey, mode: "composer" });
-  expect(compact.ok).toBe(true);
   const currentModel = { id: "gpt-boundary", provider: "openai" };
-  expect(compact.payload).toMatchObject({ currentModel, recording: { supported: false } });
-  const excluded = ["models", "accountSelection", "commands"];
-  expect(excluded.filter((key) => Object.hasOwn(compact.payload ?? {}, key))).toEqual([]);
+  const payload = { currentModel, recording: { supported: false } };
+  expect(compact).toMatchObject({ ok: true, payload });
   const full = await rpcReq(gateway.ws, "models.list", { sessionKey, view: "configured" });
   expect(full.payload?.models).toContainEqual(expect.objectContaining({ id: "alternate" }));
-  expect(JSON.stringify(compact.payload)).not.toContain("alternate");
-  expect(JSON.stringify(compact.payload).length).toBeLessThan(JSON.stringify(full.payload).length);
+  const body = JSON.stringify(compact.payload);
+  expect(body).not.toMatch(/alternate|"(models|accountSelection|commands)":/);
+  expect(body.length).toBeLessThan(JSON.stringify(full.payload).length);
   const publicationEvents = await import("../agents/prepared-model-runtime.publication-events.js");
   await writeGatewayConfig(boundaryConfig(true), true);
   publicationEvents.notifyPreparedModelRuntimePublication({ phase: "published" });

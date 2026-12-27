@@ -6,6 +6,7 @@ import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { resolveProviderEnvAuthLookupMaps } from "../../agents/model-auth-env-vars.js";
+import { hasSyntheticLocalProviderAuthConfig as hasLocalAuth } from "../../agents/model-auth-provider-config.js";
 import { buildAllowedModelSet } from "../../agents/model-selection-shared.js";
 import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
 import { getPendingPreparedModelRuntimeReplacement as pendingOwner } from "../../agents/prepared-model-catalog.js";
@@ -46,7 +47,7 @@ type ProviderIdentitySource = {
   providerPlugins: ReadonlyMap<string, readonly string[]>;
 };
 
-function providerIdentity(source: ProviderIdentitySource, provider: string): unknown {
+function providerIdentity(source: ProviderIdentitySource, provider: string, policy = true) {
   const { config, authStore } = source;
   const pluginIds = source.providerPlugins.get(provider) ?? [];
   const forProvider = <T>(entries: Record<string, T> | undefined) =>
@@ -76,7 +77,7 @@ function providerIdentity(source: ProviderIdentitySource, provider: string): unk
       modelSettings(config.agents?.defaults?.models),
       modelSettings(config.agents?.entries?.[source.agentId]?.models),
     ],
-    modelPolicy: [
+    modelPolicy: policy && [
       config.agents?.defaults?.modelPolicy,
       config.agents?.entries?.[source.agentId]?.modelPolicy,
     ],
@@ -89,6 +90,13 @@ function providerIdentity(source: ProviderIdentitySource, provider: string): unk
       entries: pluginIds.map((id) => config.plugins?.entries?.[id]),
     },
   };
+}
+
+export function catalogReplacementPending(config: OpenClawConfig, agentId: string) {
+  const agentDir = resolveEffectiveAgentDir(config, agentId);
+  const pending = pendingOwner({ config, agentId, agentDir });
+  void pending?.catch(() => undefined);
+  return Boolean(pending);
 }
 
 export function retainPublishedModelsList(
@@ -143,14 +151,12 @@ export function retainPublishedModelsList(
       const { config, agentId, authStore } = current;
       const scope = (cfg: OpenClawConfig) => [cfg.plugins, cfg.models?.mode];
       const shared = recording && isDeepStrictEqual(scope(config), scope(previous.config));
-      const agentDir = shared && resolveEffectiveAgentDir(config, agentId);
-      const replacement = agentDir && pendingOwner({ config, agentId, agentDir });
-      if (!replacement) {
+      if (!shared || !catalogReplacementPending(config, agentId)) {
         return pending;
       }
-      void replacement.catch(() => undefined);
       const configured = config.models?.providers ?? {};
-      const keys = Object.keys(configured).filter((id) => configured[id]?.apiKey);
+      const local = (provider: string) => hasLocalAuth({ cfg: config, provider });
+      const keys = Object.keys(configured).filter((id) => configured[id]?.apiKey || local(id));
       const profiles = Object.values(authStore.profiles).map(({ provider }) => provider);
       const env = collectConfigRuntimeEnvVars(config);
       const present = (key: string) => normalizeOptionalSecretInput(process.env[key]) ?? env[key];
@@ -162,9 +168,9 @@ export function retainPublishedModelsList(
       const policy = { cfg: config, agentId, catalog: [], defaultProvider: DEFAULT_PROVIDER };
       const allowed = buildAllowedModelSet({ ...policy, manifestPlugins: metadataSnapshot });
       const providers = new Set([...allowed.allowedKeys].map((ref) => ref.split("/", 1)[0]));
-      const now = { ...previous, authStore, config: { ...config, agents: previous.config.agents } };
+      const now = { ...previous, ...current };
       const changed = (id: string) =>
-        !isDeepStrictEqual(providerIdentity(previous, id), providerIdentity(now, id));
+        !isDeepStrictEqual(providerIdentity(previous, id, false), providerIdentity(now, id, false));
       const visible = (id: string) => allowed.allowAny || providers.has(id);
       const rotating = [...candidates].filter((id) => visible(id) && changed(id));
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;

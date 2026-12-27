@@ -2,6 +2,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as preparedModelCatalog from "../agents/prepared-model-catalog.js";
 import type { PublishedModelCatalogOwnerCandidate } from "../agents/prepared-model-catalog.types.js";
+import * as runtime from "../agents/prepared-model-runtime.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   callInProcessGatewayTool,
@@ -269,8 +270,20 @@ describe("local gateway request context", () => {
     expect(readOwner).toHaveBeenCalledTimes(2);
     expect(recheckNativeLogin).toHaveBeenCalledOnce();
     const params = { sessionKey: "agent:main:local", mode: "composer" };
-    const rpc = () => dispatchGatewayMethodInProcessRaw("chat.metadata", params);
-    expect(await withConfig(cfg, rpc)).toMatchObject({ ok: true, payload: { currentModel: null } });
+    const read = (query: Record<string, unknown>) =>
+      withConfig(cfg, () => dispatchGatewayMethodInProcessRaw("chat.metadata", query));
+    using recover = vi.spyOn(runtime, "ensureGatewayPreparedModelRuntimeReady");
+    const invalid = [{ includeModels: false }, { ifRevision: "old" }, { authProfileId: "a:b" }];
+    for (const query of [{ mode: "composer" }, ...invalid.map((p) => Object.assign(p, params))]) {
+      expect(await read(query)).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+    }
+    expect(recover).not.toHaveBeenCalled();
+    recover.mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce(new Error("Busy"));
+    readOwner.mockReturnValueOnce(undefined);
+    const error = { code: "UNAVAILABLE", retryable: true };
+    expect(await read(params)).toMatchObject({ ok: false, error });
+    expect(await read(params)).toMatchObject({ ok: true, payload: { currentModel: null } });
+    expect(recover).toHaveBeenCalledWith({ agentId: "main" });
     expect(recheckNativeLogin).toHaveBeenCalledTimes(2);
     expect(loadOwner).not.toHaveBeenCalled();
     loadOwner.mockRestore();

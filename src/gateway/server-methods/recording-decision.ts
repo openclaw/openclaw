@@ -134,7 +134,7 @@ export function recordingDecision(input: {
   const worker = cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker";
   if (nativeAuth) {
     const runtime = resolveSessionCatalogRuntime(session);
-    const row = catalog.models.find((m) => m.id === turn?.model && m.provider === turn.provider);
+    const row = turn && findSelectedCatalogEntry({ catalog: catalog.models, ...turn });
     if (!row || !runtime) {
       return unavailable;
     }

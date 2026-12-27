@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError as SupersededError } from "../../agents/prepared-model-runtime.errors.js";
-import * as runtime from "../../agents/prepared-model-runtime.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -269,28 +268,6 @@ async function publishFixture(
 }
 
 describe("chat metadata ownership", () => {
-  it("rejects invalid composer selectors before preparation and retries unavailable catalogs", () =>
-    withMetadataFixture(async ({ context, request }) => {
-      const sessionKey = "agent:main:composer";
-      const load = vi.fn(async () => ({ models: [] }));
-      context.readPreparedModelsList = load;
-      const invalid = expect.objectContaining({ code: "INVALID_REQUEST" });
-      const read = (params: object = { sessionKey }) => request({ ...params, mode: "composer" });
-      const conflicts = [{ includeModels: false }, { ifRevision: "old" }, { authProfileId: "a:b" }];
-      for (const params of [{}, ...conflicts.map((p) => Object.assign({ sessionKey }, p))]) {
-        expect(await read(params)).toHaveBeenCalledExactlyOnceWith(false, undefined, invalid);
-      }
-      expect(load).not.toHaveBeenCalled();
-      load.mockRejectedValueOnce(new runtime.PreparedModelRuntimeOwnerNotPublishedError("Busy"));
-      const starting = expect.objectContaining({ code: "UNAVAILABLE", retryable: true });
-      expect(await read()).toHaveBeenCalledExactlyOnceWith(false, undefined, starting);
-      using recover = vi.spyOn(runtime, "ensureGatewayPreparedModelRuntimeReady");
-      recover.mockRejectedValueOnce(new Error("Retry later"));
-      expect((await read()).mock.calls).toMatchObject([[true, { currentModel: null }]]);
-      expect(load).toHaveBeenLastCalledWith(expect.anything(), { retainedOnly: true });
-      expect(recover).toHaveBeenCalledWith({ agentId: "main" });
-    }));
-
   it.for([
     { includeModels: false, first: "response" },
     { includeModels: true, first: "placement" },

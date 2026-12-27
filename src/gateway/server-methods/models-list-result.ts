@@ -33,6 +33,7 @@ import {
   supportsRecordingInput,
   supportsRecordingRuntime,
 } from "../../agents/model-input.js";
+import { splitTrailingAuthProfile as splitProfile } from "../../agents/model-ref-profile.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -808,14 +809,18 @@ export async function prepareModelsListResult({
               const row = snapshotEntries.find(matches) ?? { id, name, provider };
               const variants = preparedCatalog.variantsOf(row) ?? snapshotEntries.filter(matches);
               if (native) {
-                const entry = variants.find((v) => matches(v) && v.nativeRuntime === preferred);
+                const { profile } = splitProfile(id);
+                const entry = variants.find(
+                  (v) => v.nativeRuntime === preferred && splitProfile(v.id).profile === profile,
+                );
                 if (!entry || entry.inference?.chat === false) {
                   return undefined;
                 }
                 const auth = { availability: undefined, routeResolution: null };
                 const audio = entry.inference?.audioInput !== false;
                 const input = entry.input?.filter((kind) => audio || kind !== "audio");
-                return { ...projectPublic(entry, auth, preferred), input };
+                const logical = { ...entry, id, name, provider };
+                return { ...projectPublic(logical, auth, preferred), input };
               }
               const asRow =
                 owner === projector ? projectPublic : createPublicProjector(owner, catalog);

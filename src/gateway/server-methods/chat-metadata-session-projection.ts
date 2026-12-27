@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelChoice } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
 import type { PreparedAgentCredentialModes } from "../../agents/agent-auth-credential-modes.js";
@@ -382,7 +383,8 @@ export function projectSessionModelCatalog(
       (!model.agentRuntime || model.agentRuntime.id === "openclaw") &&
       configuredWorkerModels.has(identityKey(model));
     const renderedSelection =
-      model.provider === renderedModel?.provider && model.id === renderedModel.model;
+      model.id === renderedModel?.model &&
+      normalizeProviderId(model.provider) === normalizeProviderId(renderedModel.provider);
     if (!configuredWorkerModel && ((!nativeAuth && !ambientWorkerModel) || !renderedSelection)) {
       return model;
     }
