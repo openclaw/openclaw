@@ -321,7 +321,7 @@ export type CronJobState = Omit<
     reports?: number;
     repairId?: string;
   }[];
-  /** Failed runs since the last run that did not fail. Only jobs with a trigger keep it. */
+  /** Failed payload runs since the last successful completion. Only jobs with a trigger keep it. */
   consecutiveRunErrors?: number;
   failureAlertIncident?: {
     signature?: string;

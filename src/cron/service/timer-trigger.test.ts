@@ -73,6 +73,52 @@ it("holds retry notifications when a trigger with failed runs is removed", () =>
   expect(holdsFailureNotificationForRetry(job, {}, "server_error")).toBe(true);
 });
 
+it.each([
+  { name: "skipped run", outcome: { status: "skipped", executionStarted: false }, count: 2 },
+  {
+    name: "failed required delivery",
+    outcome: { status: "ok", deliveryAttempted: true, delivered: false },
+    count: 2,
+  },
+  { name: "successful completion", outcome: { status: "ok", delivered: true }, count: undefined },
+  {
+    name: "interruption after possible writes",
+    outcome: {
+      status: "error",
+      errorClassification: { kind: "aborted" },
+      hadPotentialSideEffects: true,
+    },
+    count: 2,
+  },
+] as const)("uses the saved payload failure streak correctly after $name", ({ outcome, count }) => {
+  const job = makeJob("every");
+  job.trigger = { script: "return { fire: true }" };
+  job.delivery = { mode: "announce", channel: "telegram", to: "1", bestEffort: false };
+  job.failureAlert = { after: 2, channel: "telegram", to: "2" };
+  job.state.consecutiveErrors = 0;
+  job.state.consecutiveRunErrors = 2;
+  const state = createCronRegressionState({
+    storePath: "test-cron.json",
+    nowMs: () => endedAt,
+    runIsolatedAgentJob: async () => ({ status: "ok" }),
+  });
+  const deferredNotifications: DeferredCronNotifications = [];
+  applyJobResult(
+    state,
+    job,
+    { executionStarted: true, errorReason: undefined, ...outcome, startedAt, endedAt },
+    { deferredNotifications },
+  );
+  expect(job.state.consecutiveRunErrors).toBe(count);
+  if (outcome.status === "error") {
+    expect(deferredNotifications).toEqual([]);
+  } else if ("deliveryAttempted" in outcome) {
+    expect(deferredNotifications).toMatchObject([
+      { kind: "failure-alert", payload: { text: expect.stringContaining("couldn’t deliver") } },
+    ]);
+  }
+});
+
 describe("resolveTransientCronRetryDecision", () => {
   it.each(["at", "every"] as const)(
     "keeps the overload cause and emits a plain warning after possible writes for %s jobs",

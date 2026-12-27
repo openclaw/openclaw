@@ -208,6 +208,7 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const countedPayloadFailure = runFailed && !opts.replacedOneShot && triggerFired(job);
   const learning =
     keepsLearning(job) &&
     !opts.replaySchedule &&
@@ -238,13 +239,10 @@ export function applyJobResult(
     result.delivery?.resolved,
     result.triggerEval?.fired !== false,
   );
-  if (result.status !== "error") {
-    delete job.state.consecutiveRunErrors;
-  }
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
-      if (triggerFired(job)) {
+      if (countedPayloadFailure) {
         job.state.consecutiveRunErrors = (job.state.consecutiveRunErrors ?? 0) + 1;
       }
     }
@@ -256,6 +254,7 @@ export function applyJobResult(
     job.state.consecutiveErrors = 0;
     job.state.consecutiveSkipped = 0;
     if (completionStatus === "succeeded") {
+      delete job.state.consecutiveRunErrors;
       job.state.lastFailureAlertAtMs = undefined;
     }
   }
@@ -331,6 +330,7 @@ export function applyJobResult(
         alertConfig,
         result,
         completionStatus,
+        countedPayloadFailure,
         terminalOneShot,
         pendingTransientRetry,
         previousAlertNotDelivered,

@@ -1167,6 +1167,7 @@ export function finalizeCronFailureNotifications(
       startedAt: number;
     };
     completionStatus: CronCompletionStatus;
+    countedPayloadFailure?: boolean;
     terminalOneShot?: boolean;
     pendingTransientRetry?: boolean;
     previousAlertNotDelivered?: boolean;
@@ -1215,7 +1216,7 @@ export function finalizeCronFailureNotifications(
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
         // Quiet checks reset the shared count, not the failed runs.
-        (triggerFired(params.job) && params.job.state.consecutiveRunErrors) || 0,
+        (params.countedPayloadFailure && params.job.state.consecutiveRunErrors) || 0,
         params.result.hadPotentialSideEffects ? 1 : 0,
       ),
       streakCount,
