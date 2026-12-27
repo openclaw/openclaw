@@ -36,7 +36,6 @@ import {
 } from "./cli-session-history.merge-aggregates.js";
 
 const INDEX_INSERT_BATCH_ROWS = 65;
-const INDEX_ORDINAL_BATCH_ROWS = 256;
 const INDEX_INSERT_BATCH_BYTES = 1024 * 1024;
 
 function isClaudeCliAssistantImport(role: string | null, metadata: string | null): boolean {
@@ -72,7 +71,6 @@ export class CliSessionHistoryIndex {
   private localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
-  private merging = false;
   private expanded = false;
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
@@ -88,7 +86,7 @@ export class CliSessionHistoryIndex {
       ordinal INTEGER`;
     // sqlite-allow-raw -- Reconstructible temporary schema; no canonical writes or durability.
     this.database
-      .exec(`PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = OFF; PRAGMA cache_size = -2048;
+      .exec(`PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -2048;
       CREATE TABLE messages (${columns}); CREATE TABLE imports (${columns});
       CREATE TABLE floors (role TEXT NOT NULL, text TEXT NOT NULL, minimum_order INTEGER NOT NULL, PRIMARY KEY(role,text));
       CREATE INDEX match_external ON messages(external_key, id);
@@ -212,7 +210,6 @@ export class CliSessionHistoryIndex {
   }
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
-    this.startMerge();
     for (let offset = 0; offset < messages.length; offset += INDEX_INSERT_BATCH_ROWS) {
       let aggregateIds: number[] | undefined;
       const rows = messages
@@ -305,15 +302,6 @@ export class CliSessionHistoryIndex {
     this.pendingImportBytes = 0;
   }
 
-  private startMerge(): void {
-    this.flushImports();
-    if (!this.merging) {
-      this.merging = true;
-      // sqlite-allow-raw -- Reconstructible temporary index; no canonical writes or durability.
-      this.database.exec("SAVEPOINT merge");
-    }
-  }
-
   mark(): void {
     this.marked = {
       imports: this.nextImport,
@@ -322,24 +310,37 @@ export class CliSessionHistoryIndex {
   }
 
   rewind(): void {
-    // sqlite-allow-raw -- Undoes this private index's own merge; no canonical writes.
-    this.database.exec("ROLLBACK TO merge; RELEASE merge");
-    executeSqliteQuerySync(
-      this.database,
-      this.db.deleteFrom("imports").where("id", ">=", this.marked.imports),
-    );
+    runSqliteImmediateTransactionSync(this.database, () => {
+      for (const table of [
+        "messages",
+        "floors",
+        "coverage_aggregates",
+        "coverage_segments",
+      ] as const) {
+        executeSqliteQuerySync(this.database, this.db.deleteFrom(table));
+      }
+      executeSqliteQuerySync(
+        this.database,
+        this.db.deleteFrom("imports").where("id", ">=", this.marked.imports),
+      );
+    });
     this.nextImport = this.marked.imports;
     this.nativeToolResultImports.length = this.marked.imports;
     this.nativeTurns = new ChatTurnVisibility(this.marked.nativeTurns);
     this.localRuns = new ChatTurnVisibility();
     this.nextLocal = 0;
-    this.merging = false;
     this.expanded = false;
     this.hasAggregates = false;
   }
 
   finish(covered?: ReadonlyMap<number, number>): void {
-    this.startMerge();
+    this.flushImports();
+    runSqliteImmediateTransactionSync(this.database, () => this.merge(covered), {
+      slowTransactionHoldMs: Infinity,
+    });
+  }
+
+  private merge(covered?: ReadonlyMap<number, number>): void {
     executeSqliteQuerySync(
       this.database,
       this.db
@@ -512,23 +513,21 @@ export class CliSessionHistoryIndex {
           .orderBy("id")
           .limit(INDEX_INSERT_BATCH_ROWS),
       ).rows;
-      runSqliteImmediateTransactionSync(this.database, () => {
-        for (const imported of batch) {
-          if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
-            if (this.hasAggregates) {
-              this.noteImportedCoverage(imported);
-            }
-            this.insertMessage({
-              ...imported,
-              id: this.nextLocal++,
-              payload: null,
-              import_ref: imported.id,
-              consumed: 1,
-            });
-            this.expanded = true;
+      for (const imported of batch) {
+        if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
+          if (this.hasAggregates) {
+            this.noteImportedCoverage(imported);
           }
+          this.insertMessage({
+            ...imported,
+            id: this.nextLocal++,
+            payload: null,
+            import_ref: imported.id,
+            consumed: 1,
+          });
+          this.expanded = true;
         }
-      });
+      }
     }
     this.coverage.release();
     let selected = executeSqliteQuerySync(
@@ -542,13 +541,8 @@ export class CliSessionHistoryIndex {
       }
     }
     const order = this.expanded ? orderCliHistoryRows(selected) : selected;
-    for (let offset = 0; offset < order.length; offset += INDEX_ORDINAL_BATCH_ROWS) {
-      const end = Math.min(order.length, offset + INDEX_ORDINAL_BATCH_ROWS);
-      runSqliteImmediateTransactionSync(this.database, () => {
-        for (let ordinal = offset; ordinal < end; ordinal++) {
-          this.assignOrdinal({ id: order[ordinal]!.id, ordinal });
-        }
-      });
+    for (const [ordinal, row] of order.entries()) {
+      this.assignOrdinal({ id: row.id, ordinal });
     }
     this.count = order.length;
   }

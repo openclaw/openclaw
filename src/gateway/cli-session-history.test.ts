@@ -933,5 +933,23 @@ it.each([
     .filter((key) => typeof key === "string" && key.startsWith("cli-assistant:"));
   expect(keys).toEqual(retained.map((key) => `cli-assistant:${key}`));
   expect(merged).toEqual(expect.arrayContaining(imported.slice(1)));
+
+  const index = new CliSessionHistoryIndex();
+  try {
+    const build = () => {
+      index.appendLocal(localMessages.map((message, offset) => ({ message, seq: offset + 1 })));
+      index.finish();
+      return Array.from(index.rows(0, index.count));
+    };
+    for (const message of imported) {
+      index.appendImported(message);
+    }
+    index.mark();
+    const built = build();
+    index.rewind();
+    expect(build()).toEqual(built);
+  } finally {
+    index.close();
+  }
   expect(merged.filter((message) => readRecord(message).role === "user")).toHaveLength(userCount);
 });
