@@ -87,9 +87,10 @@ class ChatControllerStreamReplayTest {
       id: String,
       callId: String,
       phase: String = "start",
+      event: String = "agent",
     ) {
       controller.handleGatewayEvent(
-        "agent",
+        event,
         buildJsonObject {
           put("sessionKey", JsonPrimitive(owner.sessionKey))
           put("runId", JsonPrimitive(id))
@@ -971,6 +972,38 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun delayedLegacyResultCannotRecreateATerminalRunsTool() =
+    runTest {
+      for (kind in listOf("lifecycle-end", "session-end")) {
+        withPendingRunReplay {
+          assertTrue(send("z-original"))
+          tool("z-original", "late-call")
+          assertEquals(1, controller.toolActivities.value.size)
+          terminal("z-original", kind)
+          assertTrue(controller.toolActivities.value.isEmpty())
+          for (event in listOf("agent", "session.tool")) {
+            tool("z-original", "late-call", "result", event)
+            assertTrue("$kind: $event", controller.toolActivities.value.isEmpty())
+          }
+        }
+      }
+    }
+
+  @Test
+  fun remoteCompletionBeforeTheFirstToolFrameKeepsOnlyTheOngoingRun() =
+    runTest {
+      withPendingRunReplay {
+        assertTrue(send("local"))
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote","other"],"hasActiveRun":true}}""")
+        terminal("remote", "chat-final")
+        tool("remote", "shared", "result", "session.tool")
+        tool("other", "shared", "result", "session.tool")
+        assertEquals(listOf("other"), controller.toolActivities.value.map { it.runId })
+        assertEquals(1, controller.pendingRunCount.value)
+      }
+    }
+
+  @Test
   fun concurrentRunsKeepReusedToolIdsAndTheirOwnCompletion() =
     runTest {
       withPendingRunReplay {
@@ -1047,6 +1080,161 @@ class ChatControllerStreamReplayTest {
       assertEquals(true, completed.isError)
       assertEquals(runId, completed.runId)
       assertEquals(ChatDiffStat(added = 8, removed = 2), completed.liveDiff)
+    }
+
+  @Test
+  fun unidentifiedToolResultOnlySettlesAnExistingLegacyCall() =
+    runTest {
+      val start = """{"stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"legacy"}}"""
+      val result = """{"stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"legacy","result":"finished"}}"""
+      for (pending in listOf(false, true)) {
+        withPendingRunReplay {
+          if (pending) assertTrue(send("local"))
+          controller.handleGatewayEvent("agent", result)
+          assertTrue(controller.toolActivities.value.isEmpty())
+
+          controller.handleGatewayEvent("agent", start)
+          val started = controller.pendingToolCalls.value.single()
+          controller.handleGatewayEvent("agent", result)
+          assertTrue(controller.pendingToolCalls.value.isEmpty())
+          assertEquals(started.copy(isComplete = true, result = "finished"), controller.toolActivities.value.single())
+        }
+      }
+    }
+
+  @Test
+  fun subscribedToolResultsRequireTheActiveRunOfTheSelectedSessionWithoutALocalSend() =
+    runTest {
+      val controller = loadController(ScriptedGateway(json))
+      val active = """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["remote"]}}"""
+      val result = """{"sessionKey":"main","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call","args":{"command":"check report"},"isError":true,"result":"refused"}}"""
+      controller.handleGatewayEvent("session.tool", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+      controller.handleGatewayEvent("sessions.changed", active)
+      assertEquals("remote", controller.selectedActiveRunPresentation.value.runId)
+      controller.handleGatewayEvent("agent", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+      val fields = json.parseToJsonElement(result).jsonObject
+      for ((field, value) in listOf("runId" to "other", "sessionKey" to "elsewhere", "agentId" to "other", "sessionId" to "retired", "sessionKey" to null, "runId" to null)) {
+        val invalid = if (value == null) fields - field else fields + (field to JsonPrimitive(value))
+        controller.handleGatewayEvent("session.tool", JsonObject(invalid).toString())
+        assertTrue(field, controller.toolActivities.value.isEmpty())
+      }
+
+      controller.handleGatewayEvent("session.tool", result)
+      val tool = controller.toolActivities.value.single()
+      assertEquals("remote", tool.runId)
+      assertEquals(JsonPrimitive("check report"), tool.args?.get("command"))
+      assertEquals("refused", tool.result)
+      assertTrue(tool.isComplete)
+      assertEquals(0, controller.pendingRunCount.value)
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+      controller.handleGatewayEvent("session.tool", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+      controller.onDisconnected("offline")
+      controller.handleGatewayEvent("session.tool", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+    }
+
+  @Test
+  fun advertisedAndLocalToolsRetireIndependently() =
+    runTest {
+      withPendingRunReplay {
+        assertTrue(send("local"))
+        assertTrue(send("second"))
+        tool("local", "shared")
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
+        val start = """{"sessionKey":"${owner.sessionKey}","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"shared"}}"""
+        controller.handleGatewayEvent("session.tool", start)
+        assertEquals(
+          setOf("local", "remote"),
+          controller.pendingToolCalls.value
+            .map { it.runId }
+            .toSet(),
+        )
+        controller.handleGatewayEvent("agent", """{"stream":"assistant","data":{"text":"Legacy reply"}}""")
+        controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"start","name":"read","toolCallId":"legacy"}}""")
+        terminal("second", "lifecycle-end")
+        assertEquals("Legacy reply", controller.streamingAssistant.value?.text)
+        assertEquals(3, controller.pendingToolCalls.value.size)
+        terminal("local", "lifecycle-end")
+        assertNull(controller.streamingAssistant.value)
+        assertEquals(
+          "remote",
+          controller.pendingToolCalls.value
+            .single()
+            .runId,
+        )
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":[],"hasActiveRun":false}}""")
+        controller.handleGatewayEvent("session.tool", start)
+        assertTrue(controller.toolActivities.value.isEmpty())
+      }
+    }
+
+  @Test
+  fun liveToolResultCapturesCommandArgsAndErrorTextFromSessionTool() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondChatSend(status = "started")
+      val controller = loadController(gateway)
+      assertTrue(controller.sendMessageAwaitAcceptance("run command", "off", emptyList()))
+      val runId = requireNotNull(gateway.lastRunId)
+
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"item","data":{"itemId":"tool:call-1","toolCallId":"call-1","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running"}}""",
+      )
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"call-1","args":{}}}""",
+      )
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","ts":11,"stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call-1","args":{"command":"openclaw workboard add"},"isError":true,"result":{"content":[{"type":"text","text":"tool-guard: refused"}]}}}""",
+      )
+
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      val completed = controller.toolActivities.value.single()
+      assertTrue(completed.isComplete)
+      assertEquals(true, completed.isError)
+      assertEquals(JsonPrimitive("openclaw workboard add"), completed.args?.get("command"))
+      assertEquals("tool-guard: refused", completed.result)
+
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"call-1","args":{}}}""",
+      )
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"item","data":{"itemId":"tool:call-1","toolCallId":"call-1","kind":"tool","phase":"start","title":"Exec","status":"running"}}""",
+      )
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      assertEquals(completed, controller.toolActivities.value.single())
+
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","ts":12,"stream":"tool","data":{"phase":"result","name":"mcp_search","toolCallId":"call-2","isError":true,"result":{"status":"failed","error":"upstream timeout"}}}""",
+      )
+      val codexFailed = controller.toolActivities.value.single { it.toolCallId == "call-2" }
+      assertTrue(codexFailed.isComplete)
+      assertEquals(true, codexFailed.isError)
+      assertEquals("""{"status":"failed","error":"upstream timeout"}""", codexFailed.result)
+
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call-3","result":{"text":" ","isError":true},"text":"","output":"access denied"}}""",
+      )
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"call-3","args":{"command":"check report"}}}""",
+      )
+      val fallback = controller.toolActivities.value.single { it.toolCallId == "call-3" }
+      assertTrue(fallback.isComplete)
+      assertEquals(JsonPrimitive("check report"), fallback.args?.get("command"))
+      assertEquals("access denied", fallback.result)
+      assertEquals(true, fallback.isError)
     }
 
   @Test

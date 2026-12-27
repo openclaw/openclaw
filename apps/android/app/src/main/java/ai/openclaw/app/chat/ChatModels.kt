@@ -273,6 +273,7 @@ data class ChatPendingToolCall(
   val runId: String? = null,
   /** Stable across provisional-to-canonical run ownership changes. */
   val presentationId: String? = null,
+  val result: String? = null,
 )
 
 data class ChatDiffStat(

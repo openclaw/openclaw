@@ -22,7 +22,7 @@ class ChatUnifiedToolActivityTest {
   private fun result(
     id: String,
     run: String = "run",
-    output: String = "output",
+    output: String? = "output",
   ): ChatMessage = ChatMessage("result-$run-$id", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity(id, id, null, output, false))), 3, runId = run)
 
   private fun timeline(
@@ -252,9 +252,12 @@ class ChatUnifiedToolActivityTest {
 
   @Test fun completedWorkDoesNotReappearAsALiveDuplicate() {
     val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
-    val rows = timeline(listOf(user, result("read"), answer), listOf(first.copy(isComplete = true)), runs = 0).items
-    assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
-    assertTrue(rows.filterIsInstance<ChatTimelineItem.ToolActivity>().isEmpty())
+    val completed = first.copy(isComplete = true)
+    for (live in listOf(completed, completed.copy(isError = true, result = "stale failure"))) {
+      val rows = timeline(listOf(user, result("read"), answer), listOf(live), runs = 0).items
+      assertEquals(1, rows.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+      assertTrue(rows.filterIsInstance<ChatTimelineItem.ToolActivity>().isEmpty())
+    }
   }
 
   @Test fun acknowledgementRekeyDoesNotRetainTheProvisionalRow() {
@@ -425,7 +428,7 @@ class ChatUnifiedToolActivityTest {
     val commentary = ChatMessage("commentary", "assistant", listOf(ChatMessageContent(text = "Checking again")), 2, runId = "run", phase = "commentary")
     val args = Json.parseToJsonElement("""{"path":"README.md"}""").jsonObject
     val group =
-      timeline(listOf(user, call("first"), commentary, call("second"), result("read")), listOf(first.copy(args = args)))
+      timeline(listOf(user, call("first"), commentary, call("second"), result("read")), listOf(first.copy(args = args, result = "live output")))
         .items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
         .single()
@@ -434,5 +437,38 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf(null, "output"), group.tools.map { it.activity.result })
     assertEquals(listOf(args, null), group.tools.map { it.activity.arguments })
     assertTrue(group.liveTools.getValue("run:read" to "read").isComplete)
+  }
+
+  @Test fun liveToolResultProjectsCommandAndErrorUntilDurableHistoryReplacesIt() {
+    val args = Json.parseToJsonElement("""{"command":"openclaw workboard add"}""").jsonObject
+    val failed =
+      second.copy(
+        args = args,
+        isError = true,
+        isComplete = true,
+        result = "tool-guard: refused",
+      )
+
+    fun projected(messages: List<ChatMessage>) =
+      timeline(messages, listOf(failed))
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity
+
+    val liveTool = projected(listOf(user))
+    assertEquals("openclaw workboard add", completedCommandText(liveTool))
+    assertEquals("command: openclaw workboard add", liveTool.detail)
+    assertTrue(liveTool.hasFailedOutcome)
+    assertEquals("tool-guard: refused", completedToolResultPresentation(liveTool).output)
+
+    for (output in listOf("durable output", null)) {
+      val durableTool = projected(listOf(user, result("exec", output = output)))
+      assertEquals(output, durableTool.result)
+      assertFalse(durableTool.hasFailedOutcome)
+      assertEquals("openclaw workboard add", completedCommandText(durableTool))
+    }
   }
 }

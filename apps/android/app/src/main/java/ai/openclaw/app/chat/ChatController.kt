@@ -3712,6 +3712,12 @@ class ChatController internal constructor(
       val telemetry = synchronized(liveRunTelemetryLock) { liveRunTelemetryByRunId.toMap() }
       val liveLocalRunIds = localRunIds.filterTo(mutableSetOf()) { telemetry[it]?.terminal != true }
       val liveAdvertisedRunIds = rawAdvertisedRunIds.filter { telemetry[it]?.terminal != true }
+      val retiredTools =
+        turnToolCallsById.keys.removeAll { (owner, _) ->
+          owner != null && owner.runId !in localRunIds && !unresolvedRepliesByRunId.containsKey(owner.runId) &&
+            (session?.hasActiveRun == false || owner.runId !in liveAdvertisedRunIds)
+        }
+      if (retiredTools) publishPendingToolCalls()
       val selectedRunId =
         resolvePreferredActiveRunId(
           localRunIds = liveLocalRunIds,
@@ -4256,8 +4262,8 @@ class ChatController internal constructor(
             handleSessionObserverEvent(payloadJson)
           }
 
-          "agent" -> {
-            handleAgentEvent(payloadJson)
+          "agent", "session.tool" -> {
+            handleAgentEvent(payloadJson, sessionTool = event == "session.tool")
           }
 
           "question.requested" -> {
@@ -7114,6 +7120,11 @@ class ChatController internal constructor(
           val wasTimedOut = runId != null && timedOutRunIds.remove(runId)
           if (runId != null && runId == lastHandledTerminalRunId) return
           if (runId != null && !isOwned && !wasTimedOut) {
+            val owner = liveRunOwner(runId)
+            if (owner != null && ownsSelectedSessionRun(owner, payload)) {
+              retireRunTelemetry(runId)
+              publishRunPresentation()
+            }
             val hasLocalRun =
               synchronized(pendingRuns) { pendingRuns.isNotEmpty() } || unresolvedRepliesByRunId.isNotEmpty()
             if (!hasLocalRun) {
@@ -7446,12 +7457,12 @@ class ChatController internal constructor(
     val terminalRunId =
       payload
         .nonBlankString("runId")
-        ?.takeIf { phase == "end" || phase == "error" }
+        ?.takeIf { eventKey == _sessionKey.value && (phase == "end" || phase == "error") }
     val terminalWasLocal = terminalRunId?.let(::isLocallyOwnedRun) == true
-    val terminalWasAdvertised = terminalRunId?.let { it in advertisedRunIds() } == true
-    val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised)
+    val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalRunId in advertisedRunIds())
     val applied =
       synchronized(gatewayScopeApplyLock) {
+        if (settlesSelectedRun) retireRunTelemetry(terminalRunId)
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
@@ -7463,10 +7474,8 @@ class ChatController internal constructor(
       }
     acknowledgeUnreadIfNeeded(applied.key, applied, requireActive = true)
     if (!settlesSelectedRun) return
-    val settledRunId = terminalRunId
-    if (!entry.hasActiveRunMetadata) retireRunTelemetry(settledRunId)
     if (terminalWasLocal) {
-      clearPendingRun(settledRunId)
+      clearPendingRun(terminalRunId)
     } else {
       publishRunPresentation()
     }
@@ -7500,7 +7509,25 @@ class ChatController internal constructor(
 
   private fun ownsLiveRunTelemetry(runId: String): Boolean = isLocallyOwnedRun(runId) || runId in advertisedRunIds()
 
-  private fun handleAgentEvent(payloadJson: String) {
+  private fun ownsSelectedSessionRun(
+    run: ChatRunOwner,
+    payload: JsonObject,
+  ): Boolean {
+    val owner = run.owner
+    if (owner.gatewayStableId == null || payload.nonBlankString("sessionKey") != owner.sessionKey) return false
+    if (payload.nonBlankString("agentId")?.let { it != owner.agentId } == true) return false
+    if (payload.nonBlankString("sessionId")?.let { it != _sessionId.value } == true) return false
+    if (isLocallyOwnedRun(run.runId)) return true
+    val session = currentSelectedSession() ?: return false
+    return historyWindow?.owner == currentHistoryOwner() && session.ownerAgentId == owner.agentId &&
+      (session.sessionId == null || session.sessionId == _sessionId.value) &&
+      session.hasActiveRun != false && run.runId in session.activeRunIds.orEmpty()
+  }
+
+  private fun handleAgentEvent(
+    payloadJson: String,
+    sessionTool: Boolean,
+  ) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
     val sessionKey = payload["sessionKey"].asStringOrNull()?.trim()
     if (!sessionKey.isNullOrEmpty() && sessionKey != _sessionKey.value) return
@@ -7509,6 +7536,7 @@ class ChatController internal constructor(
     if (projection != null && projection.owner != currentChatComposerRoutingOwner()) return
 
     val stream = payload["stream"].asStringOrNull()
+    if (sessionTool && (stream != "tool" || runId == null)) return
     val data = payload["data"].asObjectOrNull()
     if (stream == "usage") {
       val usageRunId = runId?.takeIf(::ownsLiveRunTelemetry) ?: return
@@ -7549,7 +7577,7 @@ class ChatController internal constructor(
       return
     }
 
-    if (runId != null && !isLocallyOwnedRun(runId)) return
+    if (!sessionTool && runId != null && !isLocallyOwnedRun(runId)) return
     when (stream) {
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
@@ -7565,7 +7593,9 @@ class ChatController internal constructor(
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
+          if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           val existing = turnToolCallsById[owner to toolCallId]
+          if (existing?.isComplete == true && activity.phase != "end") return
           turnToolCallsById[owner to toolCallId] =
             (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
           publishPendingToolCalls()
@@ -7581,44 +7611,50 @@ class ChatController internal constructor(
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
+          if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
+          if (sessionTool && (owner == null || !ownsSelectedSessionRun(owner, payload))) return
           val key = owner to toolCallId
           val existing = turnToolCallsById[key]
+          if (existing == null && phase == "result" && (runId == null || owner == null)) return
+          val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")
+          val args = data["args"].asObjectOrNull()
           val updated =
             when (phase) {
               "start" -> {
-                ChatPendingToolCall(
-                  toolCallId = toolCallId,
-                  name = name,
-                  args = data.get("args").asObjectOrNull(),
-                  startedAtMs = existing?.startedAtMs ?: ts,
-                  isError = null,
-                  liveDiff = existing?.liveDiff,
-                  activity = existing?.activity,
-                  presentationId = existing?.presentationId ?: "${owner?.runId.orEmpty()}:$toolCallId",
-                )
+                if (call.isComplete) {
+                  call.copy(args = mergeToolArgs(args, call.args))
+                } else {
+                  call.copy(name = name, args = mergeToolArgs(call.args, args))
+                }
               }
 
               "result" -> {
-                existing?.copy(isComplete = true, isError = data["isError"].asBooleanOrNull() ?: existing.isError)
+                val result = data["result"]
+                val resultError = data["isError"].asBooleanOrNull() ?: result.asObjectOrNull()?.get("isError").asBooleanOrNull()
+                val rawResult =
+                  toolResultText(result)
+                    ?: toolResultText(data["text"])
+                    ?: toolResultText(data["output"])
+                    ?: result.asObjectOrNull()?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
+                call.copy(
+                  name = name,
+                  args = mergeToolArgs(call.args, args),
+                  result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
+                  isComplete = true,
+                  isError = resultError ?: call.isError,
+                )
               }
 
               "input_delta" -> {
-                val diff = parseChatDiffStat(data["diff"]) ?: return
-                existing?.copy(name = name, liveDiff = diff)
-                  ?: ChatPendingToolCall(
-                    toolCallId = toolCallId,
-                    name = name,
-                    startedAtMs = ts,
-                    liveDiff = diff,
-                    presentationId = "${owner?.runId.orEmpty()}:$toolCallId",
-                  )
+                if (call.isComplete) return
+                call.copy(name = name, liveDiff = parseChatDiffStat(data["diff"]) ?: return)
               }
 
               else -> {
                 return
               }
             }
-          if (updated != null) turnToolCallsById[key] = updated
+          turnToolCallsById[key] = updated
           publishPendingToolCalls()
         }
       }
@@ -8138,7 +8174,8 @@ class ChatController internal constructor(
     // legacy output after navigation or a delayed acknowledgement.
     if (owner == null || owner != currentChatComposerRoutingOwner()) return
     if (synchronized(pendingRuns) { pendingRuns.isNotEmpty() }) return
-    clearLiveRunUi()
+    streamingAssistantState.value = null
+    if (turnToolCallsById.keys.removeAll { it.first == null }) publishPendingToolCalls()
   }
 
   private fun clearPendingRuns(
@@ -9650,7 +9687,7 @@ private fun boundedToolText(
 private fun toolResultText(element: JsonElement?): String? =
   when (element) {
     is JsonPrimitive -> {
-      element.contentOrNull
+      element.contentOrNull?.takeIf(String::isNotBlank)
     }
 
     is JsonArray -> {
@@ -9666,7 +9703,7 @@ private fun toolResultText(element: JsonElement?): String? =
     }
 
     is JsonObject -> {
-      element["text"].asStringOrNull() ?: element["content"].asStringOrNull()
+      element.nonBlankString("text") ?: toolResultText(element["content"])
     }
 
     else -> {
@@ -9674,7 +9711,16 @@ private fun toolResultText(element: JsonElement?): String? =
     }
   }
 
-private fun toolDetail(args: JsonObject?): String? {
+private fun mergeToolArgs(
+  existing: JsonObject?,
+  incoming: JsonObject?,
+): JsonObject? {
+  if (incoming == null || incoming.isEmpty()) return existing
+  if (existing == null || existing.isEmpty()) return incoming
+  return JsonObject(existing + incoming)
+}
+
+internal fun toolDetail(args: JsonObject?): String? {
   if (args == null) return null
   val keys = listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description")
   return keys.firstNotNullOfOrNull { key ->

@@ -1968,8 +1968,8 @@ private fun ChatMessageList(
       row = session,
       transcript = transcriptAnchor,
     )
-  val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
-  val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
+  val toolBridge = remember(fullMessageOwner, selectionGeneration, gatewayOffline) { if (gatewayOffline) null else LiveToolActivityBridge() }
+  val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge?.update(history.toolScope, pendingToolCalls).orEmpty() }
   var expandedWorkKeys by rememberSaveable(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
@@ -3130,18 +3130,20 @@ private fun CompletedCommandOutput(tool: ChatToolActivity) {
   ) {
     SelectionContainer {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(
-            text = nativeString("\$"),
-            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
-            color = ClawTheme.colors.textMuted,
-          )
-          Text(
-            text = completedCommandText(tool, singleLine = false).orEmpty(),
-            modifier = Modifier.weight(1f),
-            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
-            color = ClawTheme.colors.text,
-          )
+        completedCommandText(tool, singleLine = false)?.takeIf(String::isNotBlank)?.let { commandText ->
+          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+              text = nativeString("\$"),
+              style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+              color = ClawTheme.colors.textMuted,
+            )
+            Text(
+              text = commandText,
+              modifier = Modifier.weight(1f),
+              style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+              color = ClawTheme.colors.text,
+            )
+          }
         }
         resultPresentation.output?.let { result ->
           Text(

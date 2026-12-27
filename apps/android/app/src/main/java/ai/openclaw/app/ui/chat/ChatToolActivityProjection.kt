@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.toolDetail
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
 
 /** A presentation-only bridge: history remains the owner of output and reconnect recovery. */
@@ -73,9 +74,11 @@ internal fun PreparedChatHistory.projectToolActivity(
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null
-    val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
-    if (folded && !alert) return@forEach
     val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
+    if (folded) {
+      val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true && key !in hiddenOwner?.settledToolKeys.orEmpty()
+      if (!alert) return@forEach
+    }
     val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
@@ -85,17 +88,20 @@ internal fun PreparedChatHistory.projectToolActivity(
     val tools = group.tools.toMutableList()
     val displayCall = unwrapToolCallForDisplay(call.name, call.args)
     if (index < 0) {
-      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, true)))
+      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, activityPrepared = call.activity != null)))
       index = tools.lastIndex
     }
     val entry = tools[index]
     val tool = entry.activity
+    val hasDurableResult = key in group.settledToolKeys
     tools[index] =
       entry.copy(
         activity =
           tool.copy(
+            detail = tool.detail ?: toolDetail(displayCall.args),
+            result = if (hasDurableResult) tool.result else call.result,
             arguments = tool.arguments ?: displayCall.args,
-            isError = tool.isError || call.isError == true,
+            isError = tool.isError || (!hasDurableResult && call.isError == true),
             activity =
               if (call.activity?.status in setOf("blocked", "failed", "skipped")) {
                 call.activity
@@ -106,7 +112,7 @@ internal fun PreparedChatHistory.projectToolActivity(
               },
           ),
       )
-    groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (key in group.settledToolKeys) call.copy(isComplete = true) else call))
+    groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (hasDurableResult) call.copy(isComplete = true) else call))
   }
   groups.replaceAll { _, group ->
     val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }
