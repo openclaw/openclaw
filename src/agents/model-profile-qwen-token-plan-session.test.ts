@@ -133,7 +133,9 @@ function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
   }
   async function checkCopiedClear(stream: StreamFn, original: unknown) {
     assert(original && typeof original === "object");
-    expect(await send(stream, (body) => structuredClone(body))).toEqual(original);
+    const copied = await send(stream, (body) => structuredClone(body));
+    // A copy must also keep the serialized field order for prompt caches.
+    expect(JSON.stringify(copied)).toBe(JSON.stringify(original));
     const annotated = await send(stream, async (body) => {
       assert(body && typeof body === "object");
       return { ...body, note: "added" };
@@ -423,6 +425,17 @@ it.each([
     null,
   ],
   ["qwen", "qwen4-max", "high", binaryTemplate, templateWithClear, templateWithClear, null],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    binaryTemplate,
+    clearEffort,
+    { chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" } },
+    null,
+    undefined,
+    templateLow,
+  ],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5-pro", "high", highOnly, explicitMax, {}, "high"],
@@ -639,7 +652,21 @@ it.each([
     "off",
     "extra_body",
     binaryTemplate,
-    { ...clearEffort, chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" } },
+    {
+      ...clearEffort,
+      chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high", language: "en" },
+    },
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    "extra_body",
+    binaryTemplate,
+    clearEffort,
+    undefined,
+    { ...clearEffort, chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" } },
+    templateLow,
   ],
   ["qwen-token-plan", "qwen4-max", "high", "extra_body", binaryTemplate, templateWithClear],
   [
@@ -703,6 +730,7 @@ it.each([
     body,
     thinkingLevelMap?: typeof hiddenUpper,
     expected: Record<string, unknown> = body,
+    templateParams?: typeof templateLow,
   ) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
@@ -713,7 +741,7 @@ it.each([
       compat,
       thinkingLevelMap,
     });
-    const extraParams = { [key]: body };
+    const extraParams = { ...templateParams, [key]: body };
     const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
       provider: model.provider,
       modelId: model.id,
@@ -727,6 +755,17 @@ it.each([
     const completion = captureCompletion(model, reasoning);
     const payload = await completion.send(stream);
     expect(payload).toMatchObject(expected);
+    if (templateParams) {
+      const changed = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return {
+          ...input,
+          chat_template_kwargs: { enable_thinking: true, reasoning_effort: "low" },
+        };
+      });
+      expect(changed).toMatchObject({ ...templateOff, ...clearEffort });
+      expect(changed).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+    }
     if (expected.reasoning_effort === null) {
       await completion.checkCopiedClear(stream, payload);
       if (providerId === "qwen" || providerId === "qwen-token-plan") {

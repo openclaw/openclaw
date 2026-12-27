@@ -24,7 +24,7 @@ export function wrapProviderPayloadHook(
 export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverrides");
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  [copiedPayloadOverrides]?: WeakMap<object, () => void>;
+  [copiedPayloadOverrides]?: WeakMap<object, (original: Record<string, unknown>) => void>;
 };
 
 export function streamWithPayloadPatch(
@@ -48,8 +48,8 @@ export function streamWithPayloadPatch(
           if (replacement && replacement !== payload) {
             patchPayload(replacement);
             const restore = patchOptions?.[copiedPayloadOverrides]?.get(replacement);
-            if (restore && reconcileEdit) {
-              restore();
+            if (restore && reconcileEdit && edited) {
+              restore(edited);
               reconcileEdit(replacement, () => patchPayload(replacement));
             }
           } else if (originalOnPayload && reconcileEdit && edited) {

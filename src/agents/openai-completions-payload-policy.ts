@@ -64,26 +64,33 @@ function restoreCopiedClear(
   const bodyTemplate = asOptionalRecord(body.chat_template_kwargs);
   const configured = bodyTemplate ?? template;
   const input = asOptionalRecord(payload.chat_template_kwargs);
-  const enabled = configured?.enable_thinking;
-  const keepTemplate = input && configured && input.enable_thinking === enabled;
   const keepTop =
     Object.hasOwn(body, "enable_thinking") && payload.enable_thinking === body.enable_thinking;
-  return () => {
+  return (original: Record<string, unknown>) => {
     payload.reasoning_effort = null;
     if (keepTop && Object.hasOwn(payload, "enable_thinking")) {
       payload.enable_thinking = body.enable_thinking;
     }
-    const output = asOptionalRecord(payload.chat_template_kwargs);
-    if (keepTemplate && output) {
-      // Applying the selected off state can remove the nested effort even
-      // when the copy retained an explicit template and its thinking switch.
+    const validated = asOptionalRecord(payload.chat_template_kwargs);
+    if (input && configured && validated) {
+      // A standalone template inherits the provider switch. A template in
+      // extra_body replaces it entirely. Compare with the switch the hook saw.
+      const hasSwitch = Object.hasOwn(configured, "enable_thinking");
+      const enabled =
+        bodyTemplate || hasSwitch
+          ? configured.enable_thinking
+          : asOptionalRecord(original.chat_template_kwargs)?.enable_thinking;
+      if (input.enable_thinking !== enabled) {
+        return;
+      }
+      const output = { ...validated };
       if (
         Object.hasOwn(configured, "reasoning_effort") &&
         input.reasoning_effort === configured.reasoning_effort
       ) {
         output.reasoning_effort = configured.reasoning_effort;
       }
-      if (Object.hasOwn(configured, "enable_thinking")) {
+      if (hasSwitch) {
         output.enable_thinking = enabled;
       } else if (bodyTemplate) {
         delete output.enable_thinking;
@@ -95,6 +102,12 @@ function restoreCopiedClear(
       ) {
         delete output.preserve_thinking;
       }
+      // Reinsert removed fields in their original order for prompt caching.
+      // Never restore a field the provider dropped outside this policy.
+      const keys = new Set([...Object.keys(input), ...Object.keys(output)]);
+      payload.chat_template_kwargs = Object.fromEntries(
+        [...keys].filter((key) => Object.hasOwn(output, key)).map((key) => [key, output[key]]),
+      );
     }
   };
 }
@@ -124,7 +137,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     // Carry only clears the copy retained, scoped to this request and object.
     const copiedClears =
       extraBody?.reasoning_effort === null && options?.onPayload
-        ? new WeakMap<object, () => void>()
+        ? new WeakMap<object, ReturnType<typeof restoreCopiedClear>>()
         : undefined;
     const policyOptions = copiedClears
       ? { ...options, [copiedPayloadOverrides]: copiedClears }
