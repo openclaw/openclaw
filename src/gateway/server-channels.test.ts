@@ -411,8 +411,8 @@ describe("server-channels auto restart", () => {
         new Promise<void>((resolve) => {
           setTimeout(resolve, stableChannelRunMs + 1_000);
         });
-      const startAccount = vi.fn(async () => {
-        attemptsAtStart.push(readAccount(manager)?.reconnectAttempts ?? 0);
+      const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
+        attemptsAtStart.push(ctx.getStatus().reconnectAttempts ?? 0);
         if (delayedPhase === "run" && attemptsAtStart.length === 3) {
           await delay();
           throw new Error("stable run ended");
@@ -1245,13 +1245,16 @@ describe("server-channels auto restart", () => {
     { update: "snapshot", counts: [], expected: 0 },
     { update: "explicit", counts: [1], expected: 1 },
     { update: "reset", counts: [1, 0], expected: 0 },
+    { update: "changed snapshot", counts: [12], expected: 12 },
   ])(
     "keeps terminal retries separate from supervisor restarts with $update updates",
     async ({ update, counts, expected }) => {
       const attemptsAtStart: number[] = [];
+      const pluginAttempts: Array<number | undefined> = [];
       let attemptsAfterEcho: number | undefined;
       const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
         attemptsAtStart.push(readAccount(manager)?.reconnectAttempts ?? 0);
+        pluginAttempts.push(ctx.getStatus().reconnectAttempts);
         if (attemptsAtStart.length === 1) {
           throw new Error("initial disconnect");
         }
@@ -1262,7 +1265,9 @@ describe("server-channels auto restart", () => {
         ctx.setStatus({ ...ctx.getStatus(), running: true, lifecycle: "ready" });
         attemptsAfterEcho = readAccount(manager)?.reconnectAttempts;
         for (const reconnectAttempts of counts) {
-          ctx.setStatus({ accountId: ctx.accountId, reconnectAttempts });
+          const patch =
+            update === "changed snapshot" ? ctx.getStatus() : { accountId: ctx.accountId };
+          ctx.setStatus({ ...patch, reconnectAttempts });
         }
         ctx.setStatus({ ...ctx.getStatus(), terminalDisconnect: true, lifecycle: "blocked" });
         ctx.setStatus({ ...ctx.getStatus(), running: false, lifecycle: "stopped" });
@@ -1273,6 +1278,7 @@ describe("server-channels auto restart", () => {
       await vi.advanceTimersByTimeAsync(20);
 
       expect(attemptsAtStart).toEqual([0, 1]);
+      expect(pluginAttempts).toEqual([0, 1]);
       if (update !== "omitted") {
         expect(attemptsAfterEcho).toBe(1);
       }

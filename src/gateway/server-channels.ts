@@ -709,7 +709,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                     () =>
                       startAccount({
                         ...accountContext,
-                        getStatus: getTaskStatus,
                         setStatus: setTaskStatus,
                         invalidateDirectoryCache: () =>
                           resetDirectoryCache({ cfg, channel: channelId, accountId: id }),
@@ -842,15 +841,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 releaseRouteHandoff(store, id, routeHandoff);
               }
             });
-          function getTaskStatus(): ChannelAccountSnapshot {
-            const status = accountContext.getStatus();
-            if (!status.reconnectAttempts || taskReconnectAttempts !== undefined) {
-              return status;
-            }
-            const taskStatus = { ...status };
-            delete taskStatus.reconnectAttempts;
-            return taskStatus;
-          }
           function setTaskStatus(patch: ChannelAccountSnapshot) {
             if (!isCurrentTask()) {
               return getRuntime(channelId, id);
@@ -859,7 +849,14 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               ? sanitizeAbortedTaskStatusPatch(patch, getRuntime(channelId, id))
               : patch;
             if (Object.hasOwn(safePatch, "reconnectAttempts")) {
-              taskReconnectAttempts = safePatch.reconnectAttempts;
+              const current = getRuntime(channelId, id);
+              const copiesRestartState =
+                Object.hasOwn(safePatch, "restartPending") &&
+                safePatch.restartPending === current.restartPending &&
+                safePatch.reconnectAttempts === current.reconnectAttempts;
+              if (!copiesRestartState) {
+                taskReconnectAttempts = safePatch.reconnectAttempts;
+              }
             }
             const next = setRuntime(channelId, id, safePatch);
             if (
