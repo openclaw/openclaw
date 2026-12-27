@@ -1,7 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { getRuntimeConfig } from "../config/io.js";
-import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
+import {
+  captureSessionEntryMetadataRead,
+  captureSessionEntrySourceAssertion,
+} from "../config/sessions/session-entry-source-authority.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveInboundMediaReference } from "../media/media-reference.js";
 import { readMediaBuffer } from "../media/store.js";
@@ -21,6 +24,12 @@ import {
 } from "./http-image-response.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { authorizeControlUiSessionOwnerReadRequestOrReply } from "./http-utils.js";
+import {
+  prepareSessionMutationFacts,
+  type PreparedSessionSourceFacts,
+  type SessionFactsRead,
+} from "./session-sharing-preparation.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 const CHANNEL_AVATAR_CACHE_MAX_ENTRIES = 128;
 
@@ -111,8 +120,17 @@ export async function handleChannelAvatarHttpRequest(
     return true;
   }
 
-  const serve = async (reference: string | undefined, assertCurrent?: () => void) => {
-    assertCurrent?.();
+  const getConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
+  const serve = async (
+    reference: string | undefined,
+    assertCurrent: () => void,
+    canRead: () => boolean = () => true,
+  ) => {
+    assertCurrent();
+    if (!canRead()) {
+      sendSessionReadForbidden(res);
+      return true;
+    }
     if (!reference) {
       res.setHeader("cache-control", "no-store");
       respondNotFound(res);
@@ -122,8 +140,14 @@ export async function handleChannelAvatarHttpRequest(
     let image: HttpImageRepresentation | undefined;
     try {
       image = await loadChannelAvatar(sessionKey, reference);
-    } catch {}
-    assertCurrent?.();
+    } catch {
+      // The media may have expired or been pruned after the session row was written.
+    }
+    assertCurrent();
+    if (!canRead()) {
+      sendSessionReadForbidden(res);
+      return true;
+    }
     if (!image) {
       res.setHeader("cache-control", "no-store");
       respondNotFound(res);
@@ -141,6 +165,7 @@ export async function handleChannelAvatarHttpRequest(
     const origin = sessionDeliveryOrigin(entry);
     const reference = origin?.avatar;
     const assertCurrent = () => {
+      requestAuth.assertCurrent();
       const current = source.readCurrent();
       if (
         current?.sessionId !== entry?.sessionId ||
@@ -153,24 +178,94 @@ export async function handleChannelAvatarHttpRequest(
     return serve(
       matchesChannelAvatarSender(requestUrl.searchParams, origin) ? reference : undefined,
       assertCurrent,
+      () => {
+        const current = source.readCurrent();
+        return !current || requestAuth.canReadSession(sessionKey, current);
+      },
     );
   }
-  let reference: string | undefined;
+  let sharing: SessionFactsRead<PreparedSessionSourceFacts>;
   try {
-    const { entry } = await (
-      await getSessionStoreModule()
-    ).loadGatewaySessionEntryReadOnlyInWorker({
-      cfg: getRuntimeConfig(),
-      key: requestedKey,
+    const cfg = getConfig();
+    sharing = await prepareSessionMutationFacts({
+      cfg,
+      agentId: resolveSessionStoreIdentity({ cfg, sessionKey }).agentId,
+      sessionKey,
+      allowMissing: true,
     });
-    if (entry && !requestAuth.canReadSession(requestedKey, entry)) {
+  } catch {
+    return serve(undefined, requestAuth.assertCurrent);
+  }
+  try {
+    const loaded = await getSessionStoreModule()
+      .then((store) =>
+        store.loadGatewaySessionEntryReadOnlyInWorker({
+          cfg: getConfig(),
+          key: requestedKey,
+          assertActive: requestAuth.assertCurrent,
+        }),
+      )
+      .catch(() => undefined);
+    requestAuth.assertCurrent();
+    const entry = loaded?.entry;
+    const canRead = () => {
+      const current = sharing.readCurrent(getConfig());
+      return (
+        !current.target ||
+        requestAuth.canReadSession(sessionKey, current.target.entry, current.membership)
+      );
+    };
+    if (!canRead()) {
       sendSessionReadForbidden(res);
       return true;
     }
-    const origin = sessionDeliveryOrigin(entry);
-    reference = matchesChannelAvatarSender(requestUrl.searchParams, origin)
-      ? origin?.avatar
-      : undefined;
-  } catch {}
-  return serve(reference);
+    if (!loaded || !entry) {
+      return await serve(undefined, requestAuth.assertCurrent);
+    }
+    const admitted = sharing.readCurrent(getConfig());
+    // Sharing facts omit delivery. Pin the full entry at the same physical source
+    // and revalidate it before disclosing the loaded image.
+    const avatarSource = await captureSessionEntrySourceAssertion({
+      scope: {
+        agentId: loaded.agentId,
+        sessionKey: loaded.canonicalKey,
+        storePath: loaded.storePath,
+      },
+      readSource: admitted.readSource,
+      expected: entry,
+      fields: ["sessionId", "lifecycleRevision", "delivery"],
+      assertCurrent: requestAuth.assertCurrent,
+      refuse: () => {
+        throw new Error("Channel avatar session authority changed");
+      },
+    }).prepareSessionSource();
+    try {
+      const origin = sessionDeliveryOrigin(entry);
+      const reference = matchesChannelAvatarSender(requestUrl.searchParams, origin)
+        ? origin?.avatar
+        : undefined;
+      const assertCurrent = () => {
+        requestAuth.assertCurrent();
+        avatarSource.assertCurrent();
+        const current = sharing.readCurrent(getConfig()).target?.entry;
+        if (
+          current?.sessionId !== entry.sessionId ||
+          current?.lifecycleRevision !== entry.lifecycleRevision
+        ) {
+          throw new Error("Channel avatar session authority changed");
+        }
+      };
+      return await serve(reference, assertCurrent, () => {
+        const current = sharing.readCurrent(getConfig());
+        return Boolean(
+          current.target &&
+          requestAuth.canReadSession(sessionKey, current.target.entry, current.membership),
+        );
+      });
+    } finally {
+      await avatarSource.release?.();
+    }
+  } finally {
+    sharing.release();
+  }
 }

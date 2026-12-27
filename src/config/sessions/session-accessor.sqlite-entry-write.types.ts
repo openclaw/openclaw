@@ -16,6 +16,8 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 export type SessionEntryWriteOptions = {
   archiveUndo?: SessionArchiveUndoIntent;
   allowStoredAliases?: boolean;
+  /** Set only by the current-row, authorized confidential access owner. */
+  accessMutation?: boolean;
   profileInvolvement?: SessionEntry["profileInvolvement"];
   providerReviewMutation?: boolean;
   shellCallMutation?: boolean;

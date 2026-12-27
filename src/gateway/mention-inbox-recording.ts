@@ -67,6 +67,9 @@ export function createMentionInputRecorder(params: {
         !current ||
         !isSameSessionSharingTarget(current, resolved) ||
         current.entry.incognito === true ||
+        current.canonicalKey !== resolved.canonicalKey ||
+        current.storePath !== resolved.storePath ||
+        !isDeepStrictEqual(current.entry.access, resolved.entry.access) ||
         current.entry.visibility !== resolved.entry.visibility ||
         !isDeepStrictEqual(current.entry.createdActor, resolved.entry.createdActor) ||
         !isDeepStrictEqual(current.membership, resolved.membership) ||

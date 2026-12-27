@@ -30,6 +30,7 @@ const grant = workerProtocolObject({
 export const WorkerProcessRequesterSchema = workerProtocolObject({
   profileId: identifier("profileId"),
   gatewayAccessGrant: grant.nullable().optional(),
+  sessionLifecycleRevision: identifier("sessionLifecycleRevision").optional(),
   sessionWrite: workerProtocolObject({
     scopes: z.array(z.string()),
     sessions: workerProtocolObject({
@@ -51,11 +52,16 @@ export const WorkerProcessRequestersResultSchema = workerProtocolObject({
 });
 export type WorkerProcessRequestersResult = z.infer<typeof WorkerProcessRequestersResultSchema>;
 const operation = z.union([
-  workerProtocolObject({ action: z.literal("list-requesters"), requester: requesterSelector }),
+  workerProtocolObject({
+    action: z.literal("list-requesters"),
+    requester: requesterSelector,
+    expectedLifecycleRevision: identifier("expectedLifecycleRevision").optional(),
+  }),
   workerProtocolObject({
     action: z.literal("stop-requester"),
     requester: requesterSelector,
     runId: identifier("runId").optional(),
+    expectedLifecycleRevision: identifier("expectedLifecycleRevision").optional(),
   }),
   workerProtocolObject({ action: z.literal("list") }),
   workerProtocolObject({

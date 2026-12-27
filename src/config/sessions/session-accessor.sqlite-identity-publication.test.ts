@@ -163,9 +163,6 @@ it.each(["session ID", "lifecycle revision"] as const)(
         label: "native metadata",
       };
       const expectedEntry: Partial<InternalSessionEntry> = { ...newer };
-      if (replacement === "session ID") {
-        delete expectedEntry.visibility;
-      }
       const expectedSharing = {
         sessionId: newer.sessionId,
         lifecycleRevision: newer.lifecycleRevision,

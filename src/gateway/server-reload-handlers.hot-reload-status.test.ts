@@ -32,6 +32,11 @@ const hoisted = vi.hoisted(() => ({
   onConfigCandidateCommitted: undefined as WatcherOptions["onConfigCandidateCommitted"],
   onRuntimeConfigCommitted: undefined as WatcherOptions["onRuntimeConfigCommitted"],
   stop: vi.fn(async () => {}),
+  reconcileSourcePolicy: vi.fn(async () => {}),
+}));
+
+vi.mock("./server-methods/session-audience-stop.js", () => ({
+  stopForCommittedSourcePolicy: hoisted.reconcileSourcePolicy,
 }));
 
 vi.mock("./config-get-response.js", () => ({
@@ -196,4 +201,55 @@ it("forwards live status and invalidates config.get on watcher commit", async ()
 
   await reloader.stop();
   expect(hoisted.stop).toHaveBeenCalledOnce();
+});
+
+it("reconciles a removed source audience once, only after runtime commit", async () => {
+  const previous: OpenClawConfig = {
+    session: {
+      sharing: {
+        accessPolicy: {
+          default: "creator",
+          groups: [
+            {
+              agentId: "main",
+              channel: "telegram",
+              peerId: "-123456",
+              profileIds: ["alice", "bob"],
+            },
+          ],
+        },
+      },
+    },
+  };
+  const next: OpenClawConfig = {};
+  const gatewayContext = { logGateway: { warn: vi.fn() } } as unknown as GatewayRequestContext;
+  const registry = createEmptyPluginRegistry();
+  const reloader = startManagedGatewayConfigReloader(
+    createManagedReloadTestParams({
+      scheduler: createTestGatewayScheduler(vi.isFakeTimers() ? "fake-timers" : undefined),
+      getPluginRegistry: () => registry,
+      initialConfig: previous,
+      readSnapshot: vi.fn() as never,
+      subscribeToWrites: vi.fn(() => () => {}) as never,
+      broadcast: vi.fn(),
+      resolveGatewayContext: () => gatewayContext,
+      activateRuntimeSecrets: createTestRuntimeSecretsActivator(),
+      channelManager: {} as never,
+    }),
+  );
+  try {
+    await reloader.ready;
+    const commit = expectDefined(hoisted.onRuntimeConfigCommitted, "runtime commit");
+    const plan = buildGatewayReloadPlan(["session.sharing.accessPolicy"]);
+    hoisted.reconcileSourcePolicy.mockClear();
+    commit(plan, structuredClone(previous));
+    await vi.dynamicImportSettled();
+    expect(hoisted.reconcileSourcePolicy).not.toHaveBeenCalled();
+    commit(plan, next);
+    await vi.dynamicImportSettled();
+    expect(hoisted.reconcileSourcePolicy).toHaveBeenCalledOnce();
+    expect(hoisted.reconcileSourcePolicy).toHaveBeenCalledWith(gatewayContext, previous, next);
+  } finally {
+    await reloader.stop();
+  }
 });
