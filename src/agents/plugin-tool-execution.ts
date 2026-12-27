@@ -13,6 +13,7 @@ import {
 } from "./admitted-run-context.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
+import type { SandboxInstalledSkillAttestation } from "./sandbox/backend-handle.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
 import { selectedInstalledSkills } from "./sandbox/installed-skills.js";
 import { prepareSandboxProcessCleanup } from "./sandbox/process-cleanup.js";
@@ -49,7 +50,7 @@ export function preparePluginToolExecutionCapabilities(params: {
     : null;
   const installedSkillRoots: Record<string, string> = {};
   const attestedSkills = sandbox?.attestedSkills;
-  const assertInstalledSkills: NonNullable<typeof attestedSkills>[number]["assertCommand"][] = [];
+  const installationChecks = new Map<string, SandboxInstalledSkillAttestation["assertCommand"]>();
   const mountedSkills = backend?.capabilities?.readOnlyResourceMounts
     ? sandbox?.fsPreparation?.protectedSkills
     : undefined;
@@ -63,12 +64,18 @@ export function preparePluginToolExecutionCapabilities(params: {
         installedSkillRoots[name] = root;
       }
       if (attestation) {
-        assertInstalledSkills.push(attestation.assertCommand);
+        installationChecks.set(name, attestation.assertCommand);
       }
     }
   }
   const resultBudget = resolveToolResultBudget(params.modelContextWindowTokens);
-  return (assertInvocationCurrent, pluginSignal) => ({
+  Object.freeze(installedSkillRoots);
+  const bind = (
+    assertInvocationCurrent: () => void,
+    pluginSignal: AbortSignal | undefined,
+    roots: Readonly<Record<string, string>>,
+    checks: ReadonlySet<SandboxInstalledSkillAttestation["assertCommand"]>,
+  ): PluginToolExecutionCapabilities => ({
     runtimeContext: {
       models: authority
         ? createPluginRequesterModels({
@@ -187,7 +194,7 @@ export function preparePluginToolExecutionCapabilities(params: {
       ? {
           sandbox: {
             workspaceDir,
-            installedSkillRoots: Object.freeze(installedSkillRoots),
+            installedSkillRoots: roots,
             async run({ argv, input, signal, maxOutputBytes = 4_000_000 }) {
               const combined = AbortSignal.any(
                 [params.signal, pluginSignal, signal].filter((value): value is AbortSignal =>
@@ -235,7 +242,7 @@ export function preparePluginToolExecutionCapabilities(params: {
               });
               const prepareCommand = async () => {
                 await spec.prepareCurrent?.();
-                for (const assertInstallation of assertInstalledSkills) {
+                for (const assertInstallation of checks) {
                   await assertInstallation(spec);
                 }
                 assertCurrent();
@@ -323,4 +330,24 @@ export function preparePluginToolExecutionCapabilities(params: {
         }
       : {}),
   });
+  return (assertInvocationCurrent, pluginSignal) => {
+    const checks = new Set<SandboxInstalledSkillAttestation["assertCommand"]>();
+    let roots = installedSkillRoots;
+    if (installationChecks.size) {
+      // Each tool factory gets its own bindings. Enumerating names or launching unrelated
+      // commands must not acquire another installation's per-command check.
+      roots = { ...installedSkillRoots };
+      for (const [name, check] of installationChecks) {
+        Object.defineProperty(roots, name, {
+          enumerable: true,
+          get() {
+            checks.add(check);
+            return installedSkillRoots[name];
+          },
+        });
+      }
+      Object.freeze(roots);
+    }
+    return bind(assertInvocationCurrent, pluginSignal, roots, checks);
+  };
 }

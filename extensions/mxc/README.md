@@ -228,9 +228,10 @@ or a configured read-write path overlaps a protected skill root, because
 ProcessContainer cannot safely enforce the nested read-only grant.
 
 Plugins can discover a synchronized installation under a session- or agent-scoped read-only
-MXC workspace. MXC checks both the source and the synchronized directory against its effective
-writable paths before each plugin command bound to the installation. A workspace-owned skill or a synchronized directory containing
-links is withheld. Auto Review continues to require a POSIX guest.
+MXC workspace. MXC verifies the original directory identity, the file contents, and the command's
+writable paths before launching commands from a tool factory that accessed the installation.
+The source and synchronized trees must match, contain only directories and private regular files,
+and fit within 10,000 entries and 128 MiB each. Auto Review continues to require a POSIX guest.
 
 Run the TUI as that agent:
 

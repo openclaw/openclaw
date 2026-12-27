@@ -16,8 +16,18 @@ it("binds the synchronized source and rechecks the actual command grants", async
   const materializedFile = path.join(copy, "SKILL.md");
   await fs.writeFile(sourceFile, "fixture");
   await fs.copyFile(sourceFile, materializedFile);
+  const sourceRootStat = await fs.stat(source, { bigint: true });
+  const sourceHelper = path.join(source, "helper.bin");
+  const copyHelper = path.join(copy, "helper.bin");
+  await fs.writeFile(sourceHelper, "original bytes");
+  await fs.copyFile(sourceHelper, copyHelper);
   const candidate = {
     sourceFile,
+    sourceRoot: {
+      realPath: await fs.realpath(source),
+      dev: sourceRootStat.dev.toString(),
+      ino: sourceRootStat.ino.toString(),
+    },
     materializedFile,
     synchronizedSourceFile: await fs.realpath(sourceFile),
   };
@@ -33,7 +43,7 @@ it("binds the synchronized source and rechecks the actual command grants", async
     await binding.attest({ ...candidate, synchronizedSourceFile: materializedFile }),
   ).toBeNull();
   const installation = await binding.attest(candidate);
-  expect(installation?.containerRoot).toBe(await fs.realpath(copy));
+  expect(installation).not.toBeNull();
   const command = { argv: [], env: {}, stdinMode: "pipe-closed" as const, finalizeToken: {} };
   await expect(installation!.assertCommand(command)).rejects.toThrow(
     "no matching filesystem policy",
@@ -46,6 +56,12 @@ it("binds the synchronized source and rechecks the actual command grants", async
   await expect(check([workspace], [])).resolves.toBeUndefined();
   await expect(check([workspace], [source])).rejects.toThrow("installation changed");
   await expect(check([source], [])).rejects.toThrow("installation changed");
+  // An operator can update a regular helper in place while leaving the marker and its inode intact.
+  await fs.writeFile(copyHelper, "modified bytes");
+  await expect(check([workspace], [])).rejects.toThrow("installation changed");
+  expect(await binding.attest(candidate)).toBeNull();
+  await fs.copyFile(sourceHelper, copyHelper);
+  await expect(check([workspace], [])).resolves.toBeUndefined();
   await fs.rename(materializedFile, path.join(copy, "previous.md"));
   await fs.writeFile(materializedFile, "replacement");
   await expect(check([workspace], [])).rejects.toThrow("installation changed");

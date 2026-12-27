@@ -1,4 +1,5 @@
 import type { SpawnProcessAdapter } from "../../process/supervisor/types.js";
+import type { SkillResourceRootIdentity } from "../../skills/loading/skill-contract.js";
 import type { SandboxFsBridge, SandboxFsPreparation } from "./fs-bridge.types.js";
 
 export type SandboxBackendId = string;
@@ -17,7 +18,6 @@ export type SandboxBackendExecSpec = {
 export type SandboxBackendWorkdirValidation = "host" | "backend";
 
 export type SandboxInstalledSkillAttestation = {
-  containerRoot: string;
   assertCommand: (spec: SandboxBackendExecSpec) => Promise<void>;
 };
 
@@ -74,6 +74,7 @@ export type SandboxBackendHandle = {
   };
   attestInstalledSkill?: (installation: {
     sourceFile: string;
+    sourceRoot: Readonly<SkillResourceRootIdentity>;
     synchronizedSourceFile: string;
     materializedFile: string;
   }) => Promise<SandboxInstalledSkillAttestation | null>;

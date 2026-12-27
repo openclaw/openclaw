@@ -154,23 +154,38 @@ it("retains selected installation identity after sandbox prompt remapping and bu
 });
 
 it("checks a native attestation before launching a command for the selected source", async () => {
-  const { sandbox, snapshot, capabilities, installedRoots, finalize } = sandboxFixture();
+  const { sandbox, snapshot, installedRoots, finalize } = sandboxFixture();
+  const sourceRoot = { realPath: "/managed/autoreview", dev: "1", ino: "2" };
+  snapshot.resolvedSkills![0]!.resourceRootIdentity = sourceRoot;
   const assertCommand = vi.fn().mockRejectedValue(new Error("Installation changed"));
-  const attest = vi.fn(async () => ({ containerRoot: "/native/skill", assertCommand }));
+  const attest = vi.fn(async () => ({ assertCommand }));
   sandbox.backend!.capabilities = {};
   sandbox.backend!.attestInstalledSkill = attest;
   sandbox.attestedSkills = await attestInstalledSkills(sandbox, snapshot);
   expect(attest).toHaveBeenCalledExactlyOnceWith({
     sourceFile: snapshot.skills[0]!.source!.filePath,
+    sourceRoot,
     synchronizedSourceFile: sandbox.skillUsagePaths![0]!.skillFile,
     materializedFile: sandbox.skillUsagePaths![0]!.readPath,
   });
-  expect(installedRoots()).toEqual({ autoreview: "/native/skill" });
-  await expect(capabilities().sandbox!.run({ argv: ["installed-helper"] })).rejects.toThrow(
+  const bind = preparePluginToolExecutionCapabilities({ sandbox, skillsSnapshot: snapshot });
+  const consumer = bind(() => {}).sandbox!;
+  const unrelated = bind(() => {}).sandbox!;
+  expect(consumer.installedSkillRoots.autoreview).toBe(
+    path.dirname(sandbox.skillUsagePaths![0]!.readPath),
+  );
+  expect(Object.keys(unrelated.installedSkillRoots)).toEqual(["autoreview"]);
+  run.mockResolvedValue({ termination: "exit", code: 0, stdout: "ordinary", stderr: "" });
+  await expect(unrelated.run({ argv: ["ordinary"] })).resolves.toMatchObject({
+    stdout: "ordinary",
+  });
+  expect(assertCommand).not.toHaveBeenCalled();
+  await expect(consumer.run({ argv: ["installed-helper"] })).rejects.toThrow(
     "Installation changed",
   );
-  expect(run).not.toHaveBeenCalled();
-  expect(finalize).toHaveBeenCalledOnce();
+  expect(assertCommand).toHaveBeenCalledOnce();
+  expect(run).toHaveBeenCalledOnce();
+  expect(finalize).toHaveBeenCalledTimes(2);
   snapshot.skills[0]!.source!.fileHost = "workspace";
   expect(installedRoots()).toEqual({});
   expect(await attestInstalledSkills(sandbox, snapshot)).toEqual([]);

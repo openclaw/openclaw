@@ -135,7 +135,9 @@ export type SandboxBrowserContext = {
 
 export type SandboxContext = {
   fsPreparation?: SandboxFsPreparation;
-  attestedSkills?: Array<SandboxInstalledSkillAttestation & { name: string; sourceFile: string }>;
+  attestedSkills?: Array<
+    SandboxInstalledSkillAttestation & { name: string; sourceFile: string; containerRoot: string }
+  >;
   [Symbol.dispose]?: () => void;
   enabled: boolean;
   required?: true;

@@ -99,7 +99,7 @@ it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
       })(() => {}).sandbox!;
       expect(command.installedSkillRoots).not.toHaveProperty(projectOnly);
       const directory = command.installedSkillRoots[name];
-      expect(directory).toBe(await fs.realpath(path.join(sandbox.workspaceDir, "skills", name)));
+      expect(directory).toBe(path.join(sandbox.workspaceDir, "skills", name));
       const marker = path.join(directory!, "marker.txt");
       const result = await command.run({ argv: [path.join(directory!, program), marker] });
       expect(result.code, result.stderr).toBe(0);
