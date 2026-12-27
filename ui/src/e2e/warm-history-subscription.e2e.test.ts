@@ -387,10 +387,17 @@ suite.define(() => {
           }
           await gateway.resolveDeferred("chat.startup");
           await expectTranscriptReady(page);
-          await expectTranscript(
-            page,
-            otherMessages.map((entry) => entry.content),
-          );
+          const currentRows = otherMessages.map((entry) => entry.content);
+          const expectCurrentAccountChat = async () => {
+            await expectTranscript(page, currentRows);
+            const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+            for (const text of currentRows) {
+              expect(await thread.getByText(text, { exact: true }).isVisible()).toBe(true);
+            }
+            expect(await composer.inputValue()).toBe("Draft for the current account");
+            expect(await composer.isEditable()).toBe(true);
+          };
+          await expectCurrentAccountChat();
           expect(await gateway.getRequests("chat.startup")).toEqual([]);
           const reconnects = (await gateway.getRequests("connect")).length;
           const priorSubscriptions = (
@@ -399,6 +406,7 @@ suite.define(() => {
           await gateway.deferNext("connect");
           await gateway.closeLatest(4000, "Synthetic same-owner reconnect");
           await gateway.waitForRequest("connect", { after: reconnects });
+          await expectCurrentAccountChat();
           await gateway.resolveDeferred("connect");
           await waitForControlUiGatewayReady(page);
           await expectReplacementOwner();
@@ -406,11 +414,7 @@ suite.define(() => {
             match: { key: sessionKey },
             after: priorSubscriptions,
           });
-          await expectTranscript(
-            page,
-            otherMessages.map((entry) => entry.content),
-          );
-          expect(await composer.inputValue()).toBe("Draft for the current account");
+          await expectCurrentAccountChat();
           const replay = message(3, "Current owner replay", "other-3");
           await gateway.emitGatewayEvent("session.message", {
             sessionKey,
@@ -418,10 +422,7 @@ suite.define(() => {
             messageId: "other-3",
             messageSeq: 3,
           });
-          await expectTranscript(page, [
-            ...otherMessages.map((entry) => entry.content),
-            replay.content,
-          ]);
+          await expectTranscript(page, [...currentRows, replay.content]);
           return;
         }
         await expectTranscript(page, ["Saved question", "Saved answer"]);
