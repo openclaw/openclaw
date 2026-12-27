@@ -24,6 +24,7 @@ function createRuntime(
   options: {
     stopAfterPollSuccesses?: number;
     timeoutSeconds?: number;
+    timeouts?: Record<string, number>;
     acknowledge?: () => Promise<number>;
     initialUpdateId?: number;
   } = {},
@@ -85,7 +86,8 @@ function createRuntime(
       accountId: "acct",
       initialUpdateId: options.initialUpdateId ?? null,
       apiRoot: "https://api.telegram.test",
-      timeoutSeconds: options.timeoutSeconds ?? 1,
+      timeoutSeconds: options.timeoutSeconds,
+      timeoutConfig: { timeouts: options.timeouts },
     },
     port,
   });
@@ -132,6 +134,27 @@ it("keeps short polling until a getUpdates request succeeds", async () => {
   }
 });
 
+it.each([
+  { request: 80_000, poll: 62_000, explicit: undefined, expected: 62 },
+  { request: 12_000, poll: 30_000, explicit: undefined, expected: 7 },
+  { request: 2_000, poll: 30_000, explicit: undefined, expected: 0 },
+  { request: 45_000, poll: 32_000, explicit: 2, expected: 2 },
+])(
+  "uses the $expected-second confirmed poll within a $request-ms request",
+  async ({ request, poll, explicit, expected }) => {
+    const runtime = createRuntime([emptyPoll(), emptyPoll()], {
+      stopAfterPollSuccesses: 2,
+      timeoutSeconds: explicit,
+      timeouts: {
+        "plugin.telegram.long-poll": poll,
+        "plugin.telegram.get-updates-request": request,
+      },
+    });
+    await runtime.done;
+    expect(runtime.pollBodies.map((body) => body.timeout)).toEqual([0, expected]);
+  },
+);
+
 it("backs off idle polls without hot spinning and resets immediately when activity resumes", async () => {
   const runtime = createRuntime(
     [
@@ -159,7 +182,7 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   ];
   const { messages, pollBodies, calls, done } = createRuntime(
     [jsonResponse(200, { ok: true, result: updates }), emptyPoll()],
-    { stopAfterPollSuccesses: 2, acknowledge: () => spoolGate.promise },
+    { stopAfterPollSuccesses: 2, timeoutSeconds: 1, acknowledge: () => spoolGate.promise },
   );
 
   await flushRuntime();

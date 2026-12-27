@@ -3,12 +3,12 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { resolveNpmRunner, type NpmRunnerParams } from "../npm-runner.mts";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
 
-const NPM_VERSION_TIMEOUT_MS = 10_000;
 const ISOLATED_ENV_KEYS =
   "HOME INIT_CWD OLDPWD PWD USERPROFILE XDG_CACHE_HOME XDG_CONFIG_HOME".split(" ");
 type NpmSandbox = Record<"cacheDir" | "configDir" | "cwd" | "homeDir", string>;
@@ -227,7 +227,12 @@ export function collectNpmPackInventory(packageRoot: string, options: NpmPackInv
     const npmVersion = parseNpmVersion(
       versionRunner.packageJsonPath
         ? isRecord(manifest) && manifest.version
-        : runNpm("npm --version", versionRunner, NPM_VERSION_TIMEOUT_MS, 64 * 1024),
+        : runNpm(
+            "npm --version",
+            versionRunner,
+            resolveTimeoutMs("package.npm.version", 10_000),
+            64 * 1024,
+          ),
       versionRunner.packageJsonPath ? "npm package.json" : "npm --version",
     );
     const usePacklist =

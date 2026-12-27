@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import { root as openRoot, type Root } from "@openclaw/fs-safe/root";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { SCRATCH_TTL_MS } from "../shared/scratch-expiry.js";
 import { hasErrnoCode } from "./errno.js";
@@ -70,7 +71,7 @@ export function scratchCleanupPool() {
   return (runtime.pool ??= new WorkerTaskPool({
     workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
     maxWorkers: 1,
-    idleTimeoutMs: 30_000,
+    idleTimeoutMs: resolveTimeoutMs("infra.scratch-cleanup.idle", 30_000),
   }));
 }
 

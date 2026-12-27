@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGatewayInstallEntrypoint } from "../daemon/gateway-entrypoint.js";
 import { readActiveGatewayLockIdentity } from "./gateway-lock.js";
 import { tryListenOnPort } from "./ports-probe.js";
@@ -117,7 +118,7 @@ export async function checkActivatedGatewayStartup(params: {
   try {
     const timedOut = await waitForUpdateCandidateReadiness({
       port,
-      workDeadline: Date.now() + READINESS_BUDGET_MS,
+      workDeadline: Date.now() + resolveTimeoutMs("infra.readiness-budget", READINESS_BUDGET_MS),
       started,
       processExitSignal: exited.signal,
       assertCurrent: params.assertCurrent,
@@ -145,7 +146,12 @@ export async function checkActivatedGatewayStartup(params: {
       running,
       name: STEP,
       root,
-      deadline: Date.now() + 10_000,
+      deadline:
+        Date.now() +
+        resolveTimeoutMs(
+          "infra.update-activated-gateway-check.check-activated-gateway-startup",
+          10_000,
+        ),
       recordStep: async () => {},
       primaryFailure: failure,
     });

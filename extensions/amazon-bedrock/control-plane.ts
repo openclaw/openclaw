@@ -3,6 +3,7 @@ import type {
   ListInferenceProfilesCommandInput,
 } from "@aws-sdk/client-bedrock";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { bedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
 
 const BEDROCK_CONTROL_PLANE_REQUEST_TIMEOUT_MS = 30_000;
@@ -36,7 +37,10 @@ export async function runBedrockControlPlaneRequest<T>(params: {
   send: (options: { abortSignal?: AbortSignal }) => Promise<T>;
 }): Promise<T> {
   const { signal, cleanup } = buildTimeoutAbortSignal({
-    timeoutMs: BEDROCK_CONTROL_PLANE_REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.amazon-bedrock.control-plane",
+      BEDROCK_CONTROL_PLANE_REQUEST_TIMEOUT_MS,
+    ),
     signal: params.signal,
     operation: params.operation,
   });

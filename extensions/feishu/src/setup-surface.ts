@@ -140,19 +140,20 @@ type WizardPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]
 async function runScanToCreate(
   prompter: WizardPrompter,
   domain: FeishuDomain,
+  cfg: OpenClawConfig,
   beforePersistentEffect?: () => Promise<void>,
 ): Promise<AppRegistrationResult | null> {
   const { beginAppRegistration, initAppRegistration, pollAppRegistration, printQrCode } =
     await import("./app-registration.js");
   try {
-    await initAppRegistration(domain);
+    await initAppRegistration(domain, cfg);
   } catch {
     await prompter.note(t("wizard.feishu.scanUnavailable"), t("wizard.feishu.setupTitle"));
     return null;
   }
 
   await beforePersistentEffect?.();
-  const begin = await beginAppRegistration(domain);
+  const begin = await beginAppRegistration(domain, cfg);
 
   await prompter.note(t("wizard.feishu.scanQr"), t("wizard.feishu.scanTitle"));
   await printQrCode(begin.qrUrl);
@@ -160,6 +161,7 @@ async function runScanToCreate(
   const progress = prompter.progress(t("wizard.feishu.fetchingConfig"));
 
   const outcome = await pollAppRegistration({
+    cfg,
     deviceCode: begin.deviceCode,
     interval: begin.interval,
     expireIn: begin.expireIn,
@@ -217,7 +219,7 @@ async function runNewAppFlow(params: {
 
   const scanResult =
     setupMethod === "scan"
-      ? await runScanToCreate(prompter, selectedDomain, options?.beforePersistentEffect)
+      ? await runScanToCreate(prompter, selectedDomain, next, options?.beforePersistentEffect)
       : null;
   if (scanResult) {
     appId = scanResult.appId;
@@ -257,6 +259,7 @@ async function runNewAppFlow(params: {
     if (appId && appSecretProbeValue) {
       const { getAppOwnerOpenId } = await import("./app-registration.js");
       scanOpenId = await getAppOwnerOpenId({
+        cfg: next,
         appId,
         appSecret: appSecretProbeValue,
         domain: selectedDomain,

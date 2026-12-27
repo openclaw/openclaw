@@ -18,7 +18,7 @@ export async function resolveSlackEnterpriseUserTeamId(params: {
   if (!token) {
     throw new Error("unsupported_enterprise_slack_delivery: missing Slack sending token");
   }
-  const client = createSlackLookupClient(token);
+  const client = createSlackLookupClient(token, { cfg: params.cfg });
   const response = await client.users.info({ user: params.userId });
   const user = response.user;
   if (

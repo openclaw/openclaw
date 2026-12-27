@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import { runWithAsyncStore } from "../../../shared/async-store.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { settlesWithin } from "../../../shared/settle-within.js";
 import { log } from "../logger.js";
 
-const TRANSCRIPT_TEARDOWN_BUDGET_MS = 30_000;
+const getTranscriptTeardownBudgetMs = () =>
+  resolveTimeoutMs("agents.transcript-teardown-budget", 30_000);
 
 type LifecycleOwner = {
   readonly attempt: symbol;
@@ -128,11 +130,11 @@ export function createEmbeddedAttemptTranscriptLifecycle(params: {
     }
   };
   const settleWithinTeardownBudget = async (operation: Promise<void>): Promise<void> => {
-    if (!(await settlesWithin(operation, TRANSCRIPT_TEARDOWN_BUDGET_MS))) {
+    if (!(await settlesWithin(operation, getTranscriptTeardownBudgetMs()))) {
       log.error(
         `transcript teardown budget expired: runId=${params.runId ?? "unknown"} ` +
           `sessionId=${params.sessionId ?? "unknown"} pendingWrites=${pendingWrites} ` +
-          `timeoutMs=${TRANSCRIPT_TEARDOWN_BUDGET_MS}`,
+          `timeoutMs=${getTranscriptTeardownBudgetMs()}`,
       );
     }
   };

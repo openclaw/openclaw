@@ -1,4 +1,5 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import {
   NODE_WORKER_SANDBOX_EXEC_COMMAND,
@@ -75,7 +76,8 @@ import {
 import { boundedWorkerError } from "./worker-error.js";
 import { workerWorkspaceCommandSucceeded } from "./workspace-sync-helpers.js";
 
-const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+const getDefaultCommandTimeoutMs = () =>
+  resolveTimeoutMs("gateway.node-worker-tunnel.command", 60_000);
 const COMMAND_RESULT_GRACE_MS = 5_000;
 const RETRY_DELAY_MS = 100;
 const WORKSPACE_DIAGNOSTIC_MAX_CHARS = 500;
@@ -145,7 +147,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     drainNodeWorkerWorkspace({
       ...entry,
       gatewayNamespace,
-      timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
+      timeoutMs: getDefaultCommandTimeoutMs(),
       findNode: (signal) => findNode(entry, signal),
       isAuthorized,
     });
@@ -165,9 +167,15 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       }
       command.assertCurrent?.();
     };
-    const commandTimeoutMs = command.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    const commandTimeoutMs = command.timeoutMs ?? getDefaultCommandTimeoutMs();
     const transportTimeoutMs =
-      addTimerTimeoutGraceMs(commandTimeoutMs, COMMAND_RESULT_GRACE_MS) ?? commandTimeoutMs;
+      addTimerTimeoutGraceMs(
+        commandTimeoutMs,
+        resolveTimeoutMs(
+          "gateway.node-worker-tunnel.command-result-grace",
+          COMMAND_RESULT_GRACE_MS,
+        ),
+      ) ?? commandTimeoutMs;
     const deadline = performance.now() + transportTimeoutMs;
     const signals = [entry.abortController.signal, AbortSignal.timeout(transportTimeoutMs)];
     if (command.signal) {
@@ -434,7 +442,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           {
             ...entry,
             gatewayNamespace,
-            timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
+            timeoutMs: getDefaultCommandTimeoutMs(),
             signal: shutdown.signal,
             findNode: (signal) => findNode(entry, signal),
             isAuthorized: () => stopping && retiredEntries.has(entry),

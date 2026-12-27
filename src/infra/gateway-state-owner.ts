@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGatewayLockDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
@@ -286,7 +287,10 @@ export function acquireStateDatabaseSchemaLease(
       databasePath,
       pathname,
       payload,
-      owner ? 0 : (options.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+      owner
+        ? 0
+        : (options.busyTimeoutMs ??
+            resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)),
       projectionDirectories,
     );
   } catch (error) {

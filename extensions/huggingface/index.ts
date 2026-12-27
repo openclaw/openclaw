@@ -84,7 +84,10 @@ export default defineSingleProviderPluginEntry({
         }
         const run = async () => ({
           provider: {
-            ...(await buildHuggingfaceProvider(discoveryApiKey, { discoveryMode: "strict" })),
+            ...(await buildHuggingfaceProvider(discoveryApiKey, {
+              discoveryMode: "strict",
+              config: ctx.config,
+            })),
             apiKey,
           },
         });

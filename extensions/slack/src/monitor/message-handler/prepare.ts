@@ -461,6 +461,7 @@ export async function prepareSlackMessage(params: {
     !explicitBotMention &&
     subteamToken
       ? createSlackLookupClient(subteamToken, {
+          cfg: ctx.cfg,
           fetch: ctx.app.webClientOptions?.fetch,
           slackApiUrl: slackClient.slackApiUrl,
           teamId,
@@ -608,6 +609,7 @@ export async function prepareSlackMessage(params: {
     preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>,
   ) =>
     resolveSlackMessageContent({
+      cfg: ctx.cfg,
       message: contentMessage,
       isThreadReply: routing.isThreadReply,
       threadStarter,

@@ -27,6 +27,7 @@ import {
 import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { resolveConfiguredAgentId } from "../agents/agent-scope-config.js";
 import { readBestEffortConfig, type OpenClawConfig } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/method-scopes.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -1050,7 +1051,9 @@ export function registerExecApprovalsCli(program: Command) {
         defaultRuntime.log(policyMuted(`Precedence: ${effectivePolicy.note}`));
       });
     });
-  nodesCallOpts(getCmd, { timeoutMs: APPROVALS_GET_DEFAULT_TIMEOUT_MS });
+  nodesCallOpts(getCmd, {
+    timeoutMs: resolveTimeoutMs("cli.approvals-get-default", APPROVALS_GET_DEFAULT_TIMEOUT_MS),
+  });
 
   const setCmd = approvals
     .command("set")

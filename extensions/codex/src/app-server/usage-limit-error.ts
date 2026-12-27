@@ -5,6 +5,7 @@ import {
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { markAuthProfileBlockedUntil } from "openclaw/plugin-sdk/agent-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
@@ -254,6 +255,7 @@ export async function resolveCodexTurnStartError(params: {
   errorNotification?: CodexServerNotification;
   rateLimitsRevisionBeforeTurnStart?: number;
   timeoutMs?: number;
+  config?: Parameters<typeof resolveTimeoutMs>[2];
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
   const source = readCodexTurnStartUsageLimitErrorSource(
@@ -277,6 +279,7 @@ export async function refreshCodexUsageLimitPromptError(params: {
   client: CodexAppServerClient;
   promptError: unknown;
   timeoutMs?: number;
+  config?: Parameters<typeof resolveTimeoutMs>[2];
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
   if (
@@ -299,6 +302,7 @@ async function refreshCodexUsageLimitError(params: {
   client: CodexAppServerClient;
   source: CodexUsageLimitErrorSource;
   timeoutMs?: number;
+  config?: Parameters<typeof resolveTimeoutMs>[2];
   signal?: AbortSignal;
 }): Promise<CodexUsageLimitErrorResult | undefined> {
   const initialMessage = formatCodexUsageLimitErrorMessage(params.source);
@@ -331,6 +335,7 @@ async function refreshCodexUsageLimitError(params: {
 async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   client: CodexAppServerClient;
   timeoutMs?: number;
+  config?: Parameters<typeof resolveTimeoutMs>[2];
   signal?: AbortSignal;
 }): Promise<JsonValue | undefined> {
   if (params.signal?.aborted) {
@@ -338,7 +343,7 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   }
   try {
     const rateLimits = await params.client.request(CODEX_CONTROL_METHODS.rateLimits, undefined, {
-      timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs),
+      timeoutMs: resolveCodexUsageLimitRateLimitRefreshTimeoutMs(params.timeoutMs, params.config),
       signal: params.signal,
     });
     rememberCodexRateLimitsRead(params.client, rateLimits);
@@ -351,11 +356,19 @@ async function readCodexRateLimitsFromAppServerForUsageLimitError(params: {
   }
 }
 
-function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(timeoutMs: number | undefined): number {
+function resolveCodexUsageLimitRateLimitRefreshTimeoutMs(
+  timeoutMs: number | undefined,
+  config?: Parameters<typeof resolveTimeoutMs>[2],
+): number {
+  const limitMs = resolveTimeoutMs(
+    "plugin.codex.rate-limit.refresh",
+    CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS,
+    config,
+  );
   if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS;
+    return limitMs;
   }
-  return Math.max(100, Math.min(timeoutMs, CODEX_USAGE_LIMIT_RATE_LIMIT_REFRESH_TIMEOUT_MS));
+  return Math.min(limitMs, Math.max(100, timeoutMs));
 }
 
 function readCodexTurnStartUsageLimitErrorSource(

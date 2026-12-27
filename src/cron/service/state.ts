@@ -274,6 +274,7 @@ export type CronServiceDeps = {
       CronRunDeliveryResult & { nextCheck?: CronNextCheckProposal }
   >;
   runCommandJob?: (params: {
+    timeoutMs?: number;
     occurrence: ScheduledOccurrence;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
     job: CronStoredJob;

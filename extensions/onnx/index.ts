@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry, type OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createPluginRuntimeProcessEntrypoint,
@@ -55,7 +56,9 @@ export default definePluginEntry({
           await client.warm(
             models,
             AbortSignal.any([
-              AbortSignal.timeout(120_000),
+              AbortSignal.timeout(
+                resolveTimeoutMs("plugin.onnx.model-warmup", 120_000, context.config),
+              ),
               ...(api.lifecycle.signal ? [api.lifecycle.signal] : []),
             ]),
           );

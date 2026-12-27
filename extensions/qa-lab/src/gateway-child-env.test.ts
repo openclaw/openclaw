@@ -14,6 +14,25 @@ describe("QA child service identity", () => {
     }
   });
 
+  it.each([
+    [undefined, "71"],
+    ["39", "39"],
+  ])(
+    "passes the configured abort settle budget unless the runtime overrides it (%s)",
+    async (override, expected) => {
+      const { env } = await setup.prepare({
+        mutateConfig: (cfg) => ({
+          ...cfg,
+          timeouts: { "plugin.qa-lab.gateway-child.embedded-abort-settle": 71 },
+        }),
+        ...(override
+          ? { runtimeEnvPatch: { OPENCLAW_EMBEDDED_ABORT_SETTLE_TIMEOUT_MS: override } }
+          : {}),
+      });
+      expect(env.OPENCLAW_EMBEDDED_ABORT_SETTLE_TIMEOUT_MS).toBe(expected);
+    },
+  );
+
   it("keeps cron suppression under the child's runtime controls", async () => {
     expect(
       (await setup.prepare({}, { OPENCLAW_SKIP_CRON: "1" })).env.OPENCLAW_SKIP_CRON,

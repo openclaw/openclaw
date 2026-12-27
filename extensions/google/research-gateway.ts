@@ -3,6 +3,7 @@ import {
   isSessionAccessRefreshingError,
   type GatewayRequestHandlerOptions,
 } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   executeGoogleResearch,
@@ -131,7 +132,9 @@ export async function handleGoogleResearch(
     const value = await executeGoogleResearch(input, {
       api,
       agentId: authority.target.agentId,
-      signal: options.signal ?? AbortSignal.timeout(60_000),
+      signal:
+        options.signal ??
+        AbortSignal.timeout(resolveTimeoutMs("plugin.google.research-request", 60_000, api.config)),
       assertCurrent,
       prepareAccount: async (accountIdentity) => {
         assertCurrent();

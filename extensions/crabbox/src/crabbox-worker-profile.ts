@@ -16,7 +16,6 @@ import {
   parseCrabboxMachineType,
   resolveCrabboxMachineType,
 } from "./crabbox-worker-machine-types.js";
-import { CRABBOX_HEARTBEAT_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 const PROFILE_KEYS = new Set([
   "azureSandboxDiskId",
@@ -57,7 +56,6 @@ type CrabboxProfile = {
   type?: string;
   desktop?: boolean;
   heartbeatIntervalMs: number;
-  heartbeatTimeoutMs: number;
   idleTimeout: string;
   idleTimeoutMs: number;
   provider: string;
@@ -230,10 +228,6 @@ export function parseCrabboxProfile(profile: Readonly<Record<string, unknown>>):
     ...(machineType ? { type: machineType } : {}),
     desktop,
     heartbeatIntervalMs: heartbeatIntervalMs(idleTimeoutMs),
-    heartbeatTimeoutMs: Math.min(
-      CRABBOX_HEARTBEAT_TIMEOUT_MS,
-      Math.max(1, Math.floor(idleTimeoutMs / 2)),
-    ),
     idleTimeout,
     idleTimeoutMs,
     provider,

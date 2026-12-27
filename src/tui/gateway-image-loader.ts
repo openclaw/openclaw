@@ -5,6 +5,7 @@ import type { ClientOptions } from "ws";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import { applyGatewayWebSocketTlsPin } from "../../packages/gateway-client/src/websocket-transport.js";
 import type { ArtifactsDownloadResult } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveAssistantMediaRoutePath } from "../gateway/control-ui-resource-routes.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
 import {
@@ -29,7 +30,10 @@ export async function loadGatewayImage(params: {
   downloadArtifact: (artifactId: string, signal: AbortSignal) => Promise<ArtifactsDownloadResult>;
 }): Promise<TuiImageData> {
   const { request } = params;
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
+  const signal = AbortSignal.any([
+    request.signal,
+    AbortSignal.timeout(resolveTimeoutMs("tui.gateway-image-loader.gateway-image", 30_000)),
+  ]);
   signal.throwIfAborted();
   const inline = decodeTuiImageData(request.source);
   if (inline) {

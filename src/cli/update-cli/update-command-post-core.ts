@@ -11,6 +11,7 @@ import {
   serializePluginInstallRecordMap,
   setPluginInstallRecordMapEntry,
 } from "../../config/plugin-install-record-map.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
 import { ignoreMissingPath } from "../../infra/errno.js";
@@ -226,7 +227,13 @@ async function stopPostCoreUpdateChild(child: ChildProcess): Promise<void> {
       await runExec(
         getWindowsSystem32ExePath("taskkill.exe"),
         ["/PID", String(child.pid), "/T", "/F"],
-        { logOutput: false, timeoutMs: 5000 },
+        {
+          logOutput: false,
+          timeoutMs: resolveTimeoutMs(
+            "cli.update-command-post-core.stop-post-core-update-child",
+            5000,
+          ),
+        },
       );
       return;
     } catch {}
@@ -548,15 +555,18 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
             tentativePluginIndex = undefined;
             clearInterval(resultPoll);
             if (process.platform !== "win32") {
-              forceStop = setTimeout(() => {
-                if (child.exitCode === null && child.signalCode === null) {
-                  try {
-                    child.kill("SIGKILL");
-                  } catch (error) {
-                    terminationError = error;
+              forceStop = setTimeout(
+                () => {
+                  if (child.exitCode === null && child.signalCode === null) {
+                    try {
+                      child.kill("SIGKILL");
+                    } catch (error) {
+                      terminationError = error;
+                    }
                   }
-                }
-              }, POST_CORE_UPDATE_STOP_GRACE_MS);
+                },
+                resolveTimeoutMs("cli.post-core-update-stop-grace", POST_CORE_UPDATE_STOP_GRACE_MS),
+              );
               forceStop.unref();
             }
             termination = Promise.resolve()

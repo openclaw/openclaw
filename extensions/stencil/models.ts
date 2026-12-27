@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { buildOpenAICompatibleLiveModels } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   buildManifestModelProviderConfig,
@@ -113,7 +114,9 @@ function projectStencilModels(
 }
 
 export const STENCIL_MODEL_DISCOVERY_OPTIONS = {
-  timeoutMs: 10_000,
+  get timeoutMs() {
+    return resolveTimeoutMs("plugin.stencil.model-discovery", 10_000);
+  },
   ttlMs: 60_000,
   projectRows: projectStencilModels,
 } as const;

@@ -14,6 +14,7 @@ import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pair
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   deliverTextOrMediaReply,
@@ -56,9 +57,6 @@ import { getZaloRuntime } from "./runtime.js";
 import { formatZaloTarget } from "./target.js";
 import type { ZaloWebhookIngressLifecycle } from "./webhook-spool.js";
 
-const ZALO_MEDIA_READ_IDLE_TIMEOUT_MS = 30_000;
-const ZALO_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
-
 type ZaloMonitorOptions = {
   token: string;
   account: ResolvedZaloAccount;
@@ -75,8 +73,6 @@ type ZaloMonitorOptions = {
 
 const ZALO_TEXT_LIMIT = 2000;
 const DEFAULT_MEDIA_MAX_MB = 5;
-const WEBHOOK_CLEANUP_TIMEOUT_MS = 5_000;
-const ZALO_TYPING_TIMEOUT_MS = 5_000;
 const UNIX_MILLISECONDS_THRESHOLD = 1_000_000_000_000;
 
 type ZaloCoreRuntime = ReturnType<typeof getZaloRuntime>;
@@ -212,8 +208,12 @@ async function handleImageMessage(
       const saved = await core.channel.media.saveRemoteMedia({
         url: photo_url,
         maxBytes,
-        responseHeaderTimeoutMs: ZALO_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
-        readIdleTimeoutMs: ZALO_MEDIA_READ_IDLE_TIMEOUT_MS,
+        responseHeaderTimeoutMs: resolveTimeoutMs(
+          "plugin.zalo.media-headers",
+          120_000,
+          params.config,
+        ),
+        readIdleTimeoutMs: resolveTimeoutMs("plugin.zalo.media-read-idle", 30_000, params.config),
       });
       mediaPath = saved.path;
       mediaType = saved.contentType;
@@ -336,6 +336,8 @@ async function authorizeZaloMessage(
               text: textLocal,
             },
             fetcher,
+            undefined,
+            config,
           );
           statusSink?.({ lastOutboundAt: Date.now() });
         },
@@ -489,7 +491,7 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
             action: "typing",
           },
           fetcher,
-          ZALO_TYPING_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.zalo.typing", 5_000, config),
         );
       },
       onStartError: (err: unknown) => {
@@ -555,7 +557,13 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
               core.channel.text.chunkMarkdownTextWithMode(value, ZALO_TEXT_LIMIT, chunkMode),
             sendText: async (chunk) => {
               recordAcceptedSend(
-                await sendMessage(token, { chat_id: chatId, text: chunk }, fetcher),
+                await sendMessage(
+                  token,
+                  { chat_id: chatId, text: chunk },
+                  fetcher,
+                  undefined,
+                  config,
+                ),
               );
             },
             sendMedia: async ({ mediaUrl, caption }) => {
@@ -575,6 +583,8 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
                   token,
                   { chat_id: chatId, photo: sendableMediaUrl, caption },
                   fetcher,
+                  undefined,
+                  config,
                 ),
               );
             },
@@ -780,17 +790,19 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
         token,
         { url: effectiveWebhookUrl, secret_token: webhookSecret }, // pragma: allowlist secret
         fetcher,
+        config,
       );
       statusSink?.(channelReadyPatch());
       cleanupWebhook = async () => {
         runtime.log?.(`[${account.accountId}] Zalo stopping; deleting webhook`);
+        const cleanupMs = resolveTimeoutMs("plugin.zalo.webhook-cleanup", 5_000, config);
         try {
-          await deleteWebhook(token, fetcher, WEBHOOK_CLEANUP_TIMEOUT_MS);
+          await deleteWebhook(token, fetcher, cleanupMs);
           runtime.log?.(`[${account.accountId}] Zalo webhook deleted`);
         } catch (err) {
           const detail =
             err instanceof Error && err.name === "AbortError"
-              ? `timed out after ${String(WEBHOOK_CLEANUP_TIMEOUT_MS)}ms`
+              ? `timed out after ${String(cleanupMs)}ms`
               : formatZaloError(err);
           runtime.error?.(`[${account.accountId}] Zalo webhook delete failed: ${detail}`);
         }
@@ -803,7 +815,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
     runtime.log?.(`[${account.accountId}] Zalo polling mode: clearing webhook before startup`);
     try {
       const currentWebhookUrl = normalizeOptionalString(
-        (await getWebhookInfo(token, fetcher)).result?.url,
+        (await getWebhookInfo(token, fetcher, config)).result?.url,
       );
       if (!currentWebhookUrl) {
         runtime.log?.(`[${account.accountId}] Zalo polling mode ready (no webhook configured)`);
@@ -811,7 +823,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
         runtime.log?.(
           `[${account.accountId}] Zalo polling mode disabling existing webhook ${describeWebhookTarget(currentWebhookUrl)}`,
         );
-        await deleteWebhook(token, fetcher);
+        await deleteWebhook(token, fetcher, undefined, config);
         runtime.log?.(`[${account.accountId}] Zalo polling mode ready (webhook disabled)`);
       }
     } catch (err) {
@@ -828,10 +840,10 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
 
     const ingress = await startIngress();
     let lastReceipt = 0;
-    const pollTimeout = 30;
+    const resolvePollTimeout = () => resolveTimeoutSeconds("plugin.zalo.long-poll", 30, config);
 
     runtime.log?.(
-      `[${account.accountId}] Zalo polling loop started timeout=${String(pollTimeout)}s`,
+      `[${account.accountId}] Zalo polling loop started timeout=${String(resolvePollTimeout())}s`,
     );
 
     const poll = async (): Promise<void> => {
@@ -842,7 +854,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       try {
         const response = await getUpdates(
           token,
-          { timeout: pollTimeout, signal: abortSignal },
+          { timeout: resolvePollTimeout(), signal: abortSignal, cfg: config },
           fetcher,
         );
         if (abortSignal.aborted) {

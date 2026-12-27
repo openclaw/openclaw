@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
@@ -105,7 +106,9 @@ async function discoverSourceNamespace(
     return undefined;
   }
   const candidates = [...new Set([os.hostname(), ...ids])].slice(0, MAX_SELF_CANDIDATES);
-  const signal = AbortSignal.timeout(SELF_INSPECT_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs("agents.self-inspect", SELF_INSPECT_TIMEOUT_MS),
+  );
   let lastError: unknown;
   try {
     const identity = JSON.stringify([

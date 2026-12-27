@@ -5,6 +5,20 @@ import Testing
 @testable import OpenClawChatUI
 
 final class ChatHistoryPageCacheTests: ClientDatabaseTestSuite, @unchecked Sendable {
+    @Test func `opened history connections receive the configured lock wait`() throws {
+        let suite = "ChatHistoryPageCacheTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for (setting, expected) in [(nil, 5000), (750, 750), (90000, 90000)] as [(Int?, Int)] {
+            defaults.set(setting.map { ["chat.sqliteBusy": $0] } ?? [:], forKey: "timeouts")
+            let queue = try OpenClawClientDatabases.openHistoryPageCache(
+                at: self.directory.appending(path: "busy.sqlite"), defaults: defaults)
+            defer { try? queue.close() }
+            let actual = try queue.read { db in try Int.fetchOne(db, sql: "PRAGMA busy_timeout") }
+            #expect(actual == expected)
+        }
+    }
+
     @Test(arguments: [0, 128])
     func `mixed transcripts honor row and disk budgets across fifty conversations`(extraBytes: Int) async throws {
         let sizes = Array(repeating: 84, count: 70) + Array(repeating: 620, count: 20) +

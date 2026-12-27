@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { downloadModel, verifyModel } from "./artifacts.js";
 import { findModel, MODELS } from "./catalog.js";
@@ -9,7 +10,7 @@ import { InferenceWorkerClient } from "./worker-client.js";
 type CliContext = Parameters<Parameters<OpenClawPluginApi["registerCli"]>[0]>[0];
 
 export function registerOnnxCli(
-  { program }: CliContext,
+  { program, config: cfg }: CliContext,
   settings: WorkerConfig,
   workerUrl: URL,
   resolvePath: (value: string) => string,
@@ -61,7 +62,11 @@ export function registerOnnxCli(
     .action(async (id: string, options: { modelDir?: string }) => {
       const selected = model(id);
       const modelSettings = config(options);
-      await downloadModel(modelSettings.modelDir, selected, AbortSignal.timeout(30 * 60_000));
+      await downloadModel(
+        modelSettings.modelDir,
+        selected,
+        AbortSignal.timeout(resolveTimeoutMs("plugin.onnx.model-download", 30 * 60_000, cfg)),
+      );
       console.log(`Verified ${selected.id} in ${path.join(modelSettings.modelDir, selected.id)}`);
     });
   root
@@ -83,9 +88,12 @@ export function registerOnnxCli(
       const client = new InferenceWorkerClient({ workerUrl, config: config(options) });
       try {
         const start = performance.now();
-        await client.warm([id], AbortSignal.timeout(120_000));
+        await client.warm(
+          [id],
+          AbortSignal.timeout(resolveTimeoutMs("plugin.onnx.model-warmup", 120_000, cfg)),
+        );
         const warmed = performance.now();
-        const timeoutMs = 30_000;
+        const timeoutMs = resolveTimeoutMs("plugin.onnx.probe", 30_000, cfg);
         const signal = AbortSignal.timeout(timeoutMs);
         const outcome = await createOnnxProvider(client, (message) =>
           console.error(message),

@@ -1,8 +1,9 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS } from "./api.js";
+import { resolveDiscordDirectoryLookupTimeoutMs } from "./api.js";
 import {
   listGuilds,
   searchDiscordGuildMembers,
@@ -37,6 +38,7 @@ function scoreDiscordMember(member: DiscordGuildMember, query: string): number {
 }
 
 export async function resolveDiscordUserAllowlist(params: {
+  cfg?: OpenClawConfig;
   token: string;
   entries: string[];
   fetcher?: typeof fetch;
@@ -50,10 +52,11 @@ export async function resolveDiscordUserAllowlist(params: {
   }
   const fetcher = params.fetcher ?? fetch;
 
+  const timeoutMs = resolveDiscordDirectoryLookupTimeoutMs(params.cfg);
   let guilds: Promise<DiscordGuildSummary[]> | undefined;
   const getGuilds = () =>
     (guilds ??= listGuilds(token, fetcher, {
-      timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
+      timeoutMs,
     }));
 
   const results: DiscordUserResolution[] = [];
@@ -86,7 +89,14 @@ export async function resolveDiscordUserAllowlist(params: {
     let matches = 0;
 
     for (const guild of guildList) {
-      const members = await searchDiscordGuildMembers(token, fetcher, guild.id, query, 25);
+      const members = await searchDiscordGuildMembers(
+        token,
+        fetcher,
+        guild.id,
+        query,
+        25,
+        timeoutMs,
+      );
       for (const member of members) {
         const score = scoreDiscordMember(member, query);
         if (score === 0) {

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   PluginCapabilityCatalogContext,
   PluginCapabilityCatalogHostContext,
@@ -280,7 +281,7 @@ function resolveKeychainSecretRef(value: string): string | undefined {
         {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
-          timeout: KEYCHAIN_LOOKUP_TIMEOUT_MS,
+          timeout: resolveTimeoutMs("plugin.openai.keychain-lookup", KEYCHAIN_LOOKUP_TIMEOUT_MS),
         },
       ).trim() || undefined;
     if (resolved) {

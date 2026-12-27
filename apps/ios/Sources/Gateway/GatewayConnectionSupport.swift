@@ -2,7 +2,9 @@ import Foundation
 import OpenClawKit
 
 enum GatewaySetupRouteProbeBudget {
-    static let tcpConnectTimeoutSeconds = 2.0
+    static var tcpConnectTimeoutSeconds: Double {
+        NativeTimeouts.seconds("ios.gateway.routeProbe", default: 2)
+    }
 }
 
 struct GatewaySetupAttempt: Equatable {

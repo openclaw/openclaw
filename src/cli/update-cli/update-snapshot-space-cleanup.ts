@@ -4,6 +4,7 @@ import {
 } from "../../commands/doctor-session-sqlite-recovery-inventory.js";
 import { retireOwnedSessionSqliteRecovery } from "../../commands/doctor-session-sqlite-retirement.js";
 import { createConfigIO } from "../../config/io.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatDiskSpaceBytes } from "../../infra/disk-space.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { UpdateSnapshotSpaceAssessment } from "../../infra/update-candidate-snapshot.js";
@@ -35,7 +36,7 @@ function retireRecoveryCopies(env: NodeJS.ProcessEnv): Promise<RecoveryCleanupRe
       params: { dryRun: false },
       target: "retirable update recovery copies",
       recoveryCommand: "openclaw update cleanup --dry-run",
-      timeoutMs: 10 * 60_000,
+      timeoutMs: resolveTimeoutMs("cli.update-snapshot-space-cleanup", 10 * 60_000),
       runLocal: async ({ env: selectedEnv, assertCurrent }) => {
         const readConfig = readCleanupConfig(selectedEnv);
         const preview = await inspectSessionSqliteRecovery({

@@ -8,6 +8,7 @@ import {
   type AuthProvider,
 } from "@twurple/auth";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   createOAuthRefreshError,
@@ -46,6 +47,7 @@ function lineageOf(account: TwitchAccountConfig, token: string): string {
 async function exchange(
   account: TwitchAccountConfig,
   refreshToken: string,
+  timeoutMs: number,
   assertCurrent: () => void,
 ): Promise<AccessToken> {
   let dispatched = false;
@@ -53,7 +55,7 @@ async function exchange(
     url: "https://id.twitch.tv/oauth2/token",
     policy: { allowedHostnames: ["id.twitch.tv"] },
     requireHttps: true,
-    timeoutMs: 30_000,
+    timeoutMs,
     auditContext: "twitch.oauth.refresh",
     beforeRequest: () => {
       assertCurrent();
@@ -92,6 +94,7 @@ async function exchange(
     try {
       payload = await readProviderJsonObjectResponse(response, "Twitch OAuth refresh", {
         maxBytes: 256 * 1024,
+        chunkTimeoutMs: timeoutMs,
       });
     } catch {
       throw createOAuthRefreshError("Twitch OAuth refresh returned an unreadable response", {
@@ -161,6 +164,7 @@ export async function createManagedTwitchAuthProvider(
     if (!current || lineageOf(current, currentToken) !== lineage) {
       throw new Error("Twitch OAuth account changed; retry with its current configuration");
     }
+    return cfg;
   };
   assertCurrent();
   const namespace = "oauth-" + id;
@@ -280,10 +284,15 @@ export async function createManagedTwitchAuthProvider(
         }
         assertCurrent();
       };
-      assertCurrent();
+      const cfg = assertCurrent();
       let refreshed: AccessToken;
       try {
-        refreshed = await exchange(account, original.refreshToken, assertCurrent);
+        refreshed = await exchange(
+          account,
+          original.refreshToken,
+          resolveTimeoutMs("plugin.twitch.oauth-refresh", 30_000, cfg),
+          assertCurrent,
+        );
       } catch (error) {
         if (isRecoverableOAuthRefreshFailure(error)) {
           await settle(original);

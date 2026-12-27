@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { DIAL_BUNDLES } from "./helper-results.js";
@@ -247,7 +248,7 @@ export class FaceTimeHelperSupervisor {
       const result = await this.params.runCommandWithTimeout(
         ["/bin/bash", script, "--app", target],
         {
-          timeoutMs: 120_000,
+          timeoutMs: resolveTimeoutMs("plugin.facetime.helper-run", 120_000),
           signal: this.#abortController.signal,
           killProcessTree: true,
         },

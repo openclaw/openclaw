@@ -17,6 +17,22 @@ class GatewayError(Exception):
     pass
 
 
+def read_timeouts(raw):
+    try:
+        def invalid_constant(value):
+            raise ValueError(value)
+        values = json.loads(raw, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(values, dict):
+        return {}
+    return {key: int(value) for key, value in values.items()
+            if type(value) in (int, float) and 1 <= value <= 2_147_000_000 and value == int(value)}
+
+
+TIMEOUTS = read_timeouts(os.environ.get("OPENCLAW_TIMEOUTS", ""))
+
+
 def cli_path():
     override = os.environ.get("OPENCLAW_DESKTOP_CLI")
     if override:
@@ -25,13 +41,14 @@ def cli_path():
     return str(managed) if managed.is_file() else shutil.which("openclaw")
 
 
-def cli_json(cli, arguments):
+def cli_json(cli, arguments, request_ms):
     if not cli:
         raise GatewayError("OpenClaw is not on PATH. Install it from Omarchy Menu → Install → AI → OpenClaw.")
     try:
         result = subprocess.run(
             [cli, *arguments],
-            capture_output=True, text=True, timeout=25, check=False,
+            capture_output=True, text=True, check=False,
+            timeout=TIMEOUTS.get("omarchy.cli.process", max(25_000, request_ms + 10_000)) / 1000,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise GatewayError("Gateway did not respond. Open diagnostics to check the connection.") from error
@@ -49,8 +66,9 @@ def cli_json(cli, arguments):
 
 
 def rpc(method, params, cli, expected_url):
-    return cli_json(cli, ["gateway", "call", method, "--json", "--timeout", "15000",
-                          "--expect-url", expected_url, "--params", json.dumps(params)])
+    timeout = TIMEOUTS.get("omarchy.gateway.request", 15_000)
+    return cli_json(cli, ["gateway", "call", method, "--json", "--timeout", str(timeout),
+                          "--expect-url", expected_url, "--params", json.dumps(params)], timeout)
 
 
 def text(value, limit=240):
@@ -176,7 +194,7 @@ class Desktop:
             result = self.bus.call_sync(
                 "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                 "GetNameOwner", self.GLib.Variant("(s)", (name,)), None,
-                self.Gio.DBusCallFlags.NONE, 2000, None)
+                self.Gio.DBusCallFlags.NONE, TIMEOUTS.get("omarchy.dbus.owner", 2_000), None)
             return result.unpack()[0]
         except self.GLib.Error as error:
             if self.Gio.DBusError.get_remote_error(error) == "org.freedesktop.DBus.Error.NameHasNoOwner":
@@ -188,7 +206,7 @@ class Desktop:
             reply = self.bus.call_sync(
                 owner, "/ai/openclaw/Desktop", "ai.openclaw.Desktop1", method,
                 self.GLib.Variant(signature, args), None,
-                self.Gio.DBusCallFlags.NONE, 65000, None).unpack()
+                self.Gio.DBusCallFlags.NONE, TIMEOUTS.get("omarchy.dbus.call", 65_000), None).unpack()
             return json.loads(reply[0]) if reply else None
         except self.GLib.Error as error:
             # Remote errors can contain Gateway URLs or provider diagnostics.
@@ -228,7 +246,8 @@ class Worker:
                          "error": "Install OpenClaw from Omarchy Menu → Install → AI → OpenClaw."}
                 if cli:
                     try:
-                        status = cli_json(cli, ["status", "--json", "--timeout", "1000"])
+                        timeout = TIMEOUTS.get("omarchy.gateway.status", 1_000)
+                        status = cli_json(cli, ["status", "--json", "--timeout", str(timeout)], timeout)
                         url = status.get("gateway", {}).get("url")
                         if not isinstance(url, str) or not url.startswith(("ws://", "wss://")):
                             raise GatewayError("Could not identify the CLI Gateway. Update OpenClaw and open diagnostics.")

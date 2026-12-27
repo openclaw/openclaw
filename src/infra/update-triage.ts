@@ -11,6 +11,7 @@ import {
   withOwnedManagedUpdateEnv,
 } from "../cli/update-cli/update-command-service-env.js";
 import { writeTriageUpdateFailure, type TriageUpdateFailure } from "../commands/triage-update.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGatewayInstallEntrypoint } from "../daemon/gateway-entrypoint.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
@@ -207,7 +208,7 @@ async function runPreparedUpdateFailureTriage(
         baseEnv: {},
         env,
         input: "",
-        timeoutMs: 60_000,
+        timeoutMs: resolveTimeoutMs("infra.update-triage", 60_000),
         killProcessTree: true,
         maxOutputBytes: 64 * 1024,
         ...(params.signal ? { signal: params.signal } : {}),

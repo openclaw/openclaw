@@ -5,7 +5,7 @@ import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import { normalizeBotFrameworkServiceUrl } from "./bot-framework-service-url.js";
 import { resolveMSTeamsMediaAuthHosts } from "./microsoft-hosts.js";
 import { resolveMSTeamsPrivateQaRuntime } from "./qa/private-runtime.js";
-import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
+import { resolveMSTeamsRequestTimeoutMs, type MSTeamsTimeoutSettings } from "./request-timeout.js";
 import {
   msteamsConnectorEffectMiddleware,
   msteamsConnectorHandoffInterceptor,
@@ -94,7 +94,8 @@ export async function createMSTeamsExpressAdapter(
   return new ExpressAdapter(serverOrApp);
 }
 
-type CreateMSTeamsAppOptions = {
+type CreateMSTeamsAppOptions = MSTeamsTimeoutSettings & {
+  requestTimeoutMs?: number;
   httpServerAdapter?: MSTeamsHttpServerAdapter;
   messagingEndpoint?: `/${string}`;
   oauthDefaultConnectionName?: string;
@@ -117,7 +118,9 @@ export async function loadMSTeamsSdkWithAuth(
     client: privateQaRuntime?.client ??
       options?.httpClient ?? {
         headers: { "User-Agent": buildOpenClawUserAgentFragment() },
-        timeout: MSTEAMS_REQUEST_TIMEOUT_MS,
+        timeout:
+          options?.requestTimeoutMs ??
+          resolveMSTeamsRequestTimeoutMs(undefined, options?.timeouts ? options : undefined),
         interceptors: [msteamsConnectorHandoffInterceptor],
         middlewares: [msteamsConnectorEffectMiddleware],
       },

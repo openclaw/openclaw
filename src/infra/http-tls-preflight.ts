@@ -1,5 +1,6 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { cancelUnreadResponseBody } from "./http-response-body.js";
 import { inspectTlsCertificateError } from "./tls-certificate-errors.js";
 
@@ -18,7 +19,10 @@ export async function runHttpTlsPreflight(
   url: string,
   options: HttpTlsPreflightOptions = {},
 ): Promise<HttpTlsPreflightResult> {
-  const timeoutMs = resolveTimerTimeoutMs(options.timeoutMs, 5000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    options.timeoutMs,
+    resolveTimeoutMs("infra.http-tls-preflight", 5000),
+  );
   const fetchImpl = options.fetchImpl ?? fetch;
   options.signal?.throwIfAborted();
   options.assertCurrent?.();

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel } from "node:worker_threads";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   POSTGRES_CONNECT_TIMEOUT_MS,
   POSTGRES_LOCK_TIMEOUT_MS,
@@ -28,8 +29,9 @@ export function postgresBridgeReuseKey(params: PostgresBridgeParameters): string
   return sha256Hex(
     JSON.stringify([
       params.url,
-      params.lockTimeoutMs ?? POSTGRES_LOCK_TIMEOUT_MS,
-      params.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS,
+      params.lockTimeoutMs ?? resolveTimeoutMs("infra.postgres-lock", POSTGRES_LOCK_TIMEOUT_MS),
+      params.statementTimeoutMs ??
+        resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS),
       params.readOnly === true,
     ]),
   );
@@ -56,9 +58,13 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
           signal: connectionSignal,
           url: params.url,
           schema: params.schema,
-          connectTimeoutMs: POSTGRES_CONNECT_TIMEOUT_MS,
-          lockTimeoutMs: params.lockTimeoutMs ?? POSTGRES_LOCK_TIMEOUT_MS,
-          statementTimeoutMs: params.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS,
+          connectTimeoutMs: resolveTimeoutMs("infra.postgres-connect", POSTGRES_CONNECT_TIMEOUT_MS),
+          lockTimeoutMs:
+            params.lockTimeoutMs ??
+            resolveTimeoutMs("infra.postgres-lock", POSTGRES_LOCK_TIMEOUT_MS),
+          statementTimeoutMs:
+            params.statementTimeoutMs ??
+            resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS),
           readOnly: params.readOnly === true,
         },
       } satisfies PostgresPoolSetup,

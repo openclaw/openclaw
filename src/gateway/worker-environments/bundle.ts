@@ -8,6 +8,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import * as tar from "tar/raw";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256File } from "../../infra/directory-durability.js";
 import { FsSafeError, root } from "../../infra/fs-safe.js";
 import { isExactSemverVersion, resolveNpmJsonEntries } from "../../infra/npm-registry-spec.js";
@@ -131,7 +132,7 @@ async function runNpmProofCommand(params: {
   try {
     const result = await runCommandWithTimeout(params.argv, {
       cwd: params.cwd,
-      timeoutMs: NPM_RELEASE_PROOF_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("gateway.npm-release-proof", NPM_RELEASE_PROOF_TIMEOUT_MS),
       env: {
         COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
         NPM_CONFIG_IGNORE_SCRIPTS: "true",

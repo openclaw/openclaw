@@ -27,7 +27,9 @@ struct ConnectionSettingsView: View {
         state: AppState,
         isActive: Bool = true,
         openClawID: OpenClawIDSettingsModel = OpenClawIDSettingsModel(),
-        gatewayDiscovery: GatewayDiscoveryModel = GatewayDiscoveryModel(localDisplayName: InstanceIdentity.displayName))
+        gatewayDiscovery: GatewayDiscoveryModel = GatewayDiscoveryModel(
+            localDisplayName: InstanceIdentity.displayName,
+            timeoutOverride: AppTimeouts.overrideMilliseconds))
     {
         self.state = state
         self.isActive = isActive

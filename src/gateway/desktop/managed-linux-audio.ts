@@ -2,12 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { detectBinary } from "../../infra/detect-binary.js";
 import type { ManagedRun, ProcessSupervisor } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 
 const SINK_NAME = "openclaw_desktop";
-const STARTUP_TIMEOUT_MS = 5_000;
+const getStartupTimeoutMs = () => resolveTimeoutMs("gateway.managed-linux-audio.startup", 5_000);
 const MAX_BUFFER_BYTES = 48_000 * 2 * 2;
 const AUDIO_GUIDANCE = "Install pulseaudio and pulseaudio-utils for managed desktop audio.";
 
@@ -101,7 +102,7 @@ export function createManagedLinuxAudio(params: {
   void serverReady.promise.catch(() => {});
   const timer = setTimeout(() => {
     unavailable(new Error("private PulseAudio startup timed out"));
-  }, STARTUP_TIMEOUT_MS).unref();
+  }, getStartupTimeoutMs()).unref();
 
   const source: DesktopAudioSource = {
     async start(signal, assertAuthority) {
@@ -151,7 +152,7 @@ export function createManagedLinuxAudio(params: {
       const abort = () => failCapture(new Error("Desktop audio capture aborted"));
       const captureTimer = setTimeout(
         () => failCapture(new Error("Desktop audio capture startup timed out")),
-        STARTUP_TIMEOUT_MS,
+        getStartupTimeoutMs(),
       ).unref();
       captures.add(stopCapture);
       signal.addEventListener("abort", abort, { once: true });

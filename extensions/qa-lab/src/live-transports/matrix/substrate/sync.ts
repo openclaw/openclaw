@@ -1,3 +1,4 @@
+import { addSafeTimeoutDelayGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   findMatrixQaObservedEventMatch,
   inheritMatrixQaReplacementRelation,
@@ -86,7 +87,19 @@ async function pollMatrixQaRoomObserver(
   }
 
   params.roomObserver.pollPromise = (async () => {
-    const deadlineSignal = AbortSignal.timeout(Math.min(15_000, params.timeoutMs + 5_000));
+    const pollTimeoutMs = Math.min(
+      resolveTimeoutMs("plugin.qa-lab.matrix.sync.long-poll", 10_000),
+      params.timeoutMs,
+    );
+    const deadlineSignal = AbortSignal.timeout(
+      Math.min(
+        params.timeoutMs,
+        addSafeTimeoutDelayGraceMs(
+          pollTimeoutMs,
+          resolveTimeoutMs("plugin.qa-lab.matrix.sync.response-grace", 5_000),
+        ),
+      ),
+    );
     let response;
     try {
       response = await requestMatrixJson<MatrixQaSyncResponse>({
@@ -96,7 +109,7 @@ async function pollMatrixQaRoomObserver(
         method: "GET",
         query: {
           ...(params.roomObserver.since ? { since: params.roomObserver.since } : {}),
-          timeout: Math.min(10_000, params.timeoutMs),
+          timeout: pollTimeoutMs,
         },
         signal: deadlineSignal,
       });
@@ -194,7 +207,7 @@ export function createMatrixQaRoomObserver(
         }
 
         cursorIndex = roomObserver.events.length;
-        const remainingMs = Math.max(1_000, waitParams.timeoutMs - elapsedMs);
+        const remainingMs = Math.max(1, waitParams.timeoutMs - elapsedMs);
         await pollMatrixQaRoomObserver({
           ...params,
           roomObserver,

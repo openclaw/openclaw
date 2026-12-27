@@ -22,6 +22,7 @@ describe("SDK automatic recovery bounds", () => {
     await Promise.all(recoveries.splice(0));
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   function fixture(runCount: number, initialMode: Mode) {
@@ -159,6 +160,18 @@ describe("SDK automatic recovery bounds", () => {
       releaseReplacement();
       await recovery;
     }
+  });
+
+  it.each([17, 45_000])("uses a %i ms wait after its immediate recovery probe", async (budget) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sdk.run-recovery-wait": budget }));
+    const { calls, reconnect } = fixture(1, "active");
+    const recovery = reconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      calls.filter((call) => call.method === "agent.wait").map((call) => call.timeoutMs),
+    ).toEqual([0, budget]);
+    recovery.disconnect();
+    await recovery.task;
   });
 
   it("shares the finite unavailable budget across reconnects", async () => {

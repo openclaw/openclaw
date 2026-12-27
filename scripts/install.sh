@@ -1828,7 +1828,7 @@ resolve_node_package_engine() {
             USE_BETA=0
         fi
         if can_resolve_registry_package_version "$OPENCLAW_VERSION"; then
-            if ! engine="$(bounded_probe_output 'package Node requirement' installer_npm_view "openclaw@${OPENCLAW_VERSION}" engines.node --fetch-timeout=5000 --fetch-retries=0)"; then
+            if ! engine="$(bounded_probe_output 'package Node requirement' installer_npm_view "openclaw@${OPENCLAW_VERSION}" engines.node "--fetch-timeout=$(installer_probe_timeout_ms)" --fetch-retries=0)"; then
                 engine=""
             fi
         fi
@@ -3054,10 +3054,29 @@ maybe_nodenv_rehash() {
     fi
 }
 
+installer_probe_timeout_ms() {
+    if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then
+        awk -v seconds="$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS" 'BEGIN { printf "%.0f\n", seconds * 1000 }'
+    else
+        installer_timeout_ms installer.probe 5000
+    fi
+}
+
+installer_probe_timeout_seconds() {
+    if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then
+        printf '%s\n' "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS"
+    else
+        local ms
+        ms="$(installer_probe_timeout_ms)"
+        printf '%d.%03d\n' "$((ms / 1000))" "$((ms % 1000))"
+    fi
+}
+
 bounded_probe_output() {
     local label="$1"
     shift
-    local timeout_seconds="${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}"
+    local timeout_seconds
+    timeout_seconds="$(installer_probe_timeout_seconds)"
     local output_file timeout_file pid watchdog status=0
     output_file="$(mktemp)"
     timeout_file="$(mktemp)"
@@ -3748,7 +3767,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${OS:-}/$INSTALL_RUNTIME"
+' "${gateway_before_install:-}" "${gateway_install_root:-}" "$(installer_probe_timeout_seconds)" "${OS:-}/$INSTALL_RUNTIME"
 }
 
 resume_macos_gateway() {
@@ -4440,7 +4459,7 @@ runtime().then(console.log, () => {
   if (method === "git" && !before) process.exit(1);
   console.log(method === "git" ? "unverified" : "unknown");
 });
-' "${2:-}" "${3:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${BASH_SOURCE[0]:-}" "${4:-}"
+' "${2:-}" "${3:-}" "$(installer_probe_timeout_seconds)" "${BASH_SOURCE[0]:-}" "${4:-}"
 }
 
 git_gateway_status_error() {

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString as trimToValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { ensureRepoBoundDirectory, resolveTimestampedQaOutputDir } from "../cli-paths.js";
 import { toQaError } from "../errors.js";
@@ -279,13 +280,28 @@ export async function runMantisSlackDesktopSmoke(
       const codexScenarioCount = scenarioIds.filter((id) =>
         id.startsWith("slack-codex-approval-"),
       ).length;
-      const approvalCheckpointTimeoutMs =
+      const defaultCheckpointMs =
         codexScenarioCount > 0
           ? CODEX_APPROVAL_POST_PENDING_BUDGET_MS
           : DEFAULT_APPROVAL_CHECKPOINT_TIMEOUT_MS;
-      const remoteCommandTimeoutSeconds =
+      const approvalCheckpointTimeoutMs = resolveTimeoutMs(
+        "plugin.qa-lab.mantis-slack-checkpoint",
+        defaultCheckpointMs,
+      );
+      const additionalCheckpointMs = approvalCheckpoints
+        ? 2 * scenarioIds.length * Math.max(0, approvalCheckpointTimeoutMs - defaultCheckpointMs)
+        : 0;
+      const remoteCommandTimeoutSeconds = resolveTimeoutSeconds(
+        "plugin.qa-lab.mantis-slack-remote-command",
         DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS +
-        Math.ceil((codexScenarioCount * CODEX_APPROVAL_SCENARIO_BUDGET_MS) / 1_000);
+          Math.ceil(
+            (codexScenarioCount * CODEX_APPROVAL_SCENARIO_BUDGET_MS + additionalCheckpointMs) /
+              1_000,
+          ),
+      );
+      const connectSeconds = resolveTimeoutSeconds("plugin.qa-lab.mantis-download-connect", 10);
+      const transferSeconds = resolveTimeoutSeconds("plugin.qa-lab.mantis-download-transfer", 120);
+      const retrySeconds = resolveTimeoutSeconds("plugin.qa-lab.mantis-download-retry", 120);
       const remoteScript = `set -euo pipefail
 out=${shellQuote(remoteOutputDir)}
 slack_url_override=${shellQuote(slackUrl ?? "")}
@@ -322,7 +338,7 @@ if [ -n "\${OPENCLAW_LIVE_OPENAI_KEY:-}" ] && [ -z "\${OPENAI_API_KEY:-}" ]; the
 fi
 if ! command -v node >/dev/null 2>&1; then
   sudo apt-get update -y >"$out/node-apt.log" 2>&1
-  curl -fsSL --connect-timeout 10 --max-time 120 https://deb.nodesource.com/setup_22.x | sudo -E bash - >>"$out/node-apt.log" 2>&1
+  curl -fsSL --connect-timeout ${connectSeconds} --max-time ${transferSeconds} https://deb.nodesource.com/setup_22.x | sudo -E bash - >>"$out/node-apt.log" 2>&1
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs >>"$out/node-apt.log" 2>&1
 fi
 if ! command -v scrot >/dev/null 2>&1; then
@@ -338,7 +354,7 @@ const token = process.env.OPENCLAW_QA_SLACK_SUT_BOT_TOKEN || process.env.OPENCLA
 const response = await fetch("https://slack.com/api/auth.test", {
   method: "POST",
   headers: { authorization: \`Bearer \${token}\` },
-  signal: AbortSignal.timeout(15_000),
+  signal: AbortSignal.timeout(${resolveTimeoutMs("plugin.qa-lab.mantis-slack-setup-request", 15_000)}),
 });
 const body = await response.json();
 process.stdout.write(JSON.stringify({ ok: body.ok, team_id: body.team_id, user_id: body.user_id }));
@@ -421,9 +437,9 @@ run_mantis_remote_body() {
       node_base_url="https://nodejs.org/dist/v$node_version"
       # Retry quick transient failures within 120 seconds, but do not start
       # another long transfer after an attempt consumes that full deadline.
-      curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-max-time 120 --retry-all-errors "$node_base_url/SHASUMS256.txt" \
+      curl -fsSL --connect-timeout ${connectSeconds} --max-time ${transferSeconds} --retry 3 --retry-max-time ${retrySeconds} --retry-all-errors "$node_base_url/SHASUMS256.txt" \
         -o "$node_tmp/SHASUMS256.txt"
-      curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-max-time 120 --retry-all-errors "$node_base_url/$node_archive" \
+      curl -fsSL --connect-timeout ${connectSeconds} --max-time ${transferSeconds} --retry 3 --retry-max-time ${retrySeconds} --retry-all-errors "$node_base_url/$node_archive" \
         -o "$node_tmp/$node_archive"
       (cd "$node_tmp" && grep "  $node_archive$" SHASUMS256.txt | sha256sum -c -)
       rm -rf "$node_root"
@@ -458,7 +474,7 @@ if (!match) {
     mkdir -p "$pnpm_root"
     # Retry quick transient failures within 120 seconds, but do not start
     # another long transfer after an attempt consumes that full deadline.
-    curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-max-time 120 --retry-all-errors \
+    curl -fsSL --connect-timeout ${connectSeconds} --max-time ${transferSeconds} --retry 3 --retry-max-time ${retrySeconds} --retry-all-errors \
       "https://registry.npmjs.org/pnpm/-/pnpm-$pnpm_version.tgz" \
       -o "$pnpm_archive"
     downloaded_pnpm_sha512="$(sha512sum "$pnpm_archive" | awk '{print $1}')"
@@ -773,7 +789,7 @@ export fast_mode hydrate_mode setup_gateway approval_checkpoints slack_channel_i
 export approval_checkpoint_scenarios_json browser_bin profile slack_url
 set +e
 if command -v timeout >/dev/null 2>&1; then
-  timeout --kill-after=15s "\${remote_command_timeout_seconds}s" bash -c run_mantis_remote_body >"$out/slack-desktop-command.log" 2>&1 &
+  timeout --kill-after=${resolveTimeoutSeconds("plugin.qa-lab.mantis-remote-kill-grace", 15)}s "\${remote_command_timeout_seconds}s" bash -c run_mantis_remote_body >"$out/slack-desktop-command.log" 2>&1 &
 else
   run_mantis_remote_body >"$out/slack-desktop-command.log" 2>&1 &
 fi

@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WhatsAppQaScenarioImplementation } from "./whatsapp-live.contracts.js";
 import {
   callWhatsAppGatewayMessageAction,
@@ -217,7 +218,11 @@ export const whatsappCapabilityScenarios = {
             try {
               return await waitForScenarioObservedMessage(context, {
                 observedAfter,
-                timeoutMs: 60_000,
+                timeoutMs: resolveTimeoutMs(
+                  "plugin.qa-lab.whatsapp.capability-observation",
+                  60_000,
+                  context.cfg,
+                ),
                 match: (message) => message.text.includes(expectedToken),
                 diagnosticChecks: [
                   {

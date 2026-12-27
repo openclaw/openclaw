@@ -2,6 +2,8 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.repositoryIntegration": "Repository Integration",
   gateway: "Gateway",
   "gateway.port": "Gateway Port",
+  "gateway.callTimeoutMs": "Gateway Call Timeout (ms)",
+  "gateway.agentWaitTimeoutMs": "Agent Wait Timeout (ms)",
   "gateway.mode": "Gateway Mode",
   "gateway.bind": "Gateway Bind Mode",
   "gateway.customBindHost": "Gateway Custom Bind Host",

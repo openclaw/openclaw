@@ -27,7 +27,7 @@ import {
   DISCORD_ACTIVITY_ROUTE_PREFIX,
   DISCORD_ACTIVITY_SHELL_CSP,
   DISCORD_ACTIVITY_SHELL_HTML,
-  DISCORD_ACTIVITY_SHELL_JS,
+  renderDiscordActivityShellJs,
 } from "./shell.js";
 import { DiscordActivityStore, openDiscordActivityStores } from "./store.js";
 
@@ -209,6 +209,7 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
     ) =>
       fetchDiscordJson({
         ...params,
+        cfg,
         fetchImpl: account.proxyFetch,
         endpointRuntime,
       }).catch(() => undefined);
@@ -304,12 +305,14 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
     }
     const customId = url.searchParams.get("custom_id")?.trim() ?? "";
     const instanceId = normalizeInstanceId(url.searchParams.get("instance_id"));
-    const account = runtime.resolveAccount(session.accountId);
+    const cfg = runtime.currentConfig();
+    const account = runtime.resolveAccount(session.accountId, cfg);
     let channelId: string | undefined;
     if (instanceId && account) {
       const discordUserId = session.discordUserId;
       const endpointRuntime = getDiscordEndpointRuntime() ?? null;
       const result = await fetchDiscordJson({
+        cfg,
         fetchImpl: account.proxyFetch,
         url: `https://discord.com/api/v10/applications/${encodeURIComponent(account.applicationId)}/activity-instances/${encodeURIComponent(instanceId)}`,
         init: { headers: { Authorization: `Bot ${account.botAuth}` } },
@@ -416,7 +419,8 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
       ) {
         return false;
       }
-      if (!runtime.hasEnabledAccounts()) {
+      const cfg = runtime.currentConfig();
+      if (!runtime.hasEnabledAccounts(cfg)) {
         return false;
       }
       const relative = url.pathname.slice(DISCORD_ACTIVITY_ROUTE_PREFIX.length) || "/";
@@ -426,7 +430,12 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
         });
       }
       if (req.method === "GET" && relative === "/shell.js") {
-        return respond(res, 200, DISCORD_ACTIVITY_SHELL_JS, "text/javascript; charset=utf-8");
+        return respond(
+          res,
+          200,
+          renderDiscordActivityShellJs(cfg),
+          "text/javascript; charset=utf-8",
+        );
       }
       if (req.method === "GET" && relative === "/vendor/embedded-app-sdk.mjs") {
         const pendingAsset = (vendorAsset ??= fs.readFile(vendorAssetPath));

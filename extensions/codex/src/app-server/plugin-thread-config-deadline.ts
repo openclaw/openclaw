@@ -2,6 +2,7 @@ import {
   AgentHarnessPreflightError,
   type EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   defaultCodexAppInventoryCache,
   resolveCodexPluginThreadAppCacheKey,
@@ -51,6 +52,7 @@ type BuildCodexPluginThreadConfigWithinDeadlineParams = Omit<
   "request" | "policy"
 > & {
   policy: ResolvedCodexPluginsPolicy;
+  timeoutConfig?: CodexAppServerClient["timeoutConfig"];
   requestTimeoutMs: number;
   signal: AbortSignal;
   request: CodexPluginThreadConfigDeadlineRequest;
@@ -101,10 +103,17 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
 async function buildCodexPluginThreadConfigWithinDeadline(
   params: BuildCodexPluginThreadConfigWithinDeadlineParams,
 ): Promise<CodexPluginThreadConfig> {
-  const { requestTimeoutMs, signal, request, failClosedOnTimeout, transform, ...buildParams } =
-    params;
+  const {
+    requestTimeoutMs,
+    timeoutConfig,
+    signal,
+    request,
+    failClosedOnTimeout,
+    transform,
+    ...buildParams
+  } = params;
   signal.throwIfAborted();
-  const timeoutMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs);
+  const timeoutMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs, timeoutConfig);
   const deadlineMs = performance.now() + timeoutMs;
   const searchDeadlineMs = deadlineMs - timeoutMs / 2;
   let requestTimedOut = false;
@@ -180,7 +189,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
   return (params: {
     requestTimeoutMs: number;
     signal: AbortSignal;
-    client: Pick<CodexAppServerClient, "request">;
+    client: Pick<CodexAppServerClient, "request" | "timeoutConfig">;
     configCwd?: string;
     appCache?: CodexAppInventoryCache;
     metadataCache?: CodexPluginMetadataCache;
@@ -203,6 +212,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
       build: async (buildOptions?: { threadId?: string }) => {
         const config = await buildCodexPluginThreadConfigWithinDeadline({
           ...buildParams,
+          timeoutConfig: client.timeoutConfig,
           pluginConfig,
           policy,
           appCacheKey,
@@ -244,9 +254,16 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
   };
 }
 
-function resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs: number): number {
+function resolveCodexPluginThreadConfigTimeoutMs(
+  requestTimeoutMs: number,
+  config?: CodexAppServerClient["timeoutConfig"],
+): number {
   return Math.min(
-    CODEX_PLUGIN_THREAD_CONFIG_MAX_TIMEOUT_MS,
+    resolveTimeoutMs(
+      "plugin.codex.plugin-thread.discovery-cap",
+      CODEX_PLUGIN_THREAD_CONFIG_MAX_TIMEOUT_MS,
+      config,
+    ),
     Math.max(
       CODEX_PLUGIN_THREAD_CONFIG_MIN_TIMEOUT_MS,
       Math.floor(requestTimeoutMs / CODEX_PLUGIN_THREAD_CONFIG_TIMEOUT_DIVISOR),

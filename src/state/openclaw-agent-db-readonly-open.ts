@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { registerSessionTranscriptSearchSqlite } from "../config/sessions/session-transcript-search-sqlite.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isDeletedAgentDatabasePath } from "../infra/agent-database-readers.js";
 import { assertEngineStoreExecutionAllowed } from "../infra/database-engine/admission-scope.js";
 import { observeConnection } from "../infra/database-engine/observation.js";
@@ -181,10 +182,10 @@ export function openOpenClawAgentDatabaseReadOnly(
   try {
     db = engineInput
       ? openNodeSqliteDatabase(resolveExistingSqliteFileUri(pathname), {
-          timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         })
       : openSqliteReadOnlyDatabase(pathname, {
-          timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
           ...(behavior.allowExtension ? { allowExtension: true } : {}),
         });
   } catch (error) {

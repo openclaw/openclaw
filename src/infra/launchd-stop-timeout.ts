@@ -1,6 +1,7 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isForegroundGatewayRunArgv } from "../cli/gateway-run-argv.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { execLaunchctl, formatLaunchctlResultDetail } from "../daemon/launchd-exec.js";
 import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
@@ -49,12 +50,18 @@ function resolveParentLauncherStopTimeoutMs(env: NodeJS.ProcessEnv): number | un
   });
   const launchdService = env.OPENCLAW_LAUNCHD_LABEL?.trim();
   return process.platform === "darwin" && launchdService && env.XPC_SERVICE_NAME === launchdService
-    ? Math.min(timeoutMs, LEGACY_LAUNCHD_LAUNCHER_STOP_TIMEOUT_MS)
+    ? Math.min(
+        timeoutMs,
+        resolveTimeoutMs(
+          "infra.legacy-launchd-launcher-stop",
+          LEGACY_LAUNCHD_LAUNCHER_STOP_TIMEOUT_MS,
+        ),
+      )
     : timeoutMs;
 }
 
 function defaultStopDeadline(target: string, reason: string): LaunchdStopRead {
-  const timeoutMs = LAUNCHD_DEFAULT_EXIT_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutMs("infra.launchd-default-exit", LAUNCHD_DEFAULT_EXIT_TIMEOUT_MS);
   return {
     stop: { timeoutMs, source: `launchd ${target} exit timeout unavailable; default ExitTimeOut` },
     warning: `launchd is stopping ${target} but ${reason}; using ${timeoutMs}ms default. Check the running job with launchctl print.`,
@@ -85,12 +92,13 @@ export async function readLaunchdStopTimeout(
   }
   for (const target of resolveLaunchdDomains(label)) {
     const failed = (reason: string) => failures.push(`${target}: ${reason}`);
-    const result = await execLaunchctl(["print", target], LAUNCHCTL_PRINT_TIMEOUT_MS).catch(
-      (error: unknown) => {
-        failed(`launchctl print threw: ${formatErrorMessage(error)}`);
-        return undefined;
-      },
-    );
+    const result = await execLaunchctl(
+      ["print", target],
+      resolveTimeoutMs("infra.launchctl-print", LAUNCHCTL_PRINT_TIMEOUT_MS),
+    ).catch((error: unknown) => {
+      failed(`launchctl print threw: ${formatErrorMessage(error)}`);
+      return undefined;
+    });
     if (!result) {
       continue;
     }

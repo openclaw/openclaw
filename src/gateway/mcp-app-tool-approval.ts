@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { McpAppViewLease } from "../agents/mcp-ui-resource.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
@@ -44,7 +45,10 @@ export async function requestMcpAppToolApproval(params: {
       ),
     ),
   );
-  const timeoutMs = 120_000;
+  const timeoutMs = resolveTimeoutMs(
+    "gateway.mcp-app-tool-approval.request-mcp-app-tool-approval",
+    120_000,
+  );
   const toolCallId = randomUUID();
   const payload: PluginApprovalRequestPayload = {
     pluginId: "bundle-mcp",

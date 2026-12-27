@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createKeyedFifoLeaseRegistry } from "../../shared/keyed-fifo-lease.js";
@@ -31,14 +32,17 @@ export async function withLocalWorkspaceLease<T>(
   const signal = params.signal
     ? AbortSignal.any([params.signal, deadline.signal])
     : deadline.signal;
-  const timeout = setTimeout(() => {
-    deadline.abort(
-      new OpenClawStateLeaseError(
-        `Timed out after ${waitMs} ms waiting for local sandbox workspace workspace.local-reconciliation/${params.worktreeId}; retry the tool call after the current checkpoint or reconciliation finishes`,
-        { code: "OPENCLAW_STATE_LEASE_HELD" },
-      ),
-    );
-  }, waitMs);
+  const timeout = setTimeout(
+    () => {
+      deadline.abort(
+        new OpenClawStateLeaseError(
+          `Timed out after ${resolveTimeoutMs("gateway.local-workspace-lease.wait", waitMs)} ms waiting for local sandbox workspace workspace.local-reconciliation/${params.worktreeId}; retry the tool call after the current checkpoint or reconciliation finishes`,
+          { code: "OPENCLAW_STATE_LEASE_HELD" },
+        ),
+      );
+    },
+    resolveTimeoutMs("gateway.local-workspace-lease.wait", waitMs),
+  );
   timeout.unref?.();
   const turn = queue.reserve([key])!;
   const owner = { key, active: true };
@@ -52,7 +56,7 @@ export async function withLocalWorkspaceLease<T>(
         scope: "workspace.local-reconciliation",
         key: params.worktreeId,
         leaseMs: 60_000,
-        waitMs,
+        waitMs: resolveTimeoutMs("gateway.local-workspace-lease.wait", waitMs),
         signal,
         leaseLabel: "local sandbox workspace",
         operationLabel: "workspace.local-reconciliation",

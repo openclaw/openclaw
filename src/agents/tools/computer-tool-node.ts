@@ -1,6 +1,7 @@
 import { imageMimeFromFormat } from "@openclaw/media-core/mime";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type {
   ComputerActParams,
@@ -55,7 +56,7 @@ type ComputerState =
 const DANGEROUS_DENY_HINT = "blocked by gateway.nodes.commands.deny";
 const PLATFORM_ALLOWLIST_HINT = "is not in the allowlist for platform";
 const BUTTON_NOT_HELD_HINT = "left button is not held by computer control";
-const COMPUTER_CLOSE_WAIT_MS = 5_000;
+const getComputerCloseWaitMs = () => resolveTimeoutMs("agents.computer-close-wait", 5_000);
 const GATEWAY_PRE_EFFECT_STALE_ERRORS = new Set([
   `${COMPUTER_STALE_OBSERVATION}: refresh the Gateway computer before acting`,
   `${COMPUTER_STALE_OBSERVATION}: Gateway computer is unavailable`,
@@ -675,11 +676,11 @@ export class ComputerToolSession {
             } else if (
               !(await settlesWithin(
                 runWithSessionControllerCleanup(() => runOutsideAsyncWorkScope(close)),
-                COMPUTER_CLOSE_WAIT_MS,
+                getComputerCloseWaitMs(),
               ))
             ) {
               cleanupLog.warn(
-                `Computer close still pending after ${COMPUTER_CLOSE_WAIT_MS}ms: ${leaf}`,
+                `Computer close still pending after ${getComputerCloseWaitMs()}ms: ${leaf}`,
               );
             }
           }),

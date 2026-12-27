@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 import type {
   ControlUiBrowserDiscovery,
@@ -44,7 +45,10 @@ export async function discoverMacControlUiBrowsers(): Promise<ControlUiBrowserDi
     "JSON.stringify(result);",
   ].join("\n");
   const { stdout } = await runExec("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], {
-    timeoutMs: 3_000,
+    timeoutMs: resolveTimeoutMs(
+      "infra.control-ui-browser-macos.discover-mac-control-ui-browsers",
+      3_000,
+    ),
     maxBuffer: 64 * 1024,
     logOutput: false,
   });

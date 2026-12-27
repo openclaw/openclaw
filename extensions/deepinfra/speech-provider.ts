@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createOpenAiCompatibleSpeechProvider,
   type SpeechProviderPlugin,
@@ -21,7 +22,7 @@ export function buildDeepInfraSpeechProvider(options?: {
       : [...DEEPINFRA_TTS_FALLBACK_MODELS];
   const defaultModel = ids[0] ?? DEEPINFRA_TTS_FALLBACK_MODELS[0];
   const defaultVoice = DEEPINFRA_SPEECH_DEFAULTS.voice;
-  return createOpenAiCompatibleSpeechProvider({
+  const provider = createOpenAiCompatibleSpeechProvider({
     id: "deepinfra",
     label: "DeepInfra",
     autoSelectOrder: 45,
@@ -30,7 +31,6 @@ export function buildDeepInfraSpeechProvider(options?: {
     defaultModel,
     defaultVoice,
     defaultBaseUrl: DEEPINFRA_BASE_URL,
-    defaultTimeoutMs: 120_000,
     envKey: "DEEPINFRA_API_KEY",
     responseFormats,
     defaultResponseFormat: DEEPINFRA_SPEECH_DEFAULTS.outputFormat,
@@ -42,4 +42,10 @@ export function buildDeepInfraSpeechProvider(options?: {
     readExtraConfig: (raw) => ({ extraBody: asOptionalRecord(raw?.extraBody) }),
     extraJsonBodyFields: [{ configKey: "extraBody", requestKey: "extra_body" }],
   });
+  return {
+    ...provider,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.deepinfra.speech-synthesis", 120_000);
+    },
+  };
 }

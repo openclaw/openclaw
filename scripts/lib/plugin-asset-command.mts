@@ -1,6 +1,5 @@
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { runManagedCommand } from "./managed-child-process.mts";
-
-const PLUGIN_ASSET_HOOK_TIMEOUT_MS = 600_000;
 
 export async function runPluginAssetCommand(params: {
   command: string;
@@ -8,6 +7,7 @@ export async function runPluginAssetCommand(params: {
   pluginId: string;
   phase: "build" | "copy" | "package";
 }): Promise<number> {
+  const timeoutMs = resolveTimeoutMs("build.plugin.asset-hook", 600_000);
   const { TSX_TSCONFIG_PATH: _toolingTsconfig, ...env } = process.env;
   try {
     return await runManagedCommand({
@@ -16,14 +16,14 @@ export async function runPluginAssetCommand(params: {
       env,
       shell: true,
       stdio: ["inherit", 2, "inherit"],
-      timeoutMs: PLUGIN_ASSET_HOOK_TIMEOUT_MS,
+      timeoutMs,
       requireProcessTreeExit: process.platform !== "win32",
     });
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ETIMEDOUT") {
       throw Object.assign(
         new Error(
-          `Plugin asset ${params.phase} hook timed out after ${PLUGIN_ASSET_HOOK_TIMEOUT_MS}ms: ${params.pluginId}`,
+          `Plugin asset ${params.phase} hook timed out after ${timeoutMs}ms: ${params.pluginId}`,
           { cause: error },
         ),
         { code: "ETIMEDOUT" },

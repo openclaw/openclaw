@@ -10,6 +10,7 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
@@ -287,7 +288,7 @@ async function probeWhamForCooldown(
     const res = await fetch(WHAM_USAGE_URL, {
       method: "GET",
       headers: omitNullRequestHeaders(headers),
-      signal: AbortSignal.timeout(WHAM_TIMEOUT_MS),
+      signal: AbortSignal.timeout(resolveTimeoutMs("agents.usage.wham", WHAM_TIMEOUT_MS)),
     });
 
     if (!res.ok) {

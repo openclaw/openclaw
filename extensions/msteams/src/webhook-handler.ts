@@ -1,11 +1,13 @@
 import type { RequestListener, ServerResponse } from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
-import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
+import { MSTEAMS_REQUEST_TIMEOUT_MS, type MSTeamsTimeoutSettings } from "./request-timeout.js";
 
 export function createMSTeamsWebhookHandler(
   expressApp: RequestListener,
   warn: (message: string) => void,
+  cfg?: MSTeamsTimeoutSettings,
 ) {
   const responses = new Map<ServerResponse, Promise<void>>();
   let closing = false;
@@ -39,14 +41,21 @@ export function createMSTeamsWebhookHandler(
       if (responses.size === 0) {
         return;
       }
+      const timeoutMs = resolveTimeoutMs(
+        "plugin.msteams.webhook-drain",
+        MSTEAMS_REQUEST_TIMEOUT_MS,
+        cfg,
+      );
       try {
         await withTimeout(
           Promise.all(responses.values()),
-          MSTEAMS_REQUEST_TIMEOUT_MS,
+          timeoutMs,
           "Microsoft Teams webhook shutdown",
         );
       } catch {
-        warn("Microsoft Teams webhook shutdown exceeded 30 seconds; closing active responses");
+        warn(
+          `Microsoft Teams webhook shutdown exceeded ${timeoutMs / 1000} seconds; closing active responses`,
+        );
         for (const response of responses.keys()) {
           response.destroy();
         }

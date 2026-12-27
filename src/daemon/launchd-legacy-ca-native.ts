@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, X509Certificate } from "node:crypto";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { execFileUtf8 } from "./exec-file.js";
 
 const TRUST_INSPECTION_SCRIPT = String.raw`
@@ -101,7 +102,7 @@ async function inspectNativeTrust(args: string[]): Promise<unknown> {
   const result = await execFileUtf8(
     "/usr/bin/osascript",
     ["-l", "JavaScript", "-e", TRUST_INSPECTION_SCRIPT, ...args],
-    { timeout: 15_000 },
+    { timeout: resolveTimeoutMs("daemon.launchd-legacy-ca-native.inspect-native-trust", 15_000) },
   );
   if (result.code !== 0 || result.termination !== "exit") {
     throw new Error("macOS trust inspection unavailable");

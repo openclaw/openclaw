@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { MCP_ELICITATION_TIMEOUT_MS } from "../agents/mcp-client-elicitation.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import type { GatewayClientRequestOptions } from "../gateway/client.js";
 import { createPendingRequestRegistry } from "../shared/pending-request-registry.js";
@@ -77,9 +78,11 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
     const id = `gateway-${this.nextRequestId++}`;
     const timeoutMs = resolveTimerTimeoutMs(
       isMcpQuestion && opts?.timeoutMs === null
-        ? addTimerTimeoutGraceMs(MCP_ELICITATION_TIMEOUT_MS)
+        ? addTimerTimeoutGraceMs(
+            resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
+          )
         : opts?.timeoutMs,
-      15_000,
+      resolveTimeoutMs("node-host.worker-support", 15_000),
     );
     const signal = opts?.signal;
     const onAbort = () => this.pending.take(id)?.reject(signal?.reason);

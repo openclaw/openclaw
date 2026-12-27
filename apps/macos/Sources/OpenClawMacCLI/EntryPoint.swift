@@ -38,11 +38,14 @@ struct OpenClawMacCLI {
         case .control:
             runMacControl(context, directory: directory)
         case let .connect(commandArgs):
-            await runConnect(commandArgs, configURL: context.configURL)
+            await runConnect(
+                commandArgs,
+                configURL: context.configURL,
+                defaultTimeoutMs: context.timeoutOverride("macos.cli.connect") ?? 15000)
         case let .configureRemote(commandArgs):
             runConfigureRemote(commandArgs, context: context)
         case let .discover(commandArgs):
-            await runDiscover(commandArgs)
+            await runDiscover(commandArgs, timeoutOverride: context.timeoutOverride)
         case let .wizard(commandArgs):
             await runWizardCommand(commandArgs, configURL: context.configURL)
         case let .unknown(exitCode):

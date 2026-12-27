@@ -15,6 +15,7 @@ import type { MSTeamsMessageHandlerDeps } from "../monitor-handler.types.js";
 import {
   createMSTeamsInboundEnrichmentDeadline,
   type MSTeamsRequestDeadline,
+  type MSTeamsTimeoutSettings,
   withMSTeamsRequestDeadline,
 } from "../request-timeout.js";
 import { getMSTeamsRuntime } from "../runtime.js";
@@ -29,6 +30,7 @@ import {
 const PENDING_HISTORY_PROMPT_LIMIT = 20;
 
 export async function resolveMSTeamsThreadContext(params: {
+  cfg?: MSTeamsTimeoutSettings;
   route: ResolvedAgentRoute;
   threadRootId?: string;
   localHistory?: readonly { messageId?: string }[];
@@ -48,7 +50,7 @@ export async function resolveMSTeamsThreadContext(params: {
   const core = getMSTeamsRuntime();
   const activity = params.context.activity;
   const { route } = params;
-  const deadline = createMSTeamsInboundEnrichmentDeadline();
+  const deadline = createMSTeamsInboundEnrichmentDeadline(params.cfg);
   const teamAadGroupId = await params.resolveTeamAadGroupId(deadline);
   let quoteBodyFull: string | undefined;
   let quoteSenderId: string | undefined;

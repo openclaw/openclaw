@@ -124,6 +124,7 @@ afterEach(async () => {
     tempRoots.add(readManagedHandoffArtifacts(args).dir);
   }
   await tempRoots.cleanup();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.resetModules();
 });
@@ -179,8 +180,8 @@ async function mockHandoffFixture() {
   return { start, claim, transfer, park };
 }
 
-async function readHelperParams() {
-  const [, args] = spawnMock.mock.calls[0] as [string, string[]];
+async function readHelperParams(index = 0) {
+  const [, args] = spawnMock.mock.calls[index] as [string, string[]];
   return JSON.parse(await fs.readFile(readManagedHandoffArtifacts(args).paramsPath, "utf8")) as {
     updateLeaseDatabasePath: string;
     stateDatabasePath: string;
@@ -396,9 +397,29 @@ describe("managed service update handoff single-flight", () => {
     expect(outcomes[1]).not.toHaveProperty("installRoot");
     expect(spawnMock).toHaveBeenCalledOnce();
 
+    expect(await readHelperParams()).toMatchObject({
+      beforeParkNoticeTimeoutMs: 10_000,
+      diagnosticTimeoutMs: 60_000,
+      schtasksTimeoutMs: 15_000,
+      sentinelBusyTimeoutMs: 5_000,
+      taskkillTimeoutMs: 5_000,
+    });
     const owner = mockedChild();
     owner.emit("exit", 0, null);
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "update.handoff.pre-park-notice": 12_345,
+        "update.handoff.diagnostic": 2_000,
+        "update.handoff.recovery": 20_000,
+        "update.handoff.parent-exit-reserve": 32_000,
+        "daemon.schtasks-budget.schtasks": 25_000,
+        "update.handoff.sentinel-busy": 701,
+        "process.windows-taskkill": 6_000,
+      }),
+    );
     const next = start({
+      recoveryTimeoutMs: 17_000,
       handoffId: "handoff-next",
       meta: { handoffId: "handoff-next" },
     });
@@ -408,6 +429,15 @@ describe("managed service update handoff single-flight", () => {
       handoffId: "handoff-next",
     });
     expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(await readHelperParams(1)).toMatchObject({
+      beforeParkNoticeTimeoutMs: 12_345,
+      diagnosticTimeoutMs: 2_000,
+      recoveryTimeoutMs: 17_000,
+      parentExitTimeoutMs: 332_000,
+      schtasksTimeoutMs: 25_000,
+      sentinelBusyTimeoutMs: 701,
+      taskkillTimeoutMs: 6_000,
+    });
     const nextOwner = mockedChild(1);
     nextOwner.emit("exit", 0, null);
   });

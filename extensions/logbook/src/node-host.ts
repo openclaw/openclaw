@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { clampPositiveTimerTimeoutMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { asFiniteNumber, asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 
 type LogbookSnapshotPayload = { format: "jpeg"; base64: string } | { error: string };
-
-const LOGBOOK_SNAPSHOT_EXEC_TIMEOUT_MS = 25_000;
 
 export async function handleLogbookSnapshot(rawParams: unknown): Promise<LogbookSnapshotPayload> {
   if (process.platform !== "darwin") {
@@ -29,7 +28,10 @@ export async function handleLogbookSnapshot(rawParams: unknown): Promise<Logbook
   const filePath = path.join(captureDir, `logbook-snapshot-${randomUUID()}.jpg`);
   try {
     await writeFile(filePath, "", { mode: 0o600 });
-    const execSignal = AbortSignal.timeout(LOGBOOK_SNAPSHOT_EXEC_TIMEOUT_MS);
+    const execSignal = AbortSignal.timeout(
+      clampPositiveTimerTimeoutMs(params.timeoutMs) ??
+        resolveTimeoutMs("plugin.logbook.snapshot", 25_000),
+    );
     await runExec(
       "screencapture",
       ["-x", "-C", "-D", String(screenIndex + 1), "-t", "jpg", filePath],

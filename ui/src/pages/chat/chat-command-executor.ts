@@ -47,6 +47,7 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { requestSessionUsage } from "../../lib/sessions/usage.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { normalizeChatSendAck } from "./chat-send-ack.ts";
@@ -745,7 +746,10 @@ async function executeRunCommand(
         idempotencyKey: runId,
       },
       {
-        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs: resolveUiTimeoutMs(
+          "ui.gateway.startup-admission",
+          GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        ),
         signal: context.runRequest?.signal,
         retainSentResultOnAbort: true,
       },

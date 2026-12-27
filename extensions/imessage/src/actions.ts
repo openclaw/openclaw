@@ -14,6 +14,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-contract";
 import { createLazyRuntimeNamedExport } from "openclaw/plugin-sdk/lazy-runtime";
 import { canonicalizeBase64 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizePollInput } from "openclaw/plugin-sdk/poll-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -303,7 +304,8 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
     const probePrivateApiStatus = async (forceRefresh = false) => {
       privateApiStatus = await probeIMessagePrivateApi(
         cliPathForProbe,
-        account.config.probeTimeoutMs ?? DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS,
+        account.config.probeTimeoutMs ??
+          resolveTimeoutMs("plugin.imessage.probe", DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS, cfg),
         forceRefresh ? { forceRefresh: true } : undefined,
       );
     };
@@ -324,6 +326,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       }
     };
     const opts = {
+      cfg,
       cliPath: cliPathForProbe,
       dbPath: account.config.dbPath?.trim() || undefined,
       remoteHost,

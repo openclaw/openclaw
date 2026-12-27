@@ -41,7 +41,7 @@ final class OnboardingConfiguredGatewayProbe {
 
     init(
         gateway: GatewayConnection = .shared,
-        timeoutMs: Double = 15000)
+        timeoutMs: Double = AppTimeouts.rpc("macos.onboarding.probe", default: 15000))
     {
         self.gateway = gateway
         self.timeoutMs = timeoutMs

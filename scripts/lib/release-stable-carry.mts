@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import {
   parseContributionRecordProvenance,
   parseShippedBaselineExclusions,
@@ -77,7 +78,8 @@ export function validateStableCarry({
       env,
       maxBuffer: 128 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: args[0] === "fetch" ? 120_000 : undefined,
+      timeout:
+        args[0] === "fetch" ? resolveTimeoutMs("release.carry.git-fetch", 120_000) : undefined,
     });
   const baseline = git(["rev-parse", "--verify", "refs/tags/" + previous + "^{commit}"]).trim();
   if (fetchHistory) {

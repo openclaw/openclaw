@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { AgentsApiBinding, LegacyAgentsApiBinding } from "./agentsapi-binding-record.js";
 import { AgentsApiClient } from "./agentsapi-client.js";
 import { resolveAgentsApiSessionAccessError } from "./agentsapi-errors.js";
@@ -45,13 +46,15 @@ export async function migrateAgentsApiBinding(
     );
   }
   try {
-    const signal = params.abortSignal
-      ? AbortSignal.any([params.abortSignal, AbortSignal.timeout(30_000)])
-      : AbortSignal.timeout(30_000);
-    await new AgentsApiClient(params.resolvedApiKey!, assertMigrationCurrent).session(
-      binding.sessionId,
-      signal,
+    const deadline = AbortSignal.timeout(
+      resolveTimeoutMs("plugin.agentsapi.binding-access", 30_000, params.config),
     );
+    const signal = params.abortSignal ? AbortSignal.any([params.abortSignal, deadline]) : deadline;
+    await new AgentsApiClient(
+      params.resolvedApiKey!,
+      assertMigrationCurrent,
+      params.config,
+    ).session(binding.sessionId, signal);
     assertMigrationCurrent();
   } catch (error) {
     throw resolveAgentsApiSessionAccessError(error, binding.sessionId);

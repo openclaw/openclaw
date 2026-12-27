@@ -7,6 +7,7 @@ import {
   resolveOpenClawCliInvocation,
 } from "../../../cli-invocation.mjs";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveBrewOpenClawPath } from "../../infra/brew.js";
 import { hasErrnoCode } from "../../infra/errors.js";
 import { UPDATE_GIT_RETRY_DELAYS_MS, withGitNetworkRetry } from "../../infra/git-network-retry.js";
@@ -548,7 +549,7 @@ const COMPLETION_CACHE_MANUAL_REFRESH_HINT =
 export async function tryWriteCompletionCache(
   root: string,
   jsonMode: boolean,
-  timeoutMs = COMPLETION_CACHE_WRITE_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("cli.completion-cache-write", COMPLETION_CACHE_WRITE_TIMEOUT_MS),
   nodeRunner = resolveNodeRunner(),
   onFailure?: (reason: string) => void,
 ): Promise<"completed" | "failed" | "skipped"> {

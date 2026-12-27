@@ -1,4 +1,5 @@
 import { type EventTemplate, finalizeEvent, Relay, type VerifiedEvent } from "nostr-tools";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   fetchWithSsrFGuard,
@@ -6,9 +7,7 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
-const AUTH_CHALLENGE_TIMEOUT_MS = 20_000;
 const AUTH_CHALLENGE_POLL_MS = 25;
-const RELAY_SESSION_SETUP_TIMEOUT_MS = 20_000;
 const HEX_PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/u;
 const BUZZ_RELAY_SOFTWARE = "https://github.com/block/buzz";
 const BUZZ_LOCAL_DEV_RELAY_PUBLIC_KEY =
@@ -122,10 +121,13 @@ export async function connectAuthenticatedBuzzRelaySession(params: {
     ? AbortSignal.any([params.signal, setupAbort.signal])
     : setupAbort.signal;
   let setupTimedOut = false;
-  const setupTimeout = setTimeout(() => {
-    setupTimedOut = true;
-    setupAbort.abort(new Error("Timed out setting up Buzz relay session"));
-  }, RELAY_SESSION_SETUP_TIMEOUT_MS);
+  const setupTimeout = setTimeout(
+    () => {
+      setupTimedOut = true;
+      setupAbort.abort(new Error("Timed out setting up Buzz relay session"));
+    },
+    resolveTimeoutMs("plugin.buzz.relay-session-setup", 20_000),
+  );
   const authPromise = connectAndAuthenticateBuzzRelay({ ...params, relay, signal });
   const relayIdentityPromise = resolveBuzzRelayPublicKey({
     relayUrl: params.relayUrl,
@@ -152,7 +154,9 @@ async function authenticateBuzzRelay(params: {
   signAuth: (template: EventTemplate) => Promise<VerifiedEvent>;
   signal?: AbortSignal;
 }): Promise<void> {
-  const challengeTimeout = AbortSignal.timeout(AUTH_CHALLENGE_TIMEOUT_MS);
+  const challengeTimeout = AbortSignal.timeout(
+    resolveTimeoutMs("plugin.buzz.relay-challenge-wait", 20_000),
+  );
   const signal = params.signal
     ? AbortSignal.any([params.signal, challengeTimeout])
     : challengeTimeout;

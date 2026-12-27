@@ -1,5 +1,6 @@
 import net from "node:net";
 import os from "node:os";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayNodePairingConfig } from "../config/types.gateway.js";
 import { normalizeDevicePublicKeyBase64Url } from "../infra/device-identity.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -67,7 +68,7 @@ function resolveNodePairingSshVerifyPolicy(
     timeoutMs:
       typeof cfg.timeoutMs === "number" && Number.isFinite(cfg.timeoutMs) && cfg.timeoutMs > 0
         ? cfg.timeoutMs
-        : DEFAULT_TIMEOUT_MS,
+        : resolveTimeoutMs("gateway.node-pairing-ssh-verify", DEFAULT_TIMEOUT_MS),
     cidrs: cidrs && cidrs.length > 0 ? cidrs : undefined,
   };
 }

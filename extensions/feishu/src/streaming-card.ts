@@ -3,7 +3,7 @@ import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/numbe
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { FEISHU_HTTP_TIMEOUT_MS } from "./client-timeout.js";
+import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { getFeishuUserAgent } from "./client.js";
 import { sendFeishuMessage } from "./message-send.js";
 import { resolveFeishuCardTemplate } from "./native-card.js";
@@ -13,13 +13,15 @@ import {
   type FeishuReplyDeliveryResult,
 } from "./reply-delivery-result.js";
 import type { CardHeaderConfig } from "./send.js";
-import type { FeishuDomain } from "./types.js";
+import type { FeishuConfig, FeishuDomain, FeishuTimeoutConfig } from "./types.js";
 
 type Credentials = {
   appId: string;
   appSecret: string;
   domain?: FeishuDomain;
   httpTimeoutMs?: number;
+  config?: Pick<FeishuConfig, "httpTimeoutMs">;
+  timeoutConfig?: FeishuTimeoutConfig;
 };
 type CardState = {
   cardId: string;
@@ -119,7 +121,7 @@ async function getToken(creds: Credentials): Promise<string> {
     },
     policy: { allowedHostnames: resolveAllowedHostnames(creds.domain) },
     auditContext: "feishu.streaming-card.token",
-    timeoutMs: creds.httpTimeoutMs ?? FEISHU_HTTP_TIMEOUT_MS,
+    timeoutMs: creds.httpTimeoutMs ?? resolveConfiguredHttpTimeoutMs(creds),
   });
   let data: {
     code: number;
@@ -200,7 +202,7 @@ export class FeishuStreamingSession {
       },
       policy: { allowedHostnames: resolveAllowedHostnames(this.creds.domain) },
       auditContext,
-      timeoutMs: this.creds.httpTimeoutMs ?? FEISHU_HTTP_TIMEOUT_MS,
+      timeoutMs: this.creds.httpTimeoutMs ?? resolveConfiguredHttpTimeoutMs(this.creds),
     });
     try {
       return await readResponse(response, auditContext);

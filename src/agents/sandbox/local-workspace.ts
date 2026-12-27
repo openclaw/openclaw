@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { localWorkspaceProjectionPath } from "../../gateway/worker-environments/local-workspace-checkout.js";
 import {
@@ -141,7 +142,12 @@ export async function prepareLocalSandboxWorkspace(params: {
           signal: params.signal,
           commitGuard: assertCurrent,
           workerAuthority: executionOwner.workerAuthority,
-          waitBudget: { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS },
+          waitBudget: {
+            remainingMs: resolveTimeoutMs(
+              "agents.worktree-create-lease-wait",
+              WORKTREE_CREATE_LEASE_WAIT_MS,
+            ),
+          },
         };
         for (;;) {
           let template: PreparedLocalWorkspaceTemplate | undefined;

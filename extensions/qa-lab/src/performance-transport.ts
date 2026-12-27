@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { addTimerTimeoutGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { z } from "zod";
 import type { QaGatewayChildCommand } from "./gateway-child-command.js";
@@ -130,7 +131,7 @@ export class Transport {
       ...Object.entries(this.transport.env).map(([k,v]) => k+"="+v),
       this.transport.binary, "-e", this.worker];
   }
-  request(request, binary = false, timeout = 150000) {
+  request(request, binary = false, timeout = this.requestTimeoutMs) {
     const started = performance.now();
     const result = spawnSync(this.transport.prefix[0], this.argv(), {
       env:{PATH:process.env.PATH}, input:JSON.stringify({root:this.remoteRoot,...request}),
@@ -236,7 +237,7 @@ export class Transport {
     try {
       const code = await new Promise((resolve,reject) => {
         if (!(args.includes("gateway") && args.includes("run"))) {
-          timer = setTimeout(()=>{child.kill("SIGKILL"); reject(Error("candidate command timed out"));},150000);
+          timer = setTimeout(()=>{child.kill("SIGKILL"); reject(Error("candidate command timed out"));},this.commandTimeoutMs);
         }
         child.once("error",reject);
         child.once("close",(code,signal)=>{
@@ -322,6 +323,14 @@ export async function createQaPerformanceTransport(params: {
     controlDir,
     launcher,
     worker: workerSource,
+    requestTimeoutMs: resolveTimeoutMs("plugin.qa-lab.performance-transport-request", 150_000),
+    commandTimeoutMs: resolveTimeoutMs(
+      "plugin.qa-lab.performance-transport-command",
+      addTimerTimeoutGraceMs(
+        resolveTimeoutMs("plugin.qa-lab.performance-agent-turn", 120_000),
+        30_000,
+      ) ?? 150_000,
+    ),
     id: randomUUID(),
     outputDir: params.outputDir,
     imports: params.imports,

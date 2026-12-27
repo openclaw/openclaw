@@ -256,7 +256,9 @@ final class HealthStore {
             guard self.refreshIsCurrent(refresh), self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
             refresh.lease = lease
             self.output.lease = lease
-            let data = try await self.control.health(timeout: 15, ifCurrentServerLease: lease)
+            let data = try await self.control.health(
+                timeout: AppTimeouts.seconds("macos.gateway.health", default: 15),
+                ifCurrentServerLease: lease)
             guard self.refreshIsCurrent(refresh) else { return }
             if let decoded = decodeHealthSnapshot(from: data) {
                 self.output.snapshot = decoded

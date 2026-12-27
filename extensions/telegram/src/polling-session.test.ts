@@ -1912,11 +1912,11 @@ describe("TelegramPollingSession", () => {
     const session = createPollingSession({
       abortSignal: abort.signal,
       log,
+      config: { timeouts: { "plugin.telegram.ingress-adoption-stall": 100 } },
       ingress: {
         stateDir: tempDir,
         createWorker: worker.createWorker,
         drainIntervalMs: 10,
-        spooledUpdateHandlerTimeoutMs: 100,
       },
     });
 

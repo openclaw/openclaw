@@ -1,5 +1,6 @@
 #if canImport(WebKit) && (os(iOS) || os(macOS))
 import Foundation
+import OpenClawKit
 import WebKit
 #if os(macOS)
 import AppKit
@@ -147,8 +148,9 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         }
         // Native cancellation can replace WebKit even if synchronous diagram
         // layout prevents the JavaScript watchdog from running.
+        let timeoutMs = NativeTimeouts.milliseconds("chat.mermaidWatchdog", default: 20000)
         self.timeout = Task { [weak self, weak job] in
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(timeoutMs)) } catch { return }
             guard let self, let job, self.active === job else { return }
             self.trace("watchdog-expired", job: job)
             self.retireDocument()
@@ -201,9 +203,15 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         #else
         let functionBody = "void window.renderMermaid(job);"
         #endif
+        var arguments = job.request.arguments(id: job.id)
+        arguments["timeouts"] = [
+            "mermaid.frame-load": NativeTimeouts.milliseconds("mermaid.frame-load", default: 15000),
+            "mermaid.render": NativeTimeouts.milliseconds("mermaid.render", default: 15000),
+            "mermaid.image-decode": NativeTimeouts.milliseconds("mermaid.image-decode", default: 5000),
+        ]
         webView.callAsyncJavaScript(
             functionBody,
-            arguments: ["job": job.request.arguments(id: job.id)],
+            arguments: ["job": arguments],
             in: nil,
             in: .page)
         { [weak self, weak webView, weak job] result in

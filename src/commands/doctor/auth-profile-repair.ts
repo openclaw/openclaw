@@ -1,4 +1,5 @@
 import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   collectOpenAICodexAuthProfileStoreIdMap,
@@ -91,7 +92,14 @@ export async function refreshGatewayAuthStateAfterAuthProfileRepair(): Promise<v
     { method: "models.authStatus", params: { refresh: true } },
   ]) {
     try {
-      await callGateway({ ...request, timeoutMs: 3000, sharedStateMode: "read-only" });
+      await callGateway({
+        ...request,
+        timeoutMs: resolveTimeoutMs(
+          "commands.auth-profile-repair.refresh-gateway-auth-state-after-auth-profile-repair",
+          3000,
+        ),
+        sharedStateMode: "read-only",
+      });
     } catch {}
   }
 }

@@ -7,6 +7,7 @@ import {
 import { duplexPair, Writable } from "node:stream";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { WebSocket, createWebSocketStream } from "../../packages/gateway-client/src/websocket.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   GatewayControlUiIngressError,
   type GatewayControlUiIngressRequestV1,
@@ -285,7 +286,7 @@ export function createRemoteControlUiTransport({
     });
     const openTimer = setTimeout(
       () => op.abort(new Error("Remote Control UI WebSocket opening timed out")),
-      WS_OPEN_TIMEOUT_MS,
+      resolveTimeoutMs("gateway.remote-control-ui-transport.ws-open", WS_OPEN_TIMEOUT_MS),
     );
     openTimer.unref();
     try {

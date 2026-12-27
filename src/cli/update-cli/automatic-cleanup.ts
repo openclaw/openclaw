@@ -1,4 +1,5 @@
 import { cleanupCompletedUpdateRecovery } from "../../commands/update-automatic-cleanup.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   automaticRecoveryCleanupWarning,
   recordAutomaticRecoveryCleanup,
@@ -36,7 +37,7 @@ export async function automaticallyCleanUpdateRecovery(
         params: { runId },
         target: "completed update recovery artifacts",
         recoveryCommand: "openclaw update cleanup --dry-run",
-        timeoutMs: 5 * 60_000,
+        timeoutMs: resolveTimeoutMs("cli.automatic-cleanup", 5 * 60_000),
         runLocal: async ({ env: selectedEnv, assertCurrent }) =>
           recordAutomaticRecoveryCleanup(
             runId,

@@ -147,7 +147,7 @@ async function promptDiscordAllowFrom(params: {
       await resolveBasicAllowFromEntries({
         token,
         entries,
-        resolveEntries: resolveDiscordUserAllowlist,
+        resolveEntries: (input) => resolveDiscordUserAllowlist({ ...input, cfg: params.cfg }),
       }),
   });
   return patchChannelConfigForAccount({
@@ -240,7 +240,7 @@ export const discordSetupWizard: ChannelSetupWizard = {
           (typeof params.credentialValues.token === "string" ? params.credentialValues.token : ""),
         entries: params.entries,
         buildWithoutToken: (input) => ({ input, resolved: false }),
-        resolveEntries: resolveDiscordChannelAllowlist,
+        resolveEntries: (input) => resolveDiscordChannelAllowlist({ ...input, cfg: params.cfg }),
       }),
     fallbackResolved: (entries) => entries.map((input) => ({ input, resolved: false })),
     applyAllowlist: ({ cfg, accountId, resolved }) =>
@@ -261,7 +261,7 @@ export const discordSetupWizard: ChannelSetupWizard = {
           resolveDiscordToken(cfg, { accountId }).token ||
           (typeof credentialValues.token === "string" ? credentialValues.token : ""),
         entries,
-        resolveEntries: resolveDiscordUserAllowlist,
+        resolveEntries: (input) => resolveDiscordUserAllowlist({ ...input, cfg }),
       }),
   }),
   dmPolicy: discordDmPolicy,

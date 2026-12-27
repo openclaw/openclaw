@@ -18,6 +18,7 @@ import {
   WORKER_WORKSPACE_RSYNC_DESTINATION,
   workerAcceptedWorkspaceRsyncReceiverPath,
   workerWorkspaceCommandSucceeded,
+  workspaceLockTimeoutArgs,
   workspaceSyncError,
 } from "./workspace-sync-helpers.js";
 import {
@@ -50,6 +51,7 @@ export async function recoverAcceptedWorkspacePublication(params: {
       "recover",
       params.remoteWorkspaceDir,
       randomBytes(16).toString("hex"),
+      ...workspaceLockTimeoutArgs(),
     ],
   });
   if (!workerWorkspaceCommandSucceeded(recovered)) {
@@ -132,6 +134,7 @@ export function createAcceptedWorkspacePublisher(params: {
           action,
           params.remoteWorkspaceDir,
           transactionNonce,
+          ...workspaceLockTimeoutArgs(),
         ],
         ...(input === undefined ? {} : { input }),
       });

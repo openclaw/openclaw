@@ -1,4 +1,5 @@
 import type { SecretInputMode } from "../commands/onboard-types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -21,7 +22,7 @@ async function closeProvider(provider: EmbeddingProvider): Promise<void> {
   try {
     await withTimeout(
       Promise.resolve().then(() => provider.close?.()),
-      CLOSE_TIMEOUT_MS,
+      resolveTimeoutMs("flows.memory-setup.close", CLOSE_TIMEOUT_MS),
     );
   } catch {}
 }
@@ -377,12 +378,16 @@ export async function runMemorySetupFlow(
     return Array.isArray(vector) && vector.length > 0 && vector.every(Number.isFinite);
   };
   try {
-    ready = await withTimeout(check(), PROBE_TIMEOUT_MS, {
-      createError: () => {
-        controller.abort();
-        return new Error("embedding probe timed out");
+    ready = await withTimeout(
+      check(),
+      resolveTimeoutMs("flows.memory-setup.probe", PROBE_TIMEOUT_MS),
+      {
+        createError: () => {
+          controller.abort();
+          return new Error("embedding probe timed out");
+        },
       },
-    });
+    );
   } catch {
     ready = false;
   } finally {

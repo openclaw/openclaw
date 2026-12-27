@@ -6,6 +6,7 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../infra/node-commands.js";
 import {
@@ -94,7 +95,7 @@ export async function prepareSessionDeviceFolder(params: {
         deviceFolder: params.folder.path,
         argv: [NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND],
       },
-      timeoutMs: 15_000,
+      timeoutMs: resolveTimeoutMs("gateway.session-device-folder", 15_000),
       signal: params.signal,
       isDispatchAuthorized: isCurrent,
     });

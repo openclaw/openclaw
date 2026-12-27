@@ -46,6 +46,23 @@ function siblingSave(profileId: string, sidebarEntries: string[]) {
   return key;
 }
 
+it("keeps local deadline overrides with their profile and gateway across unrelated saves", async () => {
+  const backend = createProfilePrefsServer({ a: {}, b: {} }, scope);
+  await backend.connect("a").refresh();
+  patchSettings({
+    timeouts: { "session-title": 65_000, "ui.update.status": 900, "internal.read": 1 },
+  });
+  expect(loadSettings().timeouts).toEqual({ "session-title": 65_000, "ui.update.status": 900 });
+  await backend.connect("b").refresh();
+  expect(loadSettings().timeouts).toBeUndefined();
+  patchSettings({ navWidth: 300 });
+  expect(loadSettings("wss://other.example").timeouts).toBeUndefined();
+  await backend.connect("a").refresh();
+  expect(loadSettings().timeouts).toEqual({ "session-title": 65_000, "ui.update.status": 900 });
+  patchSettings({ timeouts: undefined });
+  expect(loadSettings().timeouts).toBeUndefined();
+});
+
 it("ignores retired scope preferences in browser and profile storage", async () => {
   const key = settingsKeyForGateway(scope);
   localStorage.setItem(

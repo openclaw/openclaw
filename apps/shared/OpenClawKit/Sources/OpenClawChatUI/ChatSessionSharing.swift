@@ -71,7 +71,7 @@ extension OpenClawChatViewModel {
             "access": AnyCodable(access.rawValue),
         ]
         if let agentID = session.deliveryAgentID { params["agentId"] = AnyCodable(agentID) }
-        let request = OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: 15000)
+        let request = OpenClawChatGatewayRequest(method: method, params: params)
         struct Done: Decodable { let ok: Bool }
         do {
             guard let lease = await self.transport.acquireCollaborationRouteLease(), lease.supports(method)

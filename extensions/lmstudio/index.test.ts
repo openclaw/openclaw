@@ -76,8 +76,13 @@ function mockReachableModels(models: ReturnType<typeof loadedModel>[] = []) {
   fetchLmstudioModelsMock.mockResolvedValue({ reachable: true, status: 200, models });
 }
 
-function expectFetch(apiKey: string, url = baseUrl) {
-  expect(fetchLmstudioModelsMock).toHaveBeenCalledWith({ baseUrl: url, apiKey, timeoutMs: 5000 });
+function expectFetch(config: OpenClawConfig, apiKey: string, url = baseUrl) {
+  expect(fetchLmstudioModelsMock).toHaveBeenCalledWith({
+    baseUrl: url,
+    apiKey,
+    config,
+    signal: undefined,
+  });
 }
 
 function loadedModel(key: string, id = key) {
@@ -154,7 +159,7 @@ describe("lmstudio plugin", () => {
         defaultModel: "lmstudio/qwen/qwen3.5-9b",
         configPatch: { models: { providers: { lmstudio: { baseUrl } } } },
       });
-      expectFetch("supplied-lmstudio-key");
+      expectFetch(config, "supplied-lmstudio-key");
       expect(text).not.toHaveBeenCalled();
       expect(confirm).not.toHaveBeenCalled();
       expect(config).toEqual(before);
@@ -193,7 +198,10 @@ describe("lmstudio plugin", () => {
     discoverLmstudioModelsMock
       .mockResolvedValueOnce([otherModel, requestedModel])
       .mockResolvedValueOnce([otherModel]);
-    const context = dynamicContext("first");
+    const context = {
+      ...dynamicContext("first"),
+      config: { timeouts: { "plugin.lmstudio.model-discovery": 40_000 } },
+    };
     await expect(prepareDynamicModel(context)).resolves.toMatchObject({
       ...requestedModel,
       provider: "lmstudio",
@@ -202,6 +210,7 @@ describe("lmstudio plugin", () => {
     });
     await expect(prepareDynamicModel(context)).resolves.toBeUndefined();
     expect(discoverLmstudioModelsMock).toHaveBeenCalledWith({
+      config: context.config,
       modelKey: context.modelId,
       baseUrl,
       apiKey: "",
@@ -226,7 +235,7 @@ describe("lmstudio plugin", () => {
         env: mode === "docker" ? { OPENCLAW_DOCKER_SETUP: "1" } : {},
       }),
     ).resolves.toBe(true);
-    expectFetch(LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, url);
+    expectFetch(config, LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, url);
   });
 
   it("uses the provider-specific API key for read-only reset discovery", async () => {
@@ -248,7 +257,7 @@ describe("lmstudio plugin", () => {
       envVarName: "LM_API_TOKEN",
       required: false,
     });
-    expectFetch("lmstudio-test-key");
+    expectFetch(ctx.config, "lmstudio-test-key");
   });
 
   it.each`

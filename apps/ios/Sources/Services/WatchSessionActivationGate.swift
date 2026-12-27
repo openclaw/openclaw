@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 @preconcurrency import WatchConnectivity
 
 /// Owns the SDK's non-Sendable reply closure across the application admission hop.
@@ -118,12 +119,12 @@ final class WatchSessionActivationGate: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let timeoutNanoseconds: UInt64
+    private let timeoutNanoseconds: UInt64?
     private var generation: UInt64 = 0
     private var state = State.idle
     private var waiters: [Waiter] = []
 
-    init(timeoutNanoseconds: UInt64 = 15_000_000_000) {
+    init(timeoutNanoseconds: UInt64? = nil) {
         self.timeoutNanoseconds = timeoutNanoseconds
     }
 
@@ -147,9 +148,11 @@ final class WatchSessionActivationGate: @unchecked Sendable {
         }
 
         guard let generationToStart else { return false }
+        let timeout = self.timeoutNanoseconds.map { Duration.nanoseconds($0) }
+            ?? .milliseconds(NativeTimeouts.milliseconds("ios.watch.activation", default: 15000))
         Task { [weak self] in
             do {
-                try await Task.sleep(nanoseconds: self?.timeoutNanoseconds ?? 0)
+                try await Task.sleep(for: timeout)
             } catch {
                 return
             }

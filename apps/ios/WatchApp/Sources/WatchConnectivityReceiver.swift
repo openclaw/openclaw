@@ -110,7 +110,7 @@ final class WatchConnectivityReceiver: NSObject, @unchecked Sendable {
         heldApprovals: [WatchExecApprovalSnapshotRequestItem] = []) async
         -> WatchExecApprovalSnapshotRequestToken?
     {
-        guard let session = try? await activatedSession() else { return nil }
+        guard let session = try? await activatedSession(), !Task.isCancelled else { return nil }
         let requestId = UUID().uuidString
         let exactGatewayStableID = WatchGatewayID.exact(gatewayStableID)
         let request = WatchExecApprovalSnapshotRequestMessage(

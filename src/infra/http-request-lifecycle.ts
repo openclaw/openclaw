@@ -2,6 +2,7 @@ import { channel } from "node:diagnostics_channel";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { clearTimeout, setTimeout } from "node:timers";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
 const REJECTION_CLOSE_TIMEOUT_MS = 1_000;
@@ -188,7 +189,10 @@ export function selectHttpRequestRejection(req: IncomingMessage): Rejection {
     }
   };
   req.on("readable", pauseCompletedRequest);
-  const timer = setTimeout(rejection.destroy, REJECTION_CLOSE_TIMEOUT_MS);
+  const timer = setTimeout(
+    rejection.destroy,
+    resolveTimeoutMs("infra.rejection-close", REJECTION_CLOSE_TIMEOUT_MS),
+  );
   timer.unref();
   const detachRequestError = () => req.off("error", rejection.destroy);
   req.once("close", detachRequestError);

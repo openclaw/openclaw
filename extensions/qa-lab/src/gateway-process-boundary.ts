@@ -6,15 +6,18 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { QA_CHILD_STDOUT_MAX_BYTES } from "./child-output.js";
 import { runQaScenarioCommandLifecycle } from "./test-file-scenario-command-lifecycle.js";
 
 const PROCESS_BOUNDARY_VERSION = 1;
-const PROCESS_BOUNDARY_START_TIMEOUT_MS = 30_000;
-const PROCESS_BOUNDARY_CONTROL_TIMEOUT_MS = 10_000;
+function resolveBoundaryStartupTimeoutMs(cfg?: OpenClawConfig) {
+  return resolveTimeoutMs("plugin.qa-lab.gateway-boundary.startup", 30_000, cfg);
+}
 const PROCESS_BOUNDARY_TERMINATE_TIMEOUT_MS = 45_000;
 const PROCESS_BOUNDARY_TERMINATE_RETRY_INTERVAL_MS = 1_000;
 const QA_GATEWAY_PROCESS_BOUNDARY_MIN_QUARANTINE_TTL_MS = 2 * 60 * 60 * 1_000;
@@ -212,9 +215,9 @@ async function writeAtomicFile(pathName: string, contents: Buffer | string) {
 async function waitForJsonFile(params: {
   child: ChildProcess;
   pathName: string;
-  timeoutMs?: number;
+  cfg?: OpenClawConfig;
 }) {
-  const deadline = Date.now() + (params.timeoutMs ?? PROCESS_BOUNDARY_START_TIMEOUT_MS);
+  const deadline = Date.now() + resolveBoundaryStartupTimeoutMs(params.cfg);
   let lastError: unknown;
   while (Date.now() <= deadline) {
     if (params.child.exitCode !== null || params.child.signalCode !== null) {
@@ -236,6 +239,7 @@ function commandLineBytes(executable: string, argv: readonly string[]) {
 
 export async function createQaGatewayProcessBoundaryController(params: {
   config: QaGatewayProcessBoundaryConfig;
+  getConfig?: () => OpenClawConfig | undefined;
   launcherPath: string;
   tempRoot: string;
 }) {
@@ -306,10 +310,13 @@ export async function createQaGatewayProcessBoundaryController(params: {
     const output = await runBoundaryLauncherCommand(
       ["--verify", mode, identityFilePath],
       `${mode} verification`,
-      PROCESS_BOUNDARY_START_TIMEOUT_MS,
+      resolveBoundaryStartupTimeoutMs(params.getConfig?.()),
     );
     return parseQaGatewayProcessRuntimeProof(JSON.parse(output) as unknown);
   }
+
+  const controlTimeoutMs = () =>
+    resolveTimeoutMs("plugin.qa-lab.gateway-boundary.control", 10_000, params.getConfig?.());
 
   const writeEvidence = async () => {
     await writeAtomicFile(
@@ -446,12 +453,14 @@ export async function createQaGatewayProcessBoundaryController(params: {
     }
     const handoff = parseQaGatewayProcessHandoff(
       await waitForJsonFile({
+        cfg: params.getConfig?.(),
         child: acceptParams.child,
         pathName: acceptParams.prepared.identityFilePath,
       }),
     );
     const sandbox = parseQaGatewayProcessSandboxProof(
       await waitForJsonFile({
+        cfg: params.getConfig?.(),
         child: acceptParams.child,
         pathName: acceptParams.prepared.sandboxFilePath,
       }),
@@ -584,6 +593,7 @@ export async function createQaGatewayProcessBoundaryController(params: {
     try {
       const handoff = parseQaGatewayProcessHandoff(
         await waitForJsonFile({
+          cfg: params.getConfig?.(),
           child: abortParams.child,
           pathName: abortParams.prepared.identityFilePath,
         }),
@@ -610,7 +620,7 @@ export async function createQaGatewayProcessBoundaryController(params: {
     await runBoundaryLauncherCommand(
       ["--signal", signalName, identity.identityFilePath],
       "signal",
-      PROCESS_BOUNDARY_CONTROL_TIMEOUT_MS,
+      controlTimeoutMs(),
     );
   };
 
@@ -658,7 +668,7 @@ export async function createQaGatewayProcessBoundaryController(params: {
       runBoundaryLauncherCommand(
         ["--cleanup-temp-root", tempRoot],
         "temp-root cleanup",
-        PROCESS_BOUNDARY_CONTROL_TIMEOUT_MS,
+        controlTimeoutMs(),
       ),
     evidencePath,
     retainCredentialLeasePath,

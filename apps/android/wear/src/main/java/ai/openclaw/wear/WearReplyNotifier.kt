@@ -1,5 +1,6 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.OperationTimeout
 import ai.openclaw.wear.shared.isWearNotificationReplyTerminal
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
@@ -302,7 +303,7 @@ class WearReplyReceiver : BroadcastReceiver() {
           store.remember(attempt, replyTag)
         }
       try {
-        withTimeout(REPLY_BROADCAST_TIMEOUT_MS) {
+        withTimeout(OperationTimeout.WatchNotificationReply.millis) {
           val outcome =
             try {
               app.gatewayRepository.send(attempt)
@@ -386,4 +387,3 @@ internal fun notificationReplyIdempotencyKey(
 
 private const val LOG_TAG = "OpenClawWear"
 private const val NOTIFICATION_ID = 7301
-private const val REPLY_BROADCAST_TIMEOUT_MS = 5_000L

@@ -3,6 +3,7 @@ import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { ChannelSetupFieldMetadata } from "../channels/plugins/setup-contract.js";
 import { parseAccountSelector } from "../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../commands/channels/channel-selector.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { danger } from "../globals.js";
 import { FLAG_TERMINATOR, getCommandArgsWithRootOptions } from "../infra/cli-root-options.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -243,7 +244,7 @@ export async function registerChannelsCli(
     .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])})`)
     .option("--account <id>", "Account id (only with --channel)", parseAccountSelector)
     .option("--target <dest>", "Channel target for permission audit (Discord channel:<id>)")
-    .option("--timeout <ms>", "Timeout in ms", "10000")
+    .option("--timeout <ms>", "Timeout in ms", String(resolveTimeoutMs("cli.channels-cli", 10000)))
     .option("--json", "Output JSON", false)
     .action(async (opts, command) => {
       await runCommandWithRuntime(defaultRuntime, async () => {

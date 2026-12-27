@@ -390,6 +390,7 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
     provider.localService.args?.push("--image-max-tokens", "512", "-c", "4096", "-np", "1");
   }
   ctx.config = {
+    timeouts: { "plugin.llama-cpp.image-inference": 1_250 },
     models: { providers: { "llama-cpp": provider } },
     agents: {
       defaults: {
@@ -400,7 +401,7 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
     memory: { search: { provider: "local", local: { modelPath: "/old/embedding.gguf" } } },
     tools: {
       media: {
-        image: { timeoutSeconds: 30 },
+        image: { timeoutSeconds: 650 },
         models: [
           { provider: "openai", model: "multimodal", capabilities: ["image", "audio", "video"] },
           { provider: "anthropic", model: "vision", capabilities: ["image"] },
@@ -410,7 +411,9 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
   };
   const before = structuredClone(ctx.config);
   const { configPatch: patch } = await unchangedSetup(ctx);
-  expect(describeImage.mock.calls.map(([request]) => request.timeoutMs)).toEqual([30_000, 30_000]);
+  expect(describeImage.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+    650_000, 650_000,
+  ]);
   expect(patch?.agents?.defaults?.model).toEqual(before.agents?.defaults?.model);
   expect(patch?.models?.providers?.["llama-cpp"]?.models?.[0]).toEqual(provider.models[0]);
   expect(patch?.models?.providers?.["llama-cpp"]).toMatchObject({

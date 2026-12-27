@@ -70,12 +70,18 @@ it.each(["chat.send", "chat.abort", "sessions.messages.subscribe", "session.visi
   },
 );
 
-it.each([null, 300_000])("bounds passive requests with timeout %s", async (timeoutMs) => {
+it.each([null, 70_000])("respects an explicit passive request timeout %s", async (timeoutMs) => {
   const { client, ws, advance } = await open();
   const settled = vi.fn();
   void client.request("presence.activity", {}, { timeoutMs }).catch(settled);
-  await advance(59_999);
+  await advance(69_999);
   expect(settled).not.toHaveBeenCalled();
+  if (timeoutMs === null) {
+    ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, {}));
+    await advance(1);
+    expect(settled).not.toHaveBeenCalled();
+    return;
+  }
   await advance(1);
   expect(ws.lastClose).toBeNull();
   expect(settled).toHaveBeenCalledExactlyOnceWith(

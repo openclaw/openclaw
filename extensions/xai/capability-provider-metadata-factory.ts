@@ -1,5 +1,6 @@
 import type { ImageGenerationProvider } from "openclaw/plugin-sdk/image-generation";
 import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeTranscriptionProviderConfig,
@@ -50,7 +51,9 @@ export function createXaiImageGenerationProviderMetadata() {
     id: "xai",
     label: "xAI",
     defaultModel: XAI_DEFAULT_IMAGE_MODEL,
-    defaultTimeoutMs: XAI_IMAGE_DEFAULT_TIMEOUT_MS,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.xai.image-generation", XAI_IMAGE_DEFAULT_TIMEOUT_MS);
+    },
     models: [...XAI_IMAGE_MODELS],
     capabilities: {
       generate: {
@@ -156,7 +159,9 @@ export function createXaiVideoGenerationProviderMetadata(
     id: "xai",
     label: "xAI",
     defaultModel: DEFAULT_XAI_VIDEO_MODEL,
-    defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.xai.video-generation", XAI_VIDEO_DEFAULT_TIMEOUT_MS);
+    },
     models: [DEFAULT_XAI_VIDEO_MODEL, XAI_VIDEO_15_MODEL],
     catalogByModel: {
       [XAI_VIDEO_15_MODEL]: {

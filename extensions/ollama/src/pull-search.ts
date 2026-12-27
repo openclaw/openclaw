@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -47,17 +49,21 @@ function failureForStatus(status: number): string {
 
 export async function searchLlmmanModels(params: {
   baseUrl: string;
+  config?: OpenClawConfig;
   query: string;
   signal: AbortSignal;
 }): Promise<LlmmanSearchResult> {
-  const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
+  const timeoutMs = resolveTimeoutMs("plugin.ollama.pull-search", SEARCH_TIMEOUT_MS, params.config);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = AbortSignal.any([timeout, params.signal]);
   const search = new URLSearchParams({ q: params.query, limit: String(SEARCH_LIMIT), fit: "1" });
   let release: (() => Promise<void>) | undefined;
   try {
     const guarded = await fetchWithSsrFGuard({
       url: `${params.baseUrl}/llmman/search?${search}`,
       init: { headers: { Accept: "application/json" } },
-      signal: AbortSignal.any([timeout, params.signal]),
+      signal,
+      streamTimeoutMs: timeoutMs,
       policy: buildOllamaBaseUrlSsrFPolicy(params.baseUrl),
       auditContext: "ollama-pull.search",
     });
@@ -68,6 +74,8 @@ export async function searchLlmmanModels(params: {
     const models = normalizeRows(
       await readProviderJsonResponse<unknown>(guarded.response, "llmman search", {
         maxBytes: MAX_RESPONSE_BYTES,
+        chunkTimeoutMs: timeoutMs,
+        signal,
       }),
     );
     return models ? { ok: true, models } : { ok: false, message: UNREADABLE_MESSAGE };

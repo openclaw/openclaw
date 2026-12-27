@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { WorkerProviderError, type WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { withSetupSecretEgress } from "openclaw/plugin-sdk/secret-egress-runtime";
@@ -138,7 +139,7 @@ ${params.createScript(remoteEnv)}
           maxOutputBytes: 64 * 1024,
           killProcessTree: true,
           requireProcessTreeExtinction: true,
-          killGraceMs: 75_000,
+          killGraceMs: resolveTimeoutMs("plugin.crabbox.setup-egress-kill-grace", 75_000),
           signal: processAbort.signal,
         },
       );

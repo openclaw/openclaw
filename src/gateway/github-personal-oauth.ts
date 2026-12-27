@@ -17,6 +17,7 @@ import {
   resolveManagedGitHubProfileDir,
   resolveManagedGitHubProfileRoot,
 } from "../agents/github-tool-identity.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import {
@@ -68,7 +69,7 @@ const withProfileLease = <T>(
       scope: "personal-github-profile",
       key: profileId,
       leaseMs: 60000,
-      waitMs: 30000,
+      waitMs: resolveTimeoutMs("gateway.github-personal-oauth.wait", 30000),
       heartbeat: "worker",
     },
     captureOpenClawStateWorkerContext(),

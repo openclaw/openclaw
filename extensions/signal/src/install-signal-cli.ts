@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { root as fsRoot } from "openclaw/plugin-sdk/file-access-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { runPluginCommandWithTimeout } from "openclaw/plugin-sdk/run-command";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -41,12 +43,20 @@ export type SignalInstallResult = {
 };
 
 /** @internal Exported for testing. */
-export async function downloadToFile(url: string, dest: string): Promise<void> {
+export async function downloadToFile(
+  url: string,
+  dest: string,
+  cfg?: OpenClawConfig,
+): Promise<void> {
   const { response, release } = await fetchWithSsrFGuard({
     url,
     maxRedirects: 5,
     requireHttps: true,
-    timeoutMs: SIGNAL_CLI_DOWNLOAD_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.signal.install-download",
+      SIGNAL_CLI_DOWNLOAD_TIMEOUT_MS,
+      cfg,
+    ),
     capture: false,
     auditContext: "signal-cli-install-archive",
   });
@@ -103,11 +113,14 @@ async function findSignalCliBinary(root: string): Promise<string | null> {
   return entries[0]?.path ?? null;
 }
 
-async function resolveBrewSignalCliPath(brewExe: string): Promise<string | null> {
+async function resolveBrewSignalCliPath(
+  brewExe: string,
+  cfg?: OpenClawConfig,
+): Promise<string | null> {
   try {
     const result = await runPluginCommandWithTimeout({
       argv: [brewExe, "--prefix", "signal-cli"],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("plugin.signal.install-probe", 10_000, cfg),
     });
     if (result.code === 0 && result.stdout.trim()) {
       const prefix = result.stdout.trim();
@@ -128,7 +141,10 @@ function brewErrorTail(stderr: string): string {
   return text.length > 200 ? `...${sliceUtf16Safe(text, -200)}` : text;
 }
 
-async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInstallResult> {
+async function installSignalCliViaBrew(
+  runtime: RuntimeEnv,
+  cfg?: OpenClawConfig,
+): Promise<SignalInstallResult> {
   const brewExe = resolveBrewExecutable();
   if (!brewExe) {
     return {
@@ -142,7 +158,7 @@ async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInsta
   runtime.log(`Installing signal-cli via Homebrew (${brewExe})…`);
   const result = await runPluginCommandWithTimeout({
     argv: [brewExe, "install", "signal-cli"],
-    timeoutMs: 15 * 60_000,
+    timeoutMs: resolveTimeoutMs("plugin.signal.brew-install", 15 * 60_000, cfg),
   });
 
   if (result.code !== 0) {
@@ -152,7 +168,7 @@ async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInsta
     };
   }
 
-  const cliPath = await resolveBrewSignalCliPath(brewExe);
+  const cliPath = await resolveBrewSignalCliPath(brewExe, cfg);
   if (!cliPath) {
     return {
       ok: false,
@@ -164,7 +180,7 @@ async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInsta
   try {
     const vResult = await runPluginCommandWithTimeout({
       argv: [cliPath, "--version"],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("plugin.signal.install-probe", 10_000, cfg),
     });
     version = vResult.stdout.trim().replace(/^signal-cli\s+/, "") || undefined;
   } catch {}
@@ -172,7 +188,10 @@ async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInsta
   return { ok: true, cliPath, version };
 }
 
-export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInstallResult> {
+export async function installSignalCli(
+  runtime: RuntimeEnv,
+  cfg?: OpenClawConfig,
+): Promise<SignalInstallResult> {
   if (process.platform === "win32") {
     return {
       ok: false,
@@ -188,7 +207,11 @@ export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInsta
       url: apiUrl,
       maxRedirects: 5,
       requireHttps: true,
-      timeoutMs: SIGNAL_CLI_RELEASE_INFO_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.signal.install-release-info",
+        SIGNAL_CLI_RELEASE_INFO_TIMEOUT_MS,
+        cfg,
+      ),
       capture: false,
       auditContext: "signal-cli-release-info",
       init: {
@@ -254,7 +277,7 @@ export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInsta
       { prefix: "openclaw-signal", fileName: asset.name },
       async (archivePath) => {
         runtime.log(`Downloading signal-cli ${releaseInfo.version} (${asset.name})…`);
-        await downloadToFile(asset.browser_download_url, archivePath);
+        await downloadToFile(asset.browser_download_url, archivePath, cfg);
 
         const installRoot = path.join(CONFIG_DIR, "tools", "signal-cli", releaseInfo.version);
         await fs.mkdir(installRoot, { recursive: true });
@@ -263,7 +286,7 @@ export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInsta
           await extractArchive({
             archivePath,
             destDir: installRoot,
-            timeoutMs: 60_000,
+            timeoutMs: resolveTimeoutMs("plugin.signal.install-extract", 60_000, cfg),
             limits: {
               maxArchiveBytes: MAX_SIGNAL_CLI_ARCHIVE_BYTES,
               maxEntries: 32,
@@ -298,5 +321,5 @@ export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInsta
     );
   }
 
-  return installSignalCliViaBrew(runtime);
+  return installSignalCliViaBrew(runtime, cfg);
 }

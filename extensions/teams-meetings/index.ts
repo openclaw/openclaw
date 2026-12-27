@@ -1,5 +1,5 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
-import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
+import { addTimerTimeoutGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -26,7 +26,13 @@ export const teamsMeetingsPlugin = MeetingPlatformAdapter.defineBrowserMeetingPl
   config: {
     defaultRealtimeInstructions: `You are joining a private Microsoft Teams meeting as an OpenClaw voice transport. Keep spoken replies brief and natural. In agent mode, wait for OpenClaw consult results and speak them exactly. In bidi mode, answer directly and call ${REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME} for deeper reasoning, current information, or tools.`,
     resolveGatewayOperationTimeoutMs: (config) =>
-      Math.max(60_000, addTimerTimeoutGraceMs(config.chrome.joinTimeoutMs, 30_000) ?? 1),
+      Math.max(
+        resolveTimeoutMs("plugin.teams-meetings.gateway.minimum", 60_000),
+        addTimerTimeoutGraceMs(
+          config.chrome.joinTimeoutMs,
+          resolveTimeoutMs("plugin.teams-meetings.gateway.grace", 30_000),
+        ) ?? 1,
+      ),
   },
   InvalidRequestError: class TeamsMeetingsInvalidRequestError extends Error {},
   toolUrlDescription: "Microsoft Teams meeting URL",
@@ -68,7 +74,10 @@ export const teamsMeetingsPlugin = MeetingPlatformAdapter.defineBrowserMeetingPl
         operationTimeoutMs,
         requestedTimeoutMs === undefined
           ? 0
-          : (addTimerTimeoutGraceMs(requestedTimeoutMs, 30_000) ?? 1),
+          : (addTimerTimeoutGraceMs(
+              requestedTimeoutMs,
+              resolveTimeoutMs("plugin.teams-meetings.gateway.grace", 30_000),
+            ) ?? 1),
       ),
   },
   entry: {

@@ -1,4 +1,6 @@
 import { createHmac } from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { discardIgnoredResponseBody } from "./ignored-response-body.js";
@@ -9,32 +11,41 @@ type FlowPreparation = Parameters<NonNullable<QaTransportAdapter["prepareFlow"]>
 export function createCrablineSlackIngress(signingSecret: string) {
   const lifecycle = new AbortController();
   let pending = Promise.resolve();
-  let destination: { url: string; signal?: AbortSignal } | undefined;
+  let destination:
+    | { url: string; signal?: AbortSignal; cfg?: Pick<OpenClawConfig, "timeouts"> }
+    | undefined;
 
   return {
-    async prepareFlow(this: void, input: FlowPreparation) {
+    async prepareFlow(
+      this: void,
+      input: FlowPreparation & { gateway: { cfg?: Pick<OpenClawConfig, "timeouts"> } },
+    ) {
       await pending;
       lifecycle.signal.throwIfAborted();
       input.signal?.throwIfAborted();
       destination = {
         url: new URL("/slack/events", input.gateway.baseUrl).href,
         signal: input.signal,
+        cfg: input.gateway.cfg,
       };
     },
     async forward<T>(
-      createEvent: (signal: AbortSignal) => Promise<{ event: unknown; value: T }>,
+      createEvent: (
+        signal: AbortSignal,
+        cfg?: Pick<OpenClawConfig, "timeouts">,
+      ) => Promise<{ event: unknown; value: T }>,
     ): Promise<T> {
       lifecycle.signal.throwIfAborted();
       if (!destination) {
         throw new Error("Crabline Slack inbound requires a prepared Gateway flow");
       }
-      const { url, signal: flowSignal } = destination;
+      const { url, signal: flowSignal, cfg } = destination;
       const signal = flowSignal
         ? AbortSignal.any([lifecycle.signal, flowSignal])
         : lifecycle.signal;
       const delivery = pending.then(async () => {
         signal.throwIfAborted();
-        const { event, value } = await createEvent(signal);
+        const { event, value } = await createEvent(signal, cfg);
         if (!isRecord(event) || event.type !== "event_callback" || !isRecord(event.event)) {
           throw new Error("Crabline Slack inbound response omitted its native event");
         }
@@ -56,7 +67,7 @@ export function createCrablineSlackIngress(signingSecret: string) {
             },
           },
           signal,
-          timeoutMs: 15_000,
+          timeoutMs: resolveTimeoutMs("plugin.qa-lab.crabline.slack-inbound-webhook", 15_000, cfg),
           maxRedirects: 0,
           policy: { allowPrivateNetwork: true },
           auditContext: "qa-lab-crabline-slack-gateway-inbound",

@@ -1,6 +1,8 @@
 import { hash } from "node:crypto";
 import { type WebClientOptions, WebClient } from "@slack/web-api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SlackProxyDispatcher } from "./client-options.js";
 import {
   resolveSlackLookupClientOptions,
@@ -13,8 +15,6 @@ import {
 import { readLruMapEntry } from "./monitor/lru-map-cache.js";
 
 const SLACK_WRITE_CLIENT_CACHE_MAX = 32;
-const SLACK_STARTUP_AUTH_TIMEOUT_MS = 10_000;
-const SLACK_STARTUP_AUTH_RETRY_BUDGET_MS = 35_000;
 const slackWriteClientCache = new Map<string, WebClient>();
 const slackListenerWriteClientCache = new WeakMap<
   WebClient,
@@ -48,7 +48,7 @@ export const createSlackWriteClient = createSlackClientFactory(resolveSlackWrite
 
 export function createSlackReadClient(
   token: string,
-  options: WebClientOptions = {},
+  options: WebClientOptions & { cfg?: OpenClawConfig } = {},
   dispatcher?: SlackProxyDispatcher,
   assertDirectAdapterHandoff?: () => void,
 ) {
@@ -58,8 +58,8 @@ export function createSlackReadClient(
   );
 }
 
-function createSlackStartupAuthFetch(baseFetch: SlackFetch): SlackFetch {
-  const deadline = performance.now() + SLACK_STARTUP_AUTH_RETRY_BUDGET_MS;
+function createSlackStartupAuthFetch(baseFetch: SlackFetch, retryBudgetMs: number): SlackFetch {
+  const deadline = performance.now() + retryBudgetMs;
   return async (input, init) => {
     const response = await baseFetch(input, init);
     if (response.status !== 429) {
@@ -77,7 +77,14 @@ function createSlackStartupAuthFetch(baseFetch: SlackFetch): SlackFetch {
   };
 }
 
-export function createSlackStartupAuthClient(token: string, options: WebClientOptions = {}) {
+export function createSlackStartupAuthClient(
+  token: string,
+  options: WebClientOptions = {},
+  cfg?: OpenClawConfig,
+) {
+  const retryBudgetMs =
+    options.retryConfig?.maxRetryTime ??
+    resolveTimeoutMs("plugin.slack.startup-auth.retry-budget", 35_000, cfg);
   const resolvedOptions = resolveSlackWebClientOptions(options);
   const baseFetch = resolvedOptions.fetch;
   if (!baseFetch) {
@@ -85,12 +92,12 @@ export function createSlackStartupAuthClient(token: string, options: WebClientOp
   }
   return new WebClient(token, {
     ...resolvedOptions,
-    fetch: createSlackStartupAuthFetch(baseFetch),
+    fetch: createSlackStartupAuthFetch(baseFetch, retryBudgetMs),
     retryConfig: {
       ...SLACK_DEFAULT_RETRY_OPTIONS,
-      maxRetryTime: SLACK_STARTUP_AUTH_RETRY_BUDGET_MS,
+      maxRetryTime: retryBudgetMs,
     },
-    timeout: SLACK_STARTUP_AUTH_TIMEOUT_MS,
+    timeout: options.timeout ?? resolveTimeoutMs("plugin.slack.startup-auth.request", 10_000, cfg),
   });
 }
 

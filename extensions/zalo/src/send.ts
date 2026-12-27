@@ -37,12 +37,14 @@ export async function sendMessageZalo(
         { chat_id: target.chatId, photo: photoUrl, caption: text || undefined },
         fetcher,
         options.assertDirectAdapterHandoff,
+        options.cfg,
       )
     : await sendMessage(
         token,
         { chat_id: target.chatId, text: truncateUtf16Safe(text, 2000) },
         fetcher,
         options.assertDirectAdapterHandoff,
+        options.cfg,
       );
   if (!response.result) {
     throw new Error(photoUrl ? "Failed to send photo" : "Failed to send message");

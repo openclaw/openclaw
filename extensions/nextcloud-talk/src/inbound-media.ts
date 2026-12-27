@@ -1,5 +1,6 @@
 import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonResponse,
   readProviderTextResponse,
@@ -170,6 +171,7 @@ function parseHistorySize(value: unknown): number | undefined {
 }
 
 export async function resolveNextcloudTalkAuthenticatedMediaSource(params: {
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   baseUrl: string;
   roomToken: string;
   messageId: string;
@@ -207,7 +209,11 @@ export async function resolveNextcloudTalkAuthenticatedMediaSource(params: {
         init,
         maxRedirects: 0,
         requireHttps: new URL(origin).protocol === "https:",
-        timeoutMs: NEXTCLOUD_TALK_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.nextcloud-talk.media-headers",
+          NEXTCLOUD_TALK_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
+          params.cfg,
+        ),
         ...(signal ? { signal } : {}),
         policy: {
           ...privateNetworkPolicy,
@@ -246,7 +252,11 @@ export async function resolveNextcloudTalkAuthenticatedMediaSource(params: {
           "Nextcloud Talk media lookup",
           {
             maxBytes: 64 * 1024,
-            chunkTimeoutMs: NEXTCLOUD_TALK_MEDIA_READ_IDLE_TIMEOUT_MS,
+            chunkTimeoutMs: resolveTimeoutMs(
+              "plugin.nextcloud-talk.media-read-idle",
+              NEXTCLOUD_TALK_MEDIA_READ_IDLE_TIMEOUT_MS,
+              params.cfg,
+            ),
           },
         );
         params.signal?.throwIfAborted();
@@ -392,7 +402,11 @@ export async function resolveNextcloudTalkAuthenticatedMediaSource(params: {
     async (response): Promise<{ ok: true; fileId: string } | { ok: false; status?: number }> => {
       const xml = await readProviderTextResponse(response, "Nextcloud Talk file identity", {
         maxBytes: 64 * 1024,
-        chunkTimeoutMs: NEXTCLOUD_TALK_MEDIA_READ_IDLE_TIMEOUT_MS,
+        chunkTimeoutMs: resolveTimeoutMs(
+          "plugin.nextcloud-talk.media-read-idle",
+          NEXTCLOUD_TALK_MEDIA_READ_IDLE_TIMEOUT_MS,
+          params.cfg,
+        ),
       });
       params.signal?.throwIfAborted();
       const fileId = parseWebDavFileId(xml);
@@ -453,6 +467,7 @@ export function classifyNextcloudTalkMediaFailure(error: unknown): NextcloudTalk
 }
 
 export async function saveNextcloudTalkInboundMedia(params: {
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   saveRemoteMedia: NextcloudTalkSaveRemoteMedia;
   url: string;
   origin: string;
@@ -476,8 +491,16 @@ export async function saveNextcloudTalkInboundMedia(params: {
       ...(params.signal ? { signal: params.signal } : {}),
     },
     requireHttps: originProtocol === "https:",
-    responseHeaderTimeoutMs: NEXTCLOUD_TALK_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
-    readIdleTimeoutMs: NEXTCLOUD_TALK_MEDIA_READ_IDLE_TIMEOUT_MS,
+    responseHeaderTimeoutMs: resolveTimeoutMs(
+      "plugin.nextcloud-talk.media-headers",
+      NEXTCLOUD_TALK_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
+      params.cfg,
+    ),
+    readIdleTimeoutMs: resolveTimeoutMs(
+      "plugin.nextcloud-talk.media-read-idle",
+      NEXTCLOUD_TALK_MEDIA_READ_IDLE_TIMEOUT_MS,
+      params.cfg,
+    ),
     filePathHint: params.fileName,
     fallbackContentType: params.mimeType,
     originalFilename: params.fileName,

@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 
@@ -35,11 +37,12 @@ export type LlamaCppHardware = {
 async function runHardwareProbe(
   command: string,
   args: string[],
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   try {
     const { stdout } = await runExec(command, args, {
-      timeoutMs: 3_000,
+      timeoutMs,
       maxBuffer: 64 * 1024,
       signal,
     });
@@ -52,6 +55,7 @@ async function runHardwareProbe(
 
 async function readAvailableMemory(
   platform: NodeJS.Platform,
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<number> {
   if (platform === "linux") {
@@ -62,7 +66,7 @@ async function readAvailableMemory(
     }
   }
   if (platform === "darwin") {
-    const vmstat = await runHardwareProbe("/usr/bin/vm_stat", [], signal);
+    const vmstat = await runHardwareProbe("/usr/bin/vm_stat", [], timeoutMs, signal);
     const pageSize = /page size of (\d+) bytes/u.exec(vmstat ?? "")?.[1];
     const free = /^Pages free:\s+(\d+)\./mu.exec(vmstat ?? "")?.[1];
     const inactive = /^Pages inactive:\s+(\d+)\./mu.exec(vmstat ?? "")?.[1];
@@ -87,6 +91,7 @@ async function readLinuxMeminfo(): Promise<string> {
 async function readAvailableDisk(
   cacheDir: string,
   platform: NodeJS.Platform,
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<{ availableBytes: number; capacityGroup?: string } | undefined> {
   let directory = path.resolve(cacheDir);
@@ -99,10 +104,15 @@ async function readAvailableDisk(
       }
       if (platform === "darwin") {
         const disk = /^\/dev\/(disk\d+(?:s\d+)*)\s/mu.exec(
-          (await runHardwareProbe("/bin/df", ["-P", directory], signal)) ?? "",
+          (await runHardwareProbe("/bin/df", ["-P", directory], timeoutMs, signal)) ?? "",
         )?.[1];
         const info = disk
-          ? await runHardwareProbe("/usr/sbin/diskutil", ["info", "-plist", disk], signal)
+          ? await runHardwareProbe(
+              "/usr/sbin/diskutil",
+              ["info", "-plist", disk],
+              timeoutMs,
+              signal,
+            )
           : undefined;
         const container = /<key>APFSContainerReference<\/key>\s*<string>(disk\d+)<\/string>/u.exec(
           info ?? "",
@@ -132,6 +142,7 @@ async function readAvailableDisk(
 async function readAccelerator(
   platform: NodeJS.Platform,
   arch: string,
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<LlamaCppAccelerator> {
   if (platform === "darwin" && arch === "arm64") {
@@ -146,6 +157,7 @@ async function readAccelerator(
       "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap",
       "--format=csv,noheader,nounits",
     ],
+    timeoutMs,
     signal,
   );
   const devices = (output?.trim().split(/\r?\n/u) ?? []).slice(0, 32).flatMap((line) => {
@@ -185,6 +197,7 @@ async function readAccelerator(
 }
 
 export async function detectLlamaCppHardware(params: {
+  config?: OpenClawConfig;
   cacheDir: string;
   signal?: AbortSignal;
 }): Promise<LlamaCppHardware> {
@@ -195,11 +208,12 @@ export async function detectLlamaCppHardware(params: {
   const constrainedMemory = process.constrainedMemory();
   const constrained = constrainedMemory > 0 && constrainedMemory < hostMemoryBytes;
   const totalMemoryBytes = constrained ? constrainedMemory : hostMemoryBytes;
+  const timeoutMs = resolveTimeoutMs("plugin.llama-cpp.hardware-probe", 3_000, params.config);
   const [availableMemory, modelDisk, runtimeDisk, accelerator] = await Promise.all([
-    readAvailableMemory(platform, params.signal),
-    readAvailableDisk(params.cacheDir, platform, params.signal),
-    readAvailableDisk(resolveLlamaCppDataDir(), platform, params.signal),
-    readAccelerator(platform, arch, params.signal),
+    readAvailableMemory(platform, timeoutMs, params.signal),
+    readAvailableDisk(params.cacheDir, platform, timeoutMs, params.signal),
+    readAvailableDisk(resolveLlamaCppDataDir(), platform, timeoutMs, params.signal),
+    readAccelerator(platform, arch, timeoutMs, params.signal),
   ]);
   params.signal?.throwIfAborted();
   return {

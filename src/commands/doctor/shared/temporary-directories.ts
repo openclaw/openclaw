@@ -1,5 +1,6 @@
 import path from "node:path";
 import { resolveNewStateDir } from "../../../config/state-dir.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { resolveRequiredHomeDir } from "../../../infra/home-dir.js";
 import { resolveEnvironmentValue } from "../../../infra/process-env.js";
 
@@ -28,7 +29,10 @@ export async function inspectDoctorTemporaryDirectories(
     const { resolveGatewayService } = await import("../../../daemon/service.js");
     const command = await resolveGatewayService().readCommand(env, {
       requireLoaded: true,
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs(
+        "commands.temporary-directories.inspect-doctor-temporary-directories",
+        5_000,
+      ),
     });
     const paths = process.platform === "win32" ? path.win32 : path;
     const absolute = (value: string) =>

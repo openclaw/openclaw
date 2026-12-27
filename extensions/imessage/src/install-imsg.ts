@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runPluginCommandWithTimeout } from "openclaw/plugin-sdk/run-command";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { resolveBrewExecutable } from "openclaw/plugin-sdk/setup-tools";
@@ -18,11 +20,12 @@ function brewErrorTail(stderr: string): string {
 async function resolveBrewManagedIMessageCliPath(
   brewExe: string,
   cliPath: string,
+  cfg?: OpenClawConfig,
 ): Promise<string | null> {
   try {
     const formulae = await runPluginCommandWithTimeout({
       argv: [brewExe, "list", "--formula", "--full-name"],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("plugin.imessage.brew-probe", 10_000, cfg),
     });
     const installed = formulae.stdout
       .split(/\r?\n/u)
@@ -35,7 +38,7 @@ async function resolveBrewManagedIMessageCliPath(
     if (!path.isAbsolute(resolvedCliPath)) {
       const resolved = await runPluginCommandWithTimeout({
         argv: ["/usr/bin/env", "which", resolvedCliPath],
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs("plugin.imessage.brew-probe", 10_000, cfg),
       });
       resolvedCliPath =
         resolved.code === 0 ? (resolved.stdout.split(/\r?\n/u)[0]?.trim() ?? "") : "";
@@ -46,7 +49,7 @@ async function resolveBrewManagedIMessageCliPath(
 
     const cellar = await runPluginCommandWithTimeout({
       argv: [brewExe, "--cellar"],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("plugin.imessage.brew-probe", 10_000, cfg),
     });
     if (cellar.code !== 0 || !cellar.stdout.trim()) {
       return null;
@@ -61,11 +64,14 @@ async function resolveBrewManagedIMessageCliPath(
   }
 }
 
-async function resolveBrewIMessageCliPath(brewExe: string): Promise<string | null> {
+async function resolveBrewIMessageCliPath(
+  brewExe: string,
+  cfg?: OpenClawConfig,
+): Promise<string | null> {
   try {
     const result = await runPluginCommandWithTimeout({
       argv: [brewExe, "--prefix"],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("plugin.imessage.brew-probe", 10_000, cfg),
     });
     if (result.code !== 0 || !result.stdout.trim()) {
       return null;
@@ -80,7 +86,7 @@ async function resolveBrewIMessageCliPath(brewExe: string): Promise<string | nul
 
 export async function installIMessageCli(
   runtime: RuntimeEnv,
-  opts?: { upgrade?: boolean; cliPath?: string },
+  opts?: { cfg?: OpenClawConfig; upgrade?: boolean; cliPath?: string },
 ) {
   if (process.platform !== "darwin") {
     return {
@@ -99,7 +105,11 @@ export async function installIMessageCli(
 
   runtime.log(`${opts?.upgrade ? "Updating" : "Installing"} imsg via Homebrew (${brewExe})...`);
   if (opts?.upgrade) {
-    const managedCliPath = await resolveBrewManagedIMessageCliPath(brewExe, opts.cliPath ?? "imsg");
+    const managedCliPath = await resolveBrewManagedIMessageCliPath(
+      brewExe,
+      opts.cliPath ?? "imsg",
+      opts.cfg,
+    );
     if (!managedCliPath) {
       runtime.log("Keeping the detected imsg binary because Homebrew does not manage it.");
       return { ok: true };
@@ -111,7 +121,10 @@ export async function installIMessageCli(
   for (const command of commands) {
     const result = await runPluginCommandWithTimeout({
       argv: [brewExe, ...command],
-      timeoutMs: (command[0] === "update" ? 5 : 15) * 60_000,
+      timeoutMs:
+        command[0] === "update"
+          ? resolveTimeoutMs("plugin.imessage.brew-update", 5 * 60_000, opts?.cfg)
+          : resolveTimeoutMs("plugin.imessage.brew-install", 15 * 60_000, opts?.cfg),
     });
     if (result.code !== 0) {
       return {
@@ -121,7 +134,7 @@ export async function installIMessageCli(
     }
   }
 
-  const cliPath = await resolveBrewIMessageCliPath(brewExe);
+  const cliPath = await resolveBrewIMessageCliPath(brewExe, opts?.cfg);
   if (!cliPath) {
     return {
       ok: false,

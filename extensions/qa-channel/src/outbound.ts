@@ -43,6 +43,7 @@ export async function sendQaChannelText(params: QaChannelTextSendParams) {
   const resolved = resolveQaTargetThread({ target: params.to, threadId: params.threadId });
   const parsed = resolved.target;
   const { message } = await sendQaBusMessage({
+    cfg: params.cfg,
     baseUrl: account.baseUrl,
     accountId: account.accountId,
     to: buildQaTarget({

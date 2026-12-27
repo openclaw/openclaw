@@ -1,5 +1,9 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { asDateTimestampMs, asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  asDateTimestampMs,
+  asPositiveFiniteNumber,
+} from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import type { IMessageApprovalGatewayRuntime } from "./approval-gateway-types.js";
 import {
@@ -49,11 +53,11 @@ function enumerateMessageGuidCandidates(value: string): string[] {
   );
 }
 
-async function listRecentChatIds(client: IMessageRpcClient): Promise<number[]> {
+async function listRecentChatIds(client: IMessageRpcClient, timeoutMs: number): Promise<number[]> {
   const result = await client.request<{ chats?: ChatListEntry[] }>(
     "chats.list",
     { limit: RECENT_CHAT_LIMIT },
-    { timeoutMs: 10_000 },
+    { timeoutMs },
   );
   return (result.chats ?? [])
     .map((chat) => normalizeChatId(chat.id))
@@ -87,12 +91,13 @@ export async function pollPendingIMessageApprovalReactions(params: {
       targetChatIds.add(chatId);
     }
   }
+  const timeoutMs = resolveTimeoutMs("plugin.imessage.approval-reaction-rpc", 10_000, params.cfg);
   const explicitChatIds = [...targetChatIds];
   const shouldDiscoverRecentChats =
     params.allowRecentChatDiscovery === true &&
     targets.some((target) => normalizeChatId(target.conversation.chatId) === null);
   const chatIds = shouldDiscoverRecentChats
-    ? [...new Set([...explicitChatIds, ...(await listRecentChatIds(params.client))])]
+    ? [...new Set([...explicitChatIds, ...(await listRecentChatIds(params.client, timeoutMs))])]
     : explicitChatIds;
   for (const chatId of chatIds) {
     if (params.signal?.aborted) {
@@ -104,7 +109,7 @@ export async function pollPendingIMessageApprovalReactions(params: {
       const result = await client.request<{ messages?: unknown[] }>(
         "messages.history",
         { chat_id: chatId, limit: PER_CHAT_HISTORY_LIMIT },
-        { timeoutMs: 10_000 },
+        { timeoutMs },
       );
       messages = (result.messages ?? []).filter((message): message is HistoryMessage =>
         Boolean(message && typeof message === "object"),

@@ -32,6 +32,7 @@ export default defineSingleProviderPluginEntry({
           run: async () => {
             const native = await loadNative();
             await native.repairStaleHelper({
+              config,
               env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
               signal: scheduler.signal,
             });
@@ -42,10 +43,7 @@ export default defineSingleProviderPluginEntry({
     const nativeStream =
       ({ config }: { config?: OpenClawConfig }): StreamFn =>
       async (...args) =>
-        (await loadStream()).createAppleFmStream(
-          await loadNative(),
-          config?.models?.providers?.[APPLE_FM_PROVIDER_ID]?.timeoutSeconds,
-        )(...args);
+        (await loadStream()).createAppleFmStream(await loadNative(), config ?? api.config)(...args);
     return {
       label: "Apple Foundation Models",
       docsPath: "/plugins/apple-fm",

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import WebSocket from "ws";
 import { z } from "zod";
@@ -175,7 +176,10 @@ export function createDiscordE2eRecorder(params: {
         ready = new Promise<void>((resolve, reject) => {
           rejectReady = reject;
           socket = new WebSocket("wss://gateway.discord.gg/?v=10&encoding=json");
-          timeout = setTimeout(() => fail(new Error("Discord recorder READY timed out")), 30_000);
+          timeout = setTimeout(
+            () => fail(new Error("Discord recorder READY timed out")),
+            resolveTimeoutMs("plugin.qa-lab.discord.recorder-ready", 30_000),
+          );
           const send = (payload: unknown) => {
             params.assertActive();
             if (socket?.readyState !== WebSocket.OPEN) {

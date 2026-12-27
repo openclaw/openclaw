@@ -13,6 +13,7 @@ import { parseAccountSelector } from "../../commands/channels/account-selector.j
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
 import type { messageCommand, MessageSendOwner } from "../../commands/message.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { danger, setVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -54,7 +55,7 @@ const requiredOptions = {
   message: ["-m, --message <text>", "Message body"],
 } as const;
 
-const GATEWAY_STOP_TIMEOUT_MS = 2500;
+const getGatewayStopTimeoutMs = () => resolveTimeoutMs("cli.register-message.gateway-stop", 2500);
 type OfflineSendOwner = Extract<MessageSendOwner, { assertCurrent: () => void }>;
 type SendRoute = "local" | "gateway-with-local-account" | { allowedChannels: readonly string[] };
 
@@ -106,12 +107,12 @@ async function runPluginStopHooks(
   }
   const result = await awaitWithinDeadline(
     stop,
-    monotonicDeadlineAfter(GATEWAY_STOP_TIMEOUT_MS),
+    monotonicDeadlineAfter(getGatewayStopTimeoutMs()),
     monotonicNow,
   );
   if (result === ABSOLUTE_DEADLINE_EXPIRED) {
     defaultRuntime.error(
-      danger(`gateway_stop hook exceeded ${GATEWAY_STOP_TIMEOUT_MS}ms; continuing`),
+      danger(`gateway_stop hook exceeded ${getGatewayStopTimeoutMs()}ms; continuing`),
     );
   }
 }

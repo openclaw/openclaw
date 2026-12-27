@@ -60,7 +60,9 @@ public enum OpenClawNativeStateSQLiteValueType: Equatable, Sendable {
 
 public final class OpenClawNativeStateSQLite: @unchecked Sendable {
     private static let maximumSupportedSchemaVersion: Int64 = 43
-    private static let defaultBusyTimeoutMilliseconds: Int32 = 5000
+    private static var defaultBusyTimeoutMilliseconds: Int32 {
+        Int32(OpenClawNativeTimeoutDefaults.milliseconds("storage.nativeStateBusy", default: 5000))
+    }
 
     private struct SchemaObject: Hashable {
         let type: String
@@ -196,13 +198,13 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
 
     public convenience init(
         databaseURL: URL,
-        busyTimeoutMilliseconds: Int32 = 5000,
+        busyTimeoutMilliseconds: Int32? = nil,
         createIfMissing: Bool = true,
         readOnly: Bool = false) throws
     {
         try self.init(
             databaseURL: databaseURL,
-            busyTimeoutMilliseconds: busyTimeoutMilliseconds,
+            busyTimeoutMilliseconds: busyTimeoutMilliseconds ?? Self.defaultBusyTimeoutMilliseconds,
             createIfMissing: createIfMissing,
             readOnly: readOnly,
             nativeCredentialSource: false)
@@ -222,7 +224,7 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         guard header[18] == 1, header[19] == 1 else { throw unsupported }
         return try self.init(
             databaseURL: databaseURL,
-            busyTimeoutMilliseconds: 5000,
+            busyTimeoutMilliseconds: Self.defaultBusyTimeoutMilliseconds,
             createIfMissing: false,
             readOnly: true,
             nativeCredentialSource: true)

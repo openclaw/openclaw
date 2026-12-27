@@ -11,6 +11,7 @@ import {
   readCapturedSessionActorEntry,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getGatewayLifecycleRuntime } from "../gateway/server-lifecycle-runtime-context.js";
 import { emitDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { resolveExternalBestEffortDeliveryTarget } from "../infra/outbound/best-effort-delivery.js";
@@ -249,7 +250,12 @@ async function waitForAgentFollowupRun(params: {
   | { status: "completed" }
   | { status: "observation_ended"; reason: "deadline"; transportErrors: number }
 > {
-  const observationDeadline = monotonicDeadlineAfter(AGENT_FOLLOWUP_OBSERVATION_TIMEOUT_MS);
+  const observationDeadline = monotonicDeadlineAfter(
+    resolveTimeoutMs(
+      "agents.bash-tools-exec-approval-followup.agent-followup-observation",
+      AGENT_FOLLOWUP_OBSERVATION_TIMEOUT_MS,
+    ),
+  );
   let consecutiveTransportErrors = 0;
   let transportErrors = 0;
   for (;;) {
@@ -385,7 +391,10 @@ export async function sendExecApprovalFollowup(
         }
         const waitResult = await waitForAgentFollowupRun({
           runId,
-          timeoutMs: AGENT_FOLLOWUP_WAIT_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "agents.bash-tools-exec-approval-followup.agent-followup-wait",
+            AGENT_FOLLOWUP_WAIT_TIMEOUT_MS,
+          ),
         });
         if (waitResult.status === "observation_ended") {
           emitDiagnosticEvent({

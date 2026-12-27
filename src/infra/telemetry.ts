@@ -8,6 +8,7 @@ import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { isChannelConfigMetadataKey } from "../channels/config-metadata.js";
 import { isBuiltInModelProviderOverlayId } from "../config/model-provider-overlay-ids.js";
 import { resolveIsNixMode } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOfficialExternalProviderPluginIds } from "../plugins/official-external-plugin-catalog.js";
 import { isPubliclyKnownPluginId } from "../plugins/plugin-public-identity.js";
@@ -75,7 +76,7 @@ const inFlightUpdates = new Map<string, Promise<TelemetryUpdate | null>>();
 const scopedInFlightUpdates = new WeakMap<AbortSignal, typeof inFlightUpdates>();
 
 function telemetryRequestSignal(signal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(TELEMETRY_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(resolveTimeoutMs("infra.telemetry", TELEMETRY_TIMEOUT_MS));
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 const pendingSuccesses = new Map<string, SuccessfulTelemetryState>();

@@ -6,6 +6,7 @@ import {
   normalizeMimeType,
 } from "openclaw/plugin-sdk/media-mime";
 import { canonicalizeBase64, estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -32,7 +33,6 @@ import {
 import type { DeepInfraSurfaceModel } from "./media-models.js";
 import { buildDeepInfraVideoModelCapabilities } from "./surface-model-catalogs.js";
 
-const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 120;
 
@@ -145,9 +145,13 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
           ),
         });
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs,
+        timeoutMs:
+          req.timeoutMs ?? resolveTimeoutMs("plugin.deepinfra.video-generation", 0, req.cfg),
         label: "DeepInfra video generation",
       });
+
+      const requestTimeoutMs =
+        deadline.timeoutMs ?? resolveTimeoutMs("plugin.deepinfra.video-http", 60_000, req.cfg);
 
       const bodyOptions = req.providerOptions ?? {};
       const body: Record<string, unknown> = {
@@ -182,7 +186,7 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
         body,
         timeoutMs: resolveProviderOperationTimeoutMs({
           deadline,
-          defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+          defaultTimeoutMs: requestTimeoutMs,
         }),
         fetchFn: fetch,
         allowPrivateNetwork,
@@ -201,7 +205,7 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
             url: `${baseUrl}/videos/${encodeURIComponent(jobId)}`,
             headers,
             deadline,
-            defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+            defaultTimeoutMs: requestTimeoutMs,
             fetchFn: fetch,
             maxAttempts: MAX_POLL_ATTEMPTS,
             pollIntervalMs: POLL_INTERVAL_MS,

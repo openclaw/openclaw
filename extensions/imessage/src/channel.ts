@@ -371,10 +371,11 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
             cliPath: snapshot.cliPath ?? null,
             dbPath: snapshot.dbPath ?? null,
           }),
-        probeAccount: async ({ account, timeoutMs }) =>
+        probeAccount: async ({ account, cfg, timeoutMs }) =>
           await (
             await loadIMessageChannelRuntime()
           ).probeIMessageAccount({
+            cfg,
             timeoutMs,
             cliPath: account.config.cliPath,
             dbPath: account.config.dbPath,

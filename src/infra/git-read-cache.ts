@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -371,10 +372,13 @@ function createReadCache<Input, Output>(
             ? Promise.race([
                 poll.promise,
                 new Promise<Output>((resolve) => {
-                  timeout = setTimeout(() => {
-                    timedOut = true;
-                    resolve(computing());
-                  }, 2_000);
+                  timeout = setTimeout(
+                    () => {
+                      timedOut = true;
+                      resolve(computing());
+                    },
+                    resolveTimeoutMs("infra.git-read-cache", 2_000),
+                  );
                 }),
               ])
             : poll.promise,

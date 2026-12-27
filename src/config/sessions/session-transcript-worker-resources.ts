@@ -27,6 +27,7 @@ import {
 } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { createStateWorkerMemoryPressureSubscription } from "../../state/openclaw-state-worker-memory-pressure.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import { unwrapSessionTranscriptWorkerReply } from "./session-history-worker-errors.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import {
@@ -259,7 +260,10 @@ export function armDatabaseWorkerIdleRetirement(lane: SessionDatabaseWorkerLane)
     return;
   }
   lane.idleCleanupListener = addAbortListener(cleanupSignal, () => retireIdleDatabaseWorkers());
-  const idleMs = lane === historyLane || lane === transcriptSearchLane ? 5 * 60_000 : 90_000;
+  const idleMs =
+    lane === historyLane || lane === transcriptSearchLane
+      ? resolveTimeoutMs("sessions.transcript.history-idle", 5 * 60_000)
+      : resolveTimeoutMs("sessions.transcript.reader-idle", 90_000);
   lane.idleTimer = runInDetachedAsyncContext(() =>
     historySetTimeout(() => {
       clearDatabaseWorkerIdleRetirement(lane);
@@ -503,7 +507,10 @@ export const SESSION_READ_CAPACITY_WAIT_MS = 2_000;
 
 export async function runSessionReadWithCapacityWait<T>(
   run: () => Promise<T>,
-  waitMs = SESSION_READ_CAPACITY_WAIT_MS,
+  waitMs = resolveTimeoutMs(
+    "config.session-transcript-worker-resources.session-read-capacity-wait",
+    SESSION_READ_CAPACITY_WAIT_MS,
+  ),
   signal?: AbortSignal,
 ): Promise<T> {
   const deadline = performance.now() + Math.max(0, waitMs);
@@ -607,11 +614,14 @@ export async function prepareSessionStoreCandidatesInWorker(
             diagnosticOperation: "session-target-prepare",
             pointRead,
             inputBytes,
-            timeoutMs: 60_000,
+            timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
             signal,
           },
         ),
-      SESSION_READ_CAPACITY_WAIT_MS,
+      resolveTimeoutMs(
+        "config.session-transcript-worker-resources.session-read-capacity-wait",
+        SESSION_READ_CAPACITY_WAIT_MS,
+      ),
       signal,
     );
     const result = unwrapSessionTranscriptWorkerReply(reply);
@@ -802,14 +812,17 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
                     return input;
                   },
                   {
-                    timeoutMs: 60_000,
+                    timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
                     signal,
                     pointRead,
                     inputBytes,
                     diagnosticOperation: input.kind,
                   },
                 ),
-              SESSION_READ_CAPACITY_WAIT_MS,
+              resolveTimeoutMs(
+                "config.session-transcript-worker-resources.session-read-capacity-wait",
+                SESSION_READ_CAPACITY_WAIT_MS,
+              ),
               signal,
             ),
           admissionFamilies,

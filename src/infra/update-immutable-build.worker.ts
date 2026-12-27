@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { collectGitRuntimeErrors } from "./update-git-runtime.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
@@ -57,7 +58,9 @@ async function build(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const result = await runStep({
         ...step(name, argv, cwd),
-        timeoutMs: fetch ? UPDATE_NETWORK_TIMEOUT_MS : timeoutMs,
+        timeoutMs: fetch
+          ? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS)
+          : timeoutMs,
       });
       if (result.exitCode === 0 && (!result.termination || result.termination === "exit")) {
         return;

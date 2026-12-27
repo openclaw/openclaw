@@ -32,7 +32,7 @@ struct WideAreaGatewayDiscoveryTests {
         """
 
         let context = WideAreaGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { statusJson },
+            tailscaleStatus: { _, _ in statusJson },
             dig: { args, _ in
                 let recordType = args.last ?? ""
                 let nameserver = args.first(where: { $0.hasPrefix("@") }) ?? ""
@@ -73,7 +73,7 @@ struct WideAreaGatewayDiscoveryTests {
 
     @Test func `keeps escaped quotes and backslashes inside txt values`() async {
         let context = WideAreaGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { #"{"Self":{"TailscaleIPs":["100.69.232.64"]},"Peer":{}}"# },
+            tailscaleStatus: { _, _ in #"{"Self":{"TailscaleIPs":["100.69.232.64"]},"Peer":{}}"# },
             dig: { args, _ in
                 switch args.last ?? "" {
                 case "PTR":
@@ -94,7 +94,7 @@ struct WideAreaGatewayDiscoveryTests {
 
     @Test func `preserves TXT value boundaries before decoding escapes`() async {
         let context = WideAreaGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { #"{"Self":{"TailscaleIPs":["100.69.232.64"]},"Peer":{}}"# },
+            tailscaleStatus: { _, _ in #"{"Self":{"TailscaleIPs":["100.69.232.64"]},"Peer":{}}"# },
             dig: { args, _ in
                 switch args.last ?? "" {
                 case "PTR":
@@ -123,7 +123,7 @@ struct WideAreaGatewayDiscoveryTests {
 
         let queriedNameservers = NameserverQueryLog()
         let context = WideAreaGatewayDiscovery.DiscoveryContext(
-            tailscaleStatus: { statusJson },
+            tailscaleStatus: { _, _ in statusJson },
             dig: { args, _ in
                 let nameserver = args.first(where: { $0.hasPrefix("@") }) ?? ""
                 queriedNameservers.record(nameserver)

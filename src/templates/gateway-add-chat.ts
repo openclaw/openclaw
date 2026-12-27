@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -144,7 +145,12 @@ export async function createTemplateAgentFromChat(
       ...(error ? { error } : {}),
     };
   };
-  const agentLease = { scope: "core:agent-deletion", key: agentId, leaseMs: 60_000, waitMs: 5_000 };
+  const agentLease = {
+    scope: "core:agent-deletion",
+    key: agentId,
+    leaseMs: 60_000,
+    waitMs: resolveTimeoutMs("templates.gateway-add-chat.wait", 5_000),
+  };
 
   const buildPlan = async (
     source: VerifiedTemplateSource,

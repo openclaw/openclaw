@@ -7,6 +7,7 @@ import type {
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDeviceIdentityForGatewayCall } from "../gateway/call-device-auth.js";
 import {
@@ -28,8 +29,10 @@ import { requestOnboardingWelcome } from "./onboard-welcome.js";
 const GATEWAY_SETUP_DETECT_TIMEOUT_MS = 40_000;
 const GATEWAY_SETUP_ACTIVATE_TIMEOUT_MS = 150_000;
 const GATEWAY_CODEX_SETUP_ACTIVATE_TIMEOUT_MS = 480_000;
-const GATEWAY_SETUP_VERIFY_TIMEOUT_MS = 30_000;
-const GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS = 190_000;
+const getGatewaySetupVerifyTimeoutMs = () =>
+  resolveTimeoutMs("commands.onboard-remote-gateway.gateway-setup-verify", 30_000);
+const getGatewaySystemAgentChatTimeoutMs = () =>
+  resolveTimeoutMs("commands.onboard-remote-gateway.gateway-system-agent-chat", 190_000);
 const GATEWAY_RESTART_WAIT_TIMEOUT_MS = 45_000;
 const GATEWAY_RESTART_IDENTITY_ERROR =
   "Inference settings were saved, but the Gateway did not provide a boot identity. Update and restart the remote Gateway, then run onboarding again.";
@@ -58,8 +61,14 @@ function toSetupInferenceDetection(result: SystemAgentSetupDetectResult): SetupI
 
 function activationTimeoutMs(kind: ActivateSetupInferenceParams["kind"]): number {
   return kind === "codex-cli"
-    ? GATEWAY_CODEX_SETUP_ACTIVATE_TIMEOUT_MS
-    : GATEWAY_SETUP_ACTIVATE_TIMEOUT_MS;
+    ? resolveTimeoutMs(
+        "commands.onboard-remote-gateway.gateway-codex-setup-activate",
+        GATEWAY_CODEX_SETUP_ACTIVATE_TIMEOUT_MS,
+      )
+    : resolveTimeoutMs(
+        "commands.onboard-remote-gateway.gateway-setup-activate",
+        GATEWAY_SETUP_ACTIVATE_TIMEOUT_MS,
+      );
 }
 
 export async function runRemoteGatewayInferenceOnboarding(
@@ -106,7 +115,10 @@ export async function runRemoteGatewayInferenceOnboarding(
     const result = await request<SystemAgentSetupDetectResult>({
       method: "openclaw.setup.detect",
       params: {},
-      timeoutMs: GATEWAY_SETUP_DETECT_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "commands.onboard-remote-gateway.gateway-setup-detect",
+        GATEWAY_SETUP_DETECT_TIMEOUT_MS,
+      ),
     });
     const detection = toSetupInferenceDetection(result);
     gatewayWorkspace = detection.workspace;
@@ -197,7 +209,12 @@ export async function runRemoteGatewayInferenceOnboarding(
     if (activation.gatewayRestartRequired && !restartBootId) {
       throw new Error(GATEWAY_RESTART_IDENTITY_ERROR);
     }
-    const restartDeadline = performance.now() + GATEWAY_RESTART_WAIT_TIMEOUT_MS;
+    const restartDeadline =
+      performance.now() +
+      resolveTimeoutMs(
+        "commands.onboard-remote-gateway.gateway-restart-wait",
+        GATEWAY_RESTART_WAIT_TIMEOUT_MS,
+      );
     let retryDelayMs = 250;
     for (;;) {
       const remainingBeforeAttemptMs = restartDeadline - performance.now();
@@ -216,8 +233,8 @@ export async function runRemoteGatewayInferenceOnboarding(
             ...(params.agentId ? { agentId: params.agentId } : {}),
           },
           timeoutMs: restartBootId
-            ? Math.min(GATEWAY_SETUP_VERIFY_TIMEOUT_MS, remainingBeforeAttemptMs)
-            : GATEWAY_SETUP_VERIFY_TIMEOUT_MS,
+            ? Math.min(getGatewaySetupVerifyTimeoutMs(), remainingBeforeAttemptMs)
+            : getGatewaySetupVerifyTimeoutMs(),
           signal: restartWait.signal,
           onHelloOk: (hello) => {
             if (!restartBootId) {
@@ -293,7 +310,7 @@ export async function runRemoteGatewayInferenceOnboarding(
         method: "openclaw.chat",
         deviceIdentity,
         params: { sessionId, welcomeVariant: "onboarding" },
-        timeoutMs: GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS,
+        timeoutMs: getGatewaySystemAgentChatTimeoutMs(),
       });
 
       let agentDraft: SystemAgentChatResult["agentDraft"];
@@ -318,7 +335,7 @@ export async function runRemoteGatewayInferenceOnboarding(
             method: "openclaw.chat",
             deviceIdentity,
             params: { sessionId, message },
-            timeoutMs: GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS,
+            timeoutMs: getGatewaySystemAgentChatTimeoutMs(),
           });
         }
       } catch (error) {

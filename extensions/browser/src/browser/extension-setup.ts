@@ -1,5 +1,6 @@
 import os from "node:os";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveBrowserConfig,
   resolveFirstExtensionProfileName,
@@ -194,7 +195,9 @@ export async function runBrowserExtensionSetup(
 ): Promise<BrowserExtensionSetupResult> {
   let options = { ...input, requireCurrentLaunchContext: true };
   options.signal?.throwIfAborted();
-  const windowsBudget = AbortSignal.timeout(60_000);
+  const windowsBudget = AbortSignal.timeout(
+    resolveTimeoutMs("plugin.browser.extension.windows-management", 60_000, options.cfg),
+  );
   const windowsSignal = options.signal
     ? AbortSignal.any([options.signal, windowsBudget])
     : windowsBudget;
@@ -315,12 +318,13 @@ export async function runBrowserExtensionSetup(
     });
   }
   return options.action === "verify" && (status.platform !== "win32" || result.phase !== "blocked")
-    ? verifyBrowserExtensionSetup(result, options.signal)
+    ? verifyBrowserExtensionSetup(result, options.cfg, options.signal)
     : result;
 }
 
 async function verifyBrowserExtensionSetup(
   result: BrowserExtensionSetupResult,
+  cfg: OpenClawConfig,
   signal?: AbortSignal,
 ): Promise<BrowserExtensionSetupResult> {
   try {
@@ -330,13 +334,14 @@ async function verifyBrowserExtensionSetup(
       result.connection = { state: "unavailable" };
     } else {
       const { RelayOwnerClient } = await import("./extension-relay/owner-client.js");
+      const probe = AbortSignal.timeout(
+        resolveTimeoutMs("plugin.browser.relay.owner-status", 5_000, cfg),
+      );
       const client = await RelayOwnerClient.connect({
         port: result.target.relayPort,
         profile: result.target.profile,
         token,
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(5000)])
-          : AbortSignal.timeout(5000),
+        signal: signal ? AbortSignal.any([signal, probe]) : probe,
       });
       try {
         const connection = await client.status();

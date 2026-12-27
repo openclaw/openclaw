@@ -3,6 +3,7 @@ import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdow
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
 import { MAX_TEMPLATE_INLINE_PERSONALITY_BYTES } from "../../packages/gateway-protocol/src/template-source-limits.js";
 import { stripFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   downloadClawHubPackageArchive,
   type ClawHubDownloadResult,
@@ -227,7 +228,9 @@ export async function readClawHubTemplateDetail(
       name: params.packageName,
       version,
       artifact: "clawpack",
-      timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs("templates.clawhub-source-artifact.clawhub", CLAWHUB_TIMEOUT_MS),
     }),
   );
   try {
@@ -367,7 +370,9 @@ async function readClawHubTemplateContents(
       artifact: "clawpack",
       ...(params.baseUrl ? { baseUrl: params.baseUrl } : {}),
       ...(params.token ? { token: params.token } : {}),
-      timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs("templates.clawhub-source-artifact.clawhub", CLAWHUB_TIMEOUT_MS),
     }));
   try {
     assertClawHubDownloadIntegrity(download, expected);
@@ -375,7 +380,9 @@ async function readClawHubTemplateContents(
     const extracted = await withExtractedArchiveRoot({
       archivePath: download.archivePath,
       tempDirPrefix: "openclaw-template-catalog-",
-      timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs("templates.clawhub-source-artifact.clawhub", CLAWHUB_TIMEOUT_MS),
       rootMarkers: ["package.json", "CLAW.md"],
       onExtracted: async (rootDir) => {
         const verified = await readPublicTemplate({
@@ -575,7 +582,9 @@ async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<Fetched
       artifact: "clawpack",
       baseUrl: params.baseUrl,
       token: params.token,
-      timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs("templates.clawhub-source-artifact.clawhub", CLAWHUB_TIMEOUT_MS),
       ...(params.signal ? { signal: params.signal } : {}),
     }),
   );
@@ -650,7 +659,9 @@ export async function withResolvedClawHubSource<T>(
     const extracted = await withExtractedArchiveRoot({
       archivePath: download.archivePath,
       tempDirPrefix: "openclaw-template-source-",
-      timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs("templates.clawhub-source-artifact.clawhub", CLAWHUB_TIMEOUT_MS),
       rootMarkers: ["package.json", "CLAW.md"],
       onExtracted: async (rootDir) => {
         extraction.end("ok");

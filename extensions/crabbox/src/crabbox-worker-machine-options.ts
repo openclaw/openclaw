@@ -16,7 +16,7 @@ import {
   listCrabboxMachineOptions,
   parseCrabboxProfile,
 } from "./crabbox-worker-profile.js";
-import { CRABBOX_MACHINE_CATALOG_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
+import { resolveCrabboxMachineCatalogTimeoutMs } from "./crabbox-worker-timeouts.js";
 
 type CrabboxCatalog = {
   operatingSystems: CrabboxOperatingSystem[];
@@ -95,7 +95,7 @@ export function createCrabboxMachineCatalogResolver(
     const result = await runCrabboxProcess([binary, "providers", "--json"], {
       maxOutputBytes: 1024 * 1024,
       killProcessTree: true,
-      timeoutMs: CRABBOX_MACHINE_CATALOG_TIMEOUT_MS,
+      timeoutMs: resolveCrabboxMachineCatalogTimeoutMs(),
     });
     if (result.termination !== "exit" || result.code !== 0) {
       throw new Error(

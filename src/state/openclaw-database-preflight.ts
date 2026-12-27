@@ -9,6 +9,7 @@ import {
   resolveConfiguredAgentDatabaseCandidatePaths,
   resolveConfiguredAgentDatabaseCandidates,
 } from "../config/sessions/targets.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -400,7 +401,7 @@ export async function preflightOpenClawDatabaseSchemas(
           } else {
             stateDatabase = openNodeSqliteDatabase(stateLocation, {
               readOnly: true,
-              timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+              timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
             });
             closeStateSchemaReadAdmission = options.openStateSchemaReadAdmission?.(stateDatabase);
             const admittedDatabase = stateDatabase;

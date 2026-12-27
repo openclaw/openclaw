@@ -120,7 +120,7 @@
     return initial;
   }
 
-  async function start(preferredLabels) {
+  async function start(preferredLabels, iceTimeoutMs) {
     try {
       const input = await selectMicrophone(preferredLabels);
       if (!input || stopped) return;
@@ -157,7 +157,7 @@
       await peer.setLocalDescription(await peer.createOffer());
       if (peer.iceGatheringState !== "complete") {
         await new Promise((resolve, reject) => {
-          const timeout = setTimeout(() => reject(new Error("ice-timeout")), 15000);
+          const timeout = setTimeout(() => reject(new Error("ice-timeout")), iceTimeoutMs);
           peer.addEventListener("icegatheringstatechange", function gathered() {
             if (peer.iceGatheringState === "complete") {
               clearTimeout(timeout);
@@ -185,14 +185,14 @@
         }
       } catch { stop(); emit({ type: "connection-error" }); }
     },
-    setAudio(muted, playbackEnabled, preferredLabels = []) {
+    setAudio(muted, playbackEnabled, preferredLabels, iceTimeoutMs) {
       if (stopped) return;
       microphoneMuted = muted;
       audio.muted = !playbackEnabled;
       microphone?.getAudioTracks().forEach((track) => { track.enabled = !muted; });
       if (!started) {
         started = true;
-        void start(preferredLabels);
+        void start(preferredLabels, iceTimeoutMs);
       }
     },
     share: () => shareCamera(),

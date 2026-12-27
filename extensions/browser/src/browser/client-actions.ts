@@ -1,4 +1,5 @@
 import {
+  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
   resolveTimerTimeoutMs,
@@ -57,8 +58,14 @@ type BrowserTimedActionOptions = BrowserActionOptions & { timeoutMs?: number };
 
 export function resolveBrowserOperationRequestTimeoutMs(timeoutMs: unknown): number {
   const operationTimeoutMs =
-    clampPositiveTimerTimeoutMs(timeoutMs) ?? DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS;
-  return addTimerTimeoutGraceMs(operationTimeoutMs, BROWSER_ACTION_TRANSPORT_SLACK_MS) ?? 1;
+    clampPositiveTimerTimeoutMs(timeoutMs) ??
+    resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS);
+  return (
+    addTimerTimeoutGraceMs(
+      operationTimeoutMs,
+      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS),
+    ) ?? 1
+  );
 }
 
 function projectBrowserOptions<Options extends object>(opts: Options, fields: (keyof Options)[]) {
@@ -152,7 +159,9 @@ export async function browserScreenshotAction(
   },
 ): Promise<BrowserActionPathResult> {
   const timeoutMs = clampPositiveTimerTimeoutMs(opts.timeoutMs);
-  const effectiveTimeoutMs = timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS;
+  const effectiveTimeoutMs =
+    timeoutMs ??
+    resolveTimeoutMs("plugin.browser.screenshot", DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS);
   return await postBrowserJson(
     baseUrl,
     "/screenshot",
@@ -182,7 +191,11 @@ function readBrowserPageJson<T>(
   return requestBrowserJson(baseUrl, path, {
     query,
     profile: opts.profile,
-    timeoutMs: browserClientTimeout(baseUrl, undefined, 20000),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      undefined,
+      resolveTimeoutMs("plugin.browser.client.read-page", 20000),
+    ),
     signal: opts.signal,
   });
 }
@@ -252,7 +265,11 @@ export async function browserEmulateSetting(
     baseUrl,
     `/set/${opts.setting}`,
     opts.body,
-    browserClientTimeout(baseUrl, undefined, 20000),
+    browserClientTimeout(
+      baseUrl,
+      undefined,
+      resolveTimeoutMs("plugin.browser.client.emulate", 20000),
+    ),
     opts,
   );
 }
@@ -265,7 +282,7 @@ export async function browserPdfSave(
     baseUrl,
     "/pdf",
     { targetId: opts.targetId },
-    browserClientTimeout(baseUrl, undefined, 20000),
+    browserClientTimeout(baseUrl, undefined, resolveTimeoutMs("plugin.browser.client.pdf", 20000)),
     opts,
   );
 }

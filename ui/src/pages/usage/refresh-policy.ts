@@ -1,5 +1,5 @@
+import { PageRetryWindow } from "../page-retry-window.ts";
 const USAGE_PAYLOAD_TTL_MS = 5 * 60_000;
-const INCOMPLETE_USAGE_RETRY_LIMIT = 3;
 
 type UsageRefreshReason = "focus" | "manual" | "poll" | "publication" | "reconnect";
 
@@ -22,7 +22,10 @@ export class UsageRefreshPolicy {
   private publicationPending = false;
   private reloadPending = false;
   private retryTimer: number | null = null;
-  private retryAttempts = 0;
+  private readonly retryWindow = new PageRetryWindow(
+    "ui.usage.incomplete-retry",
+    [5_000, 10_000, 20_000],
+  );
   private exhaustionReported = false;
 
   constructor(private readonly options: UsageRefreshPolicyOptions) {}
@@ -60,25 +63,22 @@ export class UsageRefreshPolicy {
   }
 
   private armRetry(): void {
-    if (this.retryAttempts >= INCOMPLETE_USAGE_RETRY_LIMIT) {
+    const delayMs = this.retryWindow.nextDelay();
+    if (delayMs === undefined) {
       if (!this.exhaustionReported) {
         this.exhaustionReported = true;
         this.options.onIncompleteUsageExhausted?.();
       }
       return;
     }
-    this.retryAttempts += 1;
-    this.retryTimer = window.setTimeout(
-      () => {
-        this.retryTimer = null;
-        void this.request("poll").catch(() => undefined);
-      },
-      5_000 * 2 ** (this.retryAttempts - 1),
-    );
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = null;
+      void this.request("poll").catch(() => undefined);
+    }, delayMs);
   }
 
   private resetRetryCycle(): void {
-    this.retryAttempts = 0;
+    this.retryWindow.reset();
     this.exhaustionReported = false;
     if (this.retryTimer !== null) {
       window.clearTimeout(this.retryTimer);

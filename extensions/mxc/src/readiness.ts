@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { z } from "zod";
 
 const MxcProbeOutputSchema = z.object({
@@ -29,7 +30,7 @@ function probeMxcIsolationTier(executablePath: string): { tier: string; warnings
     output = execFileSync(executablePath, ["--probe"], {
       encoding: "utf-8",
       stdio: "pipe",
-      timeout: 15_000,
+      timeout: resolveTimeoutMs("plugin.mxc.host-probe", 15_000),
       windowsHide: true,
     });
   } catch (error) {
@@ -61,7 +62,7 @@ function isSystemDrivePrepared(): boolean {
     output = execFileSync(resolveWindowsSystemExecutable("icacls.exe"), [`${systemDrive}\\`], {
       encoding: "utf-8",
       stdio: "pipe",
-      timeout: 5_000,
+      timeout: resolveTimeoutMs("plugin.mxc.drive-readiness", 5_000),
       windowsHide: true,
     });
   } catch {

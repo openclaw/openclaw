@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { IrohEndpointKey } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { OpenClawIdStartError } from "./authority-result.js";
 import { createCeremonyRelay } from "./ceremony-relay.js";
@@ -61,7 +62,7 @@ export function createProductionAuthority(
       redirect: "error",
       signal: AbortSignal.any([
         ...(init?.signal ? [init.signal] : []),
-        AbortSignal.timeout(15_000),
+        AbortSignal.timeout(resolveTimeoutMs("gateway.production-authority", 15_000)),
       ]),
     });
 

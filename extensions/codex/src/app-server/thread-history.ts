@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { boundedJsonUtf8Bytes } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   boundedCatalogString,
@@ -239,13 +240,16 @@ export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
 }
 
 export class CodexThreadHistory {
-  private readonly deadline = performance.now() + 30_000;
+  private readonly deadline: number;
   private readonly reader: ReturnType<typeof createHistoryReader>;
   constructor(
-    private readonly client: Pick<CodexAppServerClient, "request">,
+    private readonly client: Pick<CodexAppServerClient, "request" | "timeoutConfig">,
     private readonly threadId: string,
     private readonly isCurrent?: () => boolean,
   ) {
+    this.deadline =
+      performance.now() +
+      resolveTimeoutMs("plugin.codex.thread.history-read", 30_000, client.timeoutConfig);
     this.reader = createHistoryReader(
       clientHistorySource(client, () => this.options()),
       threadId,

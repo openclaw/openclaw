@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { WEBSOCKET_CLOSE_GRACE_MS } from "../server-constants.js";
 import type { GatewayConnectionTransport } from "./connection-transport.js";
 
@@ -23,7 +24,10 @@ export function closeGatewayTransportWithGrace(
     } catch {}
   };
   socket.once("close", handleClose);
-  const fallback = setTimeout(terminate, WEBSOCKET_CLOSE_GRACE_MS).unref();
+  const fallback = setTimeout(
+    terminate,
+    resolveTimeoutMs("gateway.websocket-close-grace", WEBSOCKET_CLOSE_GRACE_MS),
+  ).unref();
   try {
     socket.close(code, reason);
   } catch {

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { WorkerTaskError, WorkerTaskPool } from "../infra/worker-task-pool.js";
@@ -88,7 +89,7 @@ export function prepareCachedIdentityRead<
       >({
         workerUrl: resolveRuntimeProcessEntrypointUrl(params.worker),
         workerClass: "file-reader",
-        idleTimeoutMs: 10 * 60_000,
+        idleTimeoutMs: resolveTimeoutMs("agents.identity-file.idle", 10 * 60_000),
         maxPendingTasks: 256,
         maxPendingBytes: 1024 * 1024,
       }));

@@ -13,6 +13,7 @@ import type { NativeHookRelayCommandPlan } from "openclaw/plugin-sdk/native-hook
 import {
   addTimerTimeoutGraceMs,
   finiteSecondsToTimerSafeMilliseconds,
+  resolveTimeoutSeconds,
 } from "openclaw/plugin-sdk/number-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -66,6 +67,7 @@ export type CodexNativePreToolUseFailure = {
 };
 
 export type CodexNativeHookRelay = ReturnType<typeof registerNativeHookRelayForBundledRuntime> & {
+  readonly defaultHookTimeoutSec?: number;
   childRouteSignal: AbortSignal;
   authorizeRetentionAfterSuccessfulYield: () => void;
   hasClaimedDirectChild: () => boolean;
@@ -115,7 +117,9 @@ export function scheduleCodexNativeHookRelayUnregister(params: {
   hookTimeoutSec?: number;
 }): void {
   const hookTimeoutMs =
-    finiteSecondsToTimerSafeMilliseconds(normalizeHookTimeoutSec(params.hookTimeoutSec)) ?? 0;
+    finiteSecondsToTimerSafeMilliseconds(
+      normalizeHookTimeoutSec(params.hookTimeoutSec, params.relay.defaultHookTimeoutSec),
+    ) ?? 0;
   nativeHookRelayUnregisterQueue.schedule(
     params.relay,
     Math.max(
@@ -328,6 +332,7 @@ export function createCodexNativeHookRelay(params: {
                     turnId: invocation.turnId,
                     itemId: invocation.toolUseId,
                     target: targetThreadId,
+                    config: params.config,
                     readQualification: admission.readQualification,
                     signal: preparation.signal,
                     assertCurrent: preparation.assertCurrent,
@@ -471,6 +476,9 @@ export function createCodexNativeHookRelay(params: {
     get expiresAtMs() {
       return relay.expiresAtMs;
     },
+    get defaultHookTimeoutSec() {
+      return resolveDefaultHookTimeoutSec(params.config);
+    },
     childRouteSignal: childRoutes.signal,
     unregister: () => {
       foregroundClosed = true;
@@ -594,7 +602,7 @@ const CODEX_SESSION_FLAGS_HOOK_SOURCE_PATHS = [
 ] as const;
 
 export function buildCodexNativeHookRelayConfig(params: {
-  relay: NativeHookRelayCommandPlan;
+  relay: NativeHookRelayCommandPlan & Pick<CodexNativeHookRelay, "defaultHookTimeoutSec">;
   nativeToolNames: CodexNativeToolNames;
   events?: readonly NativeHookRelayEvent[];
   hookTimeoutSec?: number;
@@ -607,6 +615,10 @@ export function buildCodexNativeHookRelayConfig(params: {
     "features.hooks": true,
   };
   const hookState: JsonObject = {};
+  const timeout = normalizeHookTimeoutSec(
+    params.hookTimeoutSec,
+    params.relay.defaultHookTimeoutSec,
+  );
   for (const event of CODEX_NATIVE_HOOK_RELAY_EVENTS) {
     const { name, keyLabel } = CODEX_HOOK_EVENTS[event];
     const selected = selectedEvents.has(event);
@@ -624,7 +636,6 @@ export function buildCodexNativeHookRelayConfig(params: {
       }
       continue;
     }
-    const timeout = normalizeHookTimeoutSec(params.hookTimeoutSec);
     const command = params.relay.commandForEvent(event, {
       timeoutMs: resolveCodexNativeHookRelayCommandTimeoutMs(timeout),
       ...(params.remoteCredentialPath ? { remoteCredentialPath: params.remoteCredentialPath } : {}),
@@ -671,15 +682,22 @@ export function buildCodexNativeHookRelayDisabledConfig(): JsonObject {
   };
 }
 
-function normalizeHookTimeoutSec(value: number | undefined): number {
-  return value !== undefined && Number.isFinite(value) && value > 0
-    ? Math.ceil(value)
-    : CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC;
+function resolveDefaultHookTimeoutSec(config?: EmbeddedRunAttemptParams["config"]): number {
+  return resolveTimeoutSeconds(
+    "plugin.codex.native-hook.command",
+    CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC,
+    config,
+  );
 }
 
-function resolveCodexNativeHookRelayCommandTimeoutMs(hookTimeoutSec: number | undefined): number {
-  const parentTimeoutMs =
-    finiteSecondsToTimerSafeMilliseconds(normalizeHookTimeoutSec(hookTimeoutSec)) ?? 5_000;
+function normalizeHookTimeoutSec(value: number | undefined, fallback?: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0
+    ? Math.ceil(value)
+    : (fallback ?? resolveDefaultHookTimeoutSec());
+}
+
+function resolveCodexNativeHookRelayCommandTimeoutMs(hookTimeoutSec: number): number {
+  const parentTimeoutMs = finiteSecondsToTimerSafeMilliseconds(hookTimeoutSec) ?? 5_000;
   const parentMarginMs = Math.min(
     CODEX_NATIVE_HOOK_RELAY_COMMAND_MAX_PARENT_MARGIN_MS,
     Math.max(CODEX_NATIVE_HOOK_RELAY_COMMAND_MIN_PARENT_MARGIN_MS, Math.floor(parentTimeoutMs / 5)),

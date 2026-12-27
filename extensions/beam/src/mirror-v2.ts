@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
   fetchWithSsrFGuard,
@@ -91,6 +92,7 @@ function receipt(value: unknown, beamId: string): BeamMirrorV2Head {
 }
 
 async function request(p: Omit<Destination, "beamId">, url: string, init: RequestInit) {
+  const timeoutMs = resolveTimeoutMs("plugin.beam.mirror-request", 15_000);
   const headers = new Headers(init.headers);
   if (p.token) {
     headers.set("Authorization", "Bearer " + p.token);
@@ -106,7 +108,7 @@ async function request(p: Omit<Destination, "beamId">, url: string, init: Reques
       init: { ...init, headers },
       signal: p.signal,
       beforeRequest: check,
-      timeoutMs: 15_000,
+      timeoutMs,
       maxRedirects: 0,
       capture: false,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(p.endpoint),
@@ -118,7 +120,7 @@ async function request(p: Omit<Destination, "beamId">, url: string, init: Reques
       if (response.ok || response.status === 409) {
         const bytes = await readResponseWithLimit(response, 16 * 1024, {
           signal: p.signal,
-          timeoutMs: 15_000,
+          timeoutMs,
         });
         try {
           body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));

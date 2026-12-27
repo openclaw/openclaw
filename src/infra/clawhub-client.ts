@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
@@ -61,7 +62,10 @@ type ClawHubConfigLike = {
 };
 
 function resolveClawHubRequestTimeoutMs(timeoutMs: unknown): number {
-  return resolveTimerTimeoutMs(timeoutMs, DEFAULT_FETCH_TIMEOUT_MS);
+  return resolveTimerTimeoutMs(
+    timeoutMs,
+    resolveTimeoutMs("infra.clawhub-client.fetch", DEFAULT_FETCH_TIMEOUT_MS),
+  );
 }
 
 export class ClawHubRequestError extends Error {

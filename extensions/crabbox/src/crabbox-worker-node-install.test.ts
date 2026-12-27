@@ -15,12 +15,28 @@ import {
 
 const require = createRequire(import.meta.url);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllEnvs());
+
 type PendingRequest = EventEmitter & { destroy: (error: Error) => void };
 
 describe.each(["linux", "win32"])("%s bootstrap install settlement", (platform) => {
-  it.each(["download", "timeout", "cancel"])(
-    "terminates npm's tree on %s and joins close before cleanup",
-    async (failure) => {
+  it.each([
+    { failure: "download" },
+    { failure: "cancel" },
+    { failure: "timeout", budget: undefined, expected: 600_000 },
+    { failure: "timeout", budget: 71, expected: 71 },
+    { failure: "timeout", budget: 920_000, expected: 920_000 },
+    { failure: "timeout", budget: 0, expected: 600_000 },
+  ] as const)(
+    "terminates npm's tree on $failure (budget: $budget) and joins close before cleanup",
+    async (scenario) => {
+      const { failure } = scenario;
+      if (scenario.failure === "timeout") {
+        vi.stubEnv(
+          "OPENCLAW_TIMEOUTS",
+          JSON.stringify({ "plugin.crabbox.bootstrap-package-install": scenario.budget }),
+        );
+      }
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const home = fs.realpathSync(tempDirs.make("crabbox-install-settlement-"));
       const bytes = Buffer.from("synthetic bootstrap archive");
@@ -112,8 +128,13 @@ describe.each(["linux", "win32"])("%s bootstrap install settlement", (platform) 
         if (failure === "download") {
           workerRequest.destroy(new Error("synthetic worker download failure"));
           await vi.advanceTimersByTimeAsync(0);
-        } else if (failure === "timeout") {
-          await vi.advanceTimersByTimeAsync(600000);
+        } else if (scenario.failure === "timeout") {
+          await vi.advanceTimersByTimeAsync(scenario.expected - 1);
+          expect(processFixture.kill).not.toHaveBeenCalled();
+          expect(
+            spawnSync.mock.calls.some(([binary]: readonly unknown[]) => binary === "taskkill.exe"),
+          ).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
         } else {
           processFixture.emit("SIGTERM");
         }

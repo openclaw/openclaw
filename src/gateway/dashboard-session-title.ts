@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isValidBase64 } from "@openclaw/media-core/base64";
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
@@ -21,6 +23,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
@@ -31,6 +34,7 @@ import {
 } from "../sessions/session-title-source.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { isThinTitleOpening } from "../shared/session-title-opening.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { ChatAttachment } from "./chat-attachments.js";
@@ -60,6 +64,15 @@ const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
+
+export function sessionTitleModelDeadline(cfg: OpenClawConfig): number {
+  return monotonicDeadlineAfter(resolveTimeoutMs("session-title", 15_000, cfg));
+}
+
+export function sessionTitleWaitMs(cfg: OpenClawConfig, defaultWaitMs: number): number {
+  const configured = resolveTimeoutMs("session-title", 0, cfg);
+  return configured ? (addTimerTimeoutGraceMs(configured) ?? configured) : defaultWaitMs;
+}
 
 function decodeTextAttachmentPrefix(attachment: ChatAttachment, maxChars: number): string | null {
   const mimeType = attachment.mimeType?.trim().toLowerCase();
@@ -119,6 +132,7 @@ type SessionTitleParams = {
   commitGuard?: SessionSourceAssertion;
   withSource?: WorktreeSourceStage;
   retryFailedJoin?: boolean;
+  deadline?: number;
   openingReply?: Promise<string | void>;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   retryAfter?: Promise<unknown>;
@@ -286,12 +300,14 @@ async function generateDashboardSessionTitle(params: {
   sourceText: string;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
+  deadline?: number;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   retryAfter?: Promise<unknown>;
   onFallback?: () => void;
 }): Promise<string | null> {
+  const deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
   const sourceText = params.sourceText;
   const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!sessionPrimary) {
@@ -328,7 +344,12 @@ async function generateDashboardSessionTitle(params: {
         await import("../auto-reply/reply/conversation-label-generator.js");
       params.assertCurrent?.();
       params.abortSignal?.throwIfAborted();
+      const timeoutMs = Math.ceil(remainingMonotonicMs(deadline));
+      if (timeoutMs <= 0) {
+        return null;
+      }
       return await generateConversationLabelWithFallback({
+        timeoutMs,
         userMessage: sourceText,
         prompt: DASHBOARD_SESSION_TITLE_PROMPT,
         cfg: params.cfg,
@@ -356,10 +377,20 @@ async function generateDashboardSessionTitle(params: {
   };
   let title = await generateLabel();
   if (!title && retryAfter) {
-    await retryAfter;
+    const remaining = Math.ceil(remainingMonotonicMs(deadline));
+    const ready =
+      remaining > 0 &&
+      (await raceWithTimeout(
+        retryAfter.then(() => true),
+        remaining,
+        () => false,
+        { signal: params.abortSignal, onAbort: () => false, ref: false },
+      ));
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
-    title = await generateLabel();
+    if (ready) {
+      title = await generateLabel();
+    }
   }
   if (title) {
     return title;
@@ -373,10 +404,12 @@ export async function prepareDashboardSessionTitle(params: {
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   userMessage: string;
+  deadline?: number;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<string | null> {
+  const deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
   try {
     const sourceText =
       resolveSessionTitleSource(params.userMessage) ??
@@ -391,6 +424,7 @@ export async function prepareDashboardSessionTitle(params: {
     return sourceText
       ? await generateDashboardSessionTitle({
           ...params,
+          deadline,
           sourceText,
           utilityOnly: true,
           streamParamsMode: "preferred",
@@ -433,7 +467,11 @@ export async function generateWorktreeSessionTitle(
       ? Promise.resolve(false)
       : maybeGenerateSessionTitle(titleParams);
   try {
-    await withTimeout(request, WORKTREE_SESSION_TITLE_WAIT_MS, "worktree title generation");
+    await withTimeout(
+      request,
+      sessionTitleWaitMs(params.cfg, WORKTREE_SESSION_TITLE_WAIT_MS),
+      "worktree title generation",
+    );
   } catch (error) {
     params.onError(error);
   }
@@ -488,10 +526,13 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   };
   const existing = sessionTitleRequests.get(requestTarget);
   if (existing) {
+    const deadline = params.retryFailedJoin
+      ? (params.deadline ?? sessionTitleModelDeadline(params.cfg))
+      : undefined;
     const persisted = await (params.retryFailedJoin ? existing.catch(() => false) : existing);
     assertMemoryCurrent();
-    return !persisted && params.retryFailedJoin
-      ? await maybeGenerateSessionTitle({ ...params, retryFailedJoin: false })
+    return !persisted && deadline !== undefined && remainingMonotonicMs(deadline) > 0
+      ? await maybeGenerateSessionTitle({ ...params, deadline, retryFailedJoin: false })
       : false;
   }
 
@@ -541,6 +582,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       : await persist();
   };
 
+  const deadline =
+    params.deadline ?? (params.openingReply ? undefined : sessionTitleModelDeadline(params.cfg));
   const run = async (markStarted: (started?: boolean) => void) => {
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
     if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
@@ -619,6 +662,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         agentId: params.agentId,
         entry: params.entry ?? entry,
         sourceText: titleSource,
+        deadline,
         streamParamsMode:
           autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,

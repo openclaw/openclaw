@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -79,9 +80,12 @@ export async function createClaudeCliTransport({
   const terminate = () => {
     forcedExit = true;
     child.kill("SIGTERM");
-    killTimer = setTimeout(() => {
-      child.kill("SIGKILL");
-    }, KILL_GRACE_MS);
+    killTimer = setTimeout(
+      () => {
+        child.kill("SIGKILL");
+      },
+      resolveTimeoutMs("plugin.anthropic.cli-process-terminate", KILL_GRACE_MS),
+    );
     killTimer.unref();
   };
 
@@ -108,7 +112,10 @@ export async function createClaudeCliTransport({
       child.stdin?.end();
     }
     if (process.platform !== "win32" && !hasExited) {
-      terminateTimer = setTimeout(terminate, CLOSE_GRACE_MS);
+      terminateTimer = setTimeout(
+        terminate,
+        resolveTimeoutMs("plugin.anthropic.cli-process-close", CLOSE_GRACE_MS),
+      );
       terminateTimer.unref();
     }
   };
@@ -364,7 +371,7 @@ export async function createClaudeCliTransport({
       try {
         return await raceWithTimeout(
           Promise.race([result.promise, reading]),
-          REPLY_USAGE_GRACE_MS,
+          resolveTimeoutMs("plugin.anthropic.cli-reply-usage", REPLY_USAGE_GRACE_MS),
           () => undefined,
           { signal: currentContext()?.abortSignal },
         );

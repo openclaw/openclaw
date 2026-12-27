@@ -15,6 +15,7 @@ import type { ExecApprovalReplyDecision } from "openclaw/plugin-sdk/approval-rep
 import { createActionGate } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeNamedExport } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { resolveIMessageAccount } from "./accounts.js";
 import { getIMessageApprovalApprovers } from "./approval-auth.js";
@@ -345,7 +346,14 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
                 const cliOptions = {
                   cliPath: account.config.cliPath?.trim() || "imsg",
                   dbPath: account.config.dbPath?.trim() || undefined,
-                  timeoutMs: account.config.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+                  cfg,
+                  timeoutMs:
+                    account.config.probeTimeoutMs ??
+                    resolveTimeoutMs(
+                      "plugin.imessage.approval-probe",
+                      DEFAULT_PROBE_TIMEOUT_MS,
+                      cfg,
+                    ),
                 };
                 const target = parseIMessageTarget(preparedTarget.to);
                 let chatGuid: string | null;

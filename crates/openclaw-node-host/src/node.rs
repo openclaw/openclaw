@@ -17,10 +17,6 @@ use thiserror::Error;
 
 use crate::identity::{DeviceSigningRequest, IdentityError, NodeIdentity};
 
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_CHALLENGE_TIMEOUT: Duration = Duration::from_secs(15);
-const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_EVENT_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
@@ -55,10 +51,10 @@ pub struct NodeClientConfig {
     gateway_url: String,
     tls_trust: TlsTrust,
     headers: Vec<(String, String)>,
-    connect_timeout: Duration,
-    challenge_timeout: Duration,
-    request_timeout: Duration,
-    write_timeout: Duration,
+    connect_timeout: Option<Duration>,
+    challenge_timeout: Option<Duration>,
+    request_timeout: Option<Duration>,
+    write_timeout: Option<Duration>,
     max_message_bytes: usize,
     max_event_buffer_bytes: usize,
     event_capacity: usize,
@@ -72,10 +68,10 @@ impl NodeClientConfig {
             gateway_url: gateway_url.into(),
             tls_trust: TlsTrust::SystemRoots,
             headers: Vec::new(),
-            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            challenge_timeout: DEFAULT_CHALLENGE_TIMEOUT,
-            request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            write_timeout: DEFAULT_WRITE_TIMEOUT,
+            connect_timeout: None,
+            challenge_timeout: None,
+            request_timeout: None,
+            write_timeout: None,
             max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
             max_event_buffer_bytes: DEFAULT_MAX_EVENT_BUFFER_BYTES,
             event_capacity: 256,
@@ -97,25 +93,25 @@ impl NodeClientConfig {
 
     #[must_use]
     pub fn challenge_timeout(mut self, timeout: Duration) -> Self {
-        self.challenge_timeout = timeout;
+        self.challenge_timeout = Some(timeout);
         self
     }
 
     #[must_use]
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
-        self.connect_timeout = timeout;
+        self.connect_timeout = Some(timeout);
         self
     }
 
     #[must_use]
     pub fn request_timeout(mut self, timeout: Duration) -> Self {
-        self.request_timeout = timeout;
+        self.request_timeout = Some(timeout);
         self
     }
 
     #[must_use]
     pub fn write_timeout(mut self, timeout: Duration) -> Self {
-        self.write_timeout = timeout;
+        self.write_timeout = Some(timeout);
         self
     }
 
@@ -734,14 +730,22 @@ impl NodeClient {
         let mut gateway_config = GatewayClientConfig::new(&config.gateway_url)
             .map_err(map_gateway_error)?
             .tls_trust(config.tls_trust)
-            .connect_timeout(config.connect_timeout)
-            .challenge_timeout(config.challenge_timeout)
-            .request_timeout(config.request_timeout)
-            .write_timeout(config.write_timeout)
             .max_message_bytes(config.max_message_bytes)
             .max_event_buffer_bytes(config.max_event_buffer_bytes)
             .event_capacity(config.event_capacity)
             .max_in_flight(config.max_in_flight);
+        if let Some(timeout) = config.connect_timeout {
+            gateway_config = gateway_config.connect_timeout(timeout);
+        }
+        if let Some(timeout) = config.challenge_timeout {
+            gateway_config = gateway_config.challenge_timeout(timeout);
+        }
+        if let Some(timeout) = config.request_timeout {
+            gateway_config = gateway_config.request_timeout(timeout);
+        }
+        if let Some(timeout) = config.write_timeout {
+            gateway_config = gateway_config.write_timeout(timeout);
+        }
         for (name, value) in config.headers {
             gateway_config = gateway_config
                 .header(&name, &value)

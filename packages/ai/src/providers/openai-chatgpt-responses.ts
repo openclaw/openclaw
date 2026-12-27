@@ -231,7 +231,9 @@ export const streamOpenAICodexResponses: StreamFunction<
       const observePromptEgress = createResponsesPromptEgressObserver(options, context);
       const sessionId = clampOpenAIPromptCacheKey(options?.sessionId);
       const stateSessionId = options?.[PROVIDER_STATE_SCOPE]?.sessionId;
-      requestTimeoutMs = clampPositiveTimerTimeoutMs(options?.timeoutMs);
+      requestTimeoutMs = clampPositiveTimerTimeoutMs(
+        options?.timeoutMs ?? transportHost.resolveModelRequestTimeoutMs(model),
+      );
       requestTimeoutSignal = options?.signal;
       if (requestTimeoutMs !== undefined) {
         const timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
@@ -430,7 +432,8 @@ export const streamOpenAICodexResponses: StreamFunction<
 
         let attemptResponse: Response;
         try {
-          const requestFetch = buildManagedResponsesFetch(model, transportHost) ?? fetch;
+          const requestFetch =
+            buildManagedResponsesFetch(model, transportHost, options?.timeoutMs) ?? fetch;
           const lifecycle = responsesRequestLifecycle.get(options);
           if (lifecycle) {
             await lifecycle.beforeDispatch(activeSignal);

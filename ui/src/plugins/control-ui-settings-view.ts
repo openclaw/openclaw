@@ -3,6 +3,7 @@ import type { ControlUiSettingsPlacement } from "../../../src/plugin-sdk/control
 import { registerPluginManagementEnglish } from "../i18n/locales/en-plugin-management.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { controlUiSettingsDistributions } from "./control-ui-settings-distribution.ts";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -60,7 +61,7 @@ export async function loadPackagedSettingsView(
         (stop) => disposers.add(stop),
         styles,
       ),
-      15_000,
+      resolveUiTimeoutMs("ui.plugin.settings-load", 15_000),
       () => {
         throw new Error(t("pluginUi.settingsTimedOut"));
       },

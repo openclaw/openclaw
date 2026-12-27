@@ -15,6 +15,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import {
   SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
   SQLITE_WORKER_RETIREMENT_GRACE_MS,
@@ -190,18 +191,21 @@ export function closeSessionTranscriptReconcileWorkerPool(): Promise<void> {
     return runtime.closing;
   }
   runtime.stopped = true;
-  const deadline = setTimeout(() => {
-    const error = new Error("Session transcript reconciliation shutdown grace expired");
-    log.warn(
-      `${error.message}; cancelling ${runtime.operations.size} operations; terminating workers: ${[...runtime.tasks.values()].join(", ") || "none"}`,
-    );
-    for (const controller of runtime.operations.values()) {
-      controller.abort(error);
-    }
-    for (const controller of runtime.tasks.keys()) {
-      controller.abort(error);
-    }
-  }, SQLITE_WORKER_RETIREMENT_GRACE_MS);
+  const deadline = setTimeout(
+    () => {
+      const error = new Error("Session transcript reconciliation shutdown grace expired");
+      log.warn(
+        `${error.message}; cancelling ${runtime.operations.size} operations; terminating workers: ${[...runtime.tasks.values()].join(", ") || "none"}`,
+      );
+      for (const controller of runtime.operations.values()) {
+        controller.abort(error);
+      }
+      for (const controller of runtime.tasks.keys()) {
+        controller.abort(error);
+      }
+    },
+    resolveTimeoutMs("config.sqlite-worker-retirement-grace", SQLITE_WORKER_RETIREMENT_GRACE_MS),
+  );
   runtime.closing = Promise.resolve()
     .then(async () => {
       while (runtime.operations.size) {
@@ -314,7 +318,10 @@ async function startReconcileWorkerTask(
             },
             {
               inputBytes,
-              timeoutMs: SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
+              timeoutMs: resolveTimeoutMs(
+                "config.sqlite-archive-task",
+                SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
+              ),
               onExecutionSettled: () => execution.resolve(),
               transferList: (task) => [
                 task.port,
@@ -325,7 +332,10 @@ async function startReconcileWorkerTask(
               signal: controller.signal,
             },
           );
-          watchSqliteWorkerSettlement(execution.promise, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
+          watchSqliteWorkerSettlement(
+            execution.promise,
+            resolveTimeoutMs("config.sqlite-archive-task", SQLITE_ARCHIVE_TASK_TIMEOUT_MS),
+          );
           return result;
         }),
       waiting.signal,

@@ -2,6 +2,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
@@ -233,7 +234,10 @@ export async function preflightOpenClawAgentDatabasePath(
     database = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(inspectionPath), {
       readOnly: true,
     });
-    setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+    setSqliteBusyTimeout(
+      database,
+      resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+    );
     configureSqliteReadOnlyPragmas(database);
     assertSqliteIntegrity(database, resolvedPath);
     foundVersion = readSqliteUserVersion(database);

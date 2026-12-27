@@ -13,6 +13,7 @@ import { Writable, type Readable } from "node:stream";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../windows-cmd-helpers.mjs";
 import {
   acquireManagedCleanup,
+  resolveTimeoutMs,
   hasManagedCleanupParent,
   ManagedCleanupCancelled,
   prepareManagedCleanupHandoff,
@@ -231,7 +232,7 @@ export function terminateManagedChild(
     platform = process.platform,
     processGroupFallback = "always",
     runTaskkill = spawnSync,
-    taskkillTimeoutMs = TASKKILL_TIMEOUT_MS,
+    taskkillTimeoutMs = resolveTimeoutMs("process.managed-taskkill", TASKKILL_TIMEOUT_MS),
     useProcessGroup = platform !== "win32",
     useWindowsTaskkill = true,
   }: ManagedChildTerminationOptions = {},
@@ -465,10 +466,14 @@ function isZombieProcessGroup(
   deadlineAt?: number,
   observation?: ManagedProcessGroupObservation,
 ): boolean {
+  const censusTimeout = resolveTimeoutMs(
+    "process.managed-group-drain",
+    PROCESS_GROUP_DRAIN_TIMEOUT_MS,
+  );
   const timeout =
     deadlineAt === undefined
-      ? PROCESS_GROUP_DRAIN_TIMEOUT_MS
-      : Math.min(PROCESS_GROUP_DRAIN_TIMEOUT_MS, Math.floor(deadlineAt - Date.now()));
+      ? censusTimeout
+      : Math.min(censusTimeout, Math.floor(deadlineAt - Date.now()));
   if (timeout <= 0) {
     if (observation) {
       observation.census = { status: null, error: "DEADLINE_EXHAUSTED", rows: "" };
@@ -988,9 +993,12 @@ export async function finalizeManagedChild(
   {
     platform,
     runTaskkill,
-    forceKillDelayMs = FORCE_KILL_DELAY_MS,
+    forceKillDelayMs = resolveTimeoutMs("process.managed-kill-grace", FORCE_KILL_DELAY_MS),
     forceKillOnLeaderExit: initialForceKillOnLeaderExit = false,
-    drainTimeoutMs = PROCESS_GROUP_DRAIN_TIMEOUT_MS,
+    drainTimeoutMs = resolveTimeoutMs(
+      "process.managed-group-drain",
+      PROCESS_GROUP_DRAIN_TIMEOUT_MS,
+    ),
     retainOutputOnFailure = false,
     areOutputPipesClosed,
     isChildClosed = () => true,
@@ -1054,10 +1062,7 @@ export async function finalizeManagedChild(
     signal = request.signal;
     cleanupHandoff?.stop(signal);
     forceKillOnLeaderExit = request.forceKillOnLeaderExit;
-    forceAt = Math.min(
-      Date.now() + (request.forceKillDelayMs ?? FORCE_KILL_DELAY_MS),
-      naturalForceAt,
-    );
+    forceAt = Math.min(Date.now() + (request.forceKillDelayMs ?? forceKillDelayMs), naturalForceAt);
     forced = false;
     stopForwarded = true;
     termination = terminateManagedChild(child, signal, {

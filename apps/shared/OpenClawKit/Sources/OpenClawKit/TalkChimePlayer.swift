@@ -67,7 +67,8 @@ public final class TalkChimePlayer {
             self.player = player
             if player.play() {
                 let timeout = Task {
-                    try await Task.sleep(for: .seconds(player.duration + 0.2))
+                    let timeout = NativeTimeouts.seconds("talk.chimePlayback", default: player.duration + 0.2)
+                    try await Task.sleep(for: .seconds(timeout))
                     if self.player === player { self.stop() }
                 }
                 for await _ in signal.stream {}

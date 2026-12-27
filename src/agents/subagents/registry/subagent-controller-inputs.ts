@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../../config/config.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../../sessions/session-controller.contracts.js";
 import { waitForSessionControllerSettlement } from "../../../sessions/session-controller.lifecycle-observation.js";
 import {
@@ -239,7 +240,10 @@ export async function cancelClaimedSubagentControllerInputs(
   }
   await waitForSessionControllerSettlement(
     Promise.allSettled(claimed.map((input) => input.settlement.promise)).then(() => undefined),
-    SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+    resolveTimeoutMs(
+      "sessions.session-controller-contracts.session-controller-drain",
+      SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+    ),
   );
 }
 

@@ -139,10 +139,16 @@ describe("openrouter image generation provider", () => {
       images: [{ image_url: { url: "data:image/png;base64,cG5n" } }],
     });
 
-    const result = await generateImage({ cfg: customConfig(requestPolicy) });
+    const result = await generateImage({
+      cfg: {
+        ...customConfig(requestPolicy),
+        timeouts: { "plugin.openrouter.image-generation": 240_000 },
+      },
+    });
 
     const request = postRequest();
     const headers = requireHeaders(request.headers);
+    expect(request.timeoutMs).toBe(240_000);
     expect(headers.get("authorization")).toBe("Bearer override-image-token");
     expect(headers.get("x-openrouter-trace")).toBe("image-trace");
     expect(request).toMatchObject({

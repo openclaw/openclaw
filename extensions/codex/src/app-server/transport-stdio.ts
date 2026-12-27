@@ -21,7 +21,11 @@ import { observeManagedCodexLauncherFailure } from "./managed-launcher-failure.j
 import { getCodexAppServerSpawnFailure, recordCodexAppServerSpawnFailure } from "./spawn-error.js";
 import { spawnCodexStdio, type CodexStdioChild } from "./stdio-worker.js";
 import { prepareCodexAppServerProcessRegistration } from "./transport-process-registration.js";
-import { closeCodexAppServerTransportAndWait, type CodexAppServerTransport } from "./transport.js";
+import {
+  closeCodexAppServerTransportAndWait,
+  type CodexAppServerTransport,
+  type CodexTimeoutConfig,
+} from "./transport.js";
 
 const UNSAFE_ENVIRONMENT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([
@@ -128,6 +132,7 @@ export async function createStdioTransport(
   baseEnv: NodeJS.ProcessEnv = process.env,
   assertCurrent?: () => void | Promise<void>,
   onSpawn?: (child: CodexStdioChild) => void,
+  config?: CodexTimeoutConfig,
 ): Promise<CodexStdioChild> {
   const isHostedGateway = baseEnv.OPENCLAW_GATEWAY_HOST_LIFELINE?.trim() === "stdin";
   const env = resolveCodexAppServerSpawnEnv(options, baseEnv);
@@ -148,7 +153,7 @@ export async function createStdioTransport(
   if (previousFailure) {
     throw previousFailure;
   }
-  const register = await prepareCodexAppServerProcessRegistration();
+  const register = await prepareCodexAppServerProcessRegistration(config);
   await assertCurrent?.();
   const reason = options.launchReason ?? "direct";
   embeddedAgentLog.debug("Codex app-server spawn", {
@@ -212,7 +217,7 @@ export async function createStdioTransport(
     await assertCurrent?.();
     return child;
   } catch (error) {
-    await closeCodexAppServerTransportAndWait(child, { drainStdio: true });
+    await closeCodexAppServerTransportAndWait(child, { drainStdio: true, config });
     await assertCurrent?.();
     throw (
       child.startupFailure?.error ??

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry, type PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 
-const REVIEW_TIMEOUT_MS = 120_000;
 const RUN_CONTEXT_NAMESPACE = "advisor:admitted-run";
 const RAW_CODEX_CALL_TYPES = new Set([
   "function_call",
@@ -102,13 +102,10 @@ export default definePluginEntry({
       }
       const startedAt = Date.now();
       const contextGeneration = session.contextGeneration;
-      const signal = AbortSignal.any([
-        cancel,
-        scheduler.signal,
-        AbortSignal.timeout(REVIEW_TIMEOUT_MS),
-      ]);
-      const instructions =
-        api.runtime.config.current().plugins?.entries?.advisor?.config?.reviewInstructions;
+      const config = api.runtime.config.current();
+      const timeoutMs = resolveTimeoutMs("plugin.advisor.review", 120_000, config);
+      const signal = AbortSignal.any([cancel, scheduler.signal, AbortSignal.timeout(timeoutMs)]);
+      const instructions = config.plugins?.entries?.advisor?.config?.reviewInstructions;
       const guidance = typeof instructions === "string" ? instructions.trim() : "";
       const previous = session.lastCorrection
         ? `\nYou already gave this correction during this task: ${JSON.stringify(session.lastCorrection)} Do not repeat it. Reply NO_CHANGE unless there is a different problem.`
@@ -118,7 +115,7 @@ export default definePluginEntry({
         const result = await api.runtime.subagent.forkSession({
           sessionKey,
           message: `${REVIEW_PREFIX}\n${guidance || DEFAULT_REVIEW_INSTRUCTIONS}\n${OUTPUT_CONTRACT}${previous}`,
-          timeoutMs: REVIEW_TIMEOUT_MS,
+          timeoutMs,
           signal,
         });
         text = result.text;

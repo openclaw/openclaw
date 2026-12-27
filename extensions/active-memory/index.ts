@@ -2,6 +2,7 @@ import { resolveAgentDir, resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/a
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveRememberAcrossConversations } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { getMemoryCapabilityRegistration } from "openclaw/plugin-sdk/memory-host-core";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizePluginsConfig,
   resolveLivePluginConfigObject,
@@ -40,6 +41,7 @@ import {
   resolveStatusUpdateAgentId,
   type ActiveMemorySessionSnapshot,
 } from "./session.js";
+import { hookRecoveryGraceMs } from "./timeouts.js";
 import { createActiveMemoryHookDeadline } from "./transcript.js";
 import {
   forgetTriggerRecallRun,
@@ -48,7 +50,6 @@ import {
 } from "./trigger-recall.js";
 import {
   ACTIVE_MEMORY_STATUS_PREFIX,
-  HOOK_TIMEOUT_RECOVERY_GRACE_MS,
   MAX_SETUP_GRACE_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   TRIGGER_LOOKUP_SETTLE_RESERVE_MS,
@@ -208,8 +209,25 @@ export default definePluginEntry({
       },
     });
 
-    const beforePromptBuildTimeoutMs =
-      MAX_TIMEOUT_MS + MAX_SETUP_GRACE_TIMEOUT_MS + HOOK_TIMEOUT_RECOVERY_GRACE_MS * 2;
+    const hookMaximumMs = Math.min(
+      MAX_TIMER_TIMEOUT_MS,
+      Math.max(
+        MAX_TIMEOUT_MS,
+        resolveTimeoutMs("plugin.active-memory.recall", MAX_TIMEOUT_MS, initialConfig),
+      ) +
+        MAX_SETUP_GRACE_TIMEOUT_MS +
+        hookRecoveryGraceMs(initialConfig) +
+        resolveTimeoutMs(
+          "plugin.active-memory.preflight",
+          hookRecoveryGraceMs(initialConfig),
+          initialConfig,
+        ),
+    );
+    const beforePromptBuildTimeoutMs = resolveTimeoutMs(
+      "plugin.active-memory.before-prompt-hook",
+      hookMaximumMs,
+      initialConfig,
+    );
     const logRecallSkipped = (reason: string) => {
       api.logger.info?.(`active-memory: recall skipped reason=${reason}`);
     };
@@ -250,14 +268,16 @@ export default definePluginEntry({
         const invocationConfig = applyCliRuntimeRecallTimeoutDefault(
           config,
           cliDispatchEligibility !== undefined,
+          liveConfig,
         );
         const authorityAllowedRecallTools = invocationConfig.toolsAllow.filter((toolName) =>
           toolAuthority.allows(toolName),
         );
-        const liveRecallTimeoutMs =
-          invocationConfig.timeoutMs +
-          invocationConfig.setupGraceTimeoutMs +
-          HOOK_TIMEOUT_RECOVERY_GRACE_MS;
+        const recoveryGraceMs = hookRecoveryGraceMs(liveConfig);
+        const liveRecallTimeoutMs = Math.min(
+          MAX_TIMER_TIMEOUT_MS,
+          invocationConfig.timeoutMs + invocationConfig.setupGraceTimeoutMs + recoveryGraceMs,
+        );
         const deadlineController = new AbortController();
         const hookDeadline = createActiveMemoryHookDeadline();
         const armHookDeadline = (timeoutMs: number, phase: "preflight" | "recall") => {
@@ -270,7 +290,10 @@ export default definePluginEntry({
             );
           });
         };
-        armHookDeadline(HOOK_TIMEOUT_RECOVERY_GRACE_MS, "preflight");
+        armHookDeadline(
+          resolveTimeoutMs("plugin.active-memory.preflight", recoveryGraceMs, liveConfig),
+          "preflight",
+        );
         const handlerPromise = (async () => {
           try {
             const resolvedAgentId = resolveStatusUpdateAgentId(ctx);

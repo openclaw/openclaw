@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { createConfigIO } from "../../config/io.js";
 import { isNamedProfile, resolveGatewayPort } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveLegacyGatewayProfileUnit } from "../../daemon/constants.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
@@ -203,9 +204,13 @@ export async function serviceInspectionWarningMessage(
   state?: GatewayServiceState,
   env: NodeJS.ProcessEnv = state?.env ?? process.env,
 ): Promise<string> {
-  const owner = await readActiveGatewayLockIdentity({ env, timeoutMs: 1_000 }).catch(
-    () => undefined,
-  );
+  const owner = await readActiveGatewayLockIdentity({
+    env,
+    timeoutMs: resolveTimeoutMs(
+      "cli.update-command-service-plan.service-inspection-warning-message",
+      1_000,
+    ),
+  }).catch(() => undefined);
   const runtime = state?.runtime;
   const warning = [
     GATEWAY_SERVICE_INSPECTION_WARNING,
@@ -526,7 +531,10 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
   rebind?: boolean;
 }): Promise<ManagedServicePackageUpdatePlan> {
   const pkgOwnership =
-    params.pkgOwnership ?? createSystemPackageOwnershipInspection(UPDATE_RUNNER_TIMEOUT_MS);
+    params.pkgOwnership ??
+    createSystemPackageOwnershipInspection(
+      resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
+    );
   await pkgOwnership.assertUnowned(params.root);
   const plan: ManagedServicePackageUpdatePlan = {
     rootRedirect: null,

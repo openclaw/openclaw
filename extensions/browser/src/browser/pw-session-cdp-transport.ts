@@ -1,4 +1,5 @@
 import type { lookup as dnsLookupCb } from "node:dns";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
@@ -93,11 +94,14 @@ async function openCdpTransportSocket(
     send: (message) => ws.send(JSON.stringify(message)),
     close: () => {
       ws.close();
-      setTimeout(() => {
-        if (ws.readyState !== WebSocket.CLOSED) {
-          ws.terminate();
-        }
-      }, 100).unref();
+      setTimeout(
+        () => {
+          if (ws.readyState !== WebSocket.CLOSED) {
+            ws.terminate();
+          }
+        },
+        resolveTimeoutMs("plugin.browser.playwright.socket-close", 100),
+      ).unref();
     },
   };
   ws.on("message", (raw) => {
@@ -228,7 +232,11 @@ export async function connectOverCdpTransport(
           const params = asOptionalRecord(command?.params);
           const downloadPath = readStringField(params, "downloadPath");
           if (downloadPath) {
-            void runExec("wslpath", ["-w", downloadPath], 1000)
+            void runExec(
+              "wslpath",
+              ["-w", downloadPath],
+              resolveTimeoutMs("plugin.browser.playwright.wslpath", 1000),
+            )
               .then(
                 ({ stdout }) => ({
                   ...command,

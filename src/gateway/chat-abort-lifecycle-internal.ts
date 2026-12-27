@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -101,7 +102,15 @@ export function notifyChatAbortControllerRemoved(entry: object): void {
 }
 
 export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>): Promise<T> {
-  if (!(await settlesWithin(settlement, SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))) {
+  if (
+    !(await settlesWithin(
+      settlement,
+      resolveTimeoutMs(
+        "sessions.session-controller-contracts.session-controller-drain",
+        SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+      ),
+    ))
+  ) {
     throw new Error(
       "Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop.",
     );

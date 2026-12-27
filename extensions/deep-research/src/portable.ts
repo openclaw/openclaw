@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { Type } from "typebox";
 import type {
   ResearchFinding,
@@ -169,7 +170,7 @@ export async function runPortableResearch(
     modelCalls: 8,
     searches: 6,
     fetches: 12,
-    durationMs: 180_000,
+    durationMs: resolveTimeoutMs("plugin.deep-research.portable-run", 180_000),
     parallelism: 2,
     ...request.budget,
   };

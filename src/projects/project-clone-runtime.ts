@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ProjectCloneFailureCause } from "../../packages/gateway-protocol/src/index.js";
 import { fetchRemoteDefault } from "../agents/worktrees/base-fetch.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
   executeGitCommand,
@@ -25,7 +26,8 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { withGitProcessOperation } from "../process/spawn-diagnostics.js";
 
 const PROJECT_CLONE_TIMEOUT_MS = 30 * 60_000;
-const PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS = 2 * 60_000;
+const getProjectGitNoOutputTimeoutMs = () =>
+  resolveTimeoutMs("projects.project-git-no-output", 2 * 60_000);
 type ProjectCloneOptions = {
   assertCurrent?: () => void;
   startRun?: GitOperationStarter;
@@ -35,7 +37,7 @@ type ProjectCloneOptions = {
   timeoutMs?: number;
   token?: string;
 };
-const PROJECT_FETCH_TIMEOUT_MS = 10 * 60_000;
+const getProjectFetchTimeoutMs = () => resolveTimeoutMs("projects.project-fetch", 10 * 60_000);
 const log = createSubsystemLogger("projects/clone");
 const PROJECT_REF_INVENTORY_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const PROJECT_MAINTENANCE_CONFIG = [
@@ -238,7 +240,8 @@ export async function cloneProjectCheckout(
   }
   await fs.mkdir(path.dirname(input.target), { recursive: true });
   const commandEnv = cloneCommandEnv(input.url, options.token, env);
-  const cloneTimeoutMs = options.timeoutMs ?? PROJECT_CLONE_TIMEOUT_MS;
+  const cloneTimeoutMs =
+    options.timeoutMs ?? resolveTimeoutMs("projects.project-clone", PROJECT_CLONE_TIMEOUT_MS);
   const result = await withGitNetworkRetry(
     "clone",
     {
@@ -268,7 +271,7 @@ export async function cloneProjectCheckout(
             {
               env: commandEnv,
               timeoutMs,
-              noOutputTimeoutMs: PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS,
+              noOutputTimeoutMs: getProjectGitNoOutputTimeoutMs(),
               signal: options.signal,
               killProcessTree: true,
               maxOutputBytes: 256 * 1024,
@@ -411,7 +414,7 @@ export async function refreshProjectCheckout(
       { target: staging, url: input.url },
       {
         ...stagingOptions,
-        timeoutMs: options.timeoutMs ?? PROJECT_FETCH_TIMEOUT_MS,
+        timeoutMs: options.timeoutMs ?? getProjectFetchTimeoutMs(),
       },
       [
         "fetch",
@@ -568,8 +571,8 @@ function runProjectCheckoutGit(
       ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false", ...gitArgs],
       {
         operation: "project.clone",
-        timeoutMs: options.timeoutMs ?? PROJECT_FETCH_TIMEOUT_MS,
-        noOutputTimeoutMs: args[0] === "fetch" ? PROJECT_GIT_NO_OUTPUT_TIMEOUT_MS : undefined,
+        timeoutMs: options.timeoutMs ?? getProjectFetchTimeoutMs(),
+        noOutputTimeoutMs: args[0] === "fetch" ? getProjectGitNoOutputTimeoutMs() : undefined,
         signal: options.signal,
         killProcessTree: true,
         maxOutputBytes: 256 * 1024,

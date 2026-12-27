@@ -1,7 +1,9 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { resolveUserPath } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 export type MemoryReindexLockHandle = { release: () => Promise<void> };
@@ -9,7 +11,6 @@ export type MemoryReindexLockHandle = { release: () => Promise<void> };
 const builds = resolveGlobalMap<string, Promise<void>>(
   Symbol.for("openclaw.memoryCore.reindexBuilds"),
 );
-const REINDEX_LOCK_WAIT_TIMEOUT_MS = 2_000;
 function createMemoryReindexBusyError(lockPath: string): Error & { code: string } {
   return Object.assign(
     new Error(`Memory reindex lock is held at ${lockPath}; another reindex is active.`),
@@ -19,7 +20,7 @@ function createMemoryReindexBusyError(lockPath: string): Error & { code: string 
 
 export async function waitForMemoryReindexLock(
   dbPath: string,
-  options: { waitForActive?: boolean } = {},
+  options: { waitForActive?: boolean; cfg?: OpenClawConfig } = {},
 ): Promise<MemoryReindexLockHandle> {
   const lockPath = `${dbPath}.reindex-lock.sqlite`;
   const entered = createDeferred();
@@ -34,7 +35,7 @@ export async function waitForMemoryReindexLock(
   });
   const timeout = options.waitForActive
     ? undefined
-    : AbortSignal.timeout(REINDEX_LOCK_WAIT_TIMEOUT_MS);
+    : AbortSignal.timeout(resolveTimeoutMs("plugin.memory-core.reindex-lock", 2_000, options.cfg));
   try {
     if (timeout) {
       await racePromiseWithAbortSignal(entered.promise, timeout);

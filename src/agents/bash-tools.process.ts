@@ -7,6 +7,7 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createAbortError as createNamedAbortError } from "../infra/abort-signal.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
@@ -348,7 +349,7 @@ export function createProcessTool(
 ): AgentToolWithMeta<typeof processSchema, unknown> {
   const inputWaitIdleMs = clampWithDefault(
     defaults?.inputWaitIdleMs ?? readEnvInt("OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS"),
-    DEFAULT_INPUT_WAIT_IDLE_MS,
+    resolveTimeoutMs("agents.input-wait-idle", DEFAULT_INPUT_WAIT_IDLE_MS),
     MIN_INPUT_WAIT_IDLE_MS,
     MAX_INPUT_WAIT_IDLE_MS,
   );

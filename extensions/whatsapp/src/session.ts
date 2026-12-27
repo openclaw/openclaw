@@ -8,8 +8,10 @@ import type {
   proto,
 } from "baileys";
 import { formatCliCommand, VERSION } from "openclaw/plugin-sdk/cli-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { danger, success, getChildLogger, toPinoLikeLogger } from "openclaw/plugin-sdk/runtime-env";
 import { ensureDir, resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -36,10 +38,7 @@ import {
   makeWASocket,
   useMultiFileAuthState,
 } from "./session.runtime.js";
-import {
-  DEFAULT_WHATSAPP_SOCKET_TIMING,
-  type WhatsAppSocketTimingOptions,
-} from "./socket-timing.js";
+import { resolveWhatsAppSocketTiming, type WhatsAppSocketTimingOptions } from "./socket-timing.js";
 export { formatError, getStatusCode } from "./session-errors.js";
 export { newConnectionId } from "./reconnect.js";
 
@@ -120,6 +119,7 @@ export async function createWaSocket(
   printQr: boolean,
   verbose: boolean,
   opts: {
+    cfg?: OpenClawConfig;
     authDir?: string;
     onQr?: (qr: string) => void;
     beforeCredentialPersistence?: () => Promise<void>;
@@ -151,7 +151,7 @@ async function createWaSocketInternal(
   await opts.beforeCredentialPersistence?.();
   await ensureDir(authDir);
   const sessionLogger = getChildLogger({ module: "web-session" });
-  const queueResult = await waitForCredsSaveQueueWithTimeout(authDir);
+  const queueResult = await waitForCredsSaveQueueWithTimeout(authDir, undefined, opts.cfg);
   if (queueResult === "timed_out") {
     sessionLogger.warn({ authDir }, CREDS_FLUSH_TIMEOUT_MESSAGE);
   } else {
@@ -165,16 +165,15 @@ async function createWaSocketInternal(
   const saveCreds = async () => {
     await writeCredsJsonAtomically(authDir, state.creds);
   };
-  const version = await resolveWaWebVersion(sessionLogger);
+  const version = await resolveWaWebVersion(sessionLogger, opts.cfg);
   const waWebSocketUrl = resolveWaWebSocketUrl(opts.waWebSocketUrl) ?? resolveEnvWaWebSocketUrl();
   const fetchAgent = createNodeProxyAgent({ mode: "env", protocol: "https" });
   const agent = resolveEnvProxyAgent(sessionLogger, WHATSAPP_WEBSOCKET_PROXY_TARGET);
+  const defaults = resolveWhatsAppSocketTiming(undefined, opts.cfg);
   const socketTiming = {
-    keepAliveIntervalMs:
-      opts.keepAliveIntervalMs ?? DEFAULT_WHATSAPP_SOCKET_TIMING.keepAliveIntervalMs,
-    connectTimeoutMs: opts.connectTimeoutMs ?? DEFAULT_WHATSAPP_SOCKET_TIMING.connectTimeoutMs,
-    defaultQueryTimeoutMs:
-      opts.defaultQueryTimeoutMs ?? DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+    keepAliveIntervalMs: opts.keepAliveIntervalMs ?? defaults.keepAliveIntervalMs,
+    connectTimeoutMs: opts.connectTimeoutMs ?? defaults.connectTimeoutMs,
+    defaultQueryTimeoutMs: opts.defaultQueryTimeoutMs ?? defaults.defaultQueryTimeoutMs,
   };
   const socketRef: { current?: ReturnType<typeof makeWASocket> } = {};
   let pendingSocketAbort: { error: unknown } | undefined;
@@ -365,13 +364,19 @@ async function createWaSocketInternal(
 
 export async function createWaDirectorySocket(
   authDir: string,
+  cfg?: OpenClawConfig,
 ): Promise<ReturnType<typeof makeWASocket>> {
-  return await createWaSocketInternal(false, false, { authDir }, "directory");
+  return await createWaSocketInternal(false, false, { authDir, cfg }, "directory");
 }
 
-async function resolveWaWebVersion(logger: ReturnType<typeof getChildLogger>): Promise<WAVersion> {
+async function resolveWaWebVersion(
+  logger: ReturnType<typeof getChildLogger>,
+  cfg?: OpenClawConfig,
+): Promise<WAVersion> {
   const live = await fetchLatestWaWebVersion({
-    signal: AbortSignal.timeout(LIVE_WA_WEB_VERSION_TIMEOUT_MS),
+    signal: AbortSignal.timeout(
+      resolveTimeoutMs("plugin.whatsapp.web-version", LIVE_WA_WEB_VERSION_TIMEOUT_MS, cfg),
+    ),
   });
   if (live.isLatest) {
     return live.version;

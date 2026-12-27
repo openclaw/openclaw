@@ -6,6 +6,7 @@ import {
   enqueueSessionEventForHost,
   type SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isSystemEventStoreCurrent } from "../infra/system-event-ownership.js";
 import {
   enqueueDeferredSystemEventEntry,
@@ -50,7 +51,7 @@ const notices = resolveGlobalSingleton(
     const pendingNotices = new Set<PendingNotice>();
     const debouncer = createInboundDebouncer<PendingNotice>({
       debounceMs: 20_000,
-      maxWaitMs: 20_000,
+      maxWaitMs: resolveTimeoutMs("sessions.session-state-notices.max-wait", 20_000),
       buildKey: noticeKey,
       onCancel: (items) => {
         for (const item of items) {

@@ -1,4 +1,5 @@
 import type { GatewayClientRequestOptions } from "@openclaw/gateway-client";
+import { resolveSafeTimeoutDelayMs } from "@openclaw/gateway-client/browser";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
@@ -9,6 +10,7 @@ import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { browserInspectScript } from "./browser-inspect-script.ts";
 import { browserRouteParams, browserSessionTabScope } from "./browser-session-tab-list.ts";
 import {
@@ -41,6 +43,7 @@ export async function requestBrowserDashboard(
   params: BrowserDashboardTarget,
   action: "open" | "resume" | "stop" | "inspect" = "open",
 ) {
+  const timeoutMs = resolveUiTimeoutMs("ui.browser.dashboard", 120_000);
   const result = asRecord(
     await client.request(
       params.sessionScoped ? "browser.dashboard.request" : "browser.request",
@@ -62,9 +65,9 @@ export async function requestBrowserDashboard(
                 ...(action === "resume" ? { resume: true } : {}),
               },
             }),
-        timeoutMs: 120_000,
+        timeoutMs,
       },
-      { timeoutMs: 150_000 },
+      { timeoutMs: resolveSafeTimeoutDelayMs(timeoutMs + 30_000) },
     ),
   );
   const browserTab = readBrowserTabTarget(result?.browserTab);
@@ -118,6 +121,7 @@ type BrowserRequestEnvelope = {
   method: "GET" | "POST" | "DELETE";
   path: string;
   query?: Record<string, unknown>;
+  timeoutMs?: number;
   body?: unknown;
 };
 
@@ -367,16 +371,18 @@ export async function downloadBrowserDocument(
   expectedUrl: string,
   signal: AbortSignal,
 ): Promise<{ path: string; filename: string }> {
+  const timeoutMs = resolveUiTimeoutMs("ui.browser.document-download", 120_000);
+  const transportTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs + 30_000);
   const result = asRecord(
     await client.request(
       BROWSER_REQUEST_METHOD,
       {
         method: "POST",
         path: "/download",
-        body: { targetId, currentDocument: true, expectedUrl, timeoutMs: 120_000 },
-        timeoutMs: 150_000,
+        body: { targetId, currentDocument: true, expectedUrl, timeoutMs },
+        timeoutMs: transportTimeoutMs,
       },
-      { signal, timeoutMs: 150_000 },
+      { signal, timeoutMs: transportTimeoutMs },
     ),
   );
   const download = asRecord(result?.download);
@@ -406,7 +412,16 @@ export async function requestBrowserScreencast(
   options?: GatewayClientRequestOptions,
 ): Promise<string> {
   const result = asRecord(
-    await browserRequest(client, { method: "POST", path: "/screencast", body: params }, options),
+    await browserRequest(
+      client,
+      {
+        method: "POST",
+        path: "/screencast",
+        body: params,
+        ...(options?.timeoutMs != null ? { timeoutMs: options.timeoutMs } : {}),
+      },
+      options,
+    ),
   );
   const token = stringOrEmpty(result?.token);
   const wsPath = stringOrEmpty(result?.wsPath);
@@ -776,7 +791,7 @@ export async function fetchBrowserScreenshotDataUrl(params: {
       controller.abort(
         new DOMException(t("browser.errors.screenshotFetchTimedOut"), "TimeoutError"),
       ),
-    BROWSER_SCREENSHOT_FETCH_TIMEOUT_MS,
+    resolveUiTimeoutMs("ui.browser.screenshot-fetch", BROWSER_SCREENSHOT_FETCH_TIMEOUT_MS),
   );
   let blob: Blob;
   try {

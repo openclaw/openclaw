@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { isErrno } from "../infra/errno.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
@@ -55,7 +56,15 @@ export async function warmGatewayDatabasePageCache(params: {
     if (params.signal.aborted || remaining <= 0 || isMemoryPressureHigh()) {
       return;
     }
-    const signal = AbortSignal.any([params.signal, AbortSignal.timeout(3 * 60 * 1000)]);
+    const signal = AbortSignal.any([
+      params.signal,
+      AbortSignal.timeout(
+        resolveTimeoutMs(
+          "gateway.server-database-page-cache.warm-gateway-database-page-cache",
+          3 * 60 * 1000,
+        ),
+      ),
+    ]);
     let workerStarted = false;
     try {
       target.assertCurrent();

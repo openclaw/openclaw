@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
@@ -24,7 +25,12 @@ export async function withProfileFilesystemLock<T>(
   let outcome: { value: T } | { error: unknown } | undefined;
   try {
     const reply = await locks.run(
-      { type: "lock", target, owner },
+      {
+        type: "lock",
+        target,
+        owner,
+        waitMs: resolveTimeoutMs("plugin.browser.profile-lock-acquire", 60_000),
+      },
       {
         onRequest: async () => {
           try {
@@ -32,7 +38,10 @@ export async function withProfileFilesystemLock<T>(
           } catch (error) {
             outcome = { error };
           }
-          return { input: undefined, timeoutMs: 60_000 };
+          return {
+            input: undefined,
+            timeoutMs: resolveTimeoutMs("plugin.browser.profile-lock-release", 60_000),
+          };
         },
       },
     );

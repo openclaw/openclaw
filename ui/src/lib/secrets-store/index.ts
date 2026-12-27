@@ -12,6 +12,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSecretsStoreEnglish } from "../../i18n/locales/en-secrets-store.ts";
 import { formatUiError } from "../format-error.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 
 registerSecretsStoreEnglish();
 
@@ -50,7 +51,9 @@ export function createInitialSecretsStoreState(
   };
 }
 
-const requestDeadline = { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+const requestDeadline = () => ({
+  timeoutMs: resolveUiTimeoutMs("ui.secrets-store.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
+});
 
 async function refreshSnapshot(
   state: SecretsStoreState,
@@ -59,7 +62,7 @@ async function refreshSnapshot(
   const result = await client.request<SecretsStoreListResult>(
     "secrets.store.list",
     {},
-    requestDeadline,
+    requestDeadline(),
   );
   if (state.client !== client || !state.connected) {
     return false;
@@ -188,7 +191,7 @@ export function updateSecretsStoreAllowedHosts(
         ...params,
         allowedHosts: [...new Set(params.allowedHosts.split(/[\s,]+/u).filter(Boolean))],
       },
-      requestDeadline,
+      requestDeadline(),
     );
   });
 }

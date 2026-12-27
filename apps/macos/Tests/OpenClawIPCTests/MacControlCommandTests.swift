@@ -64,6 +64,22 @@ struct MacControlCommandTests {
         #expect(try MacControlOptions.parse(["status"]).timeoutMs == 15000)
     }
 
+    @Test func `control deadline follows the selected app profile unless the command supplies one`() throws {
+        let name = "timeout-" + UUID().uuidString.lowercased()
+        let suiteName = "ai.openclaw.mac.profile." + name
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let args = ["--profile", name, "gateway", "reconnect", "Demo"]
+        #expect(try MacControlOptions.parse(args).timeoutMs == 310_000)
+        for value in [125, 450_000] {
+            defaults.set(["macos.cli.gatewayConnect": value], forKey: "timeouts")
+            #expect(try MacControlOptions.parse(args).timeoutMs == value)
+            #expect(try MacControlOptions.parse(args + ["--timeout", "777"]).timeoutMs == 777)
+        }
+        defaults.set(["macos.cli.gatewayConnect": -1], forKey: "timeouts")
+        #expect(try MacControlOptions.parse(args).timeoutMs == 310_000)
+    }
+
     @Test func `JSON success returns the requested status shape and errors retain structured code`() throws {
         let response = Data(#"{"ok":true,"result":{"primary":{"mode":"unconfigured","transport":null},"gateways":[]}}"#
             .utf8)

@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { ignoreMissingPath, isMissingPathError } from "../../infra/errno.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import type { CommandOptions, SpawnResult } from "../../process/exec.js";
@@ -87,6 +88,11 @@ export function workerWorkspaceRsyncRemoteCommand(
   return workerSshRemoteCommand(workerSshCommandPrefix(prepared, port));
 }
 
+export function workspaceLockTimeoutArgs(): string[] {
+  const timeoutMs = resolveTimeoutMs("gateway.workspace-sync.lock", 540_000);
+  return timeoutMs === 540_000 ? [] : [String(timeoutMs)];
+}
+
 type WorkerWorkspaceRsyncReceiverMode = "accepted-next" | "git-pack" | "workspace-root";
 
 function workerWorkspaceRsyncReceiverPath(params: {
@@ -98,7 +104,12 @@ function workerWorkspaceRsyncReceiverPath(params: {
   nonce: string;
 }): string {
   const context = Buffer.from(
-    JSON.stringify([params.remoteWorkspaceDir, params.canonicalHome, params.remoteRelative]),
+    JSON.stringify([
+      params.remoteWorkspaceDir,
+      params.canonicalHome,
+      params.remoteRelative,
+      ...workspaceLockTimeoutArgs(),
+    ]),
   ).toString("base64url");
   const command = ["node", params.receiverEntryPath, params.mode, context, params.nonce];
   if (command.some((word) => !/^[A-Za-z0-9_./-]+$/u.test(word))) {

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { gitCommandArgv } from "./git-exec.js";
 import { createUpdateFailureFact } from "./update-failure-facts.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
@@ -115,7 +116,10 @@ export async function replayLocalCommits(
   const replayStep = async (name: string, argv: string[]) => {
     const check = params.workStep(`preflight-${name}`, argv, params.worktreeDir);
     if (!params.referenceSource) {
-      check.timeoutMs = Math.min(check.timeoutMs ?? Infinity, LOCAL_REPLAY_TIMEOUT_MS);
+      check.timeoutMs = Math.min(
+        check.timeoutMs ?? Infinity,
+        resolveTimeoutMs("infra.local-replay", LOCAL_REPLAY_TIMEOUT_MS),
+      );
     }
     return runClassifiedGitStep(check, (result) => {
       const failed = isFailedUpdateStep(result);

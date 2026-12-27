@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { acknowledgeInternalToolResult } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -232,7 +233,14 @@ export function createCodexAttemptNotificationController(
     const watch = resourceState.turnRouter.watchNativeTurnCompletion({
       threadId: route.threadId,
       turnId: activeNativeTurnId,
-      timeoutMs: Math.min(appServer.requestTimeoutMs, CODEX_APP_SERVER_NATIVE_TURN_WAIT_TIMEOUT_MS),
+      timeoutMs: Math.min(
+        appServer.requestTimeoutMs,
+        resolveTimeoutMs(
+          "plugin.codex.turn.native-wait",
+          CODEX_APP_SERVER_NATIVE_TURN_WAIT_TIMEOUT_MS,
+          runtime.connection.params.config,
+        ),
+      ),
       signal: runAbortController.signal,
     });
     try {

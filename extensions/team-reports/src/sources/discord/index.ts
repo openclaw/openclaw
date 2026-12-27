@@ -71,6 +71,8 @@ export function createDiscordSource(runtime: SourceRuntime): DiscordSource {
           url,
           { Authorization: `Bot ${config.token}`, Accept: "application/json" },
           status,
+          undefined,
+          runtime.requestTimeoutMs,
         );
       const get = async (path: string, params?: Record<string, string>): Promise<unknown> => {
         const url = new URL(path.replace(/^\//, ""), base);

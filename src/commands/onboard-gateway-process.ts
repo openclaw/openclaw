@@ -1,6 +1,7 @@
 import { CLI_RESPAWN_PARENT_ENV } from "../../cli-parent-lifetime.mjs";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
@@ -26,7 +27,10 @@ async function requestOwnedGatewayStop(pid: number | undefined): Promise<boolean
         sharedStateMode: "read-only",
         allowLocalBackendAuthNone: true,
         requiredMethods: ["gateway.stop.request"],
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs(
+          "commands.onboard-gateway-process.request-owned-gateway-stop",
+          10_000,
+        ),
         assertDispatchCurrent: () => {
           dispatched = true;
         },
@@ -103,7 +107,13 @@ export async function startOnboardingGatewayProcess(
       if (!exited && !requestedStop) {
         child.kill("SIGTERM");
       }
-      if (!exited && !(await settlesWithin(completion, GATEWAY_SERVICE_STOP_TIMEOUT_MS))) {
+      if (
+        !exited &&
+        !(await settlesWithin(
+          completion,
+          resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS),
+        ))
+      ) {
         await new Promise<void>((resolve) => {
           signalChildProcessTree(child, "SIGKILL", resolve);
         });

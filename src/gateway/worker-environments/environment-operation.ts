@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { computeBackoff } from "../../infra/backoff.js";
 import { withTimeout } from "../../infra/fs-safe.js";
@@ -57,7 +58,9 @@ export function createWorkerProviderCaller(options: {
     await racePromiseWithAbortSignal(started, observationSignal);
     return await withTimeout(
       operation,
-      options.providerCallTimeoutMs ?? timeoutMs ?? 300_000,
+      options.providerCallTimeoutMs ??
+        timeoutMs ??
+        resolveTimeoutMs("gateway.worker.provider-call", 300_000),
       "Worker provider operation",
     );
   };

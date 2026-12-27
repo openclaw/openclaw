@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { isHttpsOrHttpLoopback } from "@openclaw/net-policy/url-protocol";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import { CONTROL_UI_ENVIRONMENT_COLORS } from "../gateway/control-ui-bootstrap-contract.js";
 import { normalizeGitHubLogin } from "../utils/github-login.js";
@@ -93,6 +94,8 @@ const GatewayConfigObjectSchema = z
       })
       .optional(),
     port: z.number().int().min(1).max(65_535).optional(),
+    callTimeoutMs: z.number().int().positive().max(MAX_TIMER_TIMEOUT_MS).optional(),
+    agentWaitTimeoutMs: z.number().int().positive().max(MAX_TIMER_TIMEOUT_MS).optional(),
     mode: z.union([z.literal("local"), z.literal("remote")]).optional(),
     bind: z
       .union([

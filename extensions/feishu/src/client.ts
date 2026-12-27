@@ -12,6 +12,7 @@ import {
   captureEffectAuthority,
   captureChannelReadAuthority,
 } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { captureFeishuSendContext } from "./send-context.js";
 import type { FeishuConfig, FeishuDomain, ResolvedFeishuAccount } from "./types.js";
@@ -21,10 +22,6 @@ const pluginVersion = readPluginPackageVersion({ require });
 
 const FEISHU_USER_AGENT = `openclaw-feishu-builtin/${pluginVersion}/${process.platform}`;
 const FEISHU_SDK_ORIGIN = "https://open.feishu.cn";
-
-const FEISHU_WS_CONFIG = {
-  pingTimeout: 3,
-} as const;
 
 export function getFeishuUserAgent(): string {
   return FEISHU_USER_AGENT;
@@ -190,7 +187,8 @@ const clientCache = new Map<
   string,
   {
     client: Lark.Client;
-    config: { appId: string; appSecret: string; domain?: FeishuDomain; httpTimeoutMs: number };
+    config: FeishuClientCredentials;
+    operationTimeoutMs?: number;
   }
 >();
 
@@ -199,7 +197,7 @@ function resolveSdkDomain(domain: FeishuDomain | undefined): Lark.Domain {
 }
 
 function createFeishuHttpInstance(
-  defaultTimeoutMs: number,
+  resolveRequestTimeoutMs: (options?: Lark.HttpRequestOptions<unknown>) => number,
   configuredDomain?: FeishuDomain,
 ): Lark.HttpInstance {
   // SAFETY: The SDK owns this Axios instance and unwraps responses to its HttpInstance contract.
@@ -228,7 +226,10 @@ function createFeishuHttpInstance(
     opts?: Lark.HttpRequestOptions<D>,
     authority?: FeishuRequestAuthority,
   ): Promise<FeishuProxyAwareHttpRequestOptions<D>> {
-    const next: FeishuProxyAwareHttpRequestOptions<D> = { timeout: defaultTimeoutMs, ...opts };
+    const next: FeishuProxyAwareHttpRequestOptions<D> = {
+      ...opts,
+      timeout: resolveRequestTimeoutMs(opts),
+    };
     if (typeof next.url === "string") {
       next.url = resolveRequestUrl(next.url);
     }
@@ -392,11 +393,14 @@ export type FeishuClientCredentials = {
   domain?: FeishuDomain;
   httpTimeoutMs?: number;
   config?: Pick<FeishuConfig, "httpTimeoutMs">;
+  timeoutConfig?: ResolvedFeishuAccount["timeoutConfig"];
 };
 
-export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client {
+export function createFeishuClient(
+  creds: FeishuClientCredentials,
+  operationTimeoutMs?: number,
+): Lark.Client {
   const { accountId = "default", appId, appSecret, domain } = creds;
-  const defaultHttpTimeoutMs = resolveConfiguredHttpTimeoutMs(creds);
 
   if (!appId || !appSecret) {
     throw new Error(`Feishu credentials not configured for account "${accountId}"`);
@@ -408,7 +412,10 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
     cached.config.appId === appId &&
     cached.config.appSecret === appSecret &&
     cached.config.domain === domain &&
-    cached.config.httpTimeoutMs === defaultHttpTimeoutMs
+    cached.operationTimeoutMs === operationTimeoutMs &&
+    cached.config.httpTimeoutMs === creds.httpTimeoutMs &&
+    cached.config.config?.httpTimeoutMs === creds.config?.httpTimeoutMs &&
+    cached.config.timeoutConfig?.timeouts === creds.timeoutConfig?.timeouts
   ) {
     return cached.client;
   }
@@ -418,12 +425,23 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
     appSecret,
     appType: Lark.AppType.SelfBuild,
     domain: resolveSdkDomain(domain),
-    httpInstance: createFeishuHttpInstance(defaultHttpTimeoutMs, domain),
+    httpInstance: createFeishuHttpInstance(
+      (opts) => opts?.timeout ?? operationTimeoutMs ?? resolveConfiguredHttpTimeoutMs(creds),
+      domain,
+    ),
   });
 
   clientCache.set(accountId, {
     client,
-    config: { appId, appSecret, domain, httpTimeoutMs: defaultHttpTimeoutMs },
+    config: {
+      appId,
+      appSecret,
+      domain,
+      httpTimeoutMs: creds.httpTimeoutMs,
+      config: { httpTimeoutMs: creds.config?.httpTimeoutMs },
+      timeoutConfig: creds.timeoutConfig,
+    },
+    operationTimeoutMs,
   });
 
   return client;
@@ -445,15 +463,28 @@ export async function createFeishuWSClient(
   }
 
   const agent = await getFeishuProxyAgent();
-  const defaultHttpTimeoutMs = resolveConfiguredHttpTimeoutMs(account);
   return new Lark.WSClient({
     appId,
     appSecret,
     domain: resolveSdkDomain(domain),
-    httpInstance: createFeishuHttpInstance(defaultHttpTimeoutMs, domain),
+    httpInstance: createFeishuHttpInstance(
+      (opts) =>
+        opts?.timeout === 15_000 &&
+        opts.method?.toLowerCase() === "post" &&
+        opts.url?.endsWith("/callback/ws/endpoint")
+          ? resolveConfiguredHttpTimeoutMs(
+              account,
+              resolveTimeoutMs("plugin.feishu.websocket.discovery", 15_000, account.timeoutConfig),
+            )
+          : (opts?.timeout ?? resolveConfiguredHttpTimeoutMs(account)),
+      domain,
+    ),
     ...callbacks,
     loggerLevel: Lark.LoggerLevel.info,
-    wsConfig: FEISHU_WS_CONFIG,
+    wsConfig: {
+      pingTimeout:
+        resolveTimeoutMs("plugin.feishu.websocket.pong", 3_000, account.timeoutConfig) / 1_000,
+    },
     ...(agent ? { agent } : {}),
   });
 }

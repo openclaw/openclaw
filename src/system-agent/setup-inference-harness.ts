@@ -7,6 +7,7 @@ import { requiresAgentHarnessPluginSelection } from "../agents/harness/runtime-p
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { requestNativeRuntimeConsent } from "../agents/harness/setup-consent.js";
 import { hasRememberedNativeRuntimeConsent } from "../config/native-runtime-consent.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginCache } from "../plugins/plugin-cache.js";
 import { withPluginCache } from "../plugins/plugin-cache.js";
@@ -197,7 +198,9 @@ export async function verifySetupHarness(params: {
     if (!artifacts.ownerPluginArtifacts.some((entry) => entry.pluginId === ownerPluginId)) {
       throw new Error("The setup verification harness has no trusted runtime artifact.");
     }
-    const timeout = AbortSignal.timeout(SETUP_INFERENCE_TEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(
+      resolveTimeoutMs("system-agent.setup-inference-test", SETUP_INFERENCE_TEST_TIMEOUT_MS),
+    );
     const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
     let open = true;
     const assertCurrent = () => {

@@ -7,7 +7,7 @@ import {
   type ChannelIngressQueueRecord,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { clampPositiveTimerTimeoutMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   fitsTelegramCallbackData,
@@ -68,6 +68,7 @@ const TELEGRAM_SPOOLED_DRAIN_POLL_INTERVAL_MS = 500;
 export function resolveTelegramAdoptionStallTimeoutMs(params: {
   configured?: number;
   env?: NodeJS.ProcessEnv;
+  cfg?: OpenClawConfig;
 }): number {
   const candidates = [
     params.configured,
@@ -79,7 +80,11 @@ export function resolveTelegramAdoptionStallTimeoutMs(params: {
       return timeoutMs;
     }
   }
-  return DEFAULT_INGRESS_ADOPTION_STALL_MS;
+  return resolveTimeoutMs(
+    "plugin.telegram.ingress-adoption-stall",
+    DEFAULT_INGRESS_ADOPTION_STALL_MS,
+    params.cfg,
+  );
 }
 
 function telegramSpooledLaneKey(update: unknown, botInfo?: TelegramBotInfo): string {
@@ -516,7 +521,8 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
     },
     drain: {
       deferredLaneOccupancy: "release",
-      adoptionStallTimeoutMs: params.adoptionStallTimeoutMs ?? DEFAULT_INGRESS_ADOPTION_STALL_MS,
+      adoptionStallTimeoutMs:
+        params.adoptionStallTimeoutMs ?? resolveTelegramAdoptionStallTimeoutMs({}),
       orderBy: "id",
       scanLimit: TELEGRAM_SPOOLED_DRAIN_SCAN_LIMIT,
       startLimit: TELEGRAM_SPOOLED_DRAIN_START_LIMIT,

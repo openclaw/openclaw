@@ -1,6 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
@@ -186,7 +187,9 @@ function createServerMcpRuntime(
       void retireSessionIfCurrent(currentSession).catch(() => undefined);
     }
   };
-  const requests = createMcpRequestLifecycle(MCP_ELICITATION_TIMEOUT_MS);
+  const requests = createMcpRequestLifecycle(
+    resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
+  );
   const runGuardedServerRequest = async <T>(
     session: BundleMcpSession,
     request: () => Promise<T>,
@@ -307,7 +310,9 @@ function createServerMcpRuntime(
       (signal, holdForHumanInput) => {
         const timeout =
           session.requestTimeoutMs +
-          (mcpAppsEnabled && session.withElicitation ? MCP_ELICITATION_TIMEOUT_MS : 0);
+          (mcpAppsEnabled && session.withElicitation
+            ? resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS)
+            : 0);
         const invoke = () => request({ signal, timeout });
         return session.withElicitation
           ? session.withElicitation(signal, invoke, holdForHumanInput)
@@ -478,7 +483,12 @@ function createServerMcpRuntime(
                         request(
                           {
                             signal: requestSignal,
-                            timeout: createdSession.requestTimeoutMs + MCP_ELICITATION_TIMEOUT_MS,
+                            timeout:
+                              createdSession.requestTimeoutMs +
+                              resolveTimeoutMs(
+                                "agents.mcp.elicitation",
+                                MCP_ELICITATION_TIMEOUT_MS,
+                              ),
                           },
                           holdForHumanInput,
                         );

@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry, type AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { canvasConfigSchema, isCanvasHostEnabled } from "./src/config.js";
 import { CANVAS_PRESENT_COMMAND, isEligibleCanvasNode } from "./src/node-eligibility.js";
 import { canvasToolDefinition } from "./src/tool-schema.js";
 
-const DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS = 30_000;
 const CANVAS_NODE_COMMANDS = ["canvas.present", "canvas.hide", "canvas.navigate"];
 
 function createLazyCanvasTool(agentSessionKey?: string): AnyAgentTool {
@@ -94,7 +94,7 @@ export default definePluginEntry({
               nodeId: node.nodeId,
               command: CANVAS_PRESENT_COMMAND,
               params: { url: document.hostedUrl },
-              timeoutMs: DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS,
+              timeoutMs: resolveTimeoutMs("plugin.canvas.node-invoke", 30_000, api.config),
               idempotencyKey: randomUUID(),
               ...(context.sessionKey ? { sessionKey: context.sessionKey } : {}),
             });

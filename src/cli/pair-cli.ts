@@ -4,6 +4,7 @@ import type {
   DevicePairCodeResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ADMIN_SCOPE } from "../gateway/method-scopes.js";
 import { defaultRuntime } from "../runtime.js";
 import {
@@ -21,7 +22,7 @@ import { promptYesNo } from "./prompt.js";
 
 type PairOpts = GatewayRpcOpts & { yes?: boolean; json?: boolean };
 
-const PAIR_DEFAULT_TIMEOUT_MS = 10_000;
+const getPairDefaultTimeoutMs = () => resolveTimeoutMs("cli.pair-default", 10_000);
 
 async function callPairCode(opts: PairOpts, params: DevicePairCodeParams) {
   try {
@@ -31,7 +32,7 @@ async function callPairCode(opts: PairOpts, params: DevicePairCodeParams) {
       params,
       {
         label: "Pair device.pair.code",
-        defaultTimeoutMs: PAIR_DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: getPairDefaultTimeoutMs(),
         scopes: [ADMIN_SCOPE],
         sharedStateMode: "read-only",
       },
@@ -117,5 +118,5 @@ export function registerPairCli(program: Command) {
     .action(async (code: string, opts: PairOpts) => {
       await runPairCommand(code, opts);
     });
-  addGatewayClientOptions(pair, { timeoutMs: PAIR_DEFAULT_TIMEOUT_MS });
+  addGatewayClientOptions(pair, { timeoutMs: getPairDefaultTimeoutMs() });
 }

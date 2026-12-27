@@ -4,6 +4,10 @@ import {
   resolveClosestSize,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import {
+  resolvePositiveTimerTimeoutMs,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -68,7 +72,9 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
     id: "zai",
     label: "Z.AI",
     defaultModel: DEFAULT_MODEL,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.zai.video-generation", DEFAULT_TIMEOUT_MS);
+    },
     models: [DEFAULT_MODEL],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "zai", ...ctx }),
     capabilities: {
@@ -157,13 +163,17 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
           capability: "video",
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
+      const requestTimeoutMs = resolvePositiveTimerTimeoutMs(
+        req.timeoutMs,
+        resolveTimeoutMs("plugin.zai.video-generation", DEFAULT_TIMEOUT_MS, req.cfg),
+      );
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        timeoutMs: req.timeoutMs ?? requestTimeoutMs,
         label: "Z.AI video generation",
       });
       const timeoutMs = createProviderOperationTimeoutResolver({
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
       });
       const submitted = await postJsonResponse({
         url: `${baseUrl}/videos/generations`,
@@ -188,7 +198,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
         url: `${baseUrl}/async-result/${encodeURIComponent(taskId)}`,
         headers,
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
         fetchFn: fetch,
         ssrfPolicy: { allowPrivateNetwork },
         dispatcherPolicy,
@@ -206,7 +216,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
         timeoutMs,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
         fetchFn: fetch,
         provider: "zai",
         label: "Z.AI generated video download",

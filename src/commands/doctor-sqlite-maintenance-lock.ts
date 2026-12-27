@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolvePathViaExistingAncestorSync, resolveRootPathSync } from "../infra/boundary-path.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatGatewayLockFailure } from "../infra/gateway-lock-diagnostics.js";
@@ -164,7 +165,7 @@ export async function withDoctorSqliteMaintenanceLock<T>(params: {
       env,
       pollIntervalMs: MAINTENANCE_LOCK_POLL_INTERVAL_MS,
       role: "sqlite-maintenance",
-      timeoutMs: MAINTENANCE_LOCK_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("commands.maintenance-lock", MAINTENANCE_LOCK_TIMEOUT_MS),
     });
   } catch (error) {
     if (error instanceof GatewayLockError) {

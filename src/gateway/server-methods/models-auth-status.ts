@@ -41,6 +41,7 @@ import { resolveProviderDisplayName } from "../../agents/provider-display-name.j
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -459,7 +460,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             profileId,
             credential,
             config: cfg,
-            signal: AbortSignal.timeout(PROVIDER_REVOKE_TIMEOUT_MS),
+            signal: AbortSignal.timeout(
+              resolveTimeoutMs("gateway.provider-revoke", PROVIDER_REVOKE_TIMEOUT_MS),
+            ),
           });
         } catch (error) {
           log.warn(`provider revoke failed for ${provider}: ${formatForLog(error)}`);

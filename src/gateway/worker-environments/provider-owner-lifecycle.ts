@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { SecretRef } from "../../config/types.secrets.js";
 import { WorkerProviderError, type WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
@@ -202,7 +203,7 @@ export function createWorkerProviderOwnerLifecycle(
         "destroy",
         provider.resolveDestroyTimeoutMs?.(lease.profile),
       ) ??
-      300_000;
+      resolveTimeoutMs("gateway.provider-owner-lifecycle.destroy-lease", 300_000);
     await options.callProvider(
       record.environmentId,
       "destroy",

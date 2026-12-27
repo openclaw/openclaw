@@ -1,7 +1,7 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { codexCatalogHomeId } from "../session-catalog-home-id.js";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   retireUnsafeCodexTurnClientBestEffort,
   CodexAppServerUnsafeSubscriptionError,
@@ -214,6 +214,7 @@ export async function resumeExistingCodexThread(
     };
     const response = await lifecycleTiming.measure("thread-resume-request", () =>
       resumeCodexAppServerThread({
+        config: params.params.config,
         client: params.client,
         abandonClient,
         request: resumeParams,
@@ -436,7 +437,7 @@ export async function resumeExistingCodexThread(
           : new CodexThreadPolicyHandoffError(policyOutcome, error);
       const subscriptionReleased = await unsubscribeCodexThreadBestEffort(params.client, {
         threadId: resumeBinding.threadId,
-        timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+        timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.params.config),
         assertCurrent: acceptedConfiguration.assertCurrent,
         withCurrent: params.authority?.withCurrent,
       }).catch(() => false);

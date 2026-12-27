@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithRuntimeDispatcherOrMockedGlobal } from "openclaw/plugin-sdk/runtime-fetch";
 
 const CONTENT_READY_MAX_ATTEMPTS = 6;
@@ -143,9 +145,14 @@ export async function downloadLineMedia(
   messageId: string,
   channelAccessToken: string,
   maxBytes = 10 * 1024 * 1024,
-  options?: { originalFilename?: string; signal?: AbortSignal },
+  options?: { originalFilename?: string; signal?: AbortSignal; cfg?: OpenClawConfig },
 ): Promise<Pick<Awaited<ReturnType<typeof saveMediaStream>>, "path" | "contentType">> {
   options?.signal?.throwIfAborted();
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.line.media-download",
+    CONTENT_DOWNLOAD_TIMEOUT_MS,
+    options?.cfg,
+  );
   const deadlineAbort = new AbortController();
   const signal = options?.signal
     ? AbortSignal.any([options.signal, deadlineAbort.signal])
@@ -153,10 +160,10 @@ export async function downloadLineMedia(
   const deadline = setTimeout(() => {
     deadlineAbort.abort(
       new RetryableLineMediaFetchError(
-        `LINE media for message ${messageId} did not download within ${CONTENT_DOWNLOAD_TIMEOUT_MS / 1000} seconds`,
+        `LINE media for message ${messageId} did not download within ${timeoutMs / 1000} seconds`,
       ),
     );
-  }, CONTENT_DOWNLOAD_TIMEOUT_MS);
+  }, timeoutMs);
   deadline.unref();
   try {
     const response = await fetchLineContentWhenReady(messageId, channelAccessToken, signal);

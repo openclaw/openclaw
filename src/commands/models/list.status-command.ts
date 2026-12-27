@@ -72,6 +72,7 @@ import {
   parseModelPolicyWildcardRef,
 } from "../../config/model-policy-ref.js";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getShellEnvAppliedKeys, shouldEnableShellEnvFallback } from "../../infra/shell-env.js";
 import type { ProviderModelRouteCandidate } from "../../plugin-sdk/provider-model-types.js";
 import {
@@ -1327,7 +1328,7 @@ async function runModelsStatusCommand(
             const usageSummary = await loadProviderUsageSummary({
               providers: usageProviders,
               agentDir,
-              timeoutMs: 3500,
+              timeoutMs: resolveTimeoutMs("commands.list-status-command", 3500),
             });
             for (const snapshot of usageSummary.providers) {
               const formatted = formatUsageWindowSummary(snapshot);

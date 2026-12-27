@@ -11,6 +11,7 @@ import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work
 import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -103,7 +104,9 @@ export async function admitReplyTurn(
 
   const waitTimeoutMs =
     params.waitTimeoutMs ??
-    (params.kind === "queued_followup" ? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS : undefined);
+    (params.kind === "queued_followup"
+      ? resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS)
+      : undefined);
   let admittedDatabaseClaim: SessionAdmissionDatabaseClaim | undefined;
   let discardedDatabaseClaimRelease: Promise<void> | undefined;
   let owned = false;
@@ -183,7 +186,9 @@ export async function admitReplyTurn(
         }
         const settlement = await waits.barrier({
           phase: "followup-barrier",
-          timeoutMs: waitTimeoutMs ?? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+          timeoutMs:
+            waitTimeoutMs ??
+            resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
           sessionId,
         });
         if (!settlement.settled) {
@@ -469,7 +474,9 @@ export async function admitReplyTurn(
         if (error instanceof ReplyRunFollowupAdmissionBlockedError) {
           const followupAdmission = await waits.barrier({
             phase: "followup-barrier",
-            timeoutMs: waitTimeoutMs ?? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+            timeoutMs:
+              waitTimeoutMs ??
+              resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
             sessionId,
           });
           if (!followupAdmission.settled) {

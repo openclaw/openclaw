@@ -120,12 +120,16 @@ describe("Crabbox CLI operations", () => {
     "uses only one affirmative dry-run flag on both %s previews",
     async (action) => {
       const run = vi.fn().mockResolvedValue(result("same targets"));
-      const service = makeConsole(config, { run });
+      const service = makeConsole(config, {
+        run,
+        cfg: { timeouts: { "plugin.crabbox.console.cleanup-preview": 15_800 } },
+      });
       const input = { action, dryRun: false, provider: "external", target: "linux" };
       const approval = await service.approval(caller, input);
       approval?.onResolution("allow-once");
       await service.execute(caller, input);
       const base = [...action.split(" "), "--provider", "external", "--target", "linux"];
+      expect(run.mock.calls.slice(0, 2).map(([, plan]) => plan.timeoutSeconds)).toEqual([16, 16]);
       expect(run.mock.calls.map(([, plan]) => plan.argv)).toEqual([
         [...base, "--dry-run"],
         [...base, "--dry-run"],

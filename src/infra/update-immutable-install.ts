@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { hasErrnoCode } from "./errno.js";
@@ -462,7 +463,8 @@ export async function prepareImmutableUpdate(params: {
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_NO_REPLACE_OBJECTS: "1",
     });
-    const timeoutMs = params.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS;
+    const timeoutMs =
+      params.timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS);
     const runIsolatedCommand: CommandRunner = (argv, options) =>
       runner.runCommand(argv, {
         ...options,

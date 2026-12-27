@@ -13,6 +13,7 @@ import nodePath from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { requireDirectorySync, syncDirectorySync } from "../infra/directory-durability.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { sameFileMutationFingerprint } from "../infra/file-descriptor.js";
@@ -351,7 +352,10 @@ export async function backupDoctorMigrationDatabases(params: {
                 integrityChecks.get(pathname),
               ),
               {
-                busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+                busyTimeoutMs: resolveTimeoutMs(
+                  "database.sqlite.busy",
+                  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+                ),
                 signal,
                 beforeResume: () => maintenance.assertAdmission(),
               },

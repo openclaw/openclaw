@@ -4,6 +4,7 @@ import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerSignalExitFinalizer } from "../cli/signal-exit-barrier.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginCaptureReclaimCandidate } from "../infra/fs-safe-copy-worker-contract.js";
@@ -41,7 +42,7 @@ import {
   resolvePluginSourceCapturesDirectory,
 } from "./plugin-source-capture-path.js";
 
-const CAPTURE_GRACE_MS = 60 * 60 * 1_000;
+const getCaptureGraceMs = () => resolveTimeoutMs("plugins.capture-grace", 60 * 60 * 1_000);
 
 type Instance = {
   storage: PluginSourceCaptureStorage;
@@ -160,7 +161,7 @@ async function reclaimInstances(
   if (entries.length === 0) {
     return;
   }
-  const cutoff = Date.now() - CAPTURE_GRACE_MS;
+  const cutoff = Date.now() - getCaptureGraceMs();
   const lstatIfPresent = (file: string) => fsPromises.lstat(file).catch(ignoreMissingPath);
   for (const entry of entries) {
     const snapshotStage =
@@ -487,8 +488,8 @@ function scheduleCaptureCleanup(key: string, instance: Instance): void {
   runInDetachedAsyncContext(() =>
     scope.schedule({
       id: `plugin-source-captures:${key}`,
-      delayMs: CAPTURE_GRACE_MS,
-      everyMs: CAPTURE_GRACE_MS,
+      delayMs: getCaptureGraceMs(),
+      everyMs: getCaptureGraceMs(),
       run: () => sweepPluginSourceCaptureDirectories(instance.storage.stateDir),
     }),
   );

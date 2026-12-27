@@ -8,6 +8,7 @@ import type {
   PluginsReloadResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
@@ -57,7 +58,10 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
     const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
     try {
       return await waitForPluginMutationAdmission(
-        600_000,
+        resolveTimeoutMs(
+          "cli.plugins-lifecycle-client.wait-for-plugin-mutation-admission",
+          600_000,
+        ),
         (remaining) =>
           callGateway<T>({
             method,

@@ -11,6 +11,7 @@ import {
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -278,7 +279,12 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       startupReadResult = undefined;
       if (!previous || previous.timedOut) {
         const remainingMs =
-          (startupReadDeadline ??= performance.now() + STARTUP_READ_WAIT_MS) - performance.now();
+          (startupReadDeadline ??=
+            performance.now() +
+            resolveTimeoutMs(
+              "gateway.request-authorization-startup.startup-read-wait",
+              STARTUP_READ_WAIT_MS,
+            )) - performance.now();
         if (remainingMs <= 0) {
           const agents =
             previous?.agents ?? startupReadAgents(params.method, params.requestParams, cfg);

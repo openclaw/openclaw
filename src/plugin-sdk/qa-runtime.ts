@@ -7,6 +7,7 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { runExec } from "./process-runtime.js";
@@ -221,7 +222,8 @@ export type QaDockerFetchLike = (
 ) => Promise<QaDockerFetchResponse>;
 
 const DEFAULT_QA_DOCKER_COMMAND_TIMEOUT_MS = 120_000;
-const DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS = 2_000;
+const getDefaultQaDockerHealthRequestTimeoutMs = () =>
+  resolveTimeoutMs("plugin-sdk.qa-docker-health-request", 2_000);
 
 function describeQaDockerError(error: unknown) {
   if (error instanceof Error) {
@@ -317,7 +319,7 @@ function parseDockerComposePsRows(stdout: string) {
 async function isQaDockerHealthy(
   url: string,
   fetchImpl: QaDockerFetchLike,
-  timeoutMs = DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS,
+  timeoutMs = getDefaultQaDockerHealthRequestTimeoutMs(),
 ) {
   let response: QaDockerFetchResponse | undefined;
   try {
@@ -344,14 +346,14 @@ export function createQaDockerRuntime(params: {
 }) {
   const commandTimeoutMs =
     params.commandTimeoutMs === undefined
-      ? DEFAULT_QA_DOCKER_COMMAND_TIMEOUT_MS
+      ? resolveTimeoutMs("plugin-sdk.qa-docker-command", DEFAULT_QA_DOCKER_COMMAND_TIMEOUT_MS)
       : params.commandTimeoutMs;
 
   const fetchHealthUrl: QaDockerFetchLike = async (url, init) => {
     const { response, release } = await fetchWithSsrFGuard({
       url,
       signal: init?.signal ?? undefined,
-      timeoutMs: DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS,
+      timeoutMs: getDefaultQaDockerHealthRequestTimeoutMs(),
       policy: { allowPrivateNetwork: true },
       auditContext: params.auditContext,
     });
@@ -386,7 +388,7 @@ export function createQaDockerRuntime(params: {
       pollMs?: number;
     },
   ) => {
-    const timeoutMs = deps.timeoutMs ?? 360_000;
+    const timeoutMs = deps.timeoutMs ?? resolveTimeoutMs("plugin-sdk.qa.health", 360_000);
     const pollMs = deps.pollMs ?? 1_000;
     const startMs = monotonicNow();
     const deadline = startMs + timeoutMs;
@@ -398,10 +400,10 @@ export function createQaDockerRuntime(params: {
         break;
       }
       let response: QaDockerFetchResponse | undefined;
-      const isFinalProbe = remainingMs <= DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS;
+      const isFinalProbe = remainingMs <= getDefaultQaDockerHealthRequestTimeoutMs();
       const requestTimeoutMs = resolveTimerTimeoutMs(
-        Math.min(DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS, remainingMs),
-        DEFAULT_QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS,
+        Math.min(getDefaultQaDockerHealthRequestTimeoutMs(), remainingMs),
+        getDefaultQaDockerHealthRequestTimeoutMs(),
       );
       const requestSignal = AbortSignal.timeout(requestTimeoutMs);
       try {
@@ -442,7 +444,7 @@ export function createQaDockerRuntime(params: {
     repoRoot: string,
     runCommand: QaDockerRunCommand,
     sleepImpl: (ms: number) => Promise<unknown>,
-    timeoutMs = 360_000,
+    timeoutMs = resolveTimeoutMs("plugin-sdk.qa.docker-service-health", 360_000),
     pollMs = 1_000,
   ) => {
     const startMs = monotonicNow();

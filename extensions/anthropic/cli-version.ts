@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -28,13 +29,17 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
         failure = "probe-error";
         const result = await withTimeout(
           api.runtime.system.runCommandWithTimeout([executable, "--version"], {
-            timeoutMs: 1_500,
+            timeoutMs: resolveTimeoutMs("plugin.anthropic.cli-version-probe", 1_500, api.config),
             killProcessTree: true,
-            killGraceMs: 100,
+            killGraceMs: resolveTimeoutMs(
+              "plugin.anthropic.cli-version-kill-grace",
+              100,
+              api.config,
+            ),
             maxOutputBytes: { stdout: 1_024, stderr: 1_024 },
             terminateOnOutputLimit: true,
           }),
-          1_500,
+          resolveTimeoutMs("plugin.anthropic.cli-version-probe", 1_500, api.config),
         );
         failure = "command-failed";
         if (result.code === 0 && !result.outputLimitExceeded) {
@@ -61,7 +66,10 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
       })?.executable;
       if (executable) {
         failure = "probe-error";
-        key = await withTimeout(readExecutableIdentity(executable), 1_500);
+        key = await withTimeout(
+          readExecutableIdentity(executable),
+          resolveTimeoutMs("plugin.anthropic.cli-version-probe", 1_500, api.config),
+        );
       }
       if (current && current.key === key) {
         return current.result;

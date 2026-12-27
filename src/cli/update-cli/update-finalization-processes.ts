@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readlinkSync } from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 
 const MAX_CHILD_PROCESSES = 8;
@@ -28,7 +29,10 @@ export function inspectUpdateFinalizationChildren() {
   const result = spawnSync(inspector, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
-    timeout: 1_000,
+    timeout: resolveTimeoutMs(
+      "cli.update-finalization-processes.inspect-update-finalization-children",
+      1_000,
+    ),
     killSignal: "SIGKILL",
     maxBuffer: 1024 * 1024,
     windowsHide: true,

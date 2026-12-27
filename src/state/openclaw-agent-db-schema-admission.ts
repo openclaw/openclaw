@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import {
   readSqliteDatabaseIntegrityVerification,
@@ -124,7 +125,10 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
     }
     return false;
   }
-  setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+  setSqliteBusyTimeout(
+    database,
+    resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+  );
   const userVersion =
     getAdmittedSqliteSchemaFacts(database)?.userVersion ?? readSqliteUserVersion(database);
   const hasApplicationSchema = userVersion === 0 && hasAgentDatabaseApplicationSchema(database);

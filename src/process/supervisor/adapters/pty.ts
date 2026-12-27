@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { resolveEnvironmentValue } from "../../../infra/process-env.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
@@ -25,7 +26,7 @@ function isLinuxCanonicalPty(pid: number) {
     const result = spawnSync("stty", ["-F", `/dev/pts/${minor}`, "-a"], {
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
       encoding: "utf8",
-      timeout: 500,
+      timeout: resolveTimeoutMs("process.pty.is-linux-canonical-pty", 500),
     });
     return result.status === 0 && result.stdout.split(/\s+/).includes("icanon");
   } catch {
@@ -160,10 +161,13 @@ export async function createPtyAdapter(
 
   const scheduleForceKillWaitFallback = (signal: NodeJS.Signals) => {
     clearForceKillWaitFallback();
-    forceKillWaitFallbackTimer = setTimeout(() => {
-      cleanup.reject(new Error("PTY cleanup could not be confirmed before the kill deadline"));
-      settleWait({ code: null, signal });
-    }, FORCE_KILL_WAIT_FALLBACK_MS);
+    forceKillWaitFallbackTimer = setTimeout(
+      () => {
+        cleanup.reject(new Error("PTY cleanup could not be confirmed before the kill deadline"));
+        settleWait({ code: null, signal });
+      },
+      resolveTimeoutMs("process.force-kill-wait-fallback", FORCE_KILL_WAIT_FALLBACK_MS),
+    );
     forceKillWaitFallbackTimer.unref();
   };
 

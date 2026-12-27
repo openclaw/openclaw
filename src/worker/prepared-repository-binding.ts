@@ -37,6 +37,8 @@ export const runPreparedRepositoryBinding = compileFunction(
 export const BIND_PREPARED_REPOSITORY_JS = String.raw`const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const input = fs.readFileSync(0, "utf8");
+const { gitTimeoutMs = 30000 } = JSON.parse(input);
+if (!Number.isSafeInteger(gitTimeoutMs) || gitTimeoutMs < 1 || gitTimeoutMs > 2147000000) throw Error("Invalid repository binding timeout");
 const workspaceDir = process.cwd();
 const realpath = fs.realpathSync;
 const env = { ...process.env };
@@ -46,7 +48,7 @@ Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nil, GIT_TERMI
 Object.assign(env, ${JSON.stringify(gitMaintenanceEnvironment())});
 const git = (args, allowAbsent = false) => {
   const result = spawnSync("git", ["-c", "core.hooksPath=" + nil, "-c", "core.fsmonitor=false", ...args], {
-    env, encoding: "utf8", timeout: 30000, maxBuffer: 262144,
+    env, encoding: "utf8", timeout: gitTimeoutMs, maxBuffer: 262144,
   });
   if (allowAbsent && result.status === 1) return undefined;
   if (result.error || result.status !== 0) throw Error("Prepared repository Git verification failed");

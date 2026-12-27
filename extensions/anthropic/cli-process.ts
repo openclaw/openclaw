@@ -1,6 +1,7 @@
 import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import { attachErrorDiagnostic } from "openclaw/plugin-sdk/error-runtime";
 import { redactSensitiveFieldValue, redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createOwnedStdioProcess,
   type OwnedStdioProcess,
@@ -106,7 +107,7 @@ export function createClaudeCliProcessOwner(
       if (child && exited) {
         await raceWithTimeout(
           child.wait().catch(() => undefined),
-          STDERR_DRAIN_GRACE_MS,
+          resolveTimeoutMs("plugin.anthropic.cli-stderr-drain", STDERR_DRAIN_GRACE_MS),
           () => undefined,
         );
       }

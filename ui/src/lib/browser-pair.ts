@@ -8,6 +8,7 @@ import {
   signDevicePayload,
   storeDeviceAuthToken,
 } from "./nodes/index.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 const BROWSER_PAIR_POLL_INTERVAL_MS = 2_000;
 const BROWSER_PAIR_FETCH_TIMEOUT_MS = 10_000;
@@ -59,7 +60,10 @@ async function postBrowserPair(params: {
     buildBrowserPairPayload({ action, deviceId: identity.deviceId, requestId }),
   );
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), BROWSER_PAIR_FETCH_TIMEOUT_MS);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    resolveUiTimeoutMs("ui.browser-pair.fetch", BROWSER_PAIR_FETCH_TIMEOUT_MS),
+  );
   try {
     const response = await fetch(`${params.basePath}${BROWSER_PAIR_ROUTE_PREFIX}/${action}`, {
       method: "POST",

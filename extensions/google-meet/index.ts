@@ -352,6 +352,7 @@ export default definePluginEntry({
             return json(
               await callGoogleMeetGatewayFromTool({
                 config,
+                fullConfig: api.config,
                 action: raw.action,
                 raw: routeRequester ? rawWithRequester : raw,
                 runtime: routeRequester && useTrustedRuntime ? api.runtime : undefined,
@@ -412,6 +413,7 @@ export default definePluginEntry({
         const { registerGoogleMeetCli } = await loadGoogleMeetCliModule();
         registerGoogleMeetCli({
           program,
+          fullConfig: api.config,
           config,
           ensureRuntime,
           oauthRuntime: api.runtime,

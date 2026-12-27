@@ -98,7 +98,7 @@ struct BundledRuntime: Sendable {
             workingDirectory: runtime.packageRoot.path,
             input: inputs,
             standardError: .discarded,
-            timeout: 30)
+            timeout: AppTimeouts.seconds("macos.node.runtime", default: 30))
         guard result.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
         return try JSONDecoder().decode(RemoteCredentials.self, from: result.output)
     }

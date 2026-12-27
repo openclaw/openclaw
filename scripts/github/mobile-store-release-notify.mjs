@@ -1,6 +1,22 @@
 import { readFile } from "node:fs/promises";
 import timers from "node:timers/promises";
 
+function resolveTimeoutMs(key, fallbackMs) {
+  if (!process.env.OPENCLAW_TIMEOUTS) {
+    return fallbackMs;
+  }
+  try {
+    const values = JSON.parse(process.env.OPENCLAW_TIMEOUTS);
+    const value =
+      values && typeof values === "object" && !Array.isArray(values) && Object.hasOwn(values, key)
+        ? values[key]
+        : undefined;
+    return Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000 ? value : fallbackMs;
+  } catch {
+    return fallbackMs;
+  }
+}
+
 const SUPPRESS_EMBEDS = 1 << 2;
 const repository = "openclaw/openclaw";
 const releases = [
@@ -17,7 +33,9 @@ async function request(url, options, service) {
       response = await fetch(url, {
         ...options,
         redirect: "error",
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("release.mobile-notification-request", 15_000),
+        ),
       });
     } catch {}
     if (response?.ok) {

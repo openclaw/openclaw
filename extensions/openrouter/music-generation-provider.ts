@@ -5,7 +5,10 @@ import type {
   MusicGenerationProvider,
   MusicGenerationSourceImage,
 } from "openclaw/plugin-sdk/music-generation";
-import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolvePositiveTimerTimeoutMs,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { assertOkOrThrowHttpError, postJsonRequest } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -17,7 +20,6 @@ import { resolveOpenRouterGenerationRequestContext } from "./generation-request-
 
 const DEFAULT_OPENROUTER_MUSIC_MODEL = "google/lyria-3-pro-preview";
 const OPENROUTER_CLIP_MUSIC_MODEL = "google/lyria-3-clip-preview";
-const DEFAULT_TIMEOUT_MS = 180_000;
 const OPENROUTER_SSE_ENVELOPE_OVERHEAD_BYTES = 64 * 1024;
 const OPENROUTER_MUSIC_MODELS = [
   DEFAULT_OPENROUTER_MUSIC_MODEL,
@@ -247,7 +249,10 @@ export function buildOpenRouterMusicGenerationProvider(): MusicGenerationProvide
         });
       const model = normalizeOptionalString(req.model) ?? DEFAULT_OPENROUTER_MUSIC_MODEL;
       const format = req.format ?? "wav";
-      const timeoutMs = resolvePositiveTimerTimeoutMs(req.timeoutMs, DEFAULT_TIMEOUT_MS);
+      const timeoutMs = resolvePositiveTimerTimeoutMs(
+        req.timeoutMs,
+        resolveTimeoutMs("plugin.openrouter.music-generation", 180_000, req.cfg),
+      );
       const parts = [req.prompt.trim()];
       const lyrics = normalizeOptionalString(req.lyrics);
       if (req.instrumental === true) {

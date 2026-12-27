@@ -73,7 +73,11 @@ public final class RealtimeTalkVoiceSelection {
         let pending = Change(change)
         self.pending = pending
         pending.timeout = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            do {
+                try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds(
+                    "talk.voiceChange",
+                    default: 60000)))
+            } catch { return }
             self?.cancelChange(pending, error: CancellationError())
         }
         Task { @MainActor [weak self] in await self?.perform(pending) }

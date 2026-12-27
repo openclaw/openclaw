@@ -125,7 +125,7 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
     public init(
         rootURL: URL,
         createIfMissing: Bool = true,
-        busyTimeoutMilliseconds: Int32 = 5000,
+        busyTimeoutMilliseconds: Int32? = nil,
         migration: Bool = false) throws
     {
         self.rootURL = rootURL
@@ -143,7 +143,9 @@ public final class OpenClawClientCredentialStore: @unchecked Sendable {
         }
         self.database = opened
         do {
-            guard sqlite3_busy_timeout(opened, max(0, busyTimeoutMilliseconds)) == SQLITE_OK else {
+            let timeout = busyTimeoutMilliseconds ?? Int32(
+                OpenClawNativeTimeoutDefaults.milliseconds("storage.clientCredentialBusy", default: 5000))
+            guard sqlite3_busy_timeout(opened, max(0, timeout)) == SQLITE_OK else {
                 throw self.failure("set credential custody timeout")
             }
             guard try self.scalarText("PRAGMA journal_mode") == "delete" else {

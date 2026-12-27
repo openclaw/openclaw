@@ -3,6 +3,7 @@ import {
   SessionsProcessesListResultSchema,
   SessionsProcessesStopResultSchema,
 } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { NODE_WORKER_PROCESSES_COMMAND } from "../../infra/node-commands.js";
 import {
   WorkerProcessRequestersResultSchema,
@@ -70,7 +71,7 @@ export function createNodeWorkerProcessObserver(options: {
       node,
       command: NODE_WORKER_PROCESSES_COMMAND,
       params: { ...input, gatewayNamespace: options.gatewayNamespace },
-      timeoutMs: 15_000,
+      timeoutMs: resolveTimeoutMs("gateway.node-worker-process-observation", 15_000),
       signal,
       isDispatchAuthorized,
     });

@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   callGatewayFromCli,
@@ -9,6 +10,7 @@ import {
   addTimerTimeoutGraceMs,
   clampTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
+  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -30,9 +32,13 @@ type VoiceCallGatewayMethod =
 
 type VoiceCallGatewayCallResult = { ok: true; payload: unknown } | { ok: false; error: unknown };
 
-const VOICE_CALL_GATEWAY_DEFAULT_TIMEOUT_MS = 5000;
-const VOICE_CALL_GATEWAY_OPERATION_TIMEOUT_MS = 30000;
-const VOICE_CALL_GATEWAY_TRANSCRIPT_BUFFER_MS = 10000;
+function resolveGatewayRequestTimeoutMs(cfg?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.voice-call.gateway.request", 5_000, cfg);
+}
+
+function resolveGatewayOperationBudgetMs(cfg?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.voice-call.gateway.operation", 30_000, cfg);
+}
 const VOICE_CALL_GATEWAY_POLL_INTERVAL_MS = 1000;
 
 function isGatewayCredentialFailure(err: unknown): err is Error {
@@ -68,6 +74,7 @@ function gatewayOperationalError(err: unknown): Error {
 }
 
 export async function callVoiceCallGateway(
+  cfg: OpenClawConfig | undefined,
   method: VoiceCallGatewayMethod,
   params?: Record<string, unknown>,
   opts?: { timeoutMs?: number; signal?: AbortSignal },
@@ -77,7 +84,7 @@ export async function callVoiceCallGateway(
     const timeoutMs =
       typeof opts?.timeoutMs === "number" && Number.isFinite(opts.timeoutMs)
         ? Math.max(1, Math.ceil(opts.timeoutMs))
-        : VOICE_CALL_GATEWAY_DEFAULT_TIMEOUT_MS;
+        : resolveGatewayRequestTimeoutMs(cfg);
     const payload = await callGatewayFromCli(
       method,
       { json: true, timeout: String(timeoutMs) },
@@ -100,19 +107,19 @@ export async function callVoiceCallGateway(
   }
 }
 
-export function resolveOperationTimeout(config: VoiceCallConfig): number {
+export function resolveOperationTimeout(config: VoiceCallConfig, cfg: OpenClawConfig): number {
   return Math.max(
-    VOICE_CALL_GATEWAY_OPERATION_TIMEOUT_MS,
+    resolveGatewayOperationBudgetMs(cfg),
     addTimerTimeoutGraceMs(config.ringTimeoutMs) ?? 1,
   );
 }
 
-export function resolveContinueTimeout(config: VoiceCallConfig): number {
+export function resolveContinueTimeout(config: VoiceCallConfig, cfg: OpenClawConfig): number {
   return (
     clampTimerTimeoutMs(
       config.transcriptTimeoutMs +
-        VOICE_CALL_GATEWAY_OPERATION_TIMEOUT_MS +
-        VOICE_CALL_GATEWAY_TRANSCRIPT_BUFFER_MS,
+        resolveGatewayOperationBudgetMs(cfg) +
+        resolveTimeoutMs("plugin.voice-call.gateway.transcript-grace", 10_000, cfg),
     ) ?? 1
   );
 }
@@ -120,6 +127,7 @@ export function resolveContinueTimeout(config: VoiceCallConfig): number {
 export async function pollContinueGateway(
   payload: unknown,
   fallbackTimeoutMs: number,
+  cfg: OpenClawConfig,
   signal?: AbortSignal,
 ): Promise<unknown> {
   signal?.throwIfAborted();
@@ -143,9 +151,10 @@ export async function pollContinueGateway(
       break;
     }
     const gateway = await callVoiceCallGateway(
+      cfg,
       "voicecall.continue.result",
       { operationId },
-      { timeoutMs: Math.min(VOICE_CALL_GATEWAY_DEFAULT_TIMEOUT_MS, remainingMs), signal },
+      { timeoutMs: Math.min(resolveGatewayRequestTimeoutMs(cfg), remainingMs), signal },
     );
     if (!gateway.ok) {
       throw new Error(
@@ -244,6 +253,7 @@ function readGatewayCallId(payload: unknown, invalidCallIdMessage?: string): str
 }
 
 export async function initiateVoiceCall(params: {
+  cfg: OpenClawConfig;
   ensureRuntime: () => Promise<VoiceCallRuntime>;
   config: VoiceCallConfig;
   method: "voicecall.initiate" | "voicecall.start";
@@ -257,6 +267,7 @@ export async function initiateVoiceCall(params: {
   const mode =
     params.mode === "notify" || params.mode === "conversation" ? params.mode : params.defaultMode;
   const gateway = await callVoiceCallGateway(
+    params.cfg,
     params.method,
     {
       ...(params.to ? { to: params.to } : {}),
@@ -265,7 +276,7 @@ export async function initiateVoiceCall(params: {
       ...(params.brief ? { brief: params.brief } : {}),
     },
     {
-      timeoutMs: resolveOperationTimeout(params.config),
+      timeoutMs: resolveOperationTimeout(params.config, params.cfg),
     },
   );
   if (gateway.ok) {

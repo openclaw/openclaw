@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -63,7 +64,7 @@ function parseNetstatInterfaces(text: string): NetworkCounters | undefined {
 
 async function readNetstat(): Promise<string> {
   const { stdout } = await execFileAsync("/usr/sbin/netstat", ["-ibn"], {
-    timeout: 5_000,
+    timeout: resolveTimeoutMs("infra.network-counters.netstat", 5_000),
     maxBuffer: 1024 * 1024,
   });
   return stdout;

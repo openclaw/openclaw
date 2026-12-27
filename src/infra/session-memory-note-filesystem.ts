@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { retainCurrentWorkerNativeSection } from "@openclaw/worker-runtime/worker";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "./errno.js";
 import { settleWithCleanup } from "./error-graph-internal.js";
 import { acquireFileLock, type FileLockHandle } from "./file-lock.js";
@@ -29,7 +30,11 @@ export async function writeSessionMemoryNote(
   const finish = retainCurrentWorkerNativeSection();
   const lock = await acquireFileLock(path.join(memoryDir, ".session-memory"), {
     retries: {
-      retries: SESSION_MEMORY_LOCK_WAIT_MS / 25,
+      retries:
+        resolveTimeoutMs(
+          "infra.fs-safe-copy-worker-contract.session-memory-lock-wait",
+          SESSION_MEMORY_LOCK_WAIT_MS,
+        ) / 25,
       factor: 1,
       minTimeout: 25,
       maxTimeout: 25,

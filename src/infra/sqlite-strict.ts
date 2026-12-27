@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   readGeneratedSqliteCatalog,
   readGeneratedSqliteFingerprint,
@@ -480,7 +481,9 @@ export function migrateSqliteSchemaToStrict(
       db,
       () => migrateSqliteSchemaToStrictInTransaction(db, schemaSql, options),
       {
-        busyTimeoutMs: options.busyTimeoutMs ?? DEFAULT_STRICT_MIGRATION_BUSY_TIMEOUT_MS,
+        busyTimeoutMs:
+          options.busyTimeoutMs ??
+          resolveTimeoutMs("infra.strict-migration-busy", DEFAULT_STRICT_MIGRATION_BUSY_TIMEOUT_MS),
         databaseLabel: options.databaseLabel,
         operationLabel: "sqlite.strict-schema-migration",
       },

@@ -42,6 +42,23 @@ describe("matrix directory live", () => {
   });
 
   it.each([
+    [150, 150],
+    [80_000, 80_000],
+    [0, 10_000],
+  ])("sends the directory budget %i to every room lookup", async (configured, expected) => {
+    requestJsonMock.mockResolvedValueOnce({ joined_rooms: ["!room:example.org"] });
+    requestJsonMock.mockResolvedValueOnce({ name: "Team" });
+    await listMatrixDirectoryGroupsLive({
+      cfg: { ...cfg, timeouts: { "plugin.matrix.directory-request": configured } },
+      query: "team",
+    });
+    expect(requestJsonMock.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+      expected,
+      expected,
+    ]);
+  });
+
+  it.each([
     [listMatrixDirectoryPeersLive, "   ", []],
     [listMatrixDirectoryGroupsLive, "", []],
     [

@@ -3,6 +3,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Command } from "commander";
 import { runCommandWithRuntime, theme } from "openclaw/plugin-sdk/cli-runtime";
 import { resolveLocalHostIdentityV1 } from "openclaw/plugin-sdk/gateway-config-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { relayListenerAudience } from "../../chrome-extension/modules/relay-auth-v2-crypto.js";
@@ -53,7 +54,7 @@ async function buildCdpEndpoint(
   const requestedVersion = requestedRelayAuthVersion(requested);
   const owner =
     requestedVersion === 3
-      ? await readServingRelayStatus(relayPort, name ?? "default", token)
+      ? await readServingRelayStatus(relayPort, name ?? "default", token, cfg)
       : null;
   const servingV2 = owner !== null && owner.authVersion !== 3;
   const authVersion = servingV2 ? 2 : requestedVersion;
@@ -122,7 +123,7 @@ export function registerBrowserExtensionCommands(
     .option("--action <action>", "inspect, install, or verify", "inspect")
     .option("--native-host-executable <path>", "Local self-contained Windows bootstrap executable")
     .option("--browser-profile <name>", "Local extension profile")
-    .option("--wait-ms <ms>", "Bounded Chrome discovery wait", "1000")
+    .option("--wait-ms <ms>", "Bounded Chrome discovery wait")
     .option("--json", "Print the redacted setup result")
     .action(async (opts, command) => {
       await runCommandWithRuntime(
@@ -131,14 +132,19 @@ export function registerBrowserExtensionCommands(
           if (opts.action !== "inspect" && opts.action !== "install" && opts.action !== "verify") {
             throw new Error("--action must be inspect, install, or verify");
           }
+          const cfg = await captureRuntimeConfigAsyncReader()();
           const result = await runBrowserExtensionSetup({
             action: opts.action,
             nativeHostExecutable: opts.nativeHostExecutable,
             bundledDir,
             pluginRoot: resolvedPluginRoot,
-            cfg: await captureRuntimeConfigAsyncReader()(),
+            cfg,
             profile: opts.browserProfile ?? parentOpts(command).browserProfile,
-            waitMs: normalizeExtensionInstallWaitMs(opts.waitMs),
+            waitMs: normalizeExtensionInstallWaitMs(
+              opts.waitMs ??
+                resolveTimeoutMs("plugin.browser.extension.setup-discovery", 1_000, cfg),
+              cfg,
+            ),
           });
           if (opts.json || parentOpts(command).json) {
             defaultRuntime.writeJson(result);
@@ -184,12 +190,13 @@ export function registerBrowserExtensionCommands(
     .option(
       "--wait-ms <ms>",
       "How long to wait after pre-registration for Chrome to verify the extension",
-      String(30_000),
     )
     .action(async (opts, command) => {
       await runBrowserCliCommand(async () => {
         const json = opts.json === true || parentOpts(command).json === true;
-        const waitMs = normalizeExtensionInstallWaitMs(opts.waitMs);
+        const waitMs = normalizeExtensionInstallWaitMs(
+          opts.waitMs ?? resolveTimeoutMs("plugin.browser.extension.install-discovery", 30_000),
+        );
         if (!json) {
           defaultRuntime.log(info("Preparing the OpenClaw Chrome extension…"));
         }

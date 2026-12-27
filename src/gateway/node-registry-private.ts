@@ -4,6 +4,7 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { runWithSessionSourceScope } from "../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { compareOpenClawVersions } from "../config/version.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
@@ -164,7 +165,11 @@ async function invokeNodeRegistryCore(
   isCompletionAuthorized?: () => boolean,
 ): Promise<NodeInvokeResult> {
   const turnSource = params.turnSource ? { ...params.turnSource } : undefined;
-  let timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000, 0);
+  let timeoutMs = resolveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveTimeoutMs("gateway.node-registry-private.invoke-node-registry-core", 30_000),
+    0,
+  );
   const deadlineAtMs =
     params.deadlineAtMs ??
     (Number.isFinite(params.timeoutMs) && timeoutMs > 0
@@ -406,7 +411,10 @@ async function invokeNodeRegistryCore(
     if (!dispatched && revalidate) {
       const refusal = await checkAuthority(
         revalidate,
-        Math.min(deadlineAtMs ?? Infinity, performance.now() + 1_000),
+        Math.min(
+          deadlineAtMs ?? Infinity,
+          performance.now() + resolveTimeoutMs("gateway.node-registry-private", 1_000),
+        ),
       );
       if (refusal) {
         return refusal;

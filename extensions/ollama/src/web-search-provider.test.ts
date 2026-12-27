@@ -93,7 +93,11 @@ describe("ollama web search provider", () => {
     const applied = expectDefined(provider.applySelectionConfig, "applySelectionConfig")({});
     expect(applied.plugins?.entries?.ollama?.enabled).toBe(true);
     mockSuccessfulSearchResponse();
-    await runOllamaWebSearch(createOllamaConfig());
+    await runOllamaWebSearch({
+      ...createOllamaConfig(),
+      timeouts: { "plugin.ollama.web-search": 18_000 },
+    });
+    expect(fetchRequest().timeoutMs).toBe(18_000);
     expect(fetchRequest().url).toBe("http://ollama.local:11434/api/experimental/web_search");
     expect(fetchRequest().init?.body).toBe(JSON.stringify({ query: "openclaw", max_results: 5 }));
   });
@@ -102,7 +106,10 @@ describe("ollama web search provider", () => {
     fetchWithSsrFGuardMock
       .mockResolvedValueOnce(guardedResponse({ results: [] }))
       .mockResolvedValueOnce(guardedResponse({ results: [] }));
-    const tool = createSearchTool(createOllamaConfig(), { maxResults: 2, timeoutSeconds: 2 });
+    const tool = createSearchTool(
+      { ...createOllamaConfig(), timeouts: { "plugin.ollama.web-search": 18_000 } },
+      { maxResults: 2, timeoutSeconds: 2 },
+    );
 
     await tool.execute({ query: "openclaw" });
     await tool.execute({ query: "openclaw", count: 7 });

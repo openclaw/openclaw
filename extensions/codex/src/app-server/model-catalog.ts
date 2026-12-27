@@ -1,6 +1,7 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveOpenAICodexAuthIdentity,
   type AuthProfileStore,
@@ -212,7 +213,10 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       if (discovery?.enabled === false) {
         return { entries: [] };
       }
-      const options = resolveCodexAppServerRuntimeOptions({ pluginConfig: configured });
+      const options = resolveCodexAppServerRuntimeOptions({
+        pluginConfig: configured,
+        config: params.config,
+      });
       const ownsLocalProcess = ownsCodexAppServerProcess(options.start);
       const authProfileStore =
         options.start.homeScope === "agent"
@@ -236,13 +240,19 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       }
       const usesNativeHome = ownsLocalProcess && options.start.homeScope === "user";
       const native = usesNativeHome
-        ? await probeCodexNativeAuth({ pluginConfig: configured })
+        ? await probeCodexNativeAuth({ pluginConfig: configured, config: params.config })
         : undefined;
       if ((usesNativeHome && !native) || disposed || observations.get(key) !== observation) {
         return { entries: [] };
       }
       const { start } = options;
-      const timeoutMs = discovery?.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS;
+      const timeoutMs =
+        discovery?.timeoutMs ??
+        resolveTimeoutMs(
+          "plugin.codex.model-discovery",
+          DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+          params.config,
+        );
       const result = await withCodexAppServerJsonClient(
         {
           startOptions: start,

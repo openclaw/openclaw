@@ -39,6 +39,7 @@ import {
   findCrabboxBinary,
   type CrabboxBinary,
 } from "../extensions/crabbox/cli-runtime-api.js";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "../node-runtime-env.mjs";
 import { redactSupportString } from "../src/logging/diagnostic-support-redaction.js";
 import {
   crabboxProviderChain,
@@ -132,9 +133,7 @@ if (args[0] === "staging") {
   });
   process.exit(receivedSignal ? signalExitCode(receivedSignal) : status);
 }
-const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;
-const CRABBOX_METADATA_PROBE_RETRY_TIMEOUT_MS = 20_000;
 const ignoreRepoBinary = process.env.OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY === "1";
 const candidateBinary =
   findCrabboxBinary({
@@ -538,7 +537,7 @@ function probeCrabboxHelp(command: string, commandArgs: string[]) {
   if (first.status === 0 && first.text.length > 0) {
     return first;
   }
-  return checkedOutput(command, commandArgs, CRABBOX_METADATA_PROBE_RETRY_TIMEOUT_MS);
+  return checkedOutput(command, commandArgs, resolveTimeoutMs("crabbox.metadata.retry", 20_000));
 }
 
 function gitOutput(commandArgs: string[], extraEnv: ProcessEnv = {}) {
@@ -2872,8 +2871,8 @@ function remoteAwsMacosJsBootstrap({
     'tmp_dir="$(mktemp -d)" || { release_install_lock; return 1; };',
     'pkg="node-v${node_version}-darwin-${node_arch}.tar.gz";',
     'base_url="https://nodejs.org/dist/v${node_version}";',
-    'curl -fsSL --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 2 -o "$tmp_dir/$pkg" "$base_url/$pkg" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
-    'curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 2 -o "$tmp_dir/SHASUMS256.txt" "$base_url/SHASUMS256.txt" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
+    `curl -fsSL --connect-timeout ${resolveTimeoutSeconds("crabbox.bootstrap.connect", 10)} --max-time ${resolveTimeoutSeconds("crabbox.bootstrap.node-download", 300)} --retry 2 --retry-delay 2 -o "$tmp_dir/$pkg" "$base_url/$pkg" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };`,
+    `curl -fsSL --connect-timeout ${resolveTimeoutSeconds("crabbox.bootstrap.connect", 10)} --max-time ${resolveTimeoutSeconds("crabbox.bootstrap.checksum-download", 60)} --retry 2 --retry-delay 2 -o "$tmp_dir/SHASUMS256.txt" "$base_url/SHASUMS256.txt" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };`,
     '(cd "$tmp_dir" && grep " $pkg$" SHASUMS256.txt | shasum -a 256 -c -) || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
     'rm -rf "$node_dir" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
     'tar -xzf "$tmp_dir/$pkg" -C "$tool_root" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
@@ -2916,7 +2915,7 @@ function remoteAwsMacosJsBootstrap({
       'if [ ! -x "$bun_root/bin/bun" ] || [ ! -f "$bun_ready_marker" ]; then',
       'rm -rf "$bun_root" || { status=$?; release_bun_install_lock; return "$status"; };',
       'mkdir -p "$bun_root" || { status=$?; release_bun_install_lock; return "$status"; };',
-      'npm install --global --prefix "$bun_root" --fetch-timeout=120000 --fetch-retries=2 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "bun@${bun_version}" || { status=$?; release_bun_install_lock; return "$status"; };',
+      `npm install --global --prefix "$bun_root" --fetch-timeout=${resolveTimeoutMs("crabbox.bootstrap.bun-download", 120_000)} --fetch-retries=2 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "bun@\${bun_version}" || { status=$?; release_bun_install_lock; return "$status"; };`,
       'touch "$bun_ready_marker" || { status=$?; release_bun_install_lock; return "$status"; };',
       "fi;",
       "release_bun_install_lock;",
@@ -2965,8 +2964,8 @@ function remoteWsl2JsBootstrap({ packageManager = false, sourceBootstrap = "" } 
     'tmp_dir="$(mktemp -d)" || { release_install_lock; return 1; };',
     'pkg="node-v${node_version}-linux-${node_arch}.tar.gz";',
     'base_url="https://nodejs.org/dist/v${node_version}";',
-    'curl -fsSL --connect-timeout 10 --max-time 300 --retry 2 --retry-delay 2 -o "$tmp_dir/$pkg" "$base_url/$pkg" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
-    'curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 2 -o "$tmp_dir/SHASUMS256.txt" "$base_url/SHASUMS256.txt" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
+    `curl -fsSL --connect-timeout ${resolveTimeoutSeconds("crabbox.bootstrap.connect", 10)} --max-time ${resolveTimeoutSeconds("crabbox.bootstrap.node-download", 300)} --retry 2 --retry-delay 2 -o "$tmp_dir/$pkg" "$base_url/$pkg" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };`,
+    `curl -fsSL --connect-timeout ${resolveTimeoutSeconds("crabbox.bootstrap.connect", 10)} --max-time ${resolveTimeoutSeconds("crabbox.bootstrap.checksum-download", 60)} --retry 2 --retry-delay 2 -o "$tmp_dir/SHASUMS256.txt" "$base_url/SHASUMS256.txt" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };`,
     '(cd "$tmp_dir" && grep " $pkg$" SHASUMS256.txt | sha256sum -c -) || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
     'rm -rf "$node_dir" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
     'tar -xzf "$tmp_dir/$pkg" -C "$tool_root" || { status=$?; release_install_lock; rm -rf "$tmp_dir"; return "$status"; };',
@@ -4142,7 +4141,10 @@ let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 let wsl2ScriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 const preparationAbort = new AbortController();
-const childKillGraceMs = resolveChildCleanupTimeoutMs(process.env, 5_000);
+const childKillGraceMs = resolveChildCleanupTimeoutMs(
+  process.env,
+  resolveTimeoutMs("crabbox.child.shutdown", 5_000),
+);
 let runningChild: ChildProcess | undefined;
 let childTreeSettled = true;
 let childTreeShutdownStarted = false;
@@ -4511,7 +4513,10 @@ if (sourceStaging?.recorded) {
         },
         captureLeaseTimingJSON,
         childKillGraceMs,
-        resolveChildCleanupTimeoutMs(process.env, 120_000),
+        resolveChildCleanupTimeoutMs(
+          process.env,
+          resolveTimeoutMs("crabbox.staging-writer.startup", 120_000),
+        ),
       );
     } catch (error) {
       console.error("[crabbox] staging writer owner could not start: " + (error as Error).message);
@@ -4765,9 +4770,10 @@ function resolveChildCleanupTimeoutMs(env: ProcessEnv, fallbackMs: number) {
 }
 
 function resolveMetadataProbeTimeoutMs(env: ProcessEnv) {
+  const fallbackMs = resolveTimeoutMs("crabbox.metadata.probe", 5_000, env);
   if (!env.VITEST || !env.OPENCLAW_TEST_CRABBOX_METADATA_PROBE_TIMEOUT_MS) {
-    return CRABBOX_METADATA_PROBE_TIMEOUT_MS;
+    return fallbackMs;
   }
   const value = Number.parseInt(env.OPENCLAW_TEST_CRABBOX_METADATA_PROBE_TIMEOUT_MS, 10);
-  return Number.isFinite(value) && value > 0 ? value : CRABBOX_METADATA_PROBE_TIMEOUT_MS;
+  return Number.isFinite(value) && value > 0 ? value : fallbackMs;
 }

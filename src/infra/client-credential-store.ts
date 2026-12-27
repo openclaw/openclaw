@@ -3,6 +3,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { inspectDarwinAcl } from "@openclaw/fs-safe/permissions";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { openRootFileSync } from "./boundary-file-read.js";
@@ -293,10 +294,20 @@ function* openClientCredentialCustodySteps(
     db = inspect
       ? openNodeSqliteDatabase(resolveReadOnlyShmSqliteFileUri(pathname), {
           readOnly: true,
-          timeout: options.timeoutMs ?? 5000,
+          timeout:
+            options.timeoutMs ??
+            resolveTimeoutMs(
+              "infra.client-credential-store.open-client-credential-custody-steps",
+              5000,
+            ),
         })
       : openNodeSqliteDatabase(resolveExistingSqliteFileUri(pathname), {
-          timeout: options.timeoutMs ?? 5000,
+          timeout:
+            options.timeoutMs ??
+            resolveTimeoutMs(
+              "infra.client-credential-store.open-client-credential-custody-steps",
+              5000,
+            ),
         });
     const database = db;
     if (

@@ -11,6 +11,7 @@ import {
 import { nodeRuntimeFailure, type SqliteCapabilities } from "../../node-sqlite.mjs";
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isMissingPathError } from "../infra/errno.js";
 import {
   isSupportedBunVersion,
@@ -109,7 +110,8 @@ function buildBunCandidates(
   return candidates;
 }
 
-const RUNTIME_PROBE_TIMEOUT_MS = 5_000;
+const getRuntimeProbeTimeoutMs = () =>
+  resolveTimeoutMs("daemon.runtime-paths.runtime-probe", 5_000);
 
 const RUNTIME_PROBE_ENV_KEYS = [
   "PATH",
@@ -153,7 +155,7 @@ async function resolveRuntimeInfo(
   runtimePath: string,
   runtime: GatewayDaemonRuntime,
   env: Record<string, string | undefined>,
-  timeoutMs = RUNTIME_PROBE_TIMEOUT_MS,
+  timeoutMs = getRuntimeProbeTimeoutMs(),
 ): Promise<RuntimeInfo> {
   const label = runtime === "node" ? "Node" : runtime === "bun" ? "Bun" : "Standalone OpenClaw";
   const probeRuntime = runtime === "standalone" ? "bun" : runtime;
@@ -257,7 +259,7 @@ export function resolveBunRuntimeInfo(
 export function resolveStandaloneRuntimeInfo(
   executable: string,
   env: Record<string, string | undefined> = process.env,
-  timeoutMs = RUNTIME_PROBE_TIMEOUT_MS,
+  timeoutMs = getRuntimeProbeTimeoutMs(),
 ) {
   return resolveRuntimeInfo(executable, "standalone", env, timeoutMs);
 }
@@ -265,7 +267,7 @@ export function resolveStandaloneRuntimeInfo(
 export function resolveNodeRuntimeInfo(
   nodePath: string,
   env: Record<string, string | undefined> = process.env,
-  timeoutMs = RUNTIME_PROBE_TIMEOUT_MS,
+  timeoutMs = getRuntimeProbeTimeoutMs(),
 ) {
   return resolveRuntimeInfo(nodePath, "node", env, timeoutMs);
 }

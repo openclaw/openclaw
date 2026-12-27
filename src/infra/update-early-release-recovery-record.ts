@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { VERSION } from "../version.js";
 import { settleWithCleanup } from "./error-graph-internal.js";
 import type { SchemaVersions } from "./update-candidate-check-early-release.js";
@@ -96,7 +97,10 @@ async function openHeldRun(plan: RecoveryPlan) {
   const runId = await openRun(plan);
   let lock: Awaited<ReturnType<typeof store.acquireUpdateLock>> | undefined;
   try {
-    lock = await store.acquireUpdateLock({ runId, deadlineMs: LOCK_DEADLINE_MS });
+    lock = await store.acquireUpdateLock({
+      runId,
+      deadlineMs: resolveTimeoutMs("infra.lock-deadline", LOCK_DEADLINE_MS),
+    });
     if (lock.acquired && lock.reclaimedRunId) {
       await finishUpdateRunAsync(lock.reclaimedRunId, { status: "failed", reason: "interrupted" });
     }

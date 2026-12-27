@@ -2,6 +2,7 @@ import {
   composeSessionSourceAssertion,
   prepareSessionSourceEffect,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { withOpenClawStateLeasesWorkerAdmission } from "../../state/openclaw-state-lease-worker-owner.js";
 import {
   OpenClawStateLeaseError,
@@ -112,7 +113,13 @@ export function startWorktreeWait(budget?: WorktreeWaitBudget) {
   const startedAt = performance.now();
   let active = true;
   return {
-    waitMs: Math.max(0, Math.floor(budget?.remainingMs ?? WORKTREE_CREATE_LEASE_WAIT_MS)),
+    waitMs: Math.max(
+      0,
+      Math.floor(
+        budget?.remainingMs ??
+          resolveTimeoutMs("agents.worktree-create-lease-wait", WORKTREE_CREATE_LEASE_WAIT_MS),
+      ),
+    ),
     end(error?: unknown) {
       if (!active) {
         return;

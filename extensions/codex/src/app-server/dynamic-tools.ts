@@ -380,6 +380,7 @@ export function createCodexDynamicToolBridge(params: {
           const toolArgsRecord = nativeArgumentsPrepared ? toolArgs : args;
           if (toolName === "message" && isRecord(toolArgsRecord)) {
             return prepareCodexRemoteWorkspaceMessageMedia({
+              config: params.hookContext?.config,
               args: toolArgsRecord,
               localWorkspaceRoot: params.hookContext?.workspaceDir,
               remoteWorkspaceRoot: params.hookContext?.remoteWorkspaceRoot,

@@ -21,6 +21,7 @@ import {
   fetchNpmRegistryPackumentWithRetry,
   parsePublicationCliValues,
 } from "./lib/npm-publish-plan.mjs";
+import { resolveTimeoutMs } from "./lib/record-shared.mjs";
 
 const MANIFEST_FILENAME = "npm-placeholder-manifest.json";
 const MANIFEST_SCHEMA = "openclaw.npm-placeholder-publication/v1";
@@ -599,7 +600,7 @@ function defaultNpmRunner(args, options) {
     env: options.env,
     killSignal: "SIGTERM",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 300_000,
+    timeout: resolveTimeoutMs("release.npm-placeholder-command", 300_000),
   });
   if (result.status !== 0) {
     throw new Error(

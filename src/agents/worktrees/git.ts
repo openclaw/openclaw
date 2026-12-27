@@ -2,6 +2,7 @@ import buffer from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   createGitCommandError,
   enqueueGitRefMutation,
@@ -236,7 +237,7 @@ async function withGitRefAdmission<
               "Managed worktree registration timed out waiting for repository repair or another Git operation. Retry creating the workspace after that operation finishes.",
             ),
           ),
-        30_000,
+        resolveTimeoutMs("agents.worktrees.registration", 30_000),
       )
     : undefined;
   const endWait = () => {

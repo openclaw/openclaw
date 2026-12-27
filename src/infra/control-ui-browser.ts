@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 import { estimateControlUiBrowserSupport } from "../shared/control-ui-browser-requirements.js";
 import type { BrowserOpenOptions } from "./browser-open.js";
@@ -39,7 +40,7 @@ export async function resolveControlUiBrowser(): Promise<ControlUiBrowserChoice>
           return { canOpen: false };
         }
         const localGuiSession = await runExec("/bin/launchctl", ["managername"], {
-          timeoutMs: 1_000,
+          timeoutMs: resolveTimeoutMs("infra.control-ui-browser", 1_000),
           maxBuffer: 256,
           logOutput: false,
         }).then(

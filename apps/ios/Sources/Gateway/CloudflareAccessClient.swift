@@ -10,6 +10,14 @@ struct CloudflareAccessClient: Sendable {
         self.request = request
     }
 
+    private static func makeRequest(url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        if let timeout = NativeTimeouts.overrideMilliseconds("ios.gateway.accessRequest") {
+            request.timeoutInterval = Double(timeout) / 1000
+        }
+        return request
+    }
+
     /// Check ordinary ingress first: the metadata endpoint returns 200 even before authentication.
     func discover(
         gatewayURL: URL,
@@ -31,7 +39,7 @@ struct CloudflareAccessClient: Sendable {
             components.percentEncodedPath += "/"
         }
         guard let url = components.url else { throw CloudflareAccessError.invalidGateway }
-        var probe = URLRequest(url: url)
+        var probe = Self.makeRequest(url: url)
         for (name, value) in customHeaders {
             probe.setValue(value, forHTTPHeaderField: name)
         }
@@ -44,7 +52,7 @@ struct CloudflareAccessClient: Sendable {
         if let error = GatewayProxyLoginError.rejection(response, hasLogin: hasBasicLogin) { throw error }
         guard Self.isChallenge(response, origin: origin) else { return nil }
 
-        var metadataRequest = URLRequest(url: url)
+        var metadataRequest = Self.makeRequest(url: url)
         metadataRequest.httpMethod = "HEAD"
         metadataRequest.setValue("true", forHTTPHeaderField: "Cf-Access-Metadata-Request")
         metadataRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
@@ -113,7 +121,7 @@ struct CloudflareAccessClient: Sendable {
     {
         try await CloudflareAccessJWT.verify(token, jwks: self.keys(for: application))
         let claims = try CloudflareAccessJWT.appClaims(token, application: application)
-        var identityRequest = URLRequest(url: application.origin.url
+        var identityRequest = Self.makeRequest(url: application.origin.url
             .appendingPathComponent("cdn-cgi/access/get-identity"))
         // Access's identity endpoint consumes its session cookie. This one request
         // has no cookie jar or redirects; native Gateway traffic uses Cf-Access-Token.
@@ -142,7 +150,7 @@ struct CloudflareAccessClient: Sendable {
         guard let host = application.issuer.host,
               try CloudflareAccessJWT.issuer(authDomain: host) == application.issuer
         else { throw CloudflareAccessError.invalidApplication }
-        let request = URLRequest(url: application.issuer.appendingPathComponent("cdn-cgi/access/certs"))
+        let request = Self.makeRequest(url: application.issuer.appendingPathComponent("cdn-cgi/access/certs"))
         let (data, response) = try await self.request(request, Self.maximumResponseBytes)
         guard response.statusCode == 200 else { throw CloudflareAccessError.invalidApplication }
         return data
@@ -169,7 +177,7 @@ struct CloudflareAccessClient: Sendable {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForRequest = NativeTimeouts.seconds("ios.gateway.accessRequest", default: 15)
         configuration.timeoutIntervalForResource = max(30, request.timeoutInterval)
         let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }

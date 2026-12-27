@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "../../daemon/launchd-plist.js";
 import {
   GATEWAY_SERVICE_STOP_TIMEOUT_MS,
@@ -49,7 +50,7 @@ export async function resolveGatewayShutdownBudget(
     timeoutMs:
       supervisor === "launchd"
         ? LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS * 1_000
-        : GATEWAY_SERVICE_STOP_TIMEOUT_MS,
+        : resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS),
     source: supervisor === "launchd" ? "launchd ExitTimeOut" : "Gateway stop policy",
   };
   const nativeStopBudget = nativeStop
@@ -58,7 +59,10 @@ export async function resolveGatewayShutdownBudget(
   const exitMarginMs = resolveSupervisorExitMarginMs(stop.timeoutMs);
   const limitMs =
     retainedStartupBudget?.timeoutMs ??
-    Math.min(GATEWAY_SHUTDOWN_TIMEOUT_MS, stop.timeoutMs - exitMarginMs);
+    Math.min(
+      resolveTimeoutMs("gateway.shutdown", GATEWAY_SHUTDOWN_TIMEOUT_MS),
+      stop.timeoutMs - exitMarginMs,
+    );
   const elapsedMs =
     refresh && nativeStopBudget
       ? Math.max(0, Math.ceil(performance.now() - refresh.acceptedAtMs))

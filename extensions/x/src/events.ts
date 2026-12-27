@@ -1,4 +1,5 @@
 import { nextTick } from "node:process";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -223,13 +224,16 @@ async function receiveStream(
   };
   const armIdleTimer = () => {
     disarmIdleTimer();
-    const timer = setTimeout(() => {
-      setImmediate(() => {
-        if (idleTimer === timer) {
-          controller.abort(new Error("X activity stream idle timeout"));
-        }
-      });
-    }, 25_000);
+    const timer = setTimeout(
+      () => {
+        setImmediate(() => {
+          if (idleTimer === timer) {
+            controller.abort(new Error("X activity stream idle timeout"));
+          }
+        });
+      },
+      resolveTimeoutMs("plugin.x.activity-stream-idle", 25_000),
+    );
     idleTimer = timer;
   };
   const receiveBatches = async (source: ReadableStreamDefaultReader<Uint8Array>) => {

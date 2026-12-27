@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { isMemberRole, MAX_MEMBERS } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   discoveryErrorCode,
   OpenClawIdSetupError,
@@ -289,7 +290,11 @@ export function createProductionSetup(
         ) {
           return null;
         }
-        const signal = AbortSignal.any([connection, lifetime, AbortSignal.timeout(30_000)]);
+        const signal = AbortSignal.any([
+          connection,
+          lifetime,
+          AbortSignal.timeout(resolveTimeoutMs("gateway.production-setup", 30_000)),
+        ]);
         const code = params.enrollmentCode;
         const clawId = approval.request.initial.clawId;
         confirming = clawId;

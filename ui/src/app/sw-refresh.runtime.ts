@@ -1,6 +1,7 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { controlUiWorkerActivationRetires } from "../build-info.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 declare global {
@@ -37,7 +38,10 @@ function probeWorker(worker: ServiceWorker, ports: MessagePort[] = []) {
   );
 }
 
-function waitForReplacementWorker(worker: ServiceWorker): Promise<boolean> {
+function waitForReplacementWorker(
+  worker: ServiceWorker,
+  refreshTimeoutMs: number,
+): Promise<boolean> {
   if (worker.state === "activated" || worker.state === "redundant") {
     return Promise.resolve(true);
   }
@@ -47,7 +51,7 @@ function waitForReplacementWorker(worker: ServiceWorker): Promise<boolean> {
       stopStateChange();
       resolve(settled);
     };
-    const timeout = setTimeout(() => finish(false), 10_000);
+    const timeout = setTimeout(() => finish(false), refreshTimeoutMs);
     const stopStateChange = listen(worker, "statechange", () => {
       if (worker.state === "activated" || worker.state === "redundant") {
         finish(true);
@@ -62,7 +66,10 @@ async function readWorkerBuild(worker: ServiceWorker): Promise<unknown> {
   let stopMessage: (() => void) | undefined;
   try {
     return await new Promise<unknown>((resolve) => {
-      timeout = setTimeout(() => resolve(null), 1_000);
+      timeout = setTimeout(
+        () => resolve(null),
+        resolveUiTimeoutMs("ui.service-worker.version-probe", 1_000),
+      );
       stopMessage = listen(channel.port1, "message", (event) => resolve(event.data));
       channel.port1.start();
       probeWorker(worker, [channel.port2]);
@@ -97,11 +104,12 @@ async function reconcileActiveWorker(
 }
 
 export async function refreshControlUiServiceWorker(): Promise<boolean> {
+  const refreshTimeoutMs = resolveUiTimeoutMs("ui.service-worker.refresh", 10_000);
   let current = true;
   try {
     return await raceWithTimeout(
-      () => refresh(() => current),
-      10_000,
+      () => refresh(() => current, refreshTimeoutMs),
+      refreshTimeoutMs,
       () => false,
     );
   } finally {
@@ -109,7 +117,7 @@ export async function refreshControlUiServiceWorker(): Promise<boolean> {
   }
 }
 
-async function refresh(isCurrent: () => boolean): Promise<boolean> {
+async function refresh(isCurrent: () => boolean, refreshTimeoutMs: number): Promise<boolean> {
   const serviceWorker =
     typeof navigator !== "undefined" && "serviceWorker" in navigator
       ? navigator.serviceWorker
@@ -136,7 +144,7 @@ async function refresh(isCurrent: () => boolean): Promise<boolean> {
   if (!isCurrent()) {
     return false;
   }
-  if (replacement && !(await waitForReplacementWorker(replacement))) {
+  if (replacement && !(await waitForReplacementWorker(replacement, refreshTimeoutMs))) {
     return false;
   }
   return reconcileActiveWorker(registration, isCurrent);

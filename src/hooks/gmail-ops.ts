@@ -12,6 +12,7 @@ import {
   resolveGatewayPort,
   validateConfigObjectWithPlugins,
 } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { maskToken } from "../logging/redact-mask.js";
 import { formatCommandResult } from "../process/command-error.js";
@@ -225,7 +226,7 @@ export async function runGmailSetup(opts: GmailSetupOptions) {
 
   const watch = await runCommandWithTimeout(
     [gog.executable, ...buildGogWatchStartArgs({ account: opts.account, label, topic: topicPath })],
-    { timeoutMs: 120_000 },
+    { timeoutMs: resolveTimeoutMs("hooks.gmail-ops.gmail-setup", 120_000) },
   );
   if (watch.code !== 0) {
     throw new Error(formatCommandResult("gog gmail watch start", watch));

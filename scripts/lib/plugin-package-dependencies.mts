@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 
 type RuntimeDependencyPackageJson = {
   dependencies?: Record<string, unknown>;
@@ -51,7 +52,7 @@ function readPluginPackages(bundledPluginsDir: string, { ref }: PackageSourceOpt
         cwd: root,
         encoding: "utf8",
         maxBuffer: 16 * 1024 * 1024,
-        timeout: 30_000,
+        timeout: resolveTimeoutMs("package.plugin.git-inventory", 30_000),
       });
     return git("ls-tree", "--name-only", "-rz", ref, "--", directory)
       .split("\0")

@@ -26,7 +26,11 @@ describe("fetchOllamaModels preflight timeout", () => {
 
   it.each([
     { opts: undefined, budget: TAGS_TIMEOUT_MS },
-    { opts: { timeoutMs: 150 }, budget: 150 },
+    { opts: { config: { timeouts: { "plugin.ollama.model-list": 7_500 } } }, budget: 7_500 },
+    {
+      opts: { timeoutMs: 150, config: { timeouts: { "plugin.ollama.model-list": 100 } } },
+      budget: 150,
+    },
   ])("aborts stalled preflight lookup at the $budget ms deadline", async ({ opts, budget }) => {
     vi.useFakeTimers();
     vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "0");

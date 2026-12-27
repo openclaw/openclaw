@@ -1,3 +1,5 @@
+import { resolveTimeoutMs } from "./node-runtime-env.mjs";
+
 // Shared stop policy; v2026.9.5 restart-health.constants.ts fixes the replacement window.
 export const GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS = 60_000;
 const GATEWAY_SHUTDOWN_DRAIN_TIMEOUT_MS = 315_000;
@@ -63,11 +65,14 @@ export const isRespawnedByLauncher = (env) =>
 // retains the shorter deadline of an unidentified, already-running old launcher.
 export const resolveLauncherStopTimeoutMs = ({ platform, foreground, update = false }) => {
   const signalExitGraceMs = update
-    ? UPDATE_SIGNAL_EXIT_GRACE_MS
+    ? resolveTimeoutMs("launcher.update-stop", UPDATE_SIGNAL_EXIT_GRACE_MS)
     : platform !== "win32" && foreground
-      ? GATEWAY_SERVICE_STOP_TIMEOUT_MS -
-        RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS -
-        RESPAWN_SIGNAL_HARD_EXIT_GRACE_MS
-      : RESPAWN_SIGNAL_EXIT_GRACE_MS;
+      ? Math.max(
+          1,
+          resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS) -
+            RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS -
+            RESPAWN_SIGNAL_HARD_EXIT_GRACE_MS,
+        )
+      : resolveTimeoutMs("launcher.child-stop", RESPAWN_SIGNAL_EXIT_GRACE_MS);
   return signalExitGraceMs + RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
 };

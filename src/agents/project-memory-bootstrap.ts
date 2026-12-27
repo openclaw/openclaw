@@ -5,6 +5,7 @@ import {
   splitCuratedMarkdownEntries,
   stripMemoryAnnotationCarriers,
 } from "../../packages/memory-host-sdk/src/engine-storage.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
@@ -248,7 +249,7 @@ export async function prepareProjectMemoryBootstrap(
         details: {
           outcome: "skipped",
           reason: "budget_exceeded",
-          budgetMs: PROJECT_MEMORY_BUDGET_MS,
+          budgetMs: resolveTimeoutMs("plugins.project-memory-budget", PROJECT_MEMORY_BUDGET_MS),
         },
       });
       log.warn(

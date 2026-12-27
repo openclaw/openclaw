@@ -2,6 +2,38 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+timeout_ms() {
+  local value=""
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+    value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000)' 2>/dev/null)" || value=""
+  fi
+  printf '%s\n' "${value:-$2}"
+}
+
+monotonic_ms() {
+  /usr/bin/perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", 1000 * clock_gettime(CLOCK_MONOTONIC)'
+}
+
+poll_deadline_ms() {
+  local budget
+  budget="$(timeout_ms "$1" 0)"
+  if ((budget)); then printf '%s\n' "$(( $(monotonic_ms) + budget ))"; else printf '0\n'; fi
+}
+
+poll_has_time() {
+  if (($1)); then (( $(monotonic_ms) < $1 )); else (($2 < $3)); fi
+}
+
+sleep_for_poll() {
+  local deadline="$1" delay_ms="$2" remaining
+  if ((deadline)); then
+    remaining=$((deadline - $(monotonic_ms)))
+    ((remaining > 0)) || return 0
+    ((delay_ms <= remaining)) || delay_ms="$remaining"
+  fi
+  sleep "$(printf '%d.%03d' "$((delay_ms / 1000))" "$((delay_ms % 1000))")"
+}
+
 ELEVATION_LABEL="ai.openclaw.mac.elevation-host"
 NORMAL_LABEL="ai.openclaw.mac"
 EXPECTED_BUNDLE_ID="ai.openclaw.mac"
@@ -1645,11 +1677,14 @@ openclaw_pid_is_listed() {
 
 wait_for_app_binary_exit() {
   local remaining=""
-  for _ in $(seq 1 80); do
+  local attempt deadline
+  deadline="$(poll_deadline_ms macos.elevation-process-stop)"
+  for ((attempt=0; ; attempt++)); do
+    poll_has_time "$deadline" "$attempt" 80 || break
     if remaining="$(app_binary_pids)" && [[ -z "$remaining" ]]; then
       return 0
     fi
-    sleep 0.25
+    sleep_for_poll "$deadline" 250
   done
   return 1
 }
@@ -1714,7 +1749,10 @@ adopted_app_is_current() {
 
 wait_for_adopted_app_resume() {
   local records=() record
-  for _ in $(seq 1 80); do
+  local attempt deadline
+  deadline="$(poll_deadline_ms macos.elevation-app-resume)"
+  for ((attempt=0; ; attempt++)); do
+    poll_has_time "$deadline" "$attempt" 80 || break
     records=()
     while IFS= read -r record; do
       [[ -n "$record" ]] && records+=("$record")
@@ -1723,7 +1761,7 @@ wait_for_adopted_app_resume() {
       ADOPTION_PID="${records[0]%% *}"
       return 0
     fi
-    sleep 0.25
+    sleep_for_poll "$deadline" 250
   done
   return 1
 }
@@ -1752,9 +1790,12 @@ restore_adopted_app_after_cutover() {
     return 0
   fi
   if [[ "$ADOPTION_PID" =~ ^[0-9]+$ ]]; then
-    for _ in $(seq 1 80); do
+    local attempt deadline
+    deadline="$(poll_deadline_ms macos.elevation-process-stop)"
+    for ((attempt=0; ; attempt++)); do
+      poll_has_time "$deadline" "$attempt" 80 || break
       kill -0 "$ADOPTION_PID" 2>/dev/null || break
-      sleep 0.25
+      sleep_for_poll "$deadline" 250
     done
     kill -0 "$ADOPTION_PID" 2>/dev/null && return 1
   fi
@@ -1813,7 +1854,7 @@ prepare_gateway_attestation() {
   then
     fail 'managed upgrade identity does not match the existing elevation install receipt'
   fi
-  nodes_json="$(run_openclaw_cli nodes status --json --timeout 5000 2>/dev/null || true)"
+  nodes_json="$(run_openclaw_cli nodes status --json --timeout "$(timeout_ms macos.elevation-node-status 5000)" 2>/dev/null || true)"
   jq -e --arg nodeId "$node_id" '
     [.nodes[]? | select(.nodeId == $nodeId)] as $matches |
     ($matches | length) == 1 and
@@ -1830,8 +1871,18 @@ prepare_gateway_attestation() {
 
 verify_gateway_node_readiness() {
   local expected_version="$1" nodes_json
-  for _ in $(seq 1 30); do
-    nodes_json="$(run_openclaw_cli nodes status --connected --json --timeout 3000 2>/dev/null || true)"
+  local attempt deadline remaining probe_ms request_ms
+  deadline="$(poll_deadline_ms macos.elevation-node-ready)"
+  probe_ms="$(timeout_ms macos.elevation-readiness-probe 3000)"
+  for ((attempt=0; ; attempt++)); do
+    poll_has_time "$deadline" "$attempt" 30 || return 1
+    request_ms="$probe_ms"
+    if ((deadline)); then
+      remaining=$((deadline - $(monotonic_ms)))
+      ((remaining > 0)) || return 1
+      ((request_ms <= remaining)) || request_ms="$remaining"
+    fi
+    nodes_json="$(run_openclaw_cli nodes status --connected --json --timeout "$request_ms" 2>/dev/null || true)"
     if jq -e \
       --arg nodeId "$EXPECTED_NODE_ID" \
       --arg version "$expected_version" \
@@ -1851,7 +1902,7 @@ verify_gateway_node_readiness() {
     then
       return 0
     fi
-    sleep 0.5
+    sleep_for_poll "$deadline" 500
   done
   return 1
 }
@@ -2425,24 +2476,33 @@ install_host() {
     finish_custody_signal_deferral "$adoption_signal"
   fi
   if [[ "$old_pid" =~ ^[0-9]+$ ]]; then
-    for _ in $(seq 1 80); do
+    local attempt deadline
+    deadline="$(poll_deadline_ms macos.elevation-process-stop)"
+    for ((attempt=0; ; attempt++)); do
+      poll_has_time "$deadline" "$attempt" 80 || break
       kill -0 "$old_pid" 2>/dev/null || break
-      sleep 0.25
+      sleep_for_poll "$deadline" 250
     done
     kill -0 "$old_pid" 2>/dev/null && fail "previous elevation host did not exit: $old_pid"
   fi
   if [[ "$migration_pid" =~ ^[0-9]+$ ]]; then
-    for _ in $(seq 1 80); do
+    local attempt deadline
+    deadline="$(poll_deadline_ms macos.elevation-process-stop)"
+    for ((attempt=0; ; attempt++)); do
+      poll_has_time "$deadline" "$attempt" 80 || break
       kill -0 "$migration_pid" 2>/dev/null || break
-      sleep 0.25
+      sleep_for_poll "$deadline" 250
     done
     kill -0 "$migration_pid" 2>/dev/null &&
       fail "migration LaunchAgent did not exit: $MIGRATION_LABEL ($migration_pid)"
   fi
   if [[ "$ADOPTION_PID" =~ ^[0-9]+$ ]]; then
-    for _ in $(seq 1 80); do
+    local attempt deadline
+    deadline="$(poll_deadline_ms macos.elevation-process-stop)"
+    for ((attempt=0; ; attempt++)); do
+      poll_has_time "$deadline" "$attempt" 80 || break
       kill -0 "$ADOPTION_PID" 2>/dev/null || break
-      sleep 0.25
+      sleep_for_poll "$deadline" 250
     done
     kill -0 "$ADOPTION_PID" 2>/dev/null && fail "adopted OpenClaw process did not exit: $ADOPTION_PID"
   fi
@@ -2496,11 +2556,14 @@ install_host() {
   fi
 
   local ready_pid=""
-  for _ in $(seq 1 80); do
+  local attempt deadline
+  deadline="$(poll_deadline_ms macos.elevation-bridge-ready)"
+  for ((attempt=0; ; attempt++)); do
+    poll_has_time "$deadline" "$attempt" 80 || break
     ready_pid="$(job_pid)"
     if [[ "$ready_pid" =~ ^[0-9]+$ ]] && verify_bridge_readiness "$ready_pid"; then break; fi
     ready_pid=""
-    sleep 0.25
+    sleep_for_poll "$deadline" 250
   done
   if [[ -z "$ready_pid" ]]; then
     fail 'elevation host did not become Bridge-ready'
@@ -2823,9 +2886,12 @@ restore_current_generation_after_recovery_failure() {
     ADOPTION_PID="$RECOVERY_RELAUNCHED_ADOPTED_PID"
     if adopted_app_is_current; then
       kill "$ADOPTION_PID" 2>/dev/null || restore_failed=1
-      for _ in $(seq 1 80); do
+      local attempt deadline
+      deadline="$(poll_deadline_ms macos.elevation-process-stop)"
+      for ((attempt=0; ; attempt++)); do
+        poll_has_time "$deadline" "$attempt" 80 || break
         kill -0 "$ADOPTION_PID" 2>/dev/null || break
-        sleep 0.25
+        sleep_for_poll "$deadline" 250
       done
       kill -0 "$ADOPTION_PID" 2>/dev/null && restore_failed=1
     else

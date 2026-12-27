@@ -25,6 +25,7 @@ import {
 import { retainSessionHistoryWorkerDatabase } from "../../config/sessions/session-transcript-worker-runtime.js";
 import { sessionWorktreeSetupConsent } from "../../config/sessions/session-worktree-intent.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
@@ -606,7 +607,10 @@ export async function prepareSessionWorkspaceForRun(params: {
             { cfg, gitUrl },
             {
               ...cloneOptions,
-              leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS,
+              leaseWaitMs: resolveTimeoutMs(
+                "agents.worktree-create-lease-wait",
+                WORKTREE_CREATE_LEASE_WAIT_MS,
+              ),
               observeFreshClone: expectsFreshClone
                 ? async (created, assertOwned) => {
                     const identity = await captureSessionSetupRepository(created.repoRoot, {

@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import { findCapabilityProviderById } from "../../../packages/media-generation-core/src/capability-model-ref.js";
 import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
 import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import {
@@ -472,8 +473,14 @@ export function createImageTool(options?: {
                           ssrfPolicy: remoteMediaSsrfPolicy,
                           ...(isHttpUrl
                             ? {
-                                readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
-                                bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                                readIdleTimeoutMs: resolveTimeoutMs(
+                                  "agents.media-tool.remote-media-read-idle",
+                                  REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                                ),
+                                bodyTimeoutMs: resolveTimeoutMs(
+                                  "media.fetch.total",
+                                  DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                                ),
                               }
                             : {}),
                           ...(signal ? { requestInit: { signal } } : {}),

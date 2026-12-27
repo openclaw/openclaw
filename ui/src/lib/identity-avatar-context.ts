@@ -23,8 +23,7 @@ export function readAvatarGatewayContext() {
 
 export async function fetchGatewayContextResource(
   url: string,
-  timeoutMs: number,
-  signal?: AbortSignal,
+  deadline: number | AbortSignal,
 ): Promise<Response> {
   const origin = appGatewayOrigin ?? globalThis.location?.origin ?? "http://localhost";
   if (new URL(url, origin).origin !== origin) {
@@ -32,8 +31,7 @@ export async function fetchGatewayContextResource(
   }
   const requestSignal = AbortSignal.any([
     gatewayRequests.signal,
-    AbortSignal.timeout(timeoutMs),
-    ...(signal ? [signal] : []),
+    typeof deadline === "number" ? AbortSignal.timeout(deadline) : deadline,
   ]);
   const response = await fetchWithControlUiAuth(
     url,

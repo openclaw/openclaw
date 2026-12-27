@@ -1,10 +1,16 @@
 import { SimplePool, type Event } from "nostr-tools";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { type NostrProfile, NostrProfileSchema } from "./config-schema.js";
 import { contentToProfile, type ProfileContent } from "./nostr-profile-core.js";
 import { validateUrlSafety } from "./nostr-profile-url-safety.js";
 
-export async function importProfileFromRelays(opts: { pubkey: string; relays: string[] }) {
+export async function importProfileFromRelays(opts: {
+  pubkey: string;
+  relays: string[];
+  cfg?: OpenClawConfig;
+}) {
   const { pubkey, relays } = opts;
 
   if (!pubkey || !/^[0-9a-fA-F]{64}$/.test(pubkey)) {
@@ -23,7 +29,10 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
     };
   }
 
+  const queryMs = resolveTimeoutMs("plugin.nostr.profile-import", 10_000, opts.cfg);
+  const connectMs = resolveTimeoutMs("plugin.nostr.profile-import", 3_000, opts.cfg);
   const pool = new SimplePool();
+  pool.maxWaitForConnection = connectMs;
   const relaysQueried = relays;
   const subscriptions: Array<ReturnType<typeof pool.subscribeMany>> = [];
 
@@ -39,6 +48,7 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
                   [relay],
                   { kinds: [0], authors: [pubkey], limit: 1 },
                   {
+                    ...(queryMs === connectMs ? { maxWait: queryMs } : {}),
                     onevent(event) {
                       events.push({ event, relay });
                     },
@@ -54,7 +64,7 @@ export async function importProfileFromRelays(opts: { pubkey: string; relays: st
               }),
           ),
         ),
-      10_000,
+      queryMs,
       () => undefined,
       { ref: false },
     );

@@ -2,6 +2,7 @@ import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
@@ -315,7 +316,7 @@ async function restoreSessionWorktree(params: {
   const deadline = new AbortController();
   const timer = setTimeout(
     () => deadline.abort(new Error("Worktree restore timed out")),
-    WORKTREE_CHECKOUT_TIMEOUT_MS,
+    resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
   );
   timer.unref();
   try {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
@@ -194,10 +195,12 @@ export async function withSandboxRegistryEntryLock<T>(
     { code: FILE_LOCK_TIMEOUT_ERROR_CODE },
   );
   const waiting = new AbortController();
-  const timer = setTimeout(
-    () => waiting.abort(timeout),
+  const waitMs = resolveTimeoutMs(
+    "agents.sandbox.registry-lock",
     REGISTRY_LOCK_RETRIES * REGISTRY_LOCK_RETRY_MS,
-  ).unref();
+  );
+  const retries = Math.ceil(waitMs / REGISTRY_LOCK_RETRY_MS);
+  const timer = setTimeout(() => waiting.abort(timeout), waitMs).unref();
   try {
     return await withSandboxRegistrySettlement(context, () =>
       enqueueKeyedTask({
@@ -220,14 +223,14 @@ export async function withSandboxRegistryEntryLock<T>(
           const settle = () => settleSandboxRegistryWrite(context, identity, release);
           let acquired = false;
           try {
-            for (let retry = 0; retry <= REGISTRY_LOCK_RETRIES; retry++) {
+            for (let retry = 0; retry <= retries; retry++) {
               waiting.signal.throwIfAborted();
               acquired = await run("sandboxRegistry.acquireLock");
               if (acquired) {
                 break;
               }
-              if (retry < REGISTRY_LOCK_RETRIES) {
-                await sleep(REGISTRY_LOCK_RETRY_MS);
+              if (retry < retries) {
+                await sleep(Math.min(waitMs, REGISTRY_LOCK_RETRY_MS));
               }
             }
           } catch (error) {

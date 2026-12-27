@@ -8,6 +8,7 @@ import {
   prepareSessionSourceEffect,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { openCommandStdinFile } from "../../process/command-stdin-file.js";
 import { runCommandWithTimeout, runExec, spawnCommand } from "../../process/exec.js";
 import { MAX_WORKSPACE_RESULT_GIT_PACK_BYTES } from "../../worker/node-workspace-transfer-protocol.js";
@@ -78,7 +79,10 @@ export async function importWorkerWorkspaceHistory(params: {
       {
         stdinFile: pack.stdinFile,
         baseEnv: params.baseEnv,
-        timeoutMs: WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "gateway.workspace-result-git",
+          WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        ),
         maxBuffer: 1024 * 1024,
       },
     );
@@ -169,7 +173,10 @@ async function adoptWorkerWorkspaceHistory(params: {
     const branch = await runCommandWithTimeout(
       workspaceResultGitCommand(params.root, ["symbolic-ref", "--quiet", "HEAD"]),
       {
-        timeoutMs: WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "gateway.workspace-result-git",
+          WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        ),
         baseEnv,
       },
     );
@@ -187,7 +194,13 @@ async function adoptWorkerWorkspaceHistory(params: {
     const mergeIndex = ["read-tree", "-i", "-m", history.baseCommit, history.headCommit];
     const preflight = await runCommandWithTimeout(
       workspaceResultGitCommand(params.root, [...mergeIndex, "--dry-run"]),
-      { timeoutMs: WORKSPACE_RESULT_GIT_TIMEOUT_MS, baseEnv },
+      {
+        timeoutMs: resolveTimeoutMs(
+          "gateway.workspace-result-git",
+          WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+        ),
+        baseEnv,
+      },
     );
     if (preflight.code !== 0) {
       return fallback("the Gateway's staged changes conflict with worker commits");
@@ -270,7 +283,10 @@ export async function withRepositoryCheckpointHistory<T>(
           const gitPackPath = path.join(directory, "history.pack");
           await spawnCommand(workspaceResultGitCommand(params.root, ["cat-file", "blob", object]), {
             stdout: { file: gitPackPath },
-            executionTimeoutMs: WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+            executionTimeoutMs: resolveTimeoutMs(
+              "gateway.workspace-result-git",
+              WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+            ),
           });
           retained = { gitHistory: retainedGitHistory, gitPackPath };
         }

@@ -92,7 +92,6 @@ it("keys snapshots by resolved disk inputs while ignoring allocation policy", ()
       idleTimeout: "120m",
       idleTimeoutMs: 7_200_000,
       heartbeatIntervalMs: 1234,
-      heartbeatTimeoutMs: 5678,
       binary: "/other/crabbox",
       warmImage: true,
       desktop: false,

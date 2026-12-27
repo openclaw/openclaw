@@ -1,4 +1,5 @@
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
 import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { sha256Hex } from "./crypto-digest.js";
@@ -275,7 +276,15 @@ export async function projectUsageCostSessionsInWorker(params: {
 }): Promise<UsageCostWorkerResult> {
   const { operation, sessionPaths, throwIfCancelled } = params;
   const selectedPaths = sessionPaths.filter((path) => path !== undefined);
-  const replayBudget = { remainingBytes: USAGE_REPLAY_BYTES, deadline: performance.now() + 5_000 };
+  const replayBudget = {
+    remainingBytes: USAGE_REPLAY_BYTES,
+    deadline:
+      performance.now() +
+      resolveTimeoutMs(
+        "infra.session-cost-usage-worker-report.project-usage-cost-sessions-in-worker",
+        5_000,
+      ),
+  };
   const metadataLimit = Math.min(new Set(selectedPaths).size, 20_000);
   const cacheBudget = {
     remainingBytes: (operation.reportBudgetBytes ?? 32 * 1024 * 1024) - metadataLimit * 256,

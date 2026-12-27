@@ -1,4 +1,5 @@
 import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   callGateway,
   GatewayLocalBackendSharedAuthUnavailableError,
@@ -52,7 +53,7 @@ export async function refreshRunningGatewayAuthState(
     const result = await callGateway<{ refreshed: boolean }>({
       method: "models.authRefresh",
       params: { operation, ...(agentId ? { agentId } : {}) },
-      timeoutMs: 3000,
+      timeoutMs: resolveTimeoutMs("commands.auth-refresh.refresh-running-gateway-auth-state", 3000),
       requireLocalBackendSharedAuth: true,
       onHelloOk: () => {
         gatewayConnected = true;
@@ -70,7 +71,7 @@ export async function refreshRunningGatewayAuthState(
       await callGateway({
         method: "models.authStatus",
         params: { refresh: true, ...(agentId ? { agentId } : {}) },
-        timeoutMs: 3000,
+        timeoutMs: resolveTimeoutMs("commands.auth-refresh", 3000),
         requireLocalBackendSharedAuth: true,
       }).catch(() => undefined);
     }

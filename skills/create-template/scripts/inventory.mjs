@@ -18,7 +18,16 @@ import {
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 // The person is waiting: a lookup that has not answered by now is reported as a warning instead.
-const COMMAND_TIMEOUT_MS = 15_000;
+function resolveTimeoutMs(key, fallbackMs) {
+  try {
+    const map = JSON.parse(process.env.OPENCLAW_TIMEOUTS ?? "{}");
+    const value = map && Object.hasOwn(map, key) && map[key];
+    if (Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000) {
+      return value;
+    }
+  } catch {}
+  return fallbackMs;
+}
 const DRAFT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const INLINE_AVATAR = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=]+)$/i;
@@ -86,7 +95,10 @@ function cliJson(args) {
     let stdout = "";
     // Output from an unsuccessful lookup can contain local paths or configuration.
     // Return only availability; never put that output into the proposal context.
-    const timer = setTimeout(() => child.kill("SIGKILL"), COMMAND_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => child.kill("SIGKILL"),
+      resolveTimeoutMs("skills.template-inventory", 15_000),
+    );
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.resume();
     child.on("error", () => {

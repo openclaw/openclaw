@@ -33,6 +33,7 @@ import {
   createLazyRuntimeNamedExport,
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { chunkMarkdownTextWithMode } from "openclaw/plugin-sdk/reply-chunking";
 import {
   buildProbeChannelStatusSummary,
@@ -577,7 +578,7 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
               accessToken: auth.accessToken,
               userId: auth.userId,
               deviceId: auth.deviceId,
-              timeoutMs: timeoutMs ?? 5_000,
+              timeoutMs: timeoutMs ?? resolveTimeoutMs("plugin.matrix.account-probe", 5_000, cfg),
               accountId: account.accountId,
               allowPrivateNetwork: auth.allowPrivateNetwork,
               ssrfPolicy: auth.ssrfPolicy,

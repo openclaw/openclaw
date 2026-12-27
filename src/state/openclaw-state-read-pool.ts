@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   ensureSqliteLibrarySelected,
   getSqliteRuntimeCapabilities,
@@ -35,7 +36,7 @@ export function createStateReadPool(
       workerOptions: { resourceLimits: { maxOldGenerationSizeMb: 512 } },
       maxWorkers: resolveStateReadWorkerCount(),
       idleTimeoutMs: SQLITE_IDLE_HANDLE_TTL_MS,
-      burstIdleTimeoutMs: 30_000,
+      burstIdleTimeoutMs: resolveTimeoutMs("state.openclaw-state-read-pool.burst-idle", 30_000),
       maxPendingTasks: DEFAULT_WORKER_PENDING_TASKS,
       maxPendingBytes: DEFAULT_WORKER_PENDING_BYTES,
     },

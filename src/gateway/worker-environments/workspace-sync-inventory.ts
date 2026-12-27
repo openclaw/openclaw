@@ -2,6 +2,7 @@ import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { gitReadOnlyEnvironment } from "../../infra/git-exec.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
@@ -15,7 +16,8 @@ import type { WorkspaceInventoryWriteCommand } from "./workspace-inventory-compu
 import { workspaceInventoryError } from "./workspace-inventory-error.js";
 
 const STDERR_LIMIT = 4_096;
-const COMMAND_KILL_GRACE_MS = 300;
+const getCommandKillGraceMs = () =>
+  resolveTimeoutMs("gateway.workspace-sync-inventory.command-kill-grace", 300);
 
 export async function readWorkspaceStagedInputDirectories(rootDir: string): Promise<string[]> {
   return await runGitWorkerOperation(
@@ -157,7 +159,7 @@ export async function runWorkspaceInventoryCommandToFile(params: {
         const pid = child.pid;
         if (typeof pid === "number" && pid > 0) {
           killProcessTree(pid, {
-            graceMs: COMMAND_KILL_GRACE_MS,
+            graceMs: getCommandKillGraceMs(),
             detached: process.platform !== "win32",
           });
         } else {
@@ -172,7 +174,7 @@ export async function runWorkspaceInventoryCommandToFile(params: {
           child.stderr?.destroy();
           child.stdout?.destroy();
           finish({ code: child.exitCode });
-        }, COMMAND_KILL_GRACE_MS + 1_000).unref();
+        }, getCommandKillGraceMs() + 1_000).unref();
       };
       child.once("spawn", () => {
         const childStderr = child.stderr!;

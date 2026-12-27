@@ -10,6 +10,7 @@ import net from "node:net";
 import { StringDecoder } from "node:string_decoder";
 import { URL } from "node:url";
 import { promisify } from "node:util";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { readJsonBodyWithLimit } from "../infra/http-body.js";
 import { formatHostForUrl } from "../infra/net/hostname.js";
@@ -34,7 +35,8 @@ const DEBUG_PROXY_DIRECT_CONNECT_OVERRIDE =
   "OPENCLAW_DEBUG_PROXY_ALLOW_DIRECT_CONNECT_WITH_MANAGED_PROXY";
 const CAPTURE_BODY_PREVIEW_BYTES = 8192;
 const BAD_GATEWAY_BODY = "Bad Gateway\n";
-const DEBUG_PROXY_CONNECT_TIMEOUT_MS = 30_000;
+const getDebugProxyConnectTimeoutMs = () =>
+  resolveTimeoutMs("proxy-capture.debug-proxy-connect", 30_000);
 const GATEWAY_TIMEOUT_BODY = "Gateway Timeout\n";
 
 type BodyPreviewCapture = {
@@ -515,7 +517,7 @@ export async function startDebugProxyServer(params: {
       upstreamSocket.pipe(clientSocket);
     });
     function onUpstreamConnectTimeout() {
-      const message = `CONNECT upstream opening timed out after ${DEBUG_PROXY_CONNECT_TIMEOUT_MS}ms of inactivity`;
+      const message = `CONNECT upstream opening timed out after ${getDebugProxyConnectTimeoutMs()}ms of inactivity`;
       recordConnectEvent({
         kind: "error",
         errorText: message,
@@ -526,7 +528,7 @@ export async function startDebugProxyServer(params: {
         () => clientSocket.destroy(),
       );
     }
-    upstreamSocket.setTimeout(DEBUG_PROXY_CONNECT_TIMEOUT_MS, onUpstreamConnectTimeout);
+    upstreamSocket.setTimeout(getDebugProxyConnectTimeoutMs(), onUpstreamConnectTimeout);
     clientSocket.on("error", (error) => {
       recordConnectEvent({
         kind: "error",

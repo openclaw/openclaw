@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
 import { withoutFileLogging } from "../logging/state.js";
@@ -284,7 +285,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .description("Check a staged release without changing configuration or state")
     .option("--json", "Output result as JSON", false)
     .action(async (opts: { timeout?: string }, command: Command) => {
-      const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
+      const timeoutMs =
+        parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ??
+        resolveTimeoutMs("cli.update-cli", 3 * 60_000);
       const controller = new AbortController();
       const expired = new Error("check-release-timeout");
       const finished = createDeferredCore();

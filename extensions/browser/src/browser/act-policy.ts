@@ -1,4 +1,5 @@
 import {
+  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
@@ -30,7 +31,15 @@ const EXISTING_SESSION_NAVIGATION_GRACE_MS =
   (EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS.at(-1) ?? 0);
 
 export function resolveBrowserNavigationTimeoutMs(timeoutMs?: number): number {
-  return Math.min(120_000, resolveTimerTimeoutMs(timeoutMs, 20_000, 1_000));
+  const fallbackMs = resolveTimeoutMs("plugin.browser.navigation", 20_000);
+  return Math.min(
+    resolveTimeoutMs("plugin.browser.navigation.max", Math.max(120_000, fallbackMs)),
+    resolveTimerTimeoutMs(
+      timeoutMs,
+      fallbackMs,
+      resolveTimeoutMs("plugin.browser.navigation.min", Math.min(1_000, fallbackMs)),
+    ),
+  );
 }
 
 export function normalizeActBoundedNonNegativeMs(
@@ -52,16 +61,36 @@ export function normalizeActBoundedNonNegativeMs(
 }
 
 export function resolveActInteractionTimeoutMs(timeoutMs?: number): number {
+  const fallbackMs = resolveTimeoutMs(
+    "plugin.browser.interaction",
+    ACT_DEFAULT_INTERACTION_TIMEOUT_MS,
+  );
+  const actionMs = resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS);
   return Math.min(
-    ACT_MAX_INTERACTION_TIMEOUT_MS,
-    resolveTimerTimeoutMs(timeoutMs, ACT_DEFAULT_INTERACTION_TIMEOUT_MS, ACT_MIN_TIMEOUT_MS),
+    resolveTimeoutMs(
+      "plugin.browser.interaction.max",
+      Math.max(ACT_MAX_INTERACTION_TIMEOUT_MS, fallbackMs, actionMs),
+    ),
+    resolveTimerTimeoutMs(
+      timeoutMs,
+      fallbackMs,
+      resolveTimeoutMs(
+        "plugin.browser.interaction.min",
+        Math.min(ACT_MIN_TIMEOUT_MS, fallbackMs, actionMs),
+      ),
+    ),
   );
 }
 
 export function resolveActWaitTimeoutMs(timeoutMs?: number): number {
+  const fallbackMs = resolveTimeoutMs("plugin.browser.wait", ACT_DEFAULT_WAIT_TIMEOUT_MS);
   return Math.min(
-    ACT_MAX_WAIT_TIMEOUT_MS,
-    resolveTimerTimeoutMs(timeoutMs, ACT_DEFAULT_WAIT_TIMEOUT_MS, ACT_MIN_TIMEOUT_MS),
+    resolveTimeoutMs("plugin.browser.wait.max", Math.max(ACT_MAX_WAIT_TIMEOUT_MS, fallbackMs)),
+    resolveTimerTimeoutMs(
+      timeoutMs,
+      fallbackMs,
+      resolveTimeoutMs("plugin.browser.interaction.min", Math.min(ACT_MIN_TIMEOUT_MS, fallbackMs)),
+    ),
   );
 }
 
@@ -143,8 +172,25 @@ function resolveLeafExecutionBudgetMs(
       );
     }
     case "evaluate":
-    case "scrollIntoView":
-      return addNavigationGraceMs(resolveActWaitTimeoutMs(parseTimerInteger(request.timeoutMs)));
+    case "scrollIntoView": {
+      const phaseMs =
+        request.kind === "evaluate"
+          ? resolveTimeoutMs("plugin.browser.evaluate", ACT_DEFAULT_WAIT_TIMEOUT_MS)
+          : resolveTimeoutMs("plugin.browser.scroll", ACT_DEFAULT_WAIT_TIMEOUT_MS);
+      return addNavigationGraceMs(
+        Math.min(
+          resolveTimeoutMs("plugin.browser.wait.max", Math.max(ACT_MAX_WAIT_TIMEOUT_MS, phaseMs)),
+          resolveTimerTimeoutMs(
+            parseTimerInteger(request.timeoutMs),
+            phaseMs,
+            resolveTimeoutMs(
+              "plugin.browser.interaction.min",
+              Math.min(ACT_MIN_TIMEOUT_MS, phaseMs),
+            ),
+          ),
+        ),
+      );
+    }
     case "hover":
     case "drag":
     case "select":
@@ -188,7 +234,8 @@ export function resolveExistingSessionActTimeouts(request: BrowserActRequest) {
       ? parseTimerInteger(request.timeoutMs)
       : undefined;
   const timeoutMs = normalizeBrowserTimerDelayMs(
-    requestedTimeoutMs ?? DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+    requestedTimeoutMs ??
+      resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS),
   );
   let actionTimeoutMs = timeoutMs;
   if (request.kind === "wait") {
@@ -229,7 +276,10 @@ function resolveBrowserActExecutionBudgetMs(request: BrowserActRequest): number 
           parseTimerInteger("timeoutMs" in request ? request.timeoutMs : undefined),
         );
   return explicitTimeoutMs === undefined
-    ? Math.max(DEFAULT_BROWSER_ACTION_TIMEOUT_MS, executionBudgetMs)
+    ? Math.max(
+        resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS),
+        executionBudgetMs,
+      )
     : executionBudgetMs;
 }
 
@@ -239,7 +289,7 @@ export function resolveBrowserActRequestTimeoutMs(request: BrowserActRequest): n
   return (
     addTimerTimeoutGraceMs(
       Math.max(resolveBrowserActExecutionBudgetMs(request), existingSessionBudgetMs),
-      BROWSER_ACTION_TRANSPORT_SLACK_MS,
+      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS),
     ) ?? 1
   );
 }

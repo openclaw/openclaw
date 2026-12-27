@@ -39,6 +39,8 @@ export const REMOTE_WORKSPACE_ACCEPTED_TRANSACTION_JS = String.raw`const crypto 
 const fs = require("node:fs");
 const path = require("node:path");
 const action = process.argv[1];
+const lockTimeoutMs = Number(process.argv[4] ?? 540_000);
+if (!Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 2147000000) throw new Error("invalid workspace lock timeout");
 const acceptedActions = ["begin", "apply", "rollback", "recover", "commit", "settle"];
 const mutationActions = [...acceptedActions, "receiver", "reset"];
 if (!acceptedActions.includes(action)) throw new Error("invalid accepted workspace transaction action");

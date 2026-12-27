@@ -1,6 +1,7 @@
 import type { Readable } from "node:stream";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
 import { runOutsideCommandProcessScope, waitForCommandSpawn } from "../../process/exec-spawn.js";
 import { isPlainCommandExitFailure, spawnCommand } from "../../process/exec.js";
@@ -25,7 +26,7 @@ import {
   type SandboxPersistentExecStopped,
 } from "./persistent-exec.types.js";
 
-const CONTROL_TIMEOUT_MS = 30_000;
+const getControlTimeoutMs = () => resolveTimeoutMs("agents.docker-persistent-exec.control", 30_000);
 const START_POLL_INTERVAL_MS = 100;
 const MAX_OUTPUT_CHUNK_BYTES = 1_048_576;
 const ATTEMPT_LABEL = "openclaw.persistentExecAttempt";
@@ -176,7 +177,7 @@ export async function stopDockerPersistentExec(
   const identity = captureCleanupTarget(input);
   return await runOutsideCommandProcessScope(async () => {
     assertCurrent();
-    const signal = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(getControlTimeoutMs());
     const engine = await assertDockerPersistentTargetCurrent(identity.target, signal);
     const identifier =
       identity.containerId ?? dockerPersistentExecContainerName(identity.attemptId);
@@ -211,7 +212,7 @@ export async function listDockerPersistentExecContainers(
   assertCustodyScope(custodyScope);
   const captured = parseDockerPersistentExecTarget(target);
   return await runOutsideCommandProcessScope(async () => {
-    const signal = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(getControlTimeoutMs());
     const engine = await assertDockerPersistentTargetCurrent(captured, signal);
     const listed = await execContainer(
       engine,
@@ -280,7 +281,7 @@ export function createDockerPersistentExecCapability(params: {
           params.assertCurrent();
           preparation.assertCurrent();
         };
-        const assertParentCurrent = async (signal = AbortSignal.timeout(CONTROL_TIMEOUT_MS)) => {
+        const assertParentCurrent = async (signal = AbortSignal.timeout(getControlTimeoutMs())) => {
           assertCurrent();
           const currentSignal = AbortSignal.any([signal, preparation.signal]);
           const engine = await assertDockerPersistentTargetCurrent(target, currentSignal);
@@ -316,7 +317,7 @@ export function createDockerPersistentExecCapability(params: {
           engine,
           target,
           containerId,
-          AbortSignal.any([preparation.signal, AbortSignal.timeout(CONTROL_TIMEOUT_MS)]),
+          AbortSignal.any([preparation.signal, AbortSignal.timeout(getControlTimeoutMs())]),
         );
         assertCurrent();
         if (
@@ -375,7 +376,7 @@ export function createDockerPersistentExecCapability(params: {
             try {
               await withTimeout(
                 Promise.all([transportSettled, ...consumers]),
-                CONTROL_TIMEOUT_MS,
+                getControlTimeoutMs(),
                 "persistent sandbox output drain",
               );
             } catch (error) {
@@ -387,7 +388,7 @@ export function createDockerPersistentExecCapability(params: {
             }
             await withTimeout(
               Promise.allSettled(pendingOutput),
-              CONTROL_TIMEOUT_MS,
+              getControlTimeoutMs(),
               "persistent sandbox pending output settlement",
             );
             confirmed = failureMessage
@@ -420,7 +421,11 @@ export function createDockerPersistentExecCapability(params: {
                 () => pendingOutput.delete(consumed),
                 () => pendingOutput.delete(consumed),
               );
-              await withTimeout(consumed, CONTROL_TIMEOUT_MS, "persistent sandbox output consumer");
+              await withTimeout(
+                consumed,
+                getControlTimeoutMs(),
+                "persistent sandbox output consumer",
+              );
             }
           } catch (error) {
             recordFailure(error);
@@ -446,7 +451,7 @@ export function createDockerPersistentExecCapability(params: {
                 currentEngine,
                 target,
                 containerId,
-                AbortSignal.any([preparation.signal, AbortSignal.timeout(CONTROL_TIMEOUT_MS)]),
+                AbortSignal.any([preparation.signal, AbortSignal.timeout(getControlTimeoutMs())]),
               );
               assertCurrent();
               if (phase !== "starting" || !current || current.status !== "created") {
@@ -499,7 +504,7 @@ export function createDockerPersistentExecCapability(params: {
               );
               await withTimeout(
                 waitForCommandSpawn(started),
-                CONTROL_TIMEOUT_MS,
+                getControlTimeoutMs(),
                 "persistent sandbox transport admission",
               );
               const output = started.nodeChildProcess.stdout;
@@ -514,10 +519,10 @@ export function createDockerPersistentExecCapability(params: {
                 () =>
                   startupController?.abort(
                     new Error(
-                      `Persistent sandbox command did not start within ${CONTROL_TIMEOUT_MS}ms.`,
+                      `Persistent sandbox command did not start within ${getControlTimeoutMs()}ms.`,
                     ),
                   ),
-                CONTROL_TIMEOUT_MS,
+                getControlTimeoutMs(),
               );
               try {
                 for (;;) {

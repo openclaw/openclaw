@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseTextPrefix } from "../infra/http-body.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
@@ -18,7 +19,7 @@ export async function withLocalServiceResponseDiagnostics(
   try {
     const prefix = await readResponseTextPrefix(response.clone(), ERROR_BODY_MAX_BYTES, {
       signal: signal ?? undefined,
-      chunkTimeoutMs: 10_000,
+      chunkTimeoutMs: resolveTimeoutMs("agents.provider-local-service-response.chunk", 10_000),
     });
     if (prefix.truncated || signal?.aborted) {
       return response;

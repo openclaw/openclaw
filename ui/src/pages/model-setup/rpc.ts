@@ -4,6 +4,7 @@ import type {
   SystemAgentSetupDetectResult,
   SystemAgentSetupVerifyResult,
 } from "../../api/types.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { ModelSetupConnection } from "./first-run-setup.ts";
 import { captureModelSetupResult, type ModelSetupTaskResult } from "./model-setup-task-result.ts";
 import { MODEL_SETUP_DETECT_TIMEOUT_MS, MODEL_SETUP_VERIFY_TIMEOUT_MS } from "./state.ts";
@@ -59,16 +60,17 @@ export function createModelSetupDetectRequest(options: {
     }
     const hello = options.getHello();
     const params = agentId ? { agentId } : {};
+    const timeoutMs = resolveUiTimeoutMs("ui.model-setup.detect", MODEL_SETUP_DETECT_TIMEOUT_MS);
     const detection = captureModelSetupResult(client, () =>
       client.request<SystemAgentSetupDetectResult>("openclaw.setup.detect", params, {
-        timeoutMs: MODEL_SETUP_DETECT_TIMEOUT_MS,
+        timeoutMs,
         signal,
       }),
     );
     if (withOptions) {
       void client
         .request<SystemAgentSetupDetectResult>("openclaw.setup.options", params, {
-          timeoutMs: MODEL_SETUP_DETECT_TIMEOUT_MS,
+          timeoutMs,
           signal,
         })
         .then(
@@ -94,7 +96,10 @@ export function createModelSetupVerifyRequest() {
           client.request<SystemAgentSetupVerifyResult>(
             "openclaw.setup.verify",
             { ...(agentId ? { agentId } : {}), ...(modelTarget ? { modelTarget } : {}) },
-            { timeoutMs: MODEL_SETUP_VERIFY_TIMEOUT_MS, signal },
+            {
+              timeoutMs: resolveUiTimeoutMs("ui.model-setup.verify", MODEL_SETUP_VERIFY_TIMEOUT_MS),
+              signal,
+            },
           ),
         )
       : undefined,

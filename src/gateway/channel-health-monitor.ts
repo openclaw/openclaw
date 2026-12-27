@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { settlesWithin } from "../shared/settle-within.js";
@@ -14,7 +15,8 @@ const log = createSubsystemLogger("gateway/health-monitor");
 const DEFAULT_CHECK_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_MONITOR_STARTUP_GRACE_MS = 60_000;
 const DEFAULT_COOLDOWN_CYCLES = 2;
-const CHANNEL_HEALTH_MONITOR_HANDOFF_TIMEOUT_MS = 5_000;
+const getChannelHealthMonitorHandoffTimeoutMs = () =>
+  resolveTimeoutMs("gateway.channel-health-monitor.handoff", 5_000);
 
 export type ChannelHealthMonitor = {
   stop: () => void;
@@ -176,10 +178,10 @@ export function startChannelHealthMonitor(params: {
     if (!check) {
       return;
     }
-    if (!(await settlesWithin(check, CHANNEL_HEALTH_MONITOR_HANDOFF_TIMEOUT_MS))) {
+    if (!(await settlesWithin(check, getChannelHealthMonitorHandoffTimeoutMs()))) {
       shutdown();
       log.warn(
-        `health-monitor handoff exceeded ${CHANNEL_HEALTH_MONITOR_HANDOFF_TIMEOUT_MS}ms; abandoning delayed restart`,
+        `health-monitor handoff exceeded ${getChannelHealthMonitorHandoffTimeoutMs()}ms; abandoning delayed restart`,
       );
     }
   };

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { readFileWindowFully } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -409,7 +410,10 @@ export async function listClaudeSessionCatalog(params: {
               ...(query.search ? { searchTerm: query.search } : {}),
               ...(query.cursors?.[hostId] !== undefined ? { cursor: query.cursors[hostId] } : {}),
             },
-            timeoutMs: NODE_INVOKE_TIMEOUT_MS,
+            timeoutMs: resolveTimeoutMs(
+              "plugin.anthropic.session-catalog-node",
+              NODE_INVOKE_TIMEOUT_MS,
+            ),
             scopes: ["operator.write"],
             signal: params.signal,
           });
@@ -422,9 +426,16 @@ export async function listClaudeSessionCatalog(params: {
         );
       publishSessionCatalogHost(params, eventualHost);
       try {
-        return await withTimeout(eventualHost, NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS, {
-          message: "paired node Claude session catalog timed out",
-        });
+        return await withTimeout(
+          eventualHost,
+          resolveTimeoutMs(
+            "plugin.anthropic.session-catalog-list",
+            NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS,
+          ),
+          {
+            message: "paired node Claude session catalog timed out",
+          },
+        );
       } catch {
         return unavailable;
       }
@@ -481,7 +492,7 @@ export async function readClaudeSessionTranscript(params: {
       limit: params.limit,
       ...(cursor !== undefined ? { cursor } : {}),
     },
-    timeoutMs: NODE_INVOKE_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.anthropic.session-catalog-node", NODE_INVOKE_TIMEOUT_MS),
     scopes: ["operator.write"],
   });
   const page = unwrapNodePayload(raw);
@@ -564,7 +575,7 @@ export async function resolveNodeClaudeRecord(params: {
         searchTerm: params.threadId,
         ...(cursor ? { cursor } : {}),
       },
-      timeoutMs: NODE_INVOKE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.anthropic.session-catalog-node", NODE_INVOKE_TIMEOUT_MS),
       scopes: ["operator.write"],
     });
     const page = parseCatalogPage(unwrapNodePayload(raw));

@@ -248,9 +248,13 @@ describe("openrouter video generation provider", () => {
     ]);
 
     const rows = await listOpenRouterVideoModelCatalog(
-      catalogContext(customConfig(requestOverrides)),
+      catalogContext({
+        ...customConfig(requestOverrides),
+        timeouts: { "plugin.openrouter.media-model-catalog": 75_000 },
+      }),
     );
 
+    expect(fetchMock.mock.calls[0]?.[2]).toBe(75_000);
     expectFetchUrl(0, `${CUSTOM_BASE}/videos/models`, "models");
     expect(requireFetchCallHeaders(0).get("authorization")).toBe("Bearer resolved-openrouter-key");
     expect(requireFetchCallHeaders(0).get("x-openrouter-catalog")).toBe("enabled");
@@ -505,6 +509,25 @@ describe("openrouter video generation provider", () => {
     );
   });
 
+  it("applies distinct HTTP and polling budgets to a pending video", async () => {
+    postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    fetchMock
+      .mockResolvedValueOnce(releasedJson(pendingVideoJob()))
+      .mockResolvedValueOnce(releasedJson(completedVideoJob()))
+      .mockResolvedValueOnce(releasedVideo());
+    await generateVideo({
+      cfg: {
+        timeouts: {
+          "plugin.openrouter.video-http": 90_000,
+          "plugin.openrouter.video-poll": 720_000,
+        },
+      },
+    });
+    expect(requirePostJsonParams().timeoutMs).toBe(90_000);
+    expect(fetchMock.mock.calls.map((call) => call[2])).toEqual([90_000, 90_000, 90_000]);
+    expect(waitMock.mock.calls[0]?.[0].deadline.timeoutMs).toBe(720_000);
+  });
+
   it("submits OpenRouter video jobs, polls completion, and downloads the result", async () => {
     postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
     for (const status of ["queued", "pending", "in_progress", "processing", "running"]) {
@@ -561,6 +584,8 @@ describe("openrouter video generation provider", () => {
     });
 
     const postParams = requirePostJsonParams();
+    expect(postParams.timeoutMs).toBeGreaterThan(60_000);
+    expect(postParams.timeoutMs).toBeLessThanOrEqual(120_000);
     expect(postParams.url).toBe(`${LEGACY_BASE}/videos`);
     expect(postParams.allowPrivateNetwork).toBe(false);
     expect(postParams.body).toEqual({

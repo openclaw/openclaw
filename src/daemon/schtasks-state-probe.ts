@@ -2,6 +2,7 @@ import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import fs from "node:fs/promises";
 import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode, isErrno } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
@@ -70,8 +71,17 @@ function queryTaskScheduler(
     return expired;
   }
   let probeTimeoutMs = Math.min(
-    resolvePositiveTimerTimeoutMs(timeoutMs, WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS),
-    WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+    resolvePositiveTimerTimeoutMs(
+      timeoutMs,
+      resolveTimeoutMs(
+        "infra.windows-powershell-cold-spawn",
+        WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+      ),
+    ),
+    resolveTimeoutMs(
+      "infra.windows-powershell-cold-spawn",
+      WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+    ),
   );
   const encodedTaskName = Buffer.from(taskName ?? "", "utf8").toString("base64");
   const readTask = checkUpdateAccess
@@ -337,12 +347,20 @@ export function prepareScheduledTaskSettlement(taskName: string) {
     end: () => Promise<void>,
   ): Promise<ScheduledTaskSettlement> => {
     let ended = false;
-    const deadline = monotonicDeadlineAfter(GATEWAY_SERVICE_STOP_TIMEOUT_MS);
+    const deadline = monotonicDeadlineAfter(
+      resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS),
+    );
     for (;;) {
       const remaining = Math.max(1, remainingMonotonicMs(deadline));
       const task = probeScheduledTaskState(
         taskName,
-        Math.min(WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS, remaining),
+        Math.min(
+          resolveTimeoutMs(
+            "infra.windows-powershell-cold-spawn",
+            WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+          ),
+          remaining,
+        ),
       );
       assertCurrent();
       if (task.status === "found" && task.lastRunTime) {

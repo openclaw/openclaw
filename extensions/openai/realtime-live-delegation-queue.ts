@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 const INPUT_WAIT_MS = 15_000;
 const MAX_PENDING_DELEGATIONS = 32;
 const MAX_SESSION_DELEGATIONS = 4_096;
@@ -38,18 +39,21 @@ export class OpenAILiveDelegationQueue {
     if (!this.claim(id)) {
       return;
     }
-    const timeout = setTimeout(() => {
-      this.pending.delete(id);
-      if (this.stopped || !this.options.isActive()) {
-        return;
-      }
-      try {
-        this.options.onExpired(id);
-      } catch {
-        this.stop();
-        this.options.onError(new Error("GPT-Live could not request missing delegation input"));
-      }
-    }, INPUT_WAIT_MS).unref();
+    const timeout = setTimeout(
+      () => {
+        this.pending.delete(id);
+        if (this.stopped || !this.options.isActive()) {
+          return;
+        }
+        try {
+          this.options.onExpired(id);
+        } catch {
+          this.stop();
+          this.options.onError(new Error("GPT-Live could not request missing delegation input"));
+        }
+      },
+      resolveTimeoutMs("plugin.openai.realtime-delegation-input", INPUT_WAIT_MS),
+    ).unref();
     this.pending.set(id, timeout);
     this.resume();
   }

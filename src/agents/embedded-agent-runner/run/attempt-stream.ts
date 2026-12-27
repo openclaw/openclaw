@@ -1,5 +1,6 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
@@ -380,7 +381,11 @@ export function installEmbeddedAttemptStreamGuards(
     api: attempt.model.api,
     transport: effectiveAgentTransport,
     requestTimeoutMs:
-      idleTimeoutMs || Math.min(attempt.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
+      idleTimeoutMs ||
+      Math.min(
+        attempt.timeoutMs,
+        resolveTimeoutMs("infra.undici-stream", DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
+      ),
     ...(attempt.contextWindowInfo?.tokens
       ? { contextTokenBudget: attempt.contextWindowInfo.tokens }
       : {}),

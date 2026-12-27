@@ -10,6 +10,7 @@ import {
   sanitizeChatDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
+import { resolveAcpxOperationTimeoutMs } from "./config.js";
 import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
 
 const COMMAND = "acpx";
@@ -35,6 +36,11 @@ export function createAcpxNativeSessionCommand(params: {
   api: OpenClawPluginApi;
   agents: ReadonlyMap<string, AcpxSessionAgent>;
 }): OpenClawPluginCommandDefinition {
+  function commandBudget(ctx: PluginCommandContext) {
+    const timeoutMs = resolveAcpxOperationTimeoutMs(params.api.pluginConfig, ctx.config);
+    return { signal: AbortSignal.timeout(timeoutMs), timeoutMs };
+  }
+
   async function resolveChat(ctx: PluginCommandContext, args: string[]) {
     const flag = args.indexOf("--agent");
     const requested = flag < 0 ? undefined : (args[flag + 1] ?? "");
@@ -89,7 +95,7 @@ export function createAcpxNativeSessionCommand(params: {
       return resolved;
     }
     const { agent, chat, rest, agentFlag } = resolved;
-    const signal = AbortSignal.timeout(120_000);
+    const budget = commandBudget(ctx);
     const needle = rest.join(" ").trim().toLowerCase();
     const sessions: AcpAgentSessionInfo[] = [];
     let cursor: string | undefined;
@@ -97,8 +103,8 @@ export function createAcpxNativeSessionCommand(params: {
     do {
       let page: AcpAgentSessionPage;
       try {
-        signal.throwIfAborted();
-        page = await agent.controls.list(chat, signal, cursor);
+        budget.signal.throwIfAborted();
+        page = await agent.controls.list(chat, budget, cursor);
       } catch (error) {
         if (sessions.length === 0) {
           throw error;
@@ -167,7 +173,7 @@ export function createAcpxNativeSessionCommand(params: {
       return `A turn is running in this chat. Run /${COMMAND} resume again when it finishes.`;
     }
     const sessionId = fork
-      ? (await agent.controls.fork(chat, target, AbortSignal.timeout(120_000))).sessionId
+      ? (await agent.controls.fork(chat, target, commandBudget(ctx))).sessionId
       : target;
     ctx.assertOwnerCurrent?.();
     try {

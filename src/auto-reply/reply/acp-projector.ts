@@ -8,6 +8,7 @@ import { resolveAcpToolTerminalOutcome } from "../../acp/tool-status.js";
 import { EmbeddedBlockChunker } from "../../agents/embedded-agent-block-chunker.js";
 import { createVerifiedConversationContextStreamFilter } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
 import { formatToolSummary, resolveToolDisplay } from "../../agents/tool-display.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
 import { truncateUtf16WithEllipsis as truncateText } from "../../shared/text-truncate.js";
@@ -77,7 +78,7 @@ export function createAcpReplyProjector(params: {
       );
       hasAcceptedSourceBlock ||= accepted && Boolean(payload.text?.trim());
     },
-    timeoutMs: ACP_BLOCK_REPLY_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("auto-reply.acp-block-reply", ACP_BLOCK_REPLY_TIMEOUT_MS),
     coalescing: isLive ? undefined : streaming.coalescing,
   });
   const chunker = new EmbeddedBlockChunker(

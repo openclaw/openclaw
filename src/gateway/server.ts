@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
@@ -40,7 +41,9 @@ async function closeWithRuntimeCleanup(
   try {
     const pending = measureGatewayCloseStep(`shutdown.${name}`, run);
     const budget = getProcessCleanupBudget();
-    const graceMs = budget ? Math.max(0, budget.deadline - performance.now()) : 5_000;
+    const graceMs = budget
+      ? Math.max(0, budget.deadline - performance.now())
+      : resolveTimeoutMs("gateway.close-with-runtime-cleanup", 5_000);
     if (!options?.exitAfterClose) {
       await pending;
     } else if (!(await settlesWithin(pending, graceMs))) {

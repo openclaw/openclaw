@@ -3,6 +3,7 @@ import {
   PresenceQueryResultSchema,
   type PresenceQueryResult,
 } from "../../../packages/gateway-protocol/src/schema/presence.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { bindActiveOperatorTurnAuthority } from "../cron-creator-authority-context.js";
 import { jsonResult, type AnyAgentTool } from "./common.js";
 import { bindAgentToolGatewayRequest } from "./in-process-gateway.js";
@@ -31,7 +32,7 @@ export function createPresenceTool(options?: {
         params,
         signal,
         assertDispatchCurrent: assertSourceCurrent,
-        timeoutMs: PRESENCE_QUERY_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("agents.presence-query", PRESENCE_QUERY_TIMEOUT_MS),
       });
       assertSourceCurrent();
       return jsonResult(result);

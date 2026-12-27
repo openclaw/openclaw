@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readLiveQaChannelAccounts } from "../../shared/live-channel-status.js";
@@ -20,7 +21,6 @@ type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 type FlowPreparationInput = Parameters<NonNullable<AdapterDefinition["prepareFlow"]>>[0];
 type MatrixQaHarness = Awaited<ReturnType<typeof startMatrixQaHarness>>;
 
-const MATRIX_QA_PREPARATION_TIMEOUT_MS = 60_000;
 const MATRIX_QA_PATCH_BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MATRIX_QA_PATCH_UNCHANGED = Symbol("matrix-qa-patch-unchanged");
 
@@ -134,17 +134,23 @@ function createMatrixQaConfigPatch(
 }
 
 async function patchGatewayConfig(params: {
+  cfg: OpenClawConfig;
   deadlineMs: number;
   gateway: FlowPreparationInput["gateway"];
   patch: Record<string, unknown>;
   replacePaths?: string[];
 }) {
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.qa-lab.matrix.scenario.config-rpc",
+    60_000,
+    params.cfg,
+  );
   const snapshot = (await params.gateway.call(
     "config.get",
     {},
     {
       deadlineMs: params.deadlineMs,
-      timeoutMs: 60_000,
+      timeoutMs,
     },
   )) as {
     hash?: string;
@@ -160,7 +166,7 @@ async function patchGatewayConfig(params: {
       ...(params.replacePaths?.length ? { replacePaths: params.replacePaths } : {}),
       restartDelayMs: 0,
     },
-    { deadlineMs: params.deadlineMs, timeoutMs: 60_000 },
+    { deadlineMs: params.deadlineMs, timeoutMs },
   )) as MatrixQaConfigPatchResult;
   return result.noop === true ? { ...result, hash: snapshot.hash } : result;
 }
@@ -204,11 +210,17 @@ export async function waitForMatrixAccountReady(params: {
 }
 
 async function waitForGatewayConfigApplied(params: {
+  cfg: OpenClawConfig;
   deadline: number;
   expectedHash: string;
   gateway: FlowPreparationInput["gateway"];
 }) {
   const deadline = params.deadline;
+  const requestMs = resolveTimeoutMs(
+    "plugin.qa-lab.matrix.scenario.config-revision",
+    5_000,
+    params.cfg,
+  );
   let lastStatus: MatrixQaConfigApplyStatus | undefined;
   let remainingMs: number;
   while ((remainingMs = deadline - Date.now()) > 0) {
@@ -216,7 +228,7 @@ async function waitForGatewayConfigApplied(params: {
       const status = (await params.gateway.call(
         "config.get",
         {},
-        { deadlineMs: params.deadline, timeoutMs: Math.min(5_000, remainingMs) },
+        { deadlineMs: params.deadline, timeoutMs: Math.min(requestMs, remainingMs) },
       )) as MatrixQaConfigApplyStatus;
       lastStatus = status;
       if (
@@ -264,15 +276,23 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
   resetObserverState();
 
   const prepareFlow = async (input: FlowPreparationInput) => {
-    const preparationDeadline =
-      Date.now() + Math.max(input.timeoutMs, MATRIX_QA_PREPARATION_TIMEOUT_MS);
+    const startedAt = Date.now();
+    const resolvePreparationTimeoutMs = (cfg?: OpenClawConfig) =>
+      Math.max(
+        input.timeoutMs,
+        resolveTimeoutMs("plugin.qa-lab.matrix.scenario.prepare-minimum", 60_000, cfg),
+      );
     const configOverrides = readMatrixConfigOverrides(input.config);
     const configSnapshot = (await input.gateway.call(
       "config.get",
       {},
       {
-        deadlineMs: preparationDeadline,
-        timeoutMs: 60_000,
+        deadlineMs: startedAt + resolvePreparationTimeoutMs(baselineConfig),
+        timeoutMs: resolveTimeoutMs(
+          "plugin.qa-lab.matrix.scenario.config-rpc",
+          60_000,
+          baselineConfig,
+        ),
       },
     )) as {
       config?: OpenClawConfig;
@@ -280,6 +300,8 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
     if (!configSnapshot.config) {
       throw new Error("Matrix QA scenario requires config.get config");
     }
+    const preparationTimeoutMs = resolvePreparationTimeoutMs(configSnapshot.config);
+    const preparationDeadline = startedAt + preparationTimeoutMs;
     baselineConfig ??= structuredClone(configSnapshot.config);
     const currentConfig = groupsBeforeE2eeIsolation
       ? structuredClone(configSnapshot.config)
@@ -314,6 +336,7 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
       }).catch(() => [])
     ).find((account) => account.accountId === params.accountId)?.lastStartAt;
     const patchResult = await patchGatewayConfig({
+      cfg: currentConfig,
       deadlineMs: preparationDeadline,
       gateway: input.gateway,
       patch: gatewayPatch.patch,
@@ -326,6 +349,7 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
       throw new Error("Matrix QA config patch returned no persisted hash");
     }
     await waitForGatewayConfigApplied({
+      cfg: currentConfig,
       deadline: preparationDeadline,
       expectedHash: patchResult.hash,
       gateway: input.gateway,
@@ -353,6 +377,7 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
         gateway: input.gateway,
       });
     const scenarioContext: MatrixQaScenarioContext = {
+      timeouts: currentConfig.timeouts,
       baseUrl: params.harness.baseUrl,
       canary,
       driverAccessToken: params.provisioning.driver.accessToken,
@@ -439,7 +464,14 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
         try {
           await params.harness.restartService();
           await waitGatewayAccountReady(params.accountId, {
-            timeoutMs: Math.max(input.timeoutMs, 90_000),
+            timeoutMs: Math.max(
+              input.timeoutMs,
+              resolveTimeoutMs(
+                "plugin.qa-lab.matrix.scenario.restart-ready-minimum",
+                90_000,
+                currentConfig,
+              ),
+            ),
           });
         } finally {
           params.onTransportInterruptionStateChange?.(false);
@@ -463,7 +495,7 @@ export function createMatrixQaScenarioEnvironment(params: MatrixQaScenarioEnviro
     if (input.config.matrixRequireCanary === true && !canary) {
       canary = await runMatrixQaCanary({
         ...scenarioContext,
-        timeoutMs: Math.max(input.timeoutMs, MATRIX_QA_PREPARATION_TIMEOUT_MS),
+        timeoutMs: preparationTimeoutMs,
       });
     }
     scenarioContext.canary = canary;

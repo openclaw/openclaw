@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   activateMcpLoopbackClientGrantCapture,
@@ -488,7 +489,10 @@ export async function openHarnessToolLoopback(params: {
         (closed ??= (async () => {
           try {
             const idle = await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
-              timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
+              timeoutMs: resolveTimeoutMs(
+                "agents.cli-mcp-delivery-drain-grace",
+                CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
+              ),
             });
             if (!idle && possibleSends > 0) {
               facts.didSendViaMessagingTool = true;

@@ -1,6 +1,7 @@
 import type { Worker } from "node:worker_threads";
 import { toErrorObject, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createCpuTrackedWorker,
   createPluginRuntimeProcessEntrypoint,
@@ -164,7 +165,10 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       request.reject(error);
     }
     this.requests.clear();
-    this.closeTimer = setTimeout(() => void this.worker.terminate(), 2_000);
+    this.closeTimer = setTimeout(
+      () => void this.worker.terminate(),
+      resolveTimeoutMs("plugin.openai.quicksilver-peer-close", 2_000),
+    );
     this.closeTimer.unref();
     this.post({ type: "close" });
     this.worker.unref();

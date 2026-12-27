@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import type {
@@ -69,7 +70,10 @@ export async function runDurableControlCommand(
       exactEnv: true,
       cleanupOwnership: "external",
       stdinMode: "pipe-closed",
-      timeoutMs: 15_000,
+      timeoutMs: resolveTimeoutMs(
+        "agents.bash-process-durable-supervisor.durable-control-command",
+        15_000,
+      ),
       maxCapturedOutputChars: MAX_OUTPUT,
       ...options,
     });

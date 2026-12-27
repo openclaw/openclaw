@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import {
   isAgentsApiTerminalTurn,
   type AgentsApiClient,
@@ -7,6 +9,7 @@ import {
 } from "./agentsapi-client.js";
 
 export function createAgentsApiSessionHistory(options: {
+  config?: OpenClawConfig;
   sessionId: string;
   cleanupClient: AgentsApiClient;
   getBaselineTurnId: () => string | undefined;
@@ -106,7 +109,9 @@ export function createAgentsApiSessionHistory(options: {
     readSignal.throwIfAborted();
   };
   const readUsageTurns = async () => {
-    const usageSignal = AbortSignal.timeout(5_000);
+    const usageSignal = AbortSignal.timeout(
+      resolveTimeoutMs("plugin.agentsapi.usage-read", 5_000, options.config),
+    );
     let turns: Turn[] = [];
     try {
       while (true) {

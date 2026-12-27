@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { asSafeIntegerInRange } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import { readPositiveIntegerParam, readStringParam } from "openclaw/plugin-sdk/param-readers";
 import type {
   AnyAgentTool,
@@ -13,14 +17,7 @@ import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 
-const READ_TIMEOUT_MS = 30_000;
-const CREATE_TIMEOUT_MS = 20 * 60_000;
-const STOP_TIMEOUT_MS = 10 * 60_000;
 const MAX_COMMAND_TIMEOUT_MS = 600_000;
-
-function commandGatewayTimeoutMs(timeoutMs?: number): number {
-  return 30 * 60_000 + (timeoutMs ?? 120_000) + 15_000;
-}
 
 type CrabboxEnvironment = {
   id: string;
@@ -151,6 +148,25 @@ function operationId(
 
 export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): AnyAgentTool | null {
   const config = () => context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config;
+  const readTimeoutMs = () => resolveTimeoutMs("plugin.crabbox.tool.read", 30_000, config());
+  const createTimeoutMs = () =>
+    resolveTimeoutMs("plugin.crabbox.tool.create", 20 * 60_000, config());
+  const stopTimeoutMs = () => resolveTimeoutMs("plugin.crabbox.tool.stop", 10 * 60_000, config());
+  const processTimeoutMs = () =>
+    resolveTimeoutMs("plugin.crabbox.tool.process-control", 60_000, config());
+  const commandTimeoutMs = (explicit?: number) =>
+    explicit ??
+    (Math.min(
+      MAX_COMMAND_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.crabbox.tool.command", 0, config()),
+    ) ||
+      undefined);
+  const commandGatewayTimeoutMs = (timeoutMs?: number) =>
+    Math.min(
+      MAX_TIMER_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.crabbox.tool.command-overhead", 30 * 60_000 + 15_000, config()) +
+        (timeoutMs ?? 120_000),
+    );
   const profiles = () =>
     Object.entries(config()?.cloudWorkers?.profiles ?? {}).filter(
       ([, profile]) => profile.provider === "crabbox",
@@ -167,15 +183,23 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
         return undefined;
       }
       if (rawArgs.action === "create") {
-        return READ_TIMEOUT_MS + CREATE_TIMEOUT_MS;
+        return Math.min(MAX_TIMER_TIMEOUT_MS, readTimeoutMs() + createTimeoutMs());
       }
       if (rawArgs.action === "stop") {
-        return STOP_TIMEOUT_MS;
+        return stopTimeoutMs();
       }
       if (rawArgs.action === "exec") {
         return commandGatewayTimeoutMs(
-          asSafeIntegerInRange(rawArgs.timeoutMs, { min: 1, max: MAX_COMMAND_TIMEOUT_MS }),
+          commandTimeoutMs(
+            asSafeIntegerInRange(rawArgs.timeoutMs, { min: 1, max: MAX_COMMAND_TIMEOUT_MS }),
+          ),
         );
+      }
+      if (rawArgs.action === "status") {
+        return resolveTimeoutMs("plugin.crabbox.tool.read", 0, config()) || undefined;
+      }
+      if (rawArgs.action === "process_status" || rawArgs.action === "process_stop") {
+        return resolveTimeoutMs("plugin.crabbox.tool.process-control", 0, config()) || undefined;
       }
       return undefined;
     },
@@ -253,7 +277,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
         }>(
           "environments.session.status",
           {},
-          { timeoutMs: READ_TIMEOUT_MS, scopes: ["operator.read"] },
+          { timeoutMs: readTimeoutMs(), scopes: ["operator.read"] },
         );
         const result = await gateway.request<{
           attachment: CrabboxAttachment;
@@ -268,7 +292,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
             ...(machineClass ? { machineClass } : {}),
             ...(presentation ? { presentation } : {}),
           },
-          { timeoutMs: CREATE_TIMEOUT_MS, scopes: ["operator.admin"] },
+          { timeoutMs: createTimeoutMs(), scopes: ["operator.admin"] },
         );
         return textResult(
           `${result.reused ? "Reusing" : "Created"} Crabbox ${result.attachment.environmentId}.\n${crabboxEnvironmentText(result.environment)}`,
@@ -279,7 +303,10 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
         const result = await gateway.request<
           | { attachment: null }
           | { attachment: CrabboxAttachment; closed: boolean; environment: CrabboxEnvironment }
-        >("environments.session.status", target, { timeoutMs: 30_000, scopes: ["operator.read"] });
+        >("environments.session.status", target, {
+          timeoutMs: readTimeoutMs(),
+          scopes: ["operator.read"],
+        });
         if (!result.attachment) {
           return textResult(
             "No Crabbox is attached to this conversation. Use action=create to create one.",
@@ -296,7 +323,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
         const result = await gateway.request<{ stopped: true; environment?: CrabboxEnvironment }>(
           "environments.session.destroy",
           target,
-          { timeoutMs: STOP_TIMEOUT_MS, scopes: ["operator.admin"] },
+          { timeoutMs: stopTimeoutMs(), scopes: ["operator.admin"] },
         );
         return textResult(
           result.environment
@@ -311,9 +338,11 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
           throw new Error("argv must be a non-empty array of strings");
         }
         const input = readStringParam(params, "input", { trim: false, allowEmpty: true });
-        const timeoutMs = readPositiveIntegerParam(params, "timeoutMs", {
-          max: MAX_COMMAND_TIMEOUT_MS,
-        });
+        const timeoutMs = commandTimeoutMs(
+          readPositiveIntegerParam(params, "timeoutMs", {
+            max: MAX_COMMAND_TIMEOUT_MS,
+          }),
+        );
         if (params.background !== undefined && typeof params.background !== "boolean") {
           throw new Error("background must be a boolean");
         }
@@ -367,7 +396,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
               action: action === "process_status" ? "status" : "stop",
               processId,
             },
-            { timeoutMs: 60_000, scopes: ["operator.admin"] },
+            { timeoutMs: processTimeoutMs(), scopes: ["operator.admin"] },
           ),
         );
       }

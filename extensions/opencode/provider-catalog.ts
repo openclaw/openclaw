@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOpenAICompatibleLiveModels,
@@ -74,7 +75,9 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
   metadataEndpoint: OPENCODE_UPSTREAM_CATALOG_ENDPOINT,
   modelsEndpoint: OPENCODE_ZEN_MODELS_ENDPOINT,
   anthropicBaseUrl: OPENCODE_ZEN_ANTHROPIC_BASE_URL,
-  timeoutMs: OPENCODE_ZEN_MODELS_TIMEOUT_MS,
+  get timeoutMs() {
+    return resolveTimeoutMs("plugin.opencode.model-discovery", OPENCODE_ZEN_MODELS_TIMEOUT_MS);
+  },
   ttlMs: OPENCODE_ZEN_MODELS_CACHE_TTL_MS,
   auditContext: "opencode-zen-model-discovery",
   starterModelAuditContext: "opencode-zen-onboarding-model-discovery",

@@ -10,6 +10,7 @@ import {
   selectLiveRuntimeConfig,
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
@@ -306,7 +307,7 @@ export function createOpenClawDelegateToolsForRun(
           try {
             signal?.throwIfAborted();
             options.assertInvocationCurrent?.();
-            const deadline = Date.now() + 15_000;
+            const deadline = Date.now() + resolveTimeoutMs("agents.openclaw-delegate-tool", 15_000);
             for (;;) {
               const snapshot = await readConfigFileSnapshot();
               if (

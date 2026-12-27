@@ -1,4 +1,5 @@
 import { safeParseJson } from "@openclaw/normalization-core";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 
@@ -188,7 +189,10 @@ type QuickFirewallPayload = {
 async function runBestEffortCommand(argv: string[]): Promise<string | null> {
   try {
     const result = await runCommandWithTimeout(argv, {
-      timeoutMs: WINDOWS_GATEWAY_FIREWALL_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "infra.windows-gateway-firewall",
+        WINDOWS_GATEWAY_FIREWALL_TIMEOUT_MS,
+      ),
       maxOutputBytes: DEFAULT_OUTPUT_BYTES,
     });
     if ((result.stdoutTruncatedBytes ?? 0) > 0 || (result.stderrTruncatedBytes ?? 0) > 0) {

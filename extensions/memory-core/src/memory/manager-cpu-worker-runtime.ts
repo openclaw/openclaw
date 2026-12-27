@@ -1,5 +1,8 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { resolveStateDir } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  resolveStateDir,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { ensureSqliteLibrarySelected } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import type {
   SessionEntryStream,
@@ -7,6 +10,7 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { readTranscriptStatsBatchReadOnlySync } from "openclaw/plugin-sdk/memory-core-host-transcript-stats";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import type {
   MemoryOriginReadFilters,
@@ -387,6 +391,7 @@ export async function prepareSessionIndexInWorker(
   input: SessionIndexPreparation,
   streamExport: (stream: SessionEntryStream) => Promise<SessionEntrySummary | null>,
   signal?: AbortSignal,
+  cfg?: OpenClawConfig,
 ): Promise<{ chunks: IndexedMemoryChunk[] } | null> {
   signal?.throwIfAborted();
   const chunks: IndexedMemoryChunk[] = [];
@@ -395,10 +400,13 @@ export async function prepareSessionIndexInWorker(
   const startIndexing = () => {
     if (!indexed) {
       signal?.throwIfAborted();
-      indexed = chunkSessionPages(input, handoff, chunks, signal).catch((error: unknown) => {
-        handoff.abort(error);
-        throw error;
-      });
+      const timeoutMs = resolveTimeoutMs("plugin.memory-core.session-index-page", 60_000, cfg);
+      indexed = chunkSessionPages(input, handoff, chunks, timeoutMs, signal).catch(
+        (error: unknown) => {
+          handoff.abort(error);
+          throw error;
+        },
+      );
       indexed.catch(() => undefined);
     }
     return indexed;
@@ -437,6 +445,7 @@ async function chunkSessionPages(
   input: SessionIndexPreparation,
   handoff: SessionIndexPageHandoff,
   chunks: IndexedMemoryChunk[],
+  timeoutMs: number,
   signal?: AbortSignal,
 ) {
   const result = await sessionIndexing.run(
@@ -456,7 +465,7 @@ async function chunkSessionPages(
         if (page.reset) {
           chunks.length = 0;
         }
-        return { input: page, timeoutMs: 60_000 };
+        return { input: page, timeoutMs };
       },
     },
   );

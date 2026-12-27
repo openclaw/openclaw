@@ -381,6 +381,7 @@ export function registerCodexSessionCatalog(params: {
     read: async (request) => {
       const { agentId, source, control } = await bindRequest(request);
       return await readCodexSessionTranscript({
+        config: params.getRuntimeConfig(),
         agentId,
         runtime: params.api.runtime,
         control,

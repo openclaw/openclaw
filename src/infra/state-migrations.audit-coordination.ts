@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withOpenClawStateLease } from "../state/openclaw-state-lease.js";
 
 const LEGACY_AUDIT_COORDINATION_SCOPE = "migration.legacy-audit";
@@ -16,7 +17,7 @@ export function withLegacyAuditMigrationLease<T>(
         options: { env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } },
       },
       leaseMs: 60_000,
-      waitMs: 5_000,
+      waitMs: resolveTimeoutMs("infra.state-migrations-audit-coordination.wait", 5_000),
       leaseLabel: "legacy audit migration lease",
       operationLabel: "migration.legacy-audit.lease",
     },

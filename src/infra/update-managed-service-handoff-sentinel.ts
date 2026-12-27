@@ -1,4 +1,5 @@
 import { createConfigIO } from "../config/io.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { callGateway } from "../gateway/call.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -151,7 +152,10 @@ export async function executeInstalledHandoffSentinelOperation(
         ...snapshot.config,
         gateway: { ...snapshot.config.gateway, mode: "local", port: gateway.port },
       },
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs(
+        "infra.update-managed-service-handoff-sentinel.installed-handoff-sentinel-operation",
+        10_000,
+      ),
       assertDispatchCurrent: assertCurrent,
     });
   }

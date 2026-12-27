@@ -18,6 +18,7 @@ import { deleteSessionEntryLifecycle } from "../../config/sessions/session-acces
 import { readSessionCreationReceiptInWorker } from "../../config/sessions/session-creation-receipt-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -426,7 +427,7 @@ export async function startAgentOnboardingConversation(
                 overrideMs:
                   resolveAgentTimeoutMs({ cfg: options.context.getRuntimeConfig() }) + 60_000,
               })
-            : 120_000,
+            : resolveTimeoutMs("gateway.agents-onboarding", 120_000),
         }),
       );
       if (!terminal && !setup && response?.[0]) {

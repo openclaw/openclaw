@@ -95,7 +95,8 @@ public final class TalkBufferedAudioPlayer: NSObject {
                 let position = player.currentTime
                 self?.lastObservedPosition = position
                 let remaining = player.duration - position
-                try? await Task.sleep(for: .seconds(min(max(2, remaining + 2), 5 * 60)))
+                let timeout = NativeTimeouts.seconds("talk.playbackStall", default: min(max(2, remaining + 2), 5 * 60))
+                try? await Task.sleep(for: .seconds(timeout))
                 guard player.currentTime > position else { break }
             }
             guard !Task.isCancelled, let self else { return }

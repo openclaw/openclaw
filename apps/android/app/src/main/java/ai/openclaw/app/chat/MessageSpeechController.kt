@@ -4,6 +4,7 @@ import ai.openclaw.app.gateway.RpcResult
 import ai.openclaw.app.voice.LocalSpeechSpeaking
 import ai.openclaw.app.voice.TalkAudioPlaying
 import ai.openclaw.app.voice.TalkSpeakAudio
+import ai.openclaw.wear.shared.OperationTimeout
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +52,7 @@ internal class MessageSpeechClient(
         requestDetailed(
           "tts.speak",
           buildJsonObject { put("text", text) }.toString(),
-          60_000,
+          OperationTimeout.MessageSpeech.millis,
         )
       }.getOrElse { err ->
         Log.d(TAG, "tts.speak request failed: ${err.message ?: err::class.simpleName}")

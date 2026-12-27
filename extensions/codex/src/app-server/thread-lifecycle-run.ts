@@ -186,6 +186,7 @@ export async function startOrResumeThread(
           : undefined;
       wait?.(true);
       const released = await releaseCodexBoundLiveThread({
+        config: params.params.config,
         client: params.client,
         clientId,
         ownerClientId,
@@ -365,6 +366,7 @@ export async function startOrResumeThread(
         });
       } else if (
         await shouldRotateCodexMultiAgentBinding({
+          config: params.params.config,
           client: params.client,
           signal: params.signal,
           binding,

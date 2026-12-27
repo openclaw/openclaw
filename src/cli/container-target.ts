@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { isIP } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getPrimaryCommand, rewriteUpdateFlagArgv } from "./argv.js";
 import { scanCliRootOptions } from "./root-option-scan.js";
 import { takeCliRootOptionValue } from "./root-option-value.js";
@@ -124,7 +125,14 @@ export function maybeRunCliInContainer(
     const result = spawnSync(
       runtime,
       ["inspect", "--format", "{{.State.Running}}", containerName],
-      { encoding: "utf8", killSignal: "SIGKILL", timeout: CONTAINER_RUNTIME_PROBE_TIMEOUT_MS },
+      {
+        encoding: "utf8",
+        killSignal: "SIGKILL",
+        timeout: resolveTimeoutMs(
+          "cli.container-runtime-probe",
+          CONTAINER_RUNTIME_PROBE_TIMEOUT_MS,
+        ),
+      },
     );
     return result.status === 0 && result.stdout.trim() === "true";
   });

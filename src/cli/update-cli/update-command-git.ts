@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   gitReleaseForwardingEntry,
   GIT_RELEASE_LAUNCHER,
@@ -294,7 +295,8 @@ export async function updateGitInstall(params: {
 }): Promise<UpdateRunResult> {
   const assertCurrent = params.assertCurrent;
   const updateRoot = params.switchToGit ? resolveGitInstallDir() : params.root;
-  const effectiveTimeout = params.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
+  const effectiveTimeout =
+    params.timeoutMs ?? resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS);
   const pkgOwnership = createSystemPackageOwnershipInspection(effectiveTimeout);
   await pkgOwnership.assertUnowned(updateRoot);
   const installTarget = params.switchToGit
@@ -340,7 +342,8 @@ export async function updateGitInstall(params: {
     ...(await buildUpdateCommandRunner(undefined, assertCurrent)),
     gitRoot,
     previousPackageRoot: installTarget ? (installTarget.packageRoot ?? params.root) : undefined,
-    timeoutMs: params.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
+    timeoutMs:
+      params.timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
     startedAt: params.startedAt,
     opts: {
       deferReleaseActivation: params.deferReleaseActivation,

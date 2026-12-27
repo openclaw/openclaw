@@ -1,6 +1,7 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import {
   getReplyPayloadMetadata,
@@ -191,7 +192,7 @@ export function createReplyTurnLedger(
       }
       const receipt = await raceWithTimeout(
         () => waitForReplyDispatcherIdle(dispatcher),
-        SETTLE_QUEUED_TIMEOUT_MS,
+        resolveTimeoutMs("auto-reply.settle-queued", SETTLE_QUEUED_TIMEOUT_MS),
         () => "timed-out" as const,
         { ref: false, signal: abortSignal, onAbort: () => "aborted" as const },
       );

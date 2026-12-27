@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveMaxOutputBytes } from "../process/exec-output.js";
 import type { SpawnResult } from "../process/exec-result.js";
 import { resolveCommandEnv, resolveCommandProcessSignal } from "../process/exec-spawn.js";
@@ -33,7 +34,7 @@ export async function runWindowsBootPluginCommand(
     );
     force = setTimeout(
       () => supervisor.cancel(runId, "overall-timeout"),
-      GRACEFUL_CANCEL_TIMEOUT_MS,
+      resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
     );
   });
   try {

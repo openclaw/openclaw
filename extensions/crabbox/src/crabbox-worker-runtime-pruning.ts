@@ -1,4 +1,6 @@
-export const CRABBOX_RUNTIME_PRUNING_SOURCE = String.raw`
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+export function createCrabboxRuntimePruningSource(): string {
+  return String.raw`
     const removableBundles = async () => {
       const uid = process.getuid();
       const rootStat = fs.lstatSync(runtimeRoot);
@@ -41,7 +43,7 @@ export const CRABBOX_RUNTIME_PRUNING_SOURCE = String.raw`
       const candidates = roots.filter((entry) => entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name) && !retained.has(entry.name));
       if (!candidates.length || candidates.length > 64) return;
       // Recursive removal must not cross a nested or same-device bind mount.
-      const mounts = spawnSync("/usr/bin/findmnt", ["--raw", "--noheadings", "--output", "TARGET,FSROOT"], { encoding: "utf8", timeout: 1000, maxBuffer: 1024 ** 2 });
+      const mounts = spawnSync("/usr/bin/findmnt", ["--raw", "--noheadings", "--output", "TARGET,FSROOT"], { encoding: "utf8", timeout: ${resolveTimeoutMs("plugin.crabbox.runtime-mount-inspection", 1_000)}, maxBuffer: 1024 ** 2 });
       if (mounts.status !== 0 || mounts.error || !mounts.stdout.trim() || mounts.stdout.includes("\\")) return;
       const paths = mounts.stdout.trimEnd().split(/\s+/);
       const inside = (file, dir) => file === dir || file.startsWith(dir + path.sep);
@@ -109,3 +111,4 @@ export const CRABBOX_RUNTIME_PRUNING_SOURCE = String.raw`
     const after = fs.statfsSync(runtimeRoot);
     console.error("CRABBOX_RUNTIME_PRUNE:generations=" + (removable?.length ?? 0) + " allocatedBytesRemoved=" + allocatedBytes + " availableBytesBefore=" + before.bavail * before.bsize + " availableBytesAfter=" + after.bavail * after.bsize);
 `;
+}

@@ -350,6 +350,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       }
     }
     const content = await prepareMSTeamsInboundContent({
+      cfg: currentCfg,
       entry: params,
       rawBody,
       advertisedMedia,
@@ -372,6 +373,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     enqueuePrimaryMessageSystemEvent();
 
     const thread = await resolveMSTeamsThreadContext({
+      cfg: currentCfg,
       route,
       localHistory: conversationHistories.get(facts.historyKey),
       threadRootId,

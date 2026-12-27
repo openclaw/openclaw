@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { outputTail } from "./output-tail.mts";
 
 export const GENERATED_MODULE_FORMAT_TIMEOUT_MS = 30_000;
@@ -12,11 +13,11 @@ type FormatterSpawn = (
   ...args: [string, string[], NonNullable<Parameters<typeof spawnSync>[2]>]
 ) => Partial<ReturnType<typeof spawnSync>> & { status: number | null };
 
-function formatterFailureDetails(formatter: ReturnType<FormatterSpawn>) {
+function formatterFailureDetails(formatter: ReturnType<FormatterSpawn>, timeoutMs: number) {
   const details: string[] = [];
   const errorCode = formatter.error && "code" in formatter.error ? formatter.error.code : undefined;
   if (errorCode === "ETIMEDOUT") {
-    details.push(`formatter timed out after ${GENERATED_MODULE_FORMAT_TIMEOUT_MS}ms`);
+    details.push(`formatter timed out after ${timeoutMs}ms`);
   } else if (errorCode === "ENOBUFS") {
     details.push(`formatter output exceeded ${GENERATED_MODULE_FORMAT_MAX_BUFFER_BYTES} bytes`);
   } else if (formatter.error?.message) {
@@ -45,6 +46,10 @@ export function formatGeneratedModule(
   deps: { spawnSync?: FormatterSpawn } = {},
 ) {
   const { repoRoot, outputPath, errorLabel } = options;
+  const timeoutMs = resolveTimeoutMs(
+    "build.generated-module.format",
+    GENERATED_MODULE_FORMAT_TIMEOUT_MS,
+  );
   const spawnSyncImpl: FormatterSpawn = deps.spawnSync ?? spawnSync;
   const resolvedRepoRoot = path.resolve(repoRoot);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-generated-format-"));
@@ -64,11 +69,11 @@ export function formatGeneratedModule(
         encoding: "utf8",
         maxBuffer: GENERATED_MODULE_FORMAT_MAX_BUFFER_BYTES,
         shell: false,
-        timeout: GENERATED_MODULE_FORMAT_TIMEOUT_MS,
+        timeout: timeoutMs,
       },
     );
     if (formatter.error || formatter.status !== 0) {
-      const details = formatterFailureDetails(formatter);
+      const details = formatterFailureDetails(formatter, timeoutMs);
       throw new Error(`failed to format generated ${errorLabel}: ${details}`);
     }
     return fs.readFileSync(tempOutputPath, "utf8");

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { z } from "zod";
 import type { VisitorAccessConfig } from "./config.js";
@@ -170,7 +171,9 @@ export class VisitorPolicyClient {
   }
 
   async readAccountSeats(assertCurrent?: () => void): Promise<VisitorAccountSeats> {
-    const deadline = AbortSignal.timeout(10_000);
+    const deadline = AbortSignal.timeout(
+      resolveTimeoutMs("plugin.visitor-access.account-seats", 10_000),
+    );
     const diagnostics: string[] = [];
     const observe = async (label: string, read: () => Promise<number>): Promise<number | null> => {
       try {
@@ -369,7 +372,7 @@ export class VisitorPolicyClient {
         signal: AbortSignal.any([
           ...(this.signal ? [this.signal] : []),
           ...(options.signal ? [options.signal] : []),
-          AbortSignal.timeout(30_000),
+          AbortSignal.timeout(resolveTimeoutMs("plugin.visitor-access.cloudflare-request", 30_000)),
         ]),
       });
     } catch {

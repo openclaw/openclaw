@@ -31,24 +31,36 @@ describe("FaceTime driver setup", () => {
     );
   });
 
-  it("does not prompt or restart CoreAudio when the driver is current", async () => {
-    const runCommandWithTimeout = vi.fn().mockResolvedValue({
-      code: 0,
-      stdout: "current\n",
-      stderr: "",
-    });
+  it.each([
+    [undefined, 10_000],
+    [100, 100],
+    [20_000, 20_000],
+    [-1, 10_000],
+  ] as const)(
+    "checks the current driver without prompting with budget %s",
+    async (configured, expected) => {
+      const runCommandWithTimeout = vi.fn().mockResolvedValue({
+        code: 0,
+        stdout: "current\n",
+        stderr: "",
+      });
 
-    await expect(
-      installFaceTimeDriver({
-        pluginRoot: "/tmp/facetime",
-        runCommandWithTimeout: runCommandWithTimeout as never,
-      }),
-    ).resolves.toEqual({ changed: false, status: "current" });
-    expect(runCommandWithTimeout).toHaveBeenCalledExactlyOnceWith(
-      ["/bin/sh", "/tmp/facetime/scripts/install-driver.sh", "--status"],
-      { timeoutMs: 10_000 },
-    );
-  });
+      await expect(
+        installFaceTimeDriver({
+          pluginRoot: "/tmp/facetime",
+          fullConfig:
+            configured === undefined
+              ? {}
+              : { timeouts: { "plugin.facetime.driver.status": configured } },
+          runCommandWithTimeout: runCommandWithTimeout as never,
+        }),
+      ).resolves.toEqual({ changed: false, status: "current" });
+      expect(runCommandWithTimeout).toHaveBeenCalledExactlyOnceWith(
+        ["/bin/sh", "/tmp/facetime/scripts/install-driver.sh", "--status"],
+        { timeoutMs: expected },
+      );
+    },
+  );
 
   it("installs and verifies a missing driver", async () => {
     const abortController = new AbortController();

@@ -89,6 +89,11 @@ struct SettingsHubScreen: View {
                     }
                     .accessibilityIdentifier("SettingsHub.Approvals")
                 }
+                NavigationLink {
+                    NativeTimeoutSettings(font: OpenClawType.body)
+                } label: {
+                    self.label("Operation timeouts", icon: "timer")
+                }
                 self.link("Advanced", icon: "slider.horizontal.3", route: .advanced)
             } header: {
                 SettingsSectionTitle("OpenClaw")

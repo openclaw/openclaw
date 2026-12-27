@@ -221,6 +221,30 @@ describe("WhatsApp call tool", () => {
     await expect(fs.stat(path.dirname(audioPath ?? ""))).rejects.toThrow();
   });
 
+  it.each([
+    [12_001, "13s", 84_000],
+    [60_000, "60s", 131_000],
+  ] as const)(
+    "passes a %i ms answer budget through the companion and outer command",
+    async (answerMs, cliValue, commandMs) => {
+      const runCommand = vi.fn<OpenClawPluginApi["runtime"]["system"]["runCommandWithTimeout"]>(
+        async () => commandResult(),
+      );
+      await call(
+        { runCommand },
+        createContext({
+          config: {
+            channels: { whatsapp: { actions: { calls: true } } },
+            timeouts: { "plugin.whatsapp.call.answer": answerMs },
+          },
+        }),
+      );
+      const [argv, opts] = runCommand.mock.calls[0]!;
+      expect(argv[argv.indexOf("--answer-timeout") + 1]).toBe(cliValue);
+      expect(opts).toMatchObject({ timeoutMs: commandMs });
+    },
+  );
+
   it("resolves a requester LID through the active WhatsApp account", async () => {
     const runCommand = vi.fn<OpenClawPluginApi["runtime"]["system"]["runCommandWithTimeout"]>(
       async () => commandResult(),

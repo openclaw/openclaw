@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { captureUpdateCommandExecutorAuthority } from "../cli/update-cli/update-command-executor.js";
 import { withGatewayMaintenanceDrain } from "../cli/update-cli/update-command-service-drain.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withGatewayServiceOperationLock } from "../daemon/service-operation-lock.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -549,7 +550,13 @@ export async function activateImmutableUpdate(
             record.descriptor.runtime.path,
             path.join(candidate.path, "gateway-prewarm.mjs"),
           ],
-          { cwd: candidate.path, baseEnv: {}, env: {}, timeoutMs: 120_000, killProcessTree: true },
+          {
+            cwd: candidate.path,
+            baseEnv: {},
+            env: {},
+            timeoutMs: resolveTimeoutMs("infra.update-immutable-activation", 120_000),
+            killProcessTree: true,
+          },
         );
         if (result.code !== 0) {
           options.onReceipt?.("immutable:compile-cache-warning: Gateway will compile on startup");

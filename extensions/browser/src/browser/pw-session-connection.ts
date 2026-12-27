@@ -1,4 +1,5 @@
 import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
@@ -203,7 +204,7 @@ async function closeTrackedPlaywrightConnection(connection: ConnectedBrowser): P
 async function withPlaywrightCloseTimeout(task: Promise<void>): Promise<void> {
   await raceWithTimeout(
     task,
-    PLAYWRIGHT_CONNECTION_CLOSE_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.browser.playwright.close", PLAYWRIGHT_CONNECTION_CLOSE_TIMEOUT_MS),
     () => {
       throw new Error("Playwright adapter disconnect timed out.");
     },
@@ -375,7 +376,10 @@ export async function connectBrowser(
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const timeout = 5000 + attempt * 2000;
+        const timeout = resolveTimeoutMs(
+          "plugin.browser.playwright.connect",
+          5000 + attempt * 2000,
+        );
         let endpointDiscoveryError: unknown;
         const resolvedEndpoint = relay
           ? null

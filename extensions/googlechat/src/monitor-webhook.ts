@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   canonicalizeWebhookRouteKey,
@@ -64,6 +65,7 @@ async function resolveGoogleChatWebhookTargetWithAuthOrReject(params: {
     isMatch: async (target) => {
       const verification = await verifyGoogleChatRequest({
         bearer: params.bearer,
+        cfg: target.config,
         audienceType: target.audienceType,
         audience: target.audience,
         expectedAddOnPrincipal: target.account.config.appPrincipal,
@@ -146,7 +148,13 @@ export function createGoogleChatWebhookRequestHandler(params: {
           res,
           profile: headerBearer ? "post-auth" : "pre-auth",
           ...(!headerBearer
-            ? { maxBytes: ADD_ON_PREAUTH_MAX_BYTES, timeoutMs: ADD_ON_PREAUTH_TIMEOUT_MS }
+            ? {
+                maxBytes: ADD_ON_PREAUTH_MAX_BYTES,
+                timeoutMs: Math.min(
+                  ADD_ON_PREAUTH_TIMEOUT_MS,
+                  resolveTimeoutMs("plugin.googlechat.webhook-read", ADD_ON_PREAUTH_TIMEOUT_MS),
+                ),
+              }
             : {}),
           emptyObjectOnEmpty: false,
           invalidJsonMessage: "invalid payload",

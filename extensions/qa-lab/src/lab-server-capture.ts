@@ -1,5 +1,6 @@
 import net from "node:net";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   acquireDebugProxyCaptureStoreAsync,
   type AsyncDebugProxyCaptureStore,
@@ -118,7 +119,7 @@ async function probeTcpReachability(rawUrl: string) {
         socket.destroy();
         reject(error);
       };
-      socket.setTimeout(700);
+      socket.setTimeout(resolveTimeoutMs("plugin.qa-lab.capture-connect", 700));
       socket.once("connect", () => {
         socket.end();
         resolve();

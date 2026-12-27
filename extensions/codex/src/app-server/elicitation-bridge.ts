@@ -201,6 +201,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
   }
 
   const outcome = await requestPluginApprovalOutcome({
+    config: params.paramsForRun.config,
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
     description: approvalPrompt.description,
@@ -398,6 +399,7 @@ async function buildPluginPolicyElicitationResponse(params: {
     "deny",
   ];
   const outcome = await requestPluginApprovalOutcome({
+    config: params.paramsForRun.config,
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
     description: approvalPrompt.description,

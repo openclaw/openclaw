@@ -212,7 +212,8 @@ public actor OpenClawIDNodeTunnel: Observable {
             ? OpenClawIDNodeTunnelProtocol.alpn
             : Data(OpenClawIDNodeTunnelProtocol.channelALPN.utf8)
         do {
-            let connection = try await openClawIDNodeDeadline(.seconds(admission == nil ? 5 : 10), clock: clock) {
+            let dialMs = NativeTimeouts.milliseconds("id.tunnelDial", default: admission == nil ? 5000 : 10000)
+            let connection = try await openClawIDNodeDeadline(.milliseconds(dialMs), clock: clock) {
                 let connection = try await endpoint.connect(serverKey: key, relayURL: relay, alpn: alpn)
                 if Task.isCancelled {
                     await connection.close(code: 10)
@@ -255,14 +256,15 @@ public actor OpenClawIDNodeTunnel: Observable {
         try await withThrowingTaskGroup(of: OpenClawIDNodeClose?.self) { group in
             group.addTask { try await connection.closed() }
             if let admission {
-                let deadline = clock.now() + 10
+                let seconds = NativeTimeouts.seconds("id.tunnelAdmission", default: 10)
+                let deadline = clock.now() + seconds
                 group.addTask {
                     try await admission(connection)
                     guard clock.now() < deadline else { throw OpenClawIDNodeTransportError.deadline }
                     return nil
                 }
                 group.addTask {
-                    try await clock.sleep(.seconds(10))
+                    try await clock.sleep(.seconds(seconds))
                     throw OpenClawIDNodeTransportError.deadline
                 }
             } else {
@@ -435,11 +437,14 @@ public actor OpenClawIDNodeTunnel: Observable {
     private func hears(
         _ current: (id: UUID, connection: any OpenClawIDNodeConnection, key: String),
         since datagrams: UInt64,
-        polls: Int) async throws -> Bool
+        budgetMs: Int) async throws -> Bool
     {
-        for _ in 0..<polls {
+        var remaining = budgetMs
+        while remaining > 0 {
             if await current.connection.receivedDatagrams() != datagrams { return true }
-            try await self.clock.sleep(.milliseconds(500))
+            let interval = min(500, remaining)
+            try await self.clock.sleep(.milliseconds(interval))
+            remaining -= interval
             try self.checkActive(connectionID: current.id)
         }
         return await current.connection.receivedDatagrams() != datagrams
@@ -450,7 +455,8 @@ public actor OpenClawIDNodeTunnel: Observable {
         try self.checkActive()
         if let current = self.active {
             let datagrams = await current.connection.receivedDatagrams()
-            if try await self.hears(current, since: datagrams, polls: 6) { return }
+            let budget = NativeTimeouts.milliseconds("id.tunnelPing", default: 3000)
+            if try await self.hears(current, since: datagrams, budgetMs: budget) { return }
         }
         try await self.checkLiveness()
     }
@@ -464,7 +470,8 @@ public actor OpenClawIDNodeTunnel: Observable {
     {
         do {
             guard let current, self.active?.id == current.id,
-                  try await !self.hears(current, since: datagrams, polls: 3)
+                  try await !self.hears(
+                      current, since: datagrams, budgetMs: NativeTimeouts.milliseconds("id.tunnelProbe", default: 1500))
             else {
                 await fresh.close(code: 0)
                 return

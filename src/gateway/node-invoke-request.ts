@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   NODE_MCP_TOOL_CALL_TIMEOUT_MS,
   NODE_MCP_TOOLS_CALL_COMMAND,
@@ -32,7 +33,9 @@ export function prepareNodeInvokeRequest(params: Parameters<typeof buildNodeInvo
     typeof params.params.elicitationId === "string";
   return {
     payload: buildNodeInvokeRequest(params),
-    workTimeoutLimit: hasMcpQuestionGrant ? NODE_MCP_TOOL_CALL_TIMEOUT_MS : Infinity,
+    workTimeoutLimit: hasMcpQuestionGrant
+      ? resolveTimeoutMs("infra.node-commands.node-mcp-tool-call", NODE_MCP_TOOL_CALL_TIMEOUT_MS)
+      : Infinity,
   };
 }
 

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createOAuthRefreshError,
   createOAuthRefreshResponseError,
@@ -34,7 +35,8 @@ function unknownFailure() {
 }
 
 async function exchange(options: XOAuthOptions, refreshToken: string) {
-  const signal = AbortSignal.timeout(30_000);
+  const timeoutMs = resolveTimeoutMs("plugin.x.oauth-request", 30_000);
+  const signal = AbortSignal.timeout(timeoutMs);
   let dispatched = false;
   let response: Response;
   try {
@@ -78,7 +80,7 @@ async function exchange(options: XOAuthOptions, refreshToken: string) {
   }
   let token: Record<string, unknown> | undefined;
   try {
-    const bytes = await readResponseWithLimit(response, 262_144, { signal, timeoutMs: 30_000 });
+    const bytes = await readResponseWithLimit(response, 262_144, { signal, timeoutMs });
     token = asOptionalRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
   } catch {
     throw unknownFailure();

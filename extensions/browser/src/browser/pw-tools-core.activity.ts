@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
@@ -30,7 +31,7 @@ export async function getPageTextViaPlaywright(
     opts.maxChars ?? DEFAULT_AI_SNAPSHOT_MAX_CHARS,
     DEFAULT_AI_SNAPSHOT_MAX_CHARS,
   );
-  const timeout = DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS;
+  const timeout = resolveTimeoutMs("plugin.browser.snapshot", DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
   const deadline = performance.now() + timeout;
   const controller = new AbortController();
   const signal = opts.signal

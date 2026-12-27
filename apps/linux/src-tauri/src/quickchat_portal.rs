@@ -18,7 +18,9 @@ const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
 const SHORTCUT_ID: &str = "quickchat";
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+fn call_timeout() -> Duration {
+    openclaw_gateway_client::operation_timeout("desktop.shortcut.portal", 30_000)
+}
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(300);
 type Properties = HashMap<String, OwnedValue>;
 type Shortcuts = Vec<(String, Properties)>;
@@ -166,7 +168,7 @@ async fn run(
             let result = tokio::select! {
                 biased;
                 _ = changes.changed() => continue,
-                result = tokio::time::timeout(CALL_TIMEOUT, Connection::session()) => result,
+                result = tokio::time::timeout(call_timeout(), Connection::session()) => result,
             };
             match result {
                 Ok(Ok(connection)) => {
@@ -183,7 +185,7 @@ async fn run(
                     registration.session_live.store(false, Ordering::SeqCst);
                     // Closing the dedicated connection also cancels requests whose
                     // method reply was lost, including an open permission dialog.
-                    let _ = tokio::time::timeout(CALL_TIMEOUT, async {
+                    let _ = tokio::time::timeout(call_timeout(), async {
                         if let Ok(proxy) = Proxy::new(
                             &connection,
                             DESTINATION,
@@ -332,7 +334,7 @@ async fn serve(
             session,
             &request,
             &mut changed,
-            CALL_TIMEOUT,
+            call_timeout(),
             proxy.call("CreateSession", &(options,)),
         )
         .await?;
@@ -358,7 +360,8 @@ async fn serve(
             session,
             &request,
             &mut changed,
-            CONSENT_TIMEOUT,
+            openclaw_gateway_client::operation_timeout("desktop.shortcut.consent", 300_000)
+                .min(CONSENT_TIMEOUT),
             proxy.call("BindShortcuts", &(session, shortcuts, "", options)),
         )
         .await?;
@@ -430,7 +433,7 @@ async fn serve(
                     // Keep polling session closure and binding changes while the
                     // desktop launches settings. A settings failure is not a lost session.
                     configuration = async move {
-                        tokio::time::timeout(CALL_TIMEOUT, proxy.call::<_, _, ()>(
+                        tokio::time::timeout(call_timeout(), proxy.call::<_, _, ()>(
                             "ConfigureShortcuts", &(&session, "", HashMap::<&str, Value<'_>>::new()),
                         )).await
                             .map_err(|_| "The desktop shortcut settings did not answer.".to_string())

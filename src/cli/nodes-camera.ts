@@ -5,6 +5,7 @@ import { parseMediaContentLength } from "@openclaw/media-core/content-length";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { toErrorObject } from "../infra/errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
@@ -153,7 +154,7 @@ async function writeUrlToFile(filePath: string, url: string, opts: { expectedHos
       auditContext: "writeUrlToFile",
       policy,
       requireHttps: true,
-      timeoutMs: CAMERA_URL_DOWNLOAD_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("cli.camera-url-download", CAMERA_URL_DOWNLOAD_TIMEOUT_MS),
     });
     release = guarded.release;
     const res = guarded.response;

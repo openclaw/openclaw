@@ -1,6 +1,7 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type {
   ReplyRunAdmissionSource,
@@ -50,7 +51,11 @@ function waitForSessionControllerEntryIdle(
     if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs)) {
       waiter.timer = setTimeout(
         () => waiter.finish(false),
-        resolveTimerTimeoutMs(timeoutMs, 100, 100),
+        resolveTimerTimeoutMs(
+          timeoutMs,
+          resolveTimeoutMs("sessions.session-controller-wait", 100),
+          100,
+        ),
       );
     }
     if (signal) {
@@ -146,7 +151,13 @@ export function waitForReplyRunFollowupAdmission(
   timeoutMs: number,
   opts?: ReplyRunAdmissionWaitOptions,
 ): Promise<ReplyRunAdmissionSettlement> {
-  return waitForReplyRunAdmissionBarrier("followupBarrier", 100, sessionKey, timeoutMs, opts);
+  return waitForReplyRunAdmissionBarrier(
+    "followupBarrier",
+    resolveTimeoutMs("sessions.session-controller-wait.wait-for-reply-run-admission-barrier", 100),
+    sessionKey,
+    timeoutMs,
+    opts,
+  );
 }
 
 export function waitForReplyRunSuccessorAdmission(

@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import type { AppleFmFacts } from "./native.js";
 
@@ -7,12 +8,16 @@ export const APPLE_FM_MODEL_REF = `${APPLE_FM_PROVIDER_ID}/${APPLE_FM_MODEL_ID}`
 export const APPLE_FM_LOCAL_AUTH_MARKER = "apple-fm-local";
 export const APPLE_FM_MIN_CONTEXT_WINDOW = 8_192;
 
-export function buildAppleFmProviderConfig(facts: AppleFmFacts): ModelProviderConfig {
+export function buildAppleFmProviderConfig(
+  facts: AppleFmFacts,
+  config?: OpenClawConfig,
+): ModelProviderConfig {
+  const timeoutSeconds = config?.models?.providers?.[APPLE_FM_PROVIDER_ID]?.timeoutSeconds;
   return {
     baseUrl: "http://127.0.0.1",
     api: "openai-completions",
     authHeader: false,
-    timeoutSeconds: 120,
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     models: [
       {
         id: APPLE_FM_MODEL_ID,

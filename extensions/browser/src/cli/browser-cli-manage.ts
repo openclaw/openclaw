@@ -3,7 +3,7 @@ import { redactCdpUrl } from "openclaw/plugin-sdk/browser-cdp";
 import { inheritOptionFromParent } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatBrowserGraphicsSummary } from "../browser/chrome.graphics.js";
@@ -34,7 +34,7 @@ const BROWSER_MANAGE_REQUEST_TIMEOUT_MS = 45_000;
 
 function resolveBrowserManagementTimeout(
   command: Command,
-  fallbackMs = BROWSER_MANAGE_REQUEST_TIMEOUT_MS,
+  fallbackMs = resolveTimeoutMs("plugin.browser.cli.management", BROWSER_MANAGE_REQUEST_TIMEOUT_MS),
 ): number {
   const timeout = inheritOptionFromParent<string>(command, "timeout", "cli");
   return timeout === undefined
@@ -253,7 +253,9 @@ async function runBrowserDoctor(
           path: "/snapshot",
           query: resolveProfileQuery(profile, { format: "aria", limit: 25 }),
         },
-        { timeoutMs: 10_000 },
+        {
+          timeoutMs: resolveTimeoutMs("plugin.browser.cli.doctor-snapshot", 10_000),
+        },
       );
       const count =
         result.format === "aria"
@@ -613,7 +615,10 @@ export function registerBrowserManageCommands(
             into: opts.into,
             domains,
           },
-          timeoutMs: resolveBrowserManagementTimeout(cmd, 120_000),
+          timeoutMs: resolveBrowserManagementTimeout(
+            cmd,
+            resolveTimeoutMs("plugin.browser.profile-import", 120_000),
+          ),
           successMessage: (result) =>
             info(
               `Imported cookies into "${result.into}": ${result.cookies.imported}/${result.cookies.total} imported, ${result.cookies.failed} failed, ${result.cookies.skipped} skipped; ${result.domains.length} domains`,

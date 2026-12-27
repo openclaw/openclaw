@@ -1,3 +1,4 @@
+import { addSafeTimeoutDelayGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { findCodexBwrapDenial } from "../bwrap-denial.js";
 import type { CodexAppServerClient } from "./client.js";
 import { collectDynamicToolContentText } from "./event-projector-tool-output.js";
@@ -10,6 +11,7 @@ import {
 export function createWorkspaceSandboxWarning(params: {
   client: CodexAppServerClient;
   cwd?: string;
+  config?: Parameters<typeof resolveTimeoutMs>[2];
   sandboxPolicy: Extract<CodexSandboxPolicy, { type: "workspaceWrite" | "readOnly" }>;
   signal: AbortSignal;
 }) {
@@ -58,6 +60,11 @@ export function createWorkspaceSandboxWarning(params: {
 
     const namespaceOnly = params.sandboxPolicy.type === "readOnly";
     checked = true;
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.codex.workspace-sandbox.probe",
+      2_000,
+      params.config,
+    );
     return params.client
       .request(
         "command/exec",
@@ -65,10 +72,20 @@ export function createWorkspaceSandboxWarning(params: {
           command: ["/bin/true"],
           cwd: namespaceOnly ? "/" : params.cwd,
           sandboxPolicy: params.sandboxPolicy,
-          timeoutMs: 2_000,
+          timeoutMs,
           outputBytesCap: 4_096,
         },
-        { signal: params.signal, timeoutMs: 3_000 },
+        {
+          signal: params.signal,
+          timeoutMs: addSafeTimeoutDelayGraceMs(
+            timeoutMs,
+            resolveTimeoutMs(
+              "plugin.codex.workspace-sandbox.probe-response-grace",
+              1_000,
+              params.config,
+            ),
+          ),
+        },
       )
       .then(
         (probe) =>

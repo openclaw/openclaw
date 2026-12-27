@@ -1,5 +1,6 @@
 import { matchControlUiResourceUrl } from "../../../../src/gateway/control-ui-resource-routes.js";
 import { readAvatarGatewayContext } from "../../lib/identity-avatar-context.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import {
   fetchProxiedIconBlobUrl,
   SVG_ARTWORK_MIME_TYPES,
@@ -27,7 +28,8 @@ export function loadPluginThemeArtwork(
       authCandidates: params.auth ? undefined : context.authTokens,
       resourceBasePath,
       gatewayUrl: params.gatewayUrl ?? context.origin ?? window.location.origin,
-      signal: params.signal ?? AbortSignal.timeout(15_000),
+      signal:
+        params.signal ?? AbortSignal.timeout(resolveUiTimeoutMs("ui.theme.artwork-fetch", 15_000)),
     },
     `${resourceBasePath}${params.url}`,
     params.background ? THEME_BACKGROUND_MIME_TYPES : SVG_ARTWORK_MIME_TYPES,

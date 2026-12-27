@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
 import * as chunks from "../../app/stale-chunk-reload.ts";
 import * as clipboard from "../../lib/clipboard.ts";
@@ -11,6 +11,7 @@ import * as ownerKit from "../../lib/openclaw-id/owner-kit-provider.ts";
 import * as setup from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import * as toast from "../../lib/toast.ts";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -1069,24 +1070,36 @@ it("shows a start as progress and moves to ready by itself", async () => {
   await shows("Remote access is ready");
 });
 
-it("offers Refresh once a start takes too long", async () => {
-  useWaitTimers();
-  const remote = { ...startingStatus, channel: null, remoteAccessSetup: "personal_admin" } as const;
-  const { request } = open(remote, remote);
-  await shows("Starting remote access");
-  await vi.advanceTimersByTimeAsync(90_000);
-  await waitForSolid(() =>
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet"),
-  );
-  const reads = request.mock.calls.length;
-  window.dispatchEvent(new Event("focus"));
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(request).toHaveBeenCalledTimes(reads + 1);
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet");
-  await click("Refresh");
-  await waitForSolid(() => expect(document.querySelector('[role="alert"]')).toBeNull());
-  expect(refreshButton()).toBeUndefined();
-});
+it.each([undefined, 9_000, 120_000])(
+  "offers Refresh after its %s progress wait",
+  async (configured) => {
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.openclaw-id.setup-progress" ? configured : undefined)),
+    );
+    useWaitTimers();
+    const remote = {
+      ...startingStatus,
+      channel: null,
+      remoteAccessSetup: "personal_admin",
+    } as const;
+    const { request } = open(remote, remote);
+    await shows("Starting remote access");
+    await vi.advanceTimersByTimeAsync((configured ?? 90_000) - 1);
+    expect(refreshButton()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await waitForSolid(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet"),
+    );
+    const reads = request.mock.calls.length;
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(request).toHaveBeenCalledTimes(reads + 1);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet");
+    await click("Refresh");
+    await waitForSolid(() => expect(document.querySelector('[role="alert"]')).toBeNull());
+    expect(refreshButton()).toBeUndefined();
+  },
+);
 
 it("offers Refresh on time when a status read hangs", async () => {
   useWaitTimers();

@@ -7,6 +7,7 @@ import { filterStringRecord, isRecord } from "@openclaw/normalization-core/recor
 import { normalizeOptionalString as readOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { parse as parseYaml } from "yaml";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ignoreMissingPath } from "./errno.js";
 import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
@@ -613,7 +614,7 @@ async function collectNpmResolvedManagedNpmRootPeerDependencyPins(params: {
           cwd: tempRoot,
           timeoutMs: resolveInstallWorkTimeoutMs(
             params.workTimeoutMs,
-            params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS,
+            params.timeoutMs ?? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS),
           ),
           signal: params.signal,
           env: createSafeNpmInstallEnv(process.env, {
@@ -769,7 +770,7 @@ export async function repairManagedNpmRootOpenClawPeer(params: {
       cwd: params.npmRoot,
       timeoutMs: resolveInstallWorkTimeoutMs(
         params.workTimeoutMs,
-        Math.max(params.timeoutMs ?? 300_000, 300_000),
+        Math.max(params.timeoutMs ?? 0, resolveTimeoutMs("infra.npm-managed-root", 300_000)),
       ),
       signal: params.signal,
       env: createSafeNpmInstallEnv(process.env, {

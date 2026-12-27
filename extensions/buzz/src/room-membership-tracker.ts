@@ -1,6 +1,7 @@
 import type { Event, Filter, Relay } from "nostr-tools";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isNewerBuzzRevision } from "./event-order.js";
 import { BUZZ_INBOUND_MESSAGE_KINDS, isBuzzInboundMessageKind } from "./message-event.js";
@@ -27,7 +28,6 @@ const HISTORY_PAGE_COMPLETE_REASON = "buzz room history page loaded";
 
 type BuzzRoomHistoryCatchUp = "complete" | "aborted" | "timestamp-over-limit";
 
-const MEMBERSHIP_READY_TIMEOUT_MS = 10_000;
 const BUZZ_ROOM_METADATA_EDIT_KIND = 9_002;
 const MEMBERSHIP_REFRESH_DELAYS_MS = [100, 500, 1_500, 3_000] as const;
 const MEMBERSHIP_EVENT_CACHE_MAX_ENTRIES = 10_000;
@@ -329,10 +329,13 @@ export async function createBuzzRoomMembershipTracker(params: {
       };
       const onAbort = () =>
         finish(params.signal?.reason ?? new Error("Buzz membership loading aborted"));
-      const timeout = setTimeout(() => {
-        finish(new Error(`Timed out loading Buzz room membership changes for ${channelId}`));
-        params.relay.close();
-      }, MEMBERSHIP_READY_TIMEOUT_MS);
+      const timeout = setTimeout(
+        () => {
+          finish(new Error(`Timed out loading Buzz room membership changes for ${channelId}`));
+          params.relay.close();
+        },
+        resolveTimeoutMs("plugin.buzz.membership-ready", 10_000),
+      );
       params.signal?.addEventListener("abort", onAbort, { once: true });
       const filters: Filter[] = [
         {

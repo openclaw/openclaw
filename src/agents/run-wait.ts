@@ -15,6 +15,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import { readMissingScopeErrorDetails } from "../../packages/gateway-protocol/src/gateway-error-details.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { callGateway } from "../gateway/call.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasRetryableConnectionErrorCode } from "../infra/retryable-network-errors.js";
@@ -171,7 +172,10 @@ export async function waitForAgentRun(params: {
         runId: params.runId,
         timeoutMs,
       },
-      timeoutMs: addTimerTimeoutGraceMs(timeoutMs, 2_000),
+      timeoutMs: addTimerTimeoutGraceMs(
+        timeoutMs,
+        resolveTimeoutMs("agents.run-wait.add-timer-timeout-grace", 2_000),
+      ),
       ...(params.signal ? { signal: params.signal } : {}),
     });
     const rawStatus = wait?.status;

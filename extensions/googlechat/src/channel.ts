@@ -155,8 +155,8 @@ export const googlechatPlugin = createChatChannelPlugin({
           webhookPath: snapshot.webhookPath ?? null,
           webhookUrl: snapshot.webhookUrl ?? null,
         }),
-      probeAccount: async ({ account }) =>
-        (await loadGoogleChatChannelRuntime()).probeGoogleChat(account),
+      probeAccount: async ({ account, timeoutMs }) =>
+        (await loadGoogleChatChannelRuntime()).probeGoogleChat(account, timeoutMs),
       resolveAccountSnapshot: ({ account }) => ({
         accountId: account.accountId,
         name: account.name,

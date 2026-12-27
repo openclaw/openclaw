@@ -27,7 +27,14 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 
 - Edits and config reloads apply to the next run.
 - Pressing Stop, or removing or disabling the job from another turn, cancels the active run. So does [lowering the role](/concepts/multi-user#lowering-someones-role) of the person it runs as. A running automation can remove itself and still finish its reply.
-- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. If a job that reports to a webhook runs out of time, it can stay active for up to 10 more seconds to send that failure. The limit is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
+- The job time limit covers setup, execution, and delivery. If a job that reports to a webhook runs out of time, it can stay active for up to 10 more seconds to send that failure. Each model attempt still has its own `agents.defaults.timeoutSeconds` limit.
+
+| Setting                   | Type    | Default            | Applies when the job has no explicit timeout  |
+| ------------------------- | ------- | ------------------ | --------------------------------------------- |
+| `cron.jobTimeoutMs`       | integer | `600000` (10 min)  | Commands and other non-agent, non-script jobs |
+| `cron.agentTurnTimeoutMs` | integer | `3600000` (60 min) | Agent turns                                   |
+
+Both settings take milliseconds from `1` to `2147000000` (OpenClaw’s timer-safe maximum). Use `--timeout-seconds` to override the default for one command or agent turn; `0` disables its scheduler deadline. Scripts keep their own `--script-timeout-seconds` (default 300 seconds, maximum 900).
 
 **Afterwards**
 

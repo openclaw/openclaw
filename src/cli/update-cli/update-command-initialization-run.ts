@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { formatDiskSpaceBytes } from "../../infra/disk-space.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -120,7 +121,8 @@ export async function initializeAndRunUpdate(
                     invocationCwd,
                     prepared,
                     executor,
-                    prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+                    prepared.timeoutMs ??
+                      resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
                     policy.malformedConfig,
                   ),
               ).then(
@@ -300,7 +302,9 @@ export async function initializeAndRunUpdate(
                     drivers: [driver],
                     assertCurrent,
                     nodeRunner: selectedTarget?.packageUpdateNodeRunner,
-                    timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+                    timeoutMs:
+                      prepared.timeoutMs ??
+                      resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
                     fullIntegrityCheck: opts.fullIntegrityCheck,
                   });
                   assertCurrent();
@@ -337,7 +341,9 @@ export async function initializeAndRunUpdate(
                     opts,
                     runId,
                     invocationCwd,
-                    updateStepTimeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+                    updateStepTimeoutMs:
+                      prepared.timeoutMs ??
+                      resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
                     malformedConfig: policy.malformedConfig,
                   }),
                 );
@@ -350,7 +356,9 @@ export async function initializeAndRunUpdate(
                     installKind: prepared.installKind,
                     tag: target.tag,
                     installSpec: target.packageInstallSpec ?? undefined,
-                    timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+                    timeoutMs:
+                      prepared.timeoutMs ??
+                      resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
                     workTimeoutMs: prepared.timeoutMs ?? null,
                     startedAt: prepared.startedAt,
                     progress: presentation.progress,
@@ -382,7 +390,12 @@ export async function initializeAndRunUpdate(
                                   target,
                                   prepared,
                                   opts,
-                                  timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+                                  timeoutMs:
+                                    prepared.timeoutMs ??
+                                    resolveTimeoutMs(
+                                      "infra.update-step",
+                                      DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+                                    ),
                                   invocationCwd,
                                   presentation,
                                   candidateRoot,
@@ -427,7 +440,9 @@ export async function initializeAndRunUpdate(
                 if (schemas.state >= OPENCLAW_STATE_SCHEMA_VERSION && !artifact) {
                   return await runAdmitted();
                 }
-                const timeoutMs = prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
+                const timeoutMs =
+                  prepared.timeoutMs ??
+                  resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS);
                 const candidateAdmissionChecks =
                   initialization.candidateAdmission?.verdict?.verdict === "admit"
                     ? initialization.candidateAdmission.verdict.facts.checks.map(

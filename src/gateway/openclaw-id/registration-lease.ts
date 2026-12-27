@@ -1,4 +1,5 @@
 import type { RegistrationLeaseRequest } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { RecoveryAuthority } from "./client-recovery.js";
 import type { ExclusiveRegistration } from "./exclusive-registration.js";
 
@@ -57,7 +58,8 @@ export function createRegistrationLease(params: {
   now?: () => number;
   onError?: (error: unknown) => void;
 }) {
-  const requestTimeoutMs = params.requestTimeoutMs ?? 10_000;
+  const requestTimeoutMs =
+    params.requestTimeoutMs ?? resolveTimeoutMs("gateway.registration-lease.request", 10_000);
   const now = params.now ?? (() => performance.now());
   const run = Symbol("registration-lease-run");
   const listeners = new Set<() => void>();

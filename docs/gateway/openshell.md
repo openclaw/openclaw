@@ -130,22 +130,22 @@ The sandbox does not see host edits you make after the first copy. `openclaw san
 
 All OpenShell config lives under `plugins.entries.openshell.config`:
 
-| Key                       | Type                     | Default       | Description                                                                          |
-| ------------------------- | ------------------------ | ------------- | ------------------------------------------------------------------------------------ |
-| `mode`                    | `"mirror"` or `"remote"` | `"mirror"`    | Workspace sync mode                                                                  |
-| `command`                 | `string`                 | `"openshell"` | Path or name of the `openshell` CLI                                                  |
-| `from`                    | `string`                 | `"openclaw"`  | Sandbox source, such as an image                                                     |
-| `gateway`                 | `string`                 | unset         | OpenShell gateway name                                                               |
-| `gatewayEndpoint`         | `string`                 | unset         | OpenShell gateway endpoint                                                           |
-| `workspace`               | `string`                 | unset         | Existing [OpenShell workspace](#openshell-workspace)                                 |
-| `policy`                  | `string`                 | unset         | Path to a sandbox [policy file](#policy-file) on the Gateway host                    |
-| `providers`               | `string[]`               | `[]`          | OpenShell credential providers to attach at creation                                 |
-| `gpu`                     | `boolean`                | `false`       | Request a GPU                                                                        |
-| `autoProviders`           | `boolean`                | `true`        | Let OpenShell create missing providers from credentials the Gateway process has      |
-| `remoteWorkspaceDir`      | `string`                 | `"/sandbox"`  | Main writable workspace in the sandbox                                               |
-| `remoteAgentWorkspaceDir` | `string`                 | `"/agent"`    | Agent workspace path (read-only unless workspace access is `rw`)                     |
-| `timeoutSeconds`          | `number`                 | `120`         | Timeout for `openshell` commands. Sandbox creation always gets at least 300 seconds. |
-| `worker`                  | `object`                 | unset         | See [OpenShell workers](/gateway/openshell-workers)                                  |
+| Key                       | Type                     | Default       | Description                                                                                                                                                                                       |
+| ------------------------- | ------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                    | `"mirror"` or `"remote"` | `"mirror"`    | Workspace sync mode                                                                                                                                                                               |
+| `command`                 | `string`                 | `"openshell"` | Path or name of the `openshell` CLI                                                                                                                                                               |
+| `from`                    | `string`                 | `"openclaw"`  | Sandbox source, such as an image                                                                                                                                                                  |
+| `gateway`                 | `string`                 | unset         | OpenShell gateway name                                                                                                                                                                            |
+| `gatewayEndpoint`         | `string`                 | unset         | OpenShell gateway endpoint                                                                                                                                                                        |
+| `workspace`               | `string`                 | unset         | Existing [OpenShell workspace](#openshell-workspace)                                                                                                                                              |
+| `policy`                  | `string`                 | unset         | Path to a sandbox [policy file](#policy-file) on the Gateway host                                                                                                                                 |
+| `providers`               | `string[]`               | `[]`          | OpenShell credential providers to attach at creation                                                                                                                                              |
+| `gpu`                     | `boolean`                | `false`       | Request a GPU                                                                                                                                                                                     |
+| `autoProviders`           | `boolean`                | `true`        | Let OpenShell create missing providers from credentials the Gateway process has                                                                                                                   |
+| `remoteWorkspaceDir`      | `string`                 | `"/sandbox"`  | Main writable workspace in the sandbox                                                                                                                                                            |
+| `remoteAgentWorkspaceDir` | `string`                 | `"/agent"`    | Agent workspace path (read-only unless workspace access is `rw`)                                                                                                                                  |
+| `timeoutSeconds`          | `number`                 | `120`         | Timeout for `openshell` commands. Sandbox creation defaults to the longer of 300 seconds and the command timeout. Set `timeouts["plugin.openshell.sandbox-create"]` in milliseconds to change it. |
+| `worker`                  | `object`                 | unset         | See [OpenShell workers](/gateway/openshell-workers)                                                                                                                                               |
 
 The two remote directories must be absolute paths under `/sandbox` or `/agent` and must not overlap.
 

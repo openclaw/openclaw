@@ -4,6 +4,7 @@ import { MAX_SAFE_TIMEOUT_DELAY_MS } from "./timeouts.js";
 
 describe("waitForEventLoopReady", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.useRealTimers();
   });
 
@@ -44,25 +45,37 @@ describe("waitForEventLoopReady", () => {
     });
   });
 
-  it("resolves not-ready when the readiness deadline expires", async () => {
-    vi.useFakeTimers();
+  it.each([
+    [4, undefined, 4],
+    [20_000, undefined, 20_000],
+    [4, 5, 5],
+    [-1, undefined, 10_000],
+  ] as const)(
+    "uses readiness budget %s with override %s",
+    async (configured, explicit, expected) => {
+      vi.useFakeTimers();
 
-    const readiness = waitForEventLoopReady({
-      maxWaitMs: 5,
-      intervalMs: 5,
-      consecutiveReadyChecks: 2,
-    });
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "gateway-client.event-loop-ready": configured }),
+      );
+      const readiness = waitForEventLoopReady({
+        maxWaitMs: explicit,
+        intervalMs: 30_000,
+        consecutiveReadyChecks: 2,
+      });
 
-    await vi.advanceTimersByTimeAsync(5);
+      await vi.advanceTimersByTimeAsync(30_000);
 
-    await expect(readiness).resolves.toEqual({
-      ready: false,
-      aborted: false,
-      elapsedMs: 5,
-      checks: 1,
-      maxDriftMs: 0,
-    });
-  });
+      await expect(readiness).resolves.toEqual({
+        ready: false,
+        aborted: false,
+        elapsedMs: expected,
+        checks: 1,
+        maxDriftMs: 0,
+      });
+    },
+  );
 
   it("clears pending readiness timers when aborted", async () => {
     vi.useFakeTimers();

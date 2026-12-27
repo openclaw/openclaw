@@ -3,6 +3,7 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -415,6 +416,8 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
   body: Record<string, unknown>;
   headers: Headers;
   deadline: ProviderOperationDeadline;
+  requestTimeoutMs: number;
+  pollTimeoutMs: number;
   requestPolicy: MinimaxRequestPolicy;
   buildPollUrl: (taskId: string) => string;
   isComplete: (payload: TPayload) => boolean;
@@ -426,7 +429,7 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
     body: params.body,
     timeoutMs: resolveProviderOperationTimeoutMs({
       deadline: params.deadline,
-      defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+      defaultTimeoutMs: params.requestTimeoutMs,
     }),
     fetchFn: fetch,
     allowPrivateNetwork: params.requestPolicy.allowPrivateNetwork,
@@ -441,13 +444,13 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
   const pollDeadline = createProviderOperationDeadline({
     timeoutMs: resolveProviderOperationTimeoutMs({
       deadline: params.deadline,
-      defaultTimeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
+      defaultTimeoutMs: params.pollTimeoutMs,
     }),
     label: `MiniMax video generation task ${taskId}`,
   });
-  const resolveTimeoutMs = createProviderOperationTimeoutResolver({
+  const resolveRequestMs = createProviderOperationTimeoutResolver({
     deadline: pollDeadline,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    defaultTimeoutMs: params.requestTimeoutMs,
   });
   const completed = await pollProviderOperation<TPayload>({
     deadline: pollDeadline,
@@ -463,7 +466,7 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
         stage: "poll",
         url: params.buildPollUrl(taskId),
         init: { method: "GET", headers: params.headers },
-        timeoutMs: resolveTimeoutMs,
+        timeoutMs: resolveRequestMs,
         requestFailedMessage: "MiniMax video status request failed",
         policy: params.requestPolicy,
       });
@@ -472,7 +475,7 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
           pollResponse,
           "MiniMax video generation failed",
           {
-            timeoutMs: resolveTimeoutMs,
+            timeoutMs: resolveRequestMs,
             onTimeout: ({ timeoutMs }) =>
               new Error(`MiniMax video generation timed out after ${timeoutMs}ms`),
           },
@@ -568,22 +571,34 @@ export function buildMinimaxVideoGenerationProvider(
           authStore: req.authStore,
           capability: "video",
         });
+      const configuredBudgetMs = resolveTimeoutMs("plugin.minimax.video-generation", 0, req.cfg);
+      const defaultOperationTimeoutMs = configuredBudgetMs || DEFAULT_OPERATION_TIMEOUT_MS;
+      const operationTimeoutMs = req.timeoutMs ?? defaultOperationTimeoutMs;
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
+        timeoutMs: operationTimeoutMs,
         label: "MiniMax video generation",
       });
+      const requestTimeoutMs =
+        deadline.timeoutMs !== undefined && req.timeoutMs !== undefined
+          ? deadline.timeoutMs
+          : resolveTimeoutMs(
+              "plugin.minimax.video-request",
+              configuredBudgetMs || DEFAULT_TIMEOUT_MS,
+              req.cfg,
+            );
+      const pollTimeoutMs = deadline.timeoutMs ?? defaultOperationTimeoutMs;
       const requestPolicy: MinimaxRequestPolicy = { allowPrivateNetwork, dispatcherPolicy };
       const downloadTimeoutMs = createProviderOperationTimeoutResolver({
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
       });
       const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
       const downloadVideoFromUrl = (url: string) =>
         downloadGeneratedVideoAsset({
           url,
           overflowUrl: url,
-          timeoutMs: downloadTimeoutMs ?? DEFAULT_TIMEOUT_MS,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          timeoutMs: downloadTimeoutMs,
+          defaultTimeoutMs: requestTimeoutMs,
           fetchFn: fetch,
           provider: "minimax",
           label: "MiniMax generated video download",
@@ -608,6 +623,8 @@ export function buildMinimaxVideoGenerationProvider(
           body: h3Body,
           headers,
           deadline,
+          requestTimeoutMs,
+          pollTimeoutMs,
           requestPolicy,
           buildPollUrl: (id) => `${baseUrl}/v2/query/video_generation/${encodeURIComponent(id)}`,
           isComplete: (payload) => {
@@ -679,6 +696,8 @@ export function buildMinimaxVideoGenerationProvider(
         body,
         headers,
         deadline,
+        requestTimeoutMs,
+        pollTimeoutMs,
         requestPolicy,
         buildPollUrl: (id) => {
           const url = new URL(`${baseUrl}/v1/query/video_generation`);
@@ -704,12 +723,12 @@ export function buildMinimaxVideoGenerationProvider(
         const url = new URL(`${baseUrl}/v1/files/retrieve`);
         url.searchParams.set("file_id", fileId);
         const metadataDeadline = createProviderOperationDeadline({
-          timeoutMs: downloadTimeoutMs ?? DEFAULT_TIMEOUT_MS,
+          timeoutMs: downloadTimeoutMs,
           label: "MiniMax generated video metadata",
         });
         const metadataTimeoutMs = createProviderOperationTimeoutResolver({
           deadline: metadataDeadline,
-          defaultTimeoutMs: metadataDeadline.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: metadataDeadline.timeoutMs ?? requestTimeoutMs,
         });
         const { response: metadataResponse, release: releaseMetadata } = await fetchMinimaxResponse(
           {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createDefaultDeps } from "../../cli/deps.js";
+import { resolveTimeoutSeconds } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitEventOccurrence } from "../../cron/event-occurrence-admission.js";
 import type { CronJob } from "../../cron/types.js";
@@ -155,7 +156,10 @@ export async function reportChannelRoomJoin(
         payload: {
           kind: "agentTurn",
           message,
-          timeoutSeconds: CHANNEL_JOIN_INTRO_TIMEOUT_SECONDS,
+          timeoutSeconds: resolveTimeoutSeconds(
+            "channels.report-channel-room-join.channel-join-intro",
+            CHANNEL_JOIN_INTRO_TIMEOUT_SECONDS,
+          ),
           externalContentSource: "webhook",
           toolsAllow: [],
         },

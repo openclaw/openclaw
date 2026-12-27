@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import type { ChannelMessageSendResult } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
@@ -12,6 +13,7 @@ import {
   asFiniteNumberInRange,
   parseStrictFiniteNumber,
   parseStrictNonNegativeInteger,
+  resolveTimeoutMs,
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
@@ -63,19 +65,17 @@ import {
 } from "./zca-client.js";
 import { LoginQRCallbackEventType, ThreadType } from "./zca-constants.js";
 
-const API_LOGIN_TIMEOUT_MS = 20_000;
 const QR_LOGIN_TTL_MS = 3 * 60_000;
-const DEFAULT_QR_START_TIMEOUT_MS = 30_000;
-const DEFAULT_QR_WAIT_TIMEOUT_MS = 120_000;
 const GROUP_INFO_CHUNK_SIZE = 80;
 const LISTENER_WATCHDOG_INTERVAL_MS = 30_000;
-const LISTENER_WATCHDOG_MAX_GAP_MS = 35_000;
-const LISTENER_HANDSHAKE_TIMEOUT_MS = 30_000;
 const ZALO_TIMESTAMP_MS_THRESHOLD = 1_000_000_000_000;
 const MAX_SAFE_ZALO_TIMESTAMP_SECONDS = Number.MAX_SAFE_INTEGER / 1000;
 
 type CredentialPersistenceMode = "persist" | "read-only";
-type CredentialPersistenceOptions = { credentialPersistence?: CredentialPersistenceMode };
+type CredentialPersistenceOptions = {
+  cfg?: OpenClawConfig;
+  credentialPersistence?: CredentialPersistenceMode;
+};
 
 type AccountInfoResponse = Awaited<ReturnType<API["fetchAccountInfo"]>>;
 
@@ -340,8 +340,9 @@ function mapGroup(groupId: string, group: GroupInfo): ZaloGroup {
 
 async function ensureApi(
   profile: string,
-  timeoutMs = API_LOGIN_TIMEOUT_MS,
+  timeoutMs?: number,
   credentialPersistence: CredentialPersistenceMode = "persist",
+  cfg?: OpenClawConfig,
 ): Promise<API> {
   const { apiByProfile, apiInitByProfile, credentials } = getZaloSessionState();
   const env = captureZalouserCredentialsEnv();
@@ -373,7 +374,7 @@ async function ensureApi(
         userAgent: stored.userAgent,
         language: stored.language,
       }),
-      timeoutMs,
+      timeoutMs ?? resolveTimeoutMs("plugin.zalouser.session-restore", 20_000, cfg),
       { message: `Timed out restoring Zalo session for profile "${profile}"` },
     );
     const persisted =
@@ -407,6 +408,7 @@ async function withZaloApi<T>(
   profileInput: string | null | undefined,
   operation: (api: API) => Promise<T>,
   options: {
+    cfg?: OpenClawConfig;
     timeoutMs?: number;
     credentialPersistence?: CredentialPersistenceMode;
     handoff?: ZaloSendHandoff;
@@ -417,7 +419,7 @@ async function withZaloApi<T>(
   const credentialPersistence = options.credentialPersistence ?? "persist";
   options.handoff?.signal?.throwIfAborted();
   options.handoff?.assertDirectAdapterHandoff?.();
-  const api = await ensureApi(profile, options.timeoutMs, credentialPersistence);
+  const api = await ensureApi(profile, options.timeoutMs, credentialPersistence, options.cfg);
   const result = options.handoff
     ? await withZaloSendContext(options.handoff, () => operation(api))
     : await operation(api);
@@ -561,11 +563,12 @@ export async function checkZaloAuthenticated(
     return false;
   }
   try {
+    const authTimeoutMs = resolveTimeoutMs("plugin.zalouser.auth-check", 12_000, options?.cfg);
     await withZaloApi(
       profile,
       async (api) => {
         try {
-          return await withTimeout(api.fetchAccountInfo(), 12_000, {
+          return await withTimeout(api.fetchAccountInfo(), authTimeoutMs, {
             message: "Timed out checking Zalo session",
           });
         } catch (error) {
@@ -576,7 +579,7 @@ export async function checkZaloAuthenticated(
         }
       },
       {
-        timeoutMs: 12_000,
+        timeoutMs: authTimeoutMs,
         credentialPersistence: options?.credentialPersistence ?? "persist",
       },
     );
@@ -586,19 +589,26 @@ export async function checkZaloAuthenticated(
   }
 }
 
-export async function getZaloUserInfo(profileInput?: string | null): Promise<ZcaUserInfo | null> {
-  return await withZaloApi(profileInput, async (api) => {
-    const info = await api.fetchAccountInfo();
-    const user = normalizeAccountInfoUser(info);
-    if (!user?.userId) {
-      return null;
-    }
-    return {
-      userId: user.userId,
-      displayName: user.displayName || user.zaloName || user.userId,
-      avatar: user.avatar || undefined,
-    };
-  });
+export async function getZaloUserInfo(
+  profileInput?: string | null,
+  options?: { cfg?: OpenClawConfig; timeoutMs?: number },
+): Promise<ZcaUserInfo | null> {
+  return await withZaloApi(
+    profileInput,
+    async (api) => {
+      const info = await api.fetchAccountInfo();
+      const user = normalizeAccountInfoUser(info);
+      if (!user?.userId) {
+        return null;
+      }
+      return {
+        userId: user.userId,
+        displayName: user.displayName || user.zaloName || user.userId,
+        avatar: user.avatar || undefined,
+      };
+    },
+    options,
+  );
 }
 
 export async function listZaloFriends(
@@ -611,15 +621,16 @@ export async function listZaloFriends(
       const friends = await api.getAllFriends();
       return friends.map(mapFriend);
     },
-    { credentialPersistence: options?.credentialPersistence ?? "persist" },
+    options,
   );
 }
 
 export async function listZaloFriendsMatching(
   profileInput: string | null | undefined,
   query?: string | null,
+  options?: CredentialPersistenceOptions,
 ): Promise<ZcaFriend[]> {
-  const friends = await listZaloFriends(profileInput);
+  const friends = await listZaloFriends(profileInput, options);
   const q = normalizeOptionalLowercaseString(query);
   if (!q) {
     return friends;
@@ -655,16 +666,16 @@ export async function listZaloGroups(
         return info ? mapGroup(id, info) : { groupId: id, name: id };
       });
     },
-    { credentialPersistence: options?.credentialPersistence ?? "persist" },
+    options,
   );
 }
 
 export async function listZaloGroupsMatching(
   profileInput: string | null | undefined,
   query?: string | null,
-  options?: { includeDirectoryId?: boolean },
+  options?: CredentialPersistenceOptions & { includeDirectoryId?: boolean },
 ): Promise<ZaloGroup[]> {
-  const groups = await listZaloGroups(profileInput);
+  const groups = await listZaloGroups(profileInput, options);
   const q = normalizeOptionalLowercaseString(query);
   if (!q) {
     return groups;
@@ -681,67 +692,73 @@ export async function listZaloGroupsMatching(
 export async function listZaloGroupMembers(
   profileInput: string | null | undefined,
   groupId: string,
+  cfg?: OpenClawConfig,
 ): Promise<ZaloGroupMember[]> {
-  return await withZaloApi(profileInput, async (api) => {
-    const infoResponse = await api.getGroupInfo(groupId);
-    const groupInfo = infoResponse.gridInfoMap?.[groupId];
-    if (!groupInfo) {
-      return [];
-    }
-
-    const memberIds = Array.isArray(groupInfo.memberIds)
-      ? groupInfo.memberIds.map((id: unknown) => toNumberId(id)).filter(Boolean)
-      : [];
-    const memVerIds = Array.isArray(groupInfo.memVerList)
-      ? groupInfo.memVerList.map((id: unknown) => toNumberId(id)).filter(Boolean)
-      : [];
-    const currentMembers = Array.isArray(groupInfo.currentMems) ? groupInfo.currentMems : [];
-
-    const currentById = new Map<string, { displayName?: string; avatar?: string }>();
-    for (const member of currentMembers) {
-      const id = toNumberId(member?.id);
-      if (!id) {
-        continue;
+  return await withZaloApi(
+    profileInput,
+    async (api) => {
+      const infoResponse = await api.getGroupInfo(groupId);
+      const groupInfo = infoResponse.gridInfoMap?.[groupId];
+      if (!groupInfo) {
+        return [];
       }
-      currentById.set(id, {
-        displayName:
-          normalizeOptionalString(member.dName) ?? normalizeOptionalString(member.zaloName),
-        avatar: member.avatar || undefined,
-      });
-    }
 
-    const uniqueIds = Array.from(
-      new Set<string>([...memberIds, ...memVerIds, ...currentById.keys()]),
-    );
+      const memberIds = Array.isArray(groupInfo.memberIds)
+        ? groupInfo.memberIds.map((id: unknown) => toNumberId(id)).filter(Boolean)
+        : [];
+      const memVerIds = Array.isArray(groupInfo.memVerList)
+        ? groupInfo.memVerList.map((id: unknown) => toNumberId(id)).filter(Boolean)
+        : [];
+      const currentMembers = Array.isArray(groupInfo.currentMems) ? groupInfo.currentMems : [];
 
-    const profileMap = new Map<string, { displayName?: string; avatar?: string }>();
-    if (uniqueIds.length > 0) {
-      const profiles = await api.getGroupMembersInfo(uniqueIds);
-      for (const [rawId, profileValue] of Object.entries(profiles.profiles)) {
-        const id = toNumberId(rawId) || toNumberId(profileValue?.id);
-        if (!id || !profileValue) {
+      const currentById = new Map<string, { displayName?: string; avatar?: string }>();
+      for (const member of currentMembers) {
+        const id = toNumberId(member?.id);
+        if (!id) {
           continue;
         }
-        profileMap.set(id, {
+        currentById.set(id, {
           displayName:
-            normalizeOptionalString(profileValue.displayName) ??
-            normalizeOptionalString(profileValue.zaloName),
-          avatar: profileValue.avatar || undefined,
+            normalizeOptionalString(member.dName) ?? normalizeOptionalString(member.zaloName),
+          avatar: member.avatar || undefined,
         });
       }
-    }
 
-    return uniqueIds.map((id) => ({
-      userId: id,
-      displayName: profileMap.get(id)?.displayName || currentById.get(id)?.displayName || id,
-      avatar: profileMap.get(id)?.avatar || currentById.get(id)?.avatar,
-    }));
-  });
+      const uniqueIds = Array.from(
+        new Set<string>([...memberIds, ...memVerIds, ...currentById.keys()]),
+      );
+
+      const profileMap = new Map<string, { displayName?: string; avatar?: string }>();
+      if (uniqueIds.length > 0) {
+        const profiles = await api.getGroupMembersInfo(uniqueIds);
+        for (const [rawId, profileValue] of Object.entries(profiles.profiles)) {
+          const id = toNumberId(rawId) || toNumberId(profileValue?.id);
+          if (!id || !profileValue) {
+            continue;
+          }
+          profileMap.set(id, {
+            displayName:
+              normalizeOptionalString(profileValue.displayName) ??
+              normalizeOptionalString(profileValue.zaloName),
+            avatar: profileValue.avatar || undefined,
+          });
+        }
+      }
+
+      return uniqueIds.map((id) => ({
+        userId: id,
+        displayName: profileMap.get(id)?.displayName || currentById.get(id)?.displayName || id,
+        avatar: profileMap.get(id)?.avatar || currentById.get(id)?.avatar,
+      }));
+    },
+    { cfg },
+  );
 }
 
 export async function resolveZaloGroupContext(
   profileInput: string | null | undefined,
   groupId: string,
+  cfg?: OpenClawConfig,
 ): Promise<ZaloGroupContext> {
   const { groupContextCache } = getZaloSessionState();
   const profile = normalizeProfile(profileInput);
@@ -752,14 +769,18 @@ export async function resolveZaloGroupContext(
   const { value } = await groupContextCache.read(
     `${profile}:${normalizedGroupId}`,
     () =>
-      withZaloApi(profile, async (api) => {
-        const response = await api.getGroupInfo(normalizedGroupId);
-        const groupInfo = response.gridInfoMap?.[normalizedGroupId];
-        return {
-          name: normalizeOptionalString(groupInfo?.name),
-          members: extractGroupMembersFromInfo(groupInfo),
-        };
-      }),
+      withZaloApi(
+        profile,
+        async (api) => {
+          const response = await api.getGroupInfo(normalizedGroupId);
+          const groupInfo = response.gridInfoMap?.[normalizedGroupId];
+          return {
+            name: normalizeOptionalString(groupInfo?.name),
+            members: extractGroupMembersFromInfo(groupInfo),
+          };
+        },
+        { cfg },
+      ),
     { allowStale: false },
   );
   return value;
@@ -779,29 +800,37 @@ export async function sendZaloTextMessage(
   return await withZaloApi(
     options.profile,
     (api) => sendZaloTextWithApi(api, trimmedThreadId, text, options, onDeliveryResult),
-    { handoff: options },
+    { handoff: options, cfg: options.cfg },
   );
 }
 
 export async function sendZaloTypingEvent(
   threadId: string,
-  options: Pick<ZaloSendOptions, "profile" | "isGroup"> = {},
+  options: Pick<ZaloSendOptions, "profile" | "isGroup" | "cfg"> = {},
 ): Promise<void> {
   const trimmedThreadId = threadId.trim();
   if (!trimmedThreadId) {
     throw new Error("No threadId provided");
   }
-  await withZaloApi(options.profile, async (api) => {
-    const type = options.isGroup ? ThreadType.Group : ThreadType.User;
-    await api.sendTypingEvent(trimmedThreadId, type);
-  });
+  await withZaloApi(
+    options.profile,
+    async (api) => {
+      const type = options.isGroup ? ThreadType.Group : ThreadType.User;
+      await api.sendTypingEvent(trimmedThreadId, type);
+    },
+    { cfg: options.cfg },
+  );
 }
 
-export async function resolveZaloOwnUserId(profileInput?: string | null): Promise<string> {
-  return await withZaloApi(profileInput, async (api) => toNumberId(api.getOwnId()));
+export async function resolveZaloOwnUserId(
+  profileInput?: string | null,
+  cfg?: OpenClawConfig,
+): Promise<string> {
+  return await withZaloApi(profileInput, async (api) => toNumberId(api.getOwnId()), { cfg });
 }
 
 export async function sendZaloReaction(params: {
+  cfg?: OpenClawConfig;
   profile?: string | null;
   threadId: string;
   isGroup?: boolean;
@@ -816,39 +845,53 @@ export async function sendZaloReaction(params: {
   if (!threadId || !msgId || !cliMsgId) {
     throw new Error("threadId, msgId, and cliMsgId are required");
   }
-  await withZaloApi(params.profile, async (api) => {
-    const type = params.isGroup ? ThreadType.Group : ThreadType.User;
-    const icon = params.remove
-      ? { rType: -1, source: 6, icon: "" }
-      : normalizeZaloReactionIcon(params.emoji);
-    await api.addReaction(icon, {
-      data: { msgId, cliMsgId },
-      threadId,
-      type,
-    });
-  });
+  await withZaloApi(
+    params.profile,
+    async (api) => {
+      const type = params.isGroup ? ThreadType.Group : ThreadType.User;
+      const icon = params.remove
+        ? { rType: -1, source: 6, icon: "" }
+        : normalizeZaloReactionIcon(params.emoji);
+      await api.addReaction(icon, {
+        data: { msgId, cliMsgId },
+        threadId,
+        type,
+      });
+    },
+    { cfg: params.cfg },
+  );
 }
 
 export async function sendZaloDeliveredEvent(params: {
+  cfg?: OpenClawConfig;
   profile?: string | null;
   isGroup?: boolean;
   message: ZaloEventMessage;
 }): Promise<void> {
-  await withZaloApi(params.profile, async (api) => {
-    const type = params.isGroup ? ThreadType.Group : ThreadType.User;
-    await api.sendDeliveredEvent(true, params.message, type);
-  });
+  await withZaloApi(
+    params.profile,
+    async (api) => {
+      const type = params.isGroup ? ThreadType.Group : ThreadType.User;
+      await api.sendDeliveredEvent(true, params.message, type);
+    },
+    { cfg: params.cfg },
+  );
 }
 
 export async function sendZaloSeenEvent(params: {
+  cfg?: OpenClawConfig;
   profile?: string | null;
   isGroup?: boolean;
   message: ZaloEventMessage;
 }): Promise<void> {
-  await withZaloApi(params.profile, async (api) => {
-    const type = params.isGroup ? ThreadType.Group : ThreadType.User;
-    await api.sendSeenEvent(params.message, type);
-  });
+  await withZaloApi(
+    params.profile,
+    async (api) => {
+      const type = params.isGroup ? ThreadType.Group : ThreadType.User;
+      await api.sendSeenEvent(params.message, type);
+    },
+    { cfg: params.cfg },
+  );
 }
 
 export async function sendZaloLink(
@@ -884,11 +927,12 @@ export async function sendZaloLink(
         }),
       };
     },
-    { handoff: options },
+    { handoff: options, cfg: options.cfg },
   );
 }
 
 export async function startZaloQrLogin(params: {
+  cfg?: OpenClawConfig;
   profile?: string | null;
   force?: boolean;
   timeoutMs?: number;
@@ -899,8 +943,8 @@ export async function startZaloQrLogin(params: {
   const { activeQrLogins, apiByProfile, credentials } = state;
   const profile = normalizeProfile(params.profile);
 
-  if (!params.force && (await checkZaloAuthenticated(profile))) {
-    const info = await getZaloUserInfo(profile).catch(() => null);
+  if (!params.force && (await checkZaloAuthenticated(profile, { cfg: params.cfg }))) {
+    const info = await getZaloUserInfo(profile, { cfg: params.cfg }).catch(() => null);
     const name = info?.displayName ? ` (${info.displayName})` : "";
     return {
       message: `Zalo is already linked${name}.`,
@@ -1040,7 +1084,11 @@ export async function startZaloQrLogin(params: {
     active = login;
   }
 
-  const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, DEFAULT_QR_START_TIMEOUT_MS, 3000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveTimeoutMs("plugin.zalouser.qr-start", 30_000, params.cfg),
+    3000,
+  );
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
@@ -1071,6 +1119,7 @@ export async function startZaloQrLogin(params: {
 }
 
 export async function waitForZaloQrLogin(params: {
+  cfg?: OpenClawConfig;
   profile?: string | null;
   timeoutMs?: number;
 }): Promise<ZaloAuthStatus> {
@@ -1079,7 +1128,7 @@ export async function waitForZaloQrLogin(params: {
   const active = activeQrLogins.get(profile);
 
   if (!active) {
-    const connected = await checkZaloAuthenticated(profile);
+    const connected = await checkZaloAuthenticated(profile, { cfg: params.cfg });
     return {
       connected,
       message: connected ? "Zalo session is ready." : "No active Zalo QR login in progress.",
@@ -1094,7 +1143,11 @@ export async function waitForZaloQrLogin(params: {
     };
   }
 
-  const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, DEFAULT_QR_WAIT_TIMEOUT_MS, 1000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveTimeoutMs("plugin.zalouser.qr-wait", 120_000, params.cfg),
+    1000,
+  );
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
@@ -1151,6 +1204,7 @@ export async function logoutZaloProfile(
 }
 
 export async function startZaloListener(params: {
+  cfg?: OpenClawConfig;
   accountId: string;
   profile?: string | null;
   abortSignal: AbortSignal;
@@ -1160,7 +1214,7 @@ export async function startZaloListener(params: {
   const state = getZaloSessionState();
   const { activeListeners } = state;
   const profile = normalizeProfile(params.profile);
-  const api = await withZaloApi(profile, async (apiLocal) => apiLocal);
+  const api = await withZaloApi(profile, async (apiLocal) => apiLocal, { cfg: params.cfg });
   const existing = activeListeners.get(profile);
   if (existing) {
     throw new Error(
@@ -1210,15 +1264,21 @@ export async function startZaloListener(params: {
     detachTerminalHandlers();
     failListener(new Error(`Zalo listener closed (${code}): ${reason || "no reason"}`));
   };
-  const connectTimer = setTimeout(() => {
-    failListener(new Error("Zalo listener websocket handshake timed out"));
-  }, LISTENER_HANDSHAKE_TIMEOUT_MS);
+  const connectTimer = setTimeout(
+    () => {
+      failListener(new Error("Zalo listener websocket handshake timed out"));
+    },
+    resolveTimeoutMs("plugin.zalouser.listener-handshake", 30_000, params.cfg),
+  );
   connectTimer.unref?.();
+  const maxTickGapMs =
+    LISTENER_WATCHDOG_INTERVAL_MS +
+    resolveTimeoutMs("plugin.zalouser.listener-watchdog-grace", 5_000, params.cfg);
   const watchdogTimer = setInterval(() => {
     const now = Date.now();
     const gapMs = now - lastWatchdogTickAt;
     lastWatchdogTickAt = now;
-    if (gapMs <= LISTENER_WATCHDOG_MAX_GAP_MS) {
+    if (gapMs <= maxTickGapMs) {
       return;
     }
     failListener(
@@ -1268,8 +1328,10 @@ function resolveZaloEntries<T>(
 export async function resolveZaloGroupsByEntries(params: {
   profile?: string | null;
   entries: string[];
+  cfg?: OpenClawConfig;
 }): Promise<Array<{ input: string; resolved: boolean; id?: string }>> {
   const groups = await listZaloGroups(params.profile, {
+    cfg: params.cfg,
     credentialPersistence: "read-only",
   });
   const byName = buildZaloNameIndex(groups, (group) => group.name);
@@ -1280,8 +1342,10 @@ export async function resolveZaloGroupsByEntries(params: {
 export async function resolveZaloAllowFromEntries(params: {
   profile?: string | null;
   entries: string[];
+  cfg?: OpenClawConfig;
 }): Promise<Array<{ input: string; resolved: boolean; id?: string; note?: string }>> {
   const friends = await listZaloFriends(params.profile, {
+    cfg: params.cfg,
     credentialPersistence: "read-only",
   });
   const byName = buildZaloNameIndex(friends, (friend) => friend.displayName);

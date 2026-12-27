@@ -9,6 +9,7 @@ import {
   logWebhookProcessed,
   logWebhookReceived,
 } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { BackoffPolicy, RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -61,7 +62,6 @@ const TELEGRAM_WEBHOOK_TEXT_TYPE = "text/plain; charset=utf-8";
 const TELEGRAM_WEBHOOK_ACCEPTED_HEADER = "x-openclaw-delivery-accepted";
 const TELEGRAM_WEBHOOK_ACCEPTED_VALUE = "durable";
 const TELEGRAM_WEBHOOK_SPOOLED_DRAIN_INTERVAL_MS = 500;
-const TELEGRAM_WEBHOOK_INGRESS_STOP_GRACE_MS = 15_000;
 const TELEGRAM_WEBHOOK_REGISTRATION_RETRY_POLICY: BackoffPolicy = {
   initialMs: 5_000,
   maxMs: 60_000,
@@ -233,6 +233,7 @@ export async function startTelegramWebhook(opts: {
     : undefined;
   const telegramTransport = resolveTelegramTransport(opts.fetch, {
     network: telegramAccountConfig?.network,
+    cfg: opts.config,
   });
   const botAbortController = new AbortController();
   const accountAbortSignal = opts.abortSignal
@@ -271,7 +272,7 @@ export async function startTelegramWebhook(opts: {
         if (ingressStopTask) {
           return raceWithTimeout(
             ingressStopTask,
-            TELEGRAM_WEBHOOK_INGRESS_STOP_GRACE_MS,
+            resolveTimeoutMs("plugin.telegram.webhook-ingress-stop", 15_000, opts.config),
             () => undefined,
             { ref: false },
           );
@@ -351,7 +352,10 @@ export async function startTelegramWebhook(opts: {
     try {
       const body = await readJsonBodyWithLimit(req, {
         maxBytes: TELEGRAM_WEBHOOK_MAX_BODY_BYTES,
-        timeoutMs: TELEGRAM_WEBHOOK_BODY_TIMEOUT_MS,
+        timeoutMs: Math.min(
+          TELEGRAM_WEBHOOK_BODY_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.telegram.webhook-read", TELEGRAM_WEBHOOK_BODY_TIMEOUT_MS),
+        ),
         emptyObjectOnEmpty: false,
         destroyOnLimit: false,
       });
@@ -533,6 +537,7 @@ export async function startTelegramWebhook(opts: {
   if (!shutdownPromise) {
     await runStartupPhase(() => {
       webhookIngressMonitor = createTelegramTransportIngressMonitor({
+        cfg: opts.config,
         stateDir: opts.stateDir,
         bot,
         botInfo,

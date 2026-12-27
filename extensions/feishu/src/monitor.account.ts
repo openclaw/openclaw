@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import type * as Lark from "@larksuiteoapi/node-sdk";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   isRecord,
   normalizeOptionalLowercaseString,
@@ -46,8 +47,6 @@ import { normalizeFeishuEventChatType, type ResolvedFeishuAccount } from "./type
 const FEISHU_QUICK_ACTION_CARD_TTL_MS = 10 * 60_000;
 
 const QUICK_ACTION_MENU_KEYS = new Set(["quick-actions", "quick_actions", "launcher"]);
-
-const FEISHU_REACTION_VERIFY_TIMEOUT_MS = 1_500;
 
 export type FeishuReactionCreatedEvent = {
   message_id: string;
@@ -101,9 +100,10 @@ export async function resolveReactionSyntheticEvent(
     return null;
   }
 
+  const timeoutMs = resolveTimeoutMs("plugin.feishu.reaction-verify", 1_500, cfg);
   const reactedMsg = await raceWithTimeoutAndAbort(
-    getMessageFeishu({ cfg, messageId, accountId }),
-    { timeoutMs: FEISHU_REACTION_VERIFY_TIMEOUT_MS },
+    getMessageFeishu({ cfg, messageId, accountId, timeoutMs }),
+    { timeoutMs },
   )
     .then((result) => (result.status === "resolved" ? result.value : null))
     .catch(() => null);
@@ -120,8 +120,8 @@ export async function resolveReactionSyntheticEvent(
   let resolvedChatType = normalizeFeishuEventChatType(event.chat_type) ?? reactedMsg.chatType;
   if (!resolvedChatType && syntheticChatIdRaw) {
     const chatInfo = await raceWithTimeoutAndAbort(
-      getChatInfo(createFeishuClient(account), syntheticChatIdRaw),
-      { timeoutMs: FEISHU_REACTION_VERIFY_TIMEOUT_MS },
+      getChatInfo(createFeishuClient(account, timeoutMs), syntheticChatIdRaw),
+      { timeoutMs },
     ).catch(() => null);
     resolvedChatType =
       chatInfo?.status === "resolved" ? resolveFeishuChatType(chatInfo.value) : undefined;

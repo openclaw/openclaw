@@ -6,6 +6,7 @@ import {
   readConfigFileSnapshot,
 } from "../../config/config.js";
 import { resolveGatewayPort } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveServiceManagerEnv } from "../../daemon/service-process-env.js";
 import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../../infra/package-json.js";
@@ -99,7 +100,11 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   await refuseImmutableUpdateActivation(discoveredRoot, opts);
   const timeoutMs = parseUpdateTimeoutMs(opts.timeout);
   const env = resolveServiceRefreshEnv(process.env, tryProcessCwd());
-  const options = { env, busyTimeoutMs: timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS };
+  const options = {
+    env,
+    busyTimeoutMs:
+      timeoutMs ?? resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
+  };
   assertConfigWriteAllowedInCurrentMode({ env });
   await assertOpenClawStateWriteAllowedAtPath({
     databasePath: resolveOpenClawStateSqlitePath(env),
@@ -363,7 +368,9 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       config: context.config,
       port,
       attempts: 1,
-      deadlineAt: performance.now() + Math.min(timeoutMs ?? 3_000, 3_000),
+      deadlineAt:
+        performance.now() +
+        Math.min(timeoutMs ?? Infinity, resolveTimeoutMs("cli.update-repair-command", 3_000)),
       delayMs: 0,
     }),
     readPackageVersion(root),

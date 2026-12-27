@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { GatewayRequestError } from "./gateway.ts";
 
@@ -24,23 +25,29 @@ async function connect() {
 }
 
 it.each([
-  { timeoutMs: undefined, expectedTimeoutMs: 10_000 },
-  { timeoutMs: 30_000, expectedTimeoutMs: 10_000 },
-  { timeoutMs: 1_500, expectedTimeoutMs: 1_500 },
-])("bounds the first Talk catalog response wait: %j", async ({ timeoutMs, expectedTimeoutMs }) => {
-  const { client, requestMethods } = await connect();
-  const settled = vi.fn();
-  const result = client.request("talk.catalog", {}, { timeoutMs }).catch((error: unknown) => {
-    settled();
-    return error;
-  });
-  await vi.advanceTimersByTimeAsync(expectedTimeoutMs - 1);
-  expect(settled).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  expect(await result).toMatchObject({ code: "CLIENT_TIMEOUT" });
-  expect(settled).toHaveBeenCalledOnce();
-  expect(requestMethods()).toEqual(["connect", "talk.catalog"]);
-});
+  { timeoutMs: undefined, configured: undefined, expectedTimeoutMs: 10_000 },
+  { timeoutMs: undefined, configured: 12_000, expectedTimeoutMs: 12_000 },
+  { timeoutMs: undefined, configured: 375, expectedTimeoutMs: 375 },
+  { timeoutMs: 14_000, configured: 500, expectedTimeoutMs: 14_000 },
+  { timeoutMs: 1_500, configured: 5_000, expectedTimeoutMs: 1_500 },
+])(
+  "bounds the first Talk catalog response wait: %j",
+  async ({ timeoutMs, configured, expectedTimeoutMs }) => {
+    const { client, requestMethods } = await connect();
+    onTestFinished(bindUiTimeouts((key) => (key === "ui.talk.catalog" ? configured : undefined)));
+    const settled = vi.fn();
+    const result = client.request("talk.catalog", {}, { timeoutMs }).catch((error: unknown) => {
+      settled();
+      return error;
+    });
+    await vi.advanceTimersByTimeAsync(expectedTimeoutMs - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toMatchObject({ code: "CLIENT_TIMEOUT" });
+    expect(settled).toHaveBeenCalledOnce();
+    expect(requestMethods()).toEqual(["connect", "talk.catalog"]);
+  },
+);
 
 it.each(["ready", "clock", "abort", "disconnect", "stop", "timeout"] as const)(
   "bounds Talk catalog warming retries through %s",

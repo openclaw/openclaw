@@ -1,5 +1,5 @@
 import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
-import { sleepWithAbort } from "@openclaw/retry";
+import { raceWithTimeout, sleepWithAbort } from "@openclaw/retry";
 import type {
   SessionPlacement,
   SessionsDispatchResult,
@@ -23,6 +23,7 @@ import {
   normalizeChatSendAck,
 } from "../../pages/chat/chat-send-ack.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import type { SessionCapability } from "./session-capability.ts";
 import { readSessionPlacementPolicy } from "./session-placement-policy.ts";
 import type {
@@ -66,7 +67,7 @@ type PlacementResolution = (
   | { status: "rejected"; placement?: SessionPlacement }
 ) & { sessionId?: string };
 const DISPATCH_RECONCILE_INTERVAL_MS = 250;
-const DISPATCH_RECONCILE_ATTEMPTS = 1_200;
+const DISPATCH_RECONCILE_TIMEOUT_MS = 300_000;
 const PLACEMENT_LOOKUP_FAILURE_LIMIT = 4;
 const EMPTY_PLACEMENT_LIMIT = 20;
 const PENDING_PLACEMENT_STATES = new Set([
@@ -108,9 +109,13 @@ function isAmbiguousDispatchError(error: unknown): boolean {
 async function readPlacement(
   requests: SessionPlacementRequests & { client: Pick<GatewayBrowserClient, "request"> },
   key: string,
+  timeoutMs?: number,
 ): Promise<PlacementReadResult> {
   try {
-    const described = await requests.describe({ key }, { refresh: true, client: requests.client });
+    const described = await requests.describe(
+      { key },
+      { refresh: true, client: requests.client, timeoutMs },
+    );
     if (described?.session === null) {
       return { status: "missing" };
     }
@@ -266,8 +271,18 @@ export async function startSessionPlacementInitialTurn(
     let lookupFailures = 0;
     let emptyPlacements = 0;
     let placementPending = false;
-    for (let attempt = 0; attempt < DISPATCH_RECONCILE_ATTEMPTS; attempt += 1) {
-      const observed = next ?? dispatchReply ?? (await readPlacement(requests, target.key));
+    const deadline =
+      performance.now() +
+      resolveUiTimeoutMs("ui.sessions.placement-reconcile", DISPATCH_RECONCILE_TIMEOUT_MS);
+    const pause = () =>
+      sleepWithAbort(
+        Math.max(0, Math.min(DISPATCH_RECONCILE_INTERVAL_MS, deadline - performance.now())),
+      );
+    while (performance.now() < deadline) {
+      const observed =
+        next ??
+        dispatchReply ??
+        (await readPlacement(requests, target.key, Math.ceil(deadline - performance.now())));
       const result = dispatchReply ?? observed;
       dispatchReply = undefined;
       if (dispatchFailure) {
@@ -283,7 +298,11 @@ export async function startSessionPlacementInitialTurn(
       next = undefined;
       if (result.status === "missing") {
         if (dispatchCompletion) {
-          await dispatchCompletion;
+          await raceWithTimeout(
+            dispatchCompletion,
+            Math.max(0, Math.ceil(deadline - performance.now())),
+            () => undefined,
+          );
           dispatchCompletion = undefined;
           next = result;
           continue;
@@ -309,7 +328,7 @@ export async function startSessionPlacementInitialTurn(
               : placementError,
           };
         }
-        await sleepWithAbort(DISPATCH_RECONCILE_INTERVAL_MS);
+        await pause();
         continue;
       }
       lookupFailures = 0;
@@ -359,7 +378,7 @@ export async function startSessionPlacementInitialTurn(
           return { status: "rejected", placement };
         }
       }
-      await sleepWithAbort(DISPATCH_RECONCILE_INTERVAL_MS);
+      await pause();
     }
     if (!isCurrent()) {
       return cancelSessionPlacement(placementClient, target, cleanupOnCancellation);
@@ -499,7 +518,10 @@ export async function startSessionPlacementInitialTurn(
         idempotencyKey: messageId,
       },
       {
-        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs: resolveUiTimeoutMs(
+          "ui.gateway.startup-admission",
+          GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        ),
         signal: params.signal,
         retainSentResultOnAbort: true,
       },

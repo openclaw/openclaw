@@ -11,6 +11,7 @@ import {
   type StatementSigner,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import { openClawIdAccount } from "./account.ts";
 import { loadMailboxPeerSigner, loadOwnerDeviceSigner } from "./device-key.ts";
 import type { OpenClawIdPeopleLink } from "./types.ts";
@@ -94,7 +95,13 @@ function signedDeviceMail(
           idToken: account.idToken,
           certificate,
         },
-        { timeoutMs: DEVICE_MAIL_REQUEST_TIMEOUT_MS, signal },
+        {
+          timeoutMs: resolveUiTimeoutMs(
+            "ui.openclaw-id.device-mail",
+            DEVICE_MAIL_REQUEST_TIMEOUT_MS,
+          ),
+          signal,
+        },
       );
       signal.throwIfAborted();
       if (response.status < 200 || response.status >= 300) {

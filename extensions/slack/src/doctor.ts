@@ -215,7 +215,8 @@ async function collectSlackUserIdentityWarnings(params: {
       );
       continue;
     }
-    const probe = await probeSlack(account.userToken, 2_500, {
+    const probe = await probeSlack(account.userToken, undefined, {
+      cfg: params.cfg,
       accountId,
       identity: "user",
     });

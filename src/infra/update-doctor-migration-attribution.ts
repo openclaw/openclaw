@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
@@ -281,7 +282,10 @@ function* updateSqliteMigrationSteps<T>(
       try {
         runWithSqliteBusyTimeout(
           db,
-          Math.max(readSqliteBusyTimeout(db), OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+          Math.max(
+            readSqliteBusyTimeout(db),
+            resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+          ),
           () => db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK;"), // sqlite-allow-raw -- Bound the migration's native exclusion.
         );
       } catch (error) {

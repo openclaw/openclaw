@@ -10,6 +10,7 @@ import {
 import { invokeRemoteNativeHookRelay } from "../agents/harness/native-hook-relay-remote-client.js";
 import type { NativeHookRelayProcessResponse } from "../agents/harness/native-hook-relay-types.js";
 import { isJsonObject } from "../agents/harness/native-hook-relay-utils.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { ADMIN_SCOPE } from "../gateway/operator-scopes.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
@@ -73,7 +74,11 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
   const event = readRequiredOption(opts.event, "event");
   let timeoutMs: number;
   try {
-    timeoutMs = parseTimeoutMsWithFallback(opts.timeout, 5_000, { invalidType: "error" });
+    timeoutMs = parseTimeoutMsWithFallback(
+      opts.timeout,
+      resolveTimeoutMs("cli.native-hook-relay-cli", 5_000),
+      { invalidType: "error" },
+    );
   } catch (error) {
     writeText(stderr, formatRelayCliError("invalid native hook timeout", error));
     return 1;

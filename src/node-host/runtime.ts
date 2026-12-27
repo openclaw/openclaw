@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-protocol.js";
 import {
@@ -571,7 +572,10 @@ export async function prepareNodeHostRuntime(params?: {
               ? createNodeInvokeProgressWriter({
                   client,
                   frame,
-                  idleTimeoutMs: NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+                  idleTimeoutMs: resolveTimeoutMs(
+                    "infra.node-commands.node-duplex-invoke-idle",
+                    NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+                  ),
                   signal: controller.signal,
                   onError: () => controller.abort(),
                 })

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DOMParser } from "linkedom";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
   getWindowsPowerShellExePath,
@@ -50,7 +51,10 @@ async function resolveTaskAccountSid(
       "-Command",
       `$ErrorActionPreference='Stop'; $name=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); ([Security.Principal.NTAccount]$name).Translate([Security.Principal.SecurityIdentifier]).Value`,
     ],
-    { timeout: timeoutMs ?? 15_000 },
+    {
+      timeout:
+        timeoutMs ?? resolveTimeoutMs("daemon.service-audit-schtasks.task-account-sid", 15_000),
+    },
   );
   const sid = identity.stdout.trim();
   return identity.code === 0 && WINDOWS_SID_RE.test(sid) ? sid : undefined;

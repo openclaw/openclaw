@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { findBundledModuleRegion } from "./bundled-module-regions.mjs";
 
 const programOwners = [
@@ -428,7 +429,7 @@ fs.writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify([...records.value
       NODE_DISABLE_COMPILE_CACHE: "1",
     },
     encoding: "utf8",
-    timeout: 120_000,
+    timeout: resolveTimeoutMs("build.bun.codegen", 120_000),
     maxBuffer: 4 * 1024 * 1024,
   });
   fs.writeFileSync(path.join(captureRoot, "capture.log"), run.stdout + run.stderr);

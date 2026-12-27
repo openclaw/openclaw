@@ -290,12 +290,16 @@ describe("ordinary HTML preview transport", () => {
       },
     });
     await view.updateComplete;
-    expect(request).toHaveBeenCalledWith("sessions.files.assets", {
-      sessionKey: "agent:sender:main",
-      agentId: "sender",
-      path: "/sender/report/index.html",
-      refs: ["a.png", "missing.png"],
-    });
+    expect(request).toHaveBeenCalledWith(
+      "sessions.files.assets",
+      {
+        sessionKey: "agent:sender:main",
+        agentId: "sender",
+        path: "/sender/report/index.html",
+        refs: ["a.png", "missing.png"],
+      },
+      { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
+    );
     expect(assetStatus(view)?.textContent).toContain(
       "Linked files missing from Preview: 1. Switch to Source to see the HTML.",
     );

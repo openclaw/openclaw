@@ -2,6 +2,7 @@ import os from "node:os";
 import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginDoctorStateMigrationEntry } from "../plugins/doctor-contract-module.js";
 import {
@@ -430,7 +431,10 @@ async function migratePluginDoctorStatePlans(
       env: { ...input.env, OPENCLAW_STATE_DIR: input.stateDir },
       pollIntervalMs: PLUGIN_DOCTOR_MIGRATION_LOCK_POLL_INTERVAL_MS,
       role: "sqlite-maintenance",
-      timeoutMs: PLUGIN_DOCTOR_MIGRATION_LOCK_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "infra.state-migrations-plugin-doctor.plugin-doctor-migration-lock",
+        PLUGIN_DOCTOR_MIGRATION_LOCK_TIMEOUT_MS,
+      ),
     });
   } catch (error) {
     return {

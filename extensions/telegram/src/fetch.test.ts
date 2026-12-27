@@ -281,6 +281,29 @@ afterEach(() => {
 });
 
 describe("resolveTelegramFetch", () => {
+  it("keeps a long configured request alive down through its dispatcher", async () => {
+    const transport = resolveTelegramTransport(undefined, {
+      cfg: {
+        timeouts: {
+          "plugin.telegram.api-request": 2_400_000,
+          "plugin.telegram.address-family-attempt": 650,
+        },
+      },
+    });
+    try {
+      expect(AgentCtor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectTimeout: 2_400_000,
+          bodyTimeout: 2_400_000,
+          headersTimeout: 2_460_000,
+          connect: expect.objectContaining({ autoSelectFamilyAttemptTimeout: 650 }),
+        }),
+      );
+    } finally {
+      await transport.close();
+    }
+  });
+
   it("preserves caller responses, errors, and dispatcher ownership when capture rejects", async () => {
     const capture = vi
       .spyOn(proxyCapture, "captureHttpExchangeAsync")

@@ -379,6 +379,8 @@ export function streamOpenAICompletionsRequest(
                   headers,
                   resolveProviderSimpleCompletionHeaders(model, options),
                   options?.onResponse,
+                  undefined,
+                  options?.timeoutMs,
                 );
               })(),
               sawStreamDONE: undefined,
@@ -398,7 +400,7 @@ export function streamOpenAICompletionsRequest(
               );
               const doneDetector = createSseDoneDetector();
               const baseFetch = withOpenAIErrorResponseHook(
-                buildGuardedModelFetch(model, undefined, {
+                buildGuardedModelFetch(model, options?.timeoutMs, {
                   onSseComment: () => notifyLlmRequestActivity(options?.signal, false),
                 }),
                 options?.onResponse,
@@ -473,7 +475,7 @@ export function streamOpenAICompletionsRequest(
                   defaultHeaders: headers,
                   defaultQuery: resolvedDefaultQuery,
                   fetch: doneDetectingFetch,
-                  ...buildOpenAISdkClientOptions(model),
+                  ...buildOpenAISdkClientOptions(model, options?.timeoutMs),
                 }),
                 sawStreamDONE: doneDetector.sawDone,
               };

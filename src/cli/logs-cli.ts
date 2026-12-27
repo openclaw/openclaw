@@ -22,6 +22,7 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { createSafeStreamWriter } from "../../packages/terminal-core/src/stream-writer.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   buildGatewayConnectionDetails,
@@ -342,7 +343,7 @@ export function registerLogsCli(program: Command) {
       writer.write(toStdErr ? process.stderr : process.stdout, `${JSON.stringify(payload)}\n`);
     const interval = resolvePositiveTimerTimeoutMs(
       parseLogsPositiveInt(opts.interval, 1000, "--interval"),
-      1000,
+      resolveTimeoutMs("cli.logs-cli", 1000),
     );
     const limit = Math.min(parseLogsPositiveInt(opts.limit, 200, "--limit"), LOGS_MAX_LIMIT);
     const maxBytes = Math.min(

@@ -319,20 +319,33 @@ describe("web outbound", () => {
       expect(sendComposingTo).not.toHaveBeenCalled();
     });
 
-    it("fails with the not-dispatched error when the listener never returns", async () => {
-      const pending = sendText("hi").catch((err: unknown) => err);
-      await vi.advanceTimersByTimeAsync(15_000);
+    it.each([75, 12_345])(
+      "honors a %i ms reconnect deadline when the listener never returns",
+      async (timeoutMs) => {
+        const pending = sendText("hi", {
+          cfg: {
+            ...WHATSAPP_TEST_CFG,
+            timeouts: { "plugin.whatsapp.outbound-listener": timeoutMs },
+          },
+        }).catch((err: unknown) => err);
+        const settled = vi.fn();
+        void pending.then(settled);
+        await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledOnce();
 
-      const error = await pending;
-      expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
-      expect(error).toMatchObject({
-        code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-        retryWhenConnected: true,
-        message: expect.stringMatching(/No active WhatsApp Web listener.*reconnecting/),
-      });
-      expect((error as Error).message).not.toContain("channels login");
-      expect(sendMessage).not.toHaveBeenCalled();
-    });
+        const error = await pending;
+        expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
+        expect(error).toMatchObject({
+          code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+          retryWhenConnected: true,
+          message: expect.stringMatching(/No active WhatsApp Web listener.*reconnecting/),
+        });
+        expect((error as Error).message).not.toContain("channels login");
+        expect(sendMessage).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it("does not retry transient outbound send failures to avoid duplicate sends", async () => {

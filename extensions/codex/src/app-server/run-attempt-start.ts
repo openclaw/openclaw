@@ -2,6 +2,7 @@ import {
   embeddedAgentLog,
   hasBeforeToolCallPolicy,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { startCodexAttemptThread } from "./attempt-startup.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
@@ -172,7 +173,11 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
         request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
           state.client.request<T>(method, requestParams, {
             signal: runAbortController.signal,
-            timeoutMs: 2500,
+            timeoutMs: resolveTimeoutMs(
+              "plugin.codex.model.tool-result-size-probe",
+              2_500,
+              params.config,
+            ),
           }),
       }).then(
         ({ models }) =>

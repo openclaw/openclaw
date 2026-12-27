@@ -1,6 +1,7 @@
 import type { WorkerEnvironmentStartStatus } from "../../../packages/gateway-protocol/src/schema/environments.js";
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
@@ -88,7 +89,7 @@ export function createWorkerEnvironmentTransportLifecycle(options: {
     try {
       await withTimeout(
         options.closeEnvironmentComputers(environmentId, ownerEpoch),
-        COMPUTER_CLEANUP_TIMEOUT_MS,
+        resolveTimeoutMs("gateway.computer-cleanup", COMPUTER_CLEANUP_TIMEOUT_MS),
         "Worker computer cleanup",
       );
     } catch (error) {
@@ -475,9 +476,13 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       "Worker tunnel did not connect within 3 minutes; check that the worker is online and reachable, then retry",
     );
     try {
-      return await withTimeout(startup, TUNNEL_START_TIMEOUT_MS, {
-        createError: () => timeoutError,
-      });
+      return await withTimeout(
+        startup,
+        resolveTimeoutMs("gateway.tunnel-start", TUNNEL_START_TIMEOUT_MS),
+        {
+          createError: () => timeoutError,
+        },
+      );
     } catch (error) {
       if (error !== timeoutError) {
         throw error;

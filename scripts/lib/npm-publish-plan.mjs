@@ -3,7 +3,7 @@ import {
   createBoundedResponseTooLargeError,
   readBoundedResponseBytes,
 } from "./bounded-response.mjs";
-import { isRecord } from "./record-shared.mjs";
+import { isRecord, resolveTimeoutMs } from "./record-shared.mjs";
 import {
   classifyReleaseTrain,
   compareReleaseVersions,
@@ -131,15 +131,17 @@ async function fetchNpmRegistryWithRetry(params, reader) {
   const endpoint = new URL(params.packageUrl);
   const label = `${reader.label} (${endpoint.origin}${endpoint.pathname})`;
   const attempts = boundedReadLimit(params.attempts, 3, 5, "read attempts");
-  const timeoutMs = boundedReadLimit(params.timeoutMs, 20_000, 60_000, "read timeout");
+  const attemptMs = resolveTimeoutMs("release.npm-registry-request", 20_000);
+  const timeoutMs = boundedReadLimit(
+    params.timeoutMs,
+    attemptMs,
+    Math.max(60_000, attemptMs),
+    "read timeout",
+  );
+  const sweepDeadline = Date.now() + resolveTimeoutMs("release.npm-registry-read", 180_000);
   const deadlineMs = Math.min(
-    boundedReadLimit(
-      params.deadlineMs,
-      Date.now() + 180_000,
-      Number.MAX_SAFE_INTEGER,
-      "read deadline",
-    ),
-    Date.now() + 180_000,
+    boundedReadLimit(params.deadlineMs, sweepDeadline, Number.MAX_SAFE_INTEGER, "read deadline"),
+    sweepDeadline,
   );
   const fetchImpl = params.fetchImpl ?? globalThis.fetch;
   const sleep = params.sleep ?? delay;
@@ -362,7 +364,10 @@ export async function fetchNpmRegistryTarballWithRetry(params) {
   );
   const label = `${params.packageName}: npm tarball readback`;
   const result = await fetchNpmRegistryWithRetry(
-    { ...params, timeoutMs: params.timeoutMs ?? 60_000 },
+    {
+      ...params,
+      timeoutMs: params.timeoutMs ?? resolveTimeoutMs("release.npm-registry-request", 60_000),
+    },
     {
       label,
       redirect: "manual",

@@ -10,7 +10,9 @@ import {
   type FileLockHandle,
   type FileLockOptions,
 } from "openclaw/plugin-sdk/file-lock";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import {
   readMatrixIdbSnapshotOwnerGeneration,
   sealMatrixIdbSnapshotOwnerGeneration,
@@ -169,15 +171,22 @@ export async function sealMatrixCryptoStoreRecovery(
 
 export async function acquireMatrixCryptoStoreOwnership(
   snapshotPath: string,
-  options: { signal?: AbortSignal; stateRuntime?: MatrixSnapshotStateRuntime } = {},
+  options: {
+    cfg?: MatrixTimeoutConfig;
+    signal?: AbortSignal;
+    stateRuntime?: MatrixSnapshotStateRuntime;
+  } = {},
 ): Promise<MatrixCryptoStoreOwnership> {
   const stateRuntime = options.stateRuntime ?? getMatrixRuntime().state;
   let lock: FileLockHandle;
   options.signal?.throwIfAborted();
   try {
+    const waitMs = resolveTimeoutMs("plugin.matrix.store-ownership-wait", 5_000, options.cfg);
+    const retryIntervalMs = Math.min(200, waitMs);
+    const retries = Math.ceil(waitMs / retryIntervalMs);
     lock = await acquireFileLock(`${snapshotPath}.owner`, {
       ...LOCK_OPTIONS,
-      retries: { retries: 25, factor: 1, minTimeout: 200, maxTimeout: 200 },
+      retries: { retries, factor: 1, minTimeout: retryIntervalMs, maxTimeout: retryIntervalMs },
     });
   } catch (error) {
     if (isContention(error)) {

@@ -9,7 +9,7 @@ import {
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { z } from "zod";
 import { buildOpenShellBaseArgv } from "./cli.js";
-import { resolveOpenShellPluginConfig } from "./config.js";
+import { resolveOpenShellCreateTimeoutMs, resolveOpenShellPluginConfig } from "./config.js";
 import { withOpenShellCreationSource } from "./creation-source.js";
 import {
   createOpenShellWorkerNodeConfig,
@@ -27,7 +27,7 @@ type WorkerOptions = {
 };
 
 function requireWorker(config: OpenClawConfig) {
-  const plugin = resolveOpenShellPluginConfig(config.plugins?.entries?.openshell?.config);
+  const plugin = resolveOpenShellPluginConfig(config.plugins?.entries?.openshell?.config, config);
   if (!plugin.worker || plugin.providers.length === 0) {
     throw new Error(
       "Configure openshell.worker and at least one existing openshell.providers credential provider first. Worker setup never auto-creates providers or reads host model credentials.",
@@ -358,7 +358,7 @@ export function registerOpenShellWorkerCli(program: Command, config: OpenClawCon
             {
               cwd: source.cwd,
               env: source.env,
-              timeoutMs: Math.max(plugin.timeoutMs, 300000),
+              timeoutMs: resolveOpenShellCreateTimeoutMs(config, plugin),
               killProcessTree: true,
             },
           ),

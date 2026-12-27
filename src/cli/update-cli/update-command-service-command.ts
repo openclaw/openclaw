@@ -4,6 +4,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveOpenClawCliInvocation } from "../../../cli-invocation.mjs";
 import { buildGatewayInstallPlan } from "../../commands/daemon-install-helpers.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
 import {
   readDaemonRuntimePinForInstall,
@@ -337,7 +338,8 @@ export async function runUpdatedInstallGatewayCommand(
   }
   assertCurrent();
 
-  const installTimeoutMs = params.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS;
+  const installTimeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS);
   if (run && !executor) {
     throw new UpdateCommandRecoveryPendingError(
       "Native command requires its original update executor.",

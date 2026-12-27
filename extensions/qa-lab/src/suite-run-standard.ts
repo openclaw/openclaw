@@ -2,6 +2,7 @@ import path from "node:path";
 import { disposeRegisteredAgentHarnesses } from "openclaw/plugin-sdk/agent-harness";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaRunnerTransportArtifacts } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { createQaGatewayChild } from "./gateway-child.js";
 import {
@@ -168,6 +169,8 @@ export async function runQaFlowSuiteStandard(
     if (!gatewayRuntimeOptions?.allowUnhealthyStartup) {
       const transportReadyTimeoutMs = resolveQaSuiteTransportReadyTimeoutMs(
         params?.transportReadyTimeoutMs,
+        process.env,
+        activeEnv.cfg,
       );
       await waitForTransportReady(activeEnv, transportReadyTimeoutMs).catch(async () => {
         await waitForGatewayHealthy(activeEnv, transportReadyTimeoutMs);
@@ -251,7 +254,8 @@ export async function runQaFlowSuiteStandard(
                 expected: scenario.execution.expectedUpdateOutcome,
                 deadlineMs:
                   scenario.execution.timeoutMs === undefined
-                    ? Date.now() + 120_000
+                    ? Date.now() +
+                      resolveTimeoutMs("plugin.qa-lab.update-observation", 120_000, activeEnv.cfg)
                     : scenarioExecutionStartedAt.getTime() + scenario.execution.timeoutMs,
               });
             } catch (error) {
@@ -365,7 +369,11 @@ export async function runQaFlowSuiteStandard(
             scenarioResult: runtimeParityScenario,
             ...runtimeParityCellTiming,
             mockBaseUrl: activeMock?.baseUrl,
-            pendingToolResultWaitMs: 10_000,
+            pendingToolResultWaitMs: resolveTimeoutMs(
+              "plugin.qa-lab.parity-pending-tool-result",
+              10_000,
+              activeEnv.cfg,
+            ),
           })
         : undefined;
     const scenarioFinishedAt = new Date();
@@ -438,6 +446,7 @@ export async function runQaFlowSuiteStandard(
               outputDir,
               providerMode,
               provider: activeMock,
+              cfg: activeEnv?.cfg,
             })
         : undefined,
       stopProvider: activeMock ? () => activeMock.stop() : undefined,

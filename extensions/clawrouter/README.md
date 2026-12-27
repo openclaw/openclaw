@@ -55,6 +55,25 @@ show actionable status messages. The existing usage snapshot is unchanged.
 
 See the [ClawRouter provider docs](https://docs.openclaw.ai/providers/clawrouter#pool-dashboard).
 
+## Timeouts
+
+Set these keys in the top-level `timeouts` configuration object. Values are
+positive milliseconds; an explicit timeout on a request takes precedence.
+
+| Key                                             | Default (ms) | Scope                                                                                 |
+| ----------------------------------------------- | -----------: | ------------------------------------------------------------------------------------- |
+| `plugin.clawrouter.capability-discovery`        |         5000 | Live capability offers, including the image model list                                |
+| `plugin.clawrouter.converse`                    |       120000 | Converse catalog lookup, dispatch, and response                                       |
+| `plugin.clawrouter.embedding`                   |        30000 | One embedding batch, including credential resolution and catalog lookup               |
+| `plugin.clawrouter.image-generation`            |       180000 | Image generation and edits, including result downloads                                |
+| `plugin.clawrouter.image-generation.minimax-h3` |       610000 | Image generation and edits for MiniMax H3 models instead of the general image default |
+| `plugin.clawrouter.pool-status`                 |        10000 | Pool status request and response-body idle timeout                                    |
+| `plugin.clawrouter.web-search`                  |        30000 | Search including catalog lookup, unless `tools.web.search.timeoutSeconds` is set      |
+
+When another operation needs the capability catalog, its lookup cannot outlive
+the remaining operation budget. A longer operation timeout does not by itself
+extend the discovery timeout.
+
 ## Speech
 
 The speech provider refreshes the selected key's catalog before each synthesis.
@@ -185,7 +204,7 @@ Known Google and Bedrock model IDs supply the input limit for memory chunking.
 For supported non-Bedrock catalog aliases the upstream model is known only after discovery.
 Oversized text for a lower-limit native alias is rejected before dispatch.
 Dimension/task/input settings partition index identity. Credential refresh,
-cancellation, one 30-second deadline, bounded response bytes and SSRF controls
+cancellation, one shared embedding deadline, bounded response bytes and SSRF controls
 remain active. Remote origin overrides require separately admitted router
 credentials; upstream provider keys are never used.
 

@@ -3,6 +3,7 @@ import {
   releaseSessionSourceAuthorities,
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { GATEWAY_SHUTDOWN_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { runBestEffortCleanup } from "../infra/non-fatal-cleanup.js";
 import {
@@ -29,7 +30,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       const budget = getProcessCleanupBudget();
       const remainingMs = budget
         ? Math.max(0, budget.deadline - performance.now())
-        : GATEWAY_SHUTDOWN_TIMEOUT_MS;
+        : resolveTimeoutMs("gateway.shutdown", GATEWAY_SHUTDOWN_TIMEOUT_MS);
       return Math.min(30_000, Math.floor(remainingMs / 4));
     },
     reason: "[talk] voice session persistence shutdown grace expired; abort requested",

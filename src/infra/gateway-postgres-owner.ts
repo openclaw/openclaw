@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Client, QueryConfig } from "pg";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import type { DatabaseEngineInput } from "./database-engine/types.js";
@@ -154,7 +155,7 @@ export async function acquireConfiguredGatewayPostgresOwner(params: {
   try {
     const owner = await acquireGatewayPostgresOwner(input, params.onLost, {
       heartbeatMs: params.heartbeatMs ?? HEARTBEAT_MS,
-      timeoutMs: params.timeoutMs ?? TIMEOUT_MS,
+      timeoutMs: params.timeoutMs ?? resolveTimeoutMs("infra.gateway-postgres-owner", TIMEOUT_MS),
     });
     reportedHolder = undefined;
     return owner;

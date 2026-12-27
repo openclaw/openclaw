@@ -17,6 +17,7 @@ import {
   sameSessionTranscriptStorageEnvironment,
 } from "../../config/sessions/transcript-target-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   clearAgentRunContext,
   getAgentRunLifecycleGeneration,
@@ -131,7 +132,12 @@ async function wakeMediaGenerationTaskCompletionWithRetry(params: {
   wake: () => Promise<MediaGenerationCompletionWakeOutcome>;
   beforeRetry?: () => void;
 }): Promise<MediaGenerationCompletionWakeOutcome> {
-  const deadline = monotonicNow() + MEDIA_GENERATION_COMPLETION_HANDOFF_TIMEOUT_MS;
+  const deadline =
+    monotonicNow() +
+    resolveTimeoutMs(
+      "agents.media-generate-background.media-generation-completion-handoff",
+      MEDIA_GENERATION_COMPLETION_HANDOFF_TIMEOUT_MS,
+    );
   let outcome = await params.wake();
   let retryIndex = 0;
   let queueOwnsCompletion = false;

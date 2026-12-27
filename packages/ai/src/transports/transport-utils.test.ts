@@ -4,16 +4,27 @@ import { readProviderErrorSnippet } from "./transport-utils.js";
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("Anthropic Messages error snippet cancellation", () => {
-  it.each(["byte limit", "idle timeout"] as const)(
-    "settles the %s outcome without waiting for response cancellation",
-    async (boundary) => {
+  it.each([
+    { boundary: "byte limit", configured: undefined, expected: 0 },
+    { boundary: "idle timeout", configured: undefined, expected: 10_000 },
+    { boundary: "idle timeout", configured: -1, expected: 10_000 },
+    { boundary: "idle timeout", configured: 17, expected: 17 },
+    { boundary: "idle timeout", configured: 20_000, expected: 20_000 },
+  ])(
+    "settles $boundary at $expected ms without waiting for response cancellation",
+    async ({ boundary, configured, expected }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "ai.provider-error-body-idle": configured }),
+      );
       vi.useFakeTimers();
       const cancellation = Promise.withResolvers<void>();
       const timeoutError = new Error(
-        "Anthropic Messages error response stalled: no data received for 10000ms",
+        `Anthropic Messages error response stalled: no data received for ${expected}ms`,
       );
       let cancelStarted = false;
       let cancelReason: unknown;
@@ -37,7 +48,11 @@ describe("Anthropic Messages error snippet cancellation", () => {
       );
 
       try {
-        await vi.advanceTimersByTimeAsync(boundary === "idle timeout" ? 10_000 : 0);
+        if (expected > 0) {
+          await vi.advanceTimersByTimeAsync(expected - 1);
+          expect(outcome).toBeUndefined();
+        }
+        await vi.advanceTimersByTimeAsync(expected > 0 ? 1 : 0);
         expect(outcome).toEqual(
           boundary === "byte limit" ? { value: `${"a".repeat(8192)}…` } : { error: timeoutError },
         );
@@ -48,6 +63,7 @@ describe("Anthropic Messages error snippet cancellation", () => {
         }
       } finally {
         cancellation.resolve();
+        await vi.runAllTimersAsync();
         await pending;
       }
     },

@@ -8,6 +8,8 @@ import {
   type WorkerOptions,
 } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { captureTimeoutEnvironmentData } from "../../packages/normalization-core/src/number-coercion.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createAttachmentBrokerHost } from "../process/spawn-broker/host.js";
 import { attachBrokerNativeResource } from "../process/spawn-broker/resource-client.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -364,12 +366,15 @@ export function captureRetainedNativeWorkerSource(options?: {
         return;
       }
       broker.idleTimer = runInDetachedAsyncContext(() =>
-        setTimeout(function retireNativeBrokerAfterIdle() {
-          broker.idleTimer = undefined;
-          void retireNativeResourceBroker(source).catch((error: unknown) =>
-            process.emitWarning(`Native resource broker retirement failed: ${String(error)}`),
-          );
-        }, NATIVE_BROKER_IDLE_MS).unref(),
+        setTimeout(
+          function retireNativeBrokerAfterIdle() {
+            broker.idleTimer = undefined;
+            void retireNativeResourceBroker(source).catch((error: unknown) =>
+              process.emitWarning(`Native resource broker retirement failed: ${String(error)}`),
+            );
+          },
+          resolveTimeoutMs("infra.native-broker-idle", NATIVE_BROKER_IDLE_MS),
+        ).unref(),
       );
     },
     close() {
@@ -600,6 +605,7 @@ function startNativeWorker(
         environmentData: [
           ...captureSqliteWorkerEnvironmentData(databaseAdmissions),
           captureWorkerMemoryBudgetEnvironmentData(),
+          captureTimeoutEnvironmentData(),
         ],
         options: {
           ...captured,

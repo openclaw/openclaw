@@ -5,6 +5,7 @@ import {
   CONFIG_AUDIT_SCOPE,
   type ConfigAuditRecord,
 } from "../config/io.audit.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
   SYSTEM_AGENT_AUDIT_SCOPE,
@@ -621,7 +622,10 @@ export async function migrateLegacyAuditLogs(params: {
       env,
       pollIntervalMs: 25,
       role: "sqlite-maintenance",
-      timeoutMs: 250,
+      timeoutMs: resolveTimeoutMs(
+        "infra.state-migrations-audit-logs.migrate-legacy-audit-logs",
+        250,
+      ),
     });
   } catch (error) {
     warnings.push(

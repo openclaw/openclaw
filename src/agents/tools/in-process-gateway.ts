@@ -241,7 +241,10 @@ async function callAgentToolGatewayRequestBound<T>(
     : undefined;
   const scopes =
     request.scopes ?? resolveLeastPrivilegeOperatorScopesForMethod(method, request.params);
-  if (forceTransport || !getInProcessGatewayRequestContext(boundGateway?.resolve)) {
+  const context = forceTransport
+    ? undefined
+    : getInProcessGatewayRequestContext(boundGateway?.resolve);
+  if (!context) {
     if (request.agentToolCaller?.requesterOrigin) {
       throw new Error("Requester provenance requires trusted in-process Gateway dispatch.");
     }
@@ -307,7 +310,9 @@ async function callAgentToolGatewayRequestBound<T>(
   const timeoutMs =
     request.timeoutMs === null
       ? undefined
-      : (request.timeoutMs ?? DEFAULT_IN_PROCESS_GATEWAY_REQUEST_TIMEOUT_MS);
+      : (request.timeoutMs ??
+        (request.config ?? context.getRuntimeConfig?.())?.gateway?.callTimeoutMs ??
+        (positional ? undefined : DEFAULT_IN_PROCESS_GATEWAY_REQUEST_TIMEOUT_MS));
   const transfersCreatedInput =
     method === "sessions.create" &&
     (sessionCreation?.via === "spawn" ||
@@ -466,7 +471,7 @@ async function callInProcessGatewayToolBound<T>(
       agentToolCaller,
       sessionMutationCommitGuard: options.sessionMutationCommitGuard,
       signal: options.signal,
-      timeoutMs: options.timeoutMs ?? null,
+      timeoutMs: options.timeoutMs,
     },
     callerGatewayContextResolver(options.resolveGatewayContext),
     undefined,
@@ -488,6 +493,7 @@ async function callInProcessGatewayToolBound<T>(
         const dispatch = (requireAgentRuntimeIdentity?: true) =>
           callGatewayTool<T>(method, gatewayOptions, params, {
             scopes,
+            ...(options.timeoutMs === null ? { noRequestTimeout: true } : {}),
             ...(requireAgentRuntimeIdentity ? { requireAgentRuntimeIdentity } : {}),
             ...(options.signal ? { signal: options.signal } : {}),
           });

@@ -4,6 +4,7 @@ import { resolveSessionStorePathForScope } from "../config/sessions/session-stor
 import { captureSessionStoreCandidateIdentities } from "../config/sessions/session-store-read-candidates.js";
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { resolveSessionDeliveryTarget } from "../infra/outbound/targets-session.js";
@@ -30,7 +31,9 @@ export const CLIENT_VOICE_MUTATION_DIGEST_POLICY = {
   maxRetainedIntents: 64,
   maxConcurrentAttempts: 2,
   maxAttemptFailures: 3,
-  attemptAbortAfterMs: 30_000,
+  get attemptAbortAfterMs() {
+    return resolveTimeoutMs("talk.client-voice-mutation-digest-owner.attempt-abort-after", 30_000);
+  },
   failureRetentionMs: 5 * 60_000,
 } as const;
 

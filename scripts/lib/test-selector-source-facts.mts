@@ -5,7 +5,6 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { resolveNodeRuntimeExecutable } from "../../src/infra/node-runtime-executable.ts";
 import { resolveRuntimeToolingEntrypointUrl } from "../../src/infra/runtime-process-manifest.ts";
 import { createSourceTermMatcher } from "./test-source-term-matcher.mts";
 
@@ -1194,6 +1193,11 @@ export function readTestSelectorSourceFacts(
   }
   const env = { ...process.env };
   delete env.NODE_OPTIONS;
+  const {
+    resolveNodeRuntimeExecutable,
+  }: typeof import("../../src/infra/node-runtime-executable.ts") = nodeModule.createRequire(
+    import.meta.url,
+  )("../../src/infra/node-runtime-executable.ts");
   const executable = resolveNodeRuntimeExecutable({ env });
   if (!executable) {
     throw new Error("A Node executable is required for test selection; add node to PATH.");

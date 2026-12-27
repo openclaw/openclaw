@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { resolveTimeoutMs } from "./lib/record-shared.mjs";
 import {
   classifyReleaseTrain,
   compareReleaseVersions,
@@ -57,7 +58,11 @@ function fileDigest(path) {
   }
 }
 
-function command(binary, args, timeout = 60_000) {
+function command(
+  binary,
+  args,
+  timeout = resolveTimeoutMs("release.linux-channel-command", 60_000),
+) {
   if (commandOverride) {
     return commandOverride(binary, args, timeout);
   }
@@ -294,6 +299,7 @@ class GitHub {
 
   download(url, limit) {
     const path = this.temp("download");
+    const downloadMs = resolveTimeoutMs("release.linux-channel-download", 90_000);
     command(
       "curl",
       [
@@ -309,16 +315,18 @@ class GitHub {
         "--proto-redir",
         "=https",
         "--connect-timeout",
-        "10",
+        String(
+          Math.min(downloadMs, resolveTimeoutMs("release.linux-channel-connect", 10_000)) / 1_000,
+        ),
         "--max-time",
-        "90",
+        String(downloadMs / 1_000),
         "--max-filesize",
         String(limit),
         "--output",
         path,
         url,
       ],
-      95_000,
+      downloadMs + 5_000,
     );
     const stat = lstatSync(path);
     assert(stat.isFile() && stat.size > 0 && stat.size <= limit, "Invalid public download");
@@ -428,7 +436,7 @@ class GitHub {
     command(
       "gh",
       ["release", "upload", release.tag_name, "--repo", REPOSITORY, uploadPath],
-      120_000,
+      resolveTimeoutMs("release.linux-channel-upload", 120_000),
     );
     const published = this.unchanged(release, source);
     const uploaded = asset(published, name);

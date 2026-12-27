@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { Worker, MessagePort } from "node:worker_threads";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createCpuTrackedWorker,
   createPluginRuntimeProcessEntrypoint,
@@ -35,6 +36,7 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
         url,
         options: { headers: options.headers, maxPayload: options.maxPayload },
         ...media,
+        socketCloseTimeoutMs: resolveTimeoutMs("plugin.openai.quicksilver-socket-close", 1_000),
       },
       execArgv: resolveRuntimeWorkerArgv(workerUrl).slice(0, -1),
     });
@@ -160,9 +162,12 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     if (this.closeTimer || this.exited) {
       return;
     }
-    this.closeTimer = setTimeout(() => {
-      void this.worker.terminate();
-    }, 2_000);
+    this.closeTimer = setTimeout(
+      () => {
+        void this.worker.terminate();
+      },
+      resolveTimeoutMs("plugin.openai.quicksilver-worker-close", 2_000),
+    );
     this.closeTimer.unref();
   }
 

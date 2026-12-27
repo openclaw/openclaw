@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { closeBrowserLogin } from "../browser-login.js";
@@ -486,7 +487,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             url: createdViaCdp.finalUrl,
             ...ssrfPolicyOpts,
           });
-          const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
+          const deadline =
+            performance.now() +
+            resolveTimeoutMs("plugin.browser.tab.open-discovery", OPEN_TAB_DISCOVERY_WINDOW_MS);
           while (performance.now() < deadline) {
             opts?.signal?.throwIfAborted();
             const { tabs } = await readTabs(opts).catch(() => ({ tabs: [] as BrowserTab[] }));
@@ -521,7 +524,8 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       opts?.signal?.throwIfAborted();
       const created = await fetchJson<CdpTarget>(
         endpoint,
-        cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
+        cdpActionTimeouts?.httpTimeoutMs ??
+          resolveTimeoutMs("plugin.browser.cdp.new-tab", CDP_JSON_NEW_TIMEOUT_MS),
         {
           method: "PUT",
         },
@@ -530,7 +534,8 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         if (String(err).includes("HTTP 405")) {
           return await fetchJson<CdpTarget>(
             endpoint,
-            cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
+            cdpActionTimeouts?.httpTimeoutMs ??
+              resolveTimeoutMs("plugin.browser.cdp.new-tab", CDP_JSON_NEW_TIMEOUT_MS),
             undefined,
             getCdpControlPolicy(),
           );

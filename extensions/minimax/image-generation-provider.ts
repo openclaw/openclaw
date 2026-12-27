@@ -7,6 +7,7 @@ import {
   type ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -335,7 +336,11 @@ export function buildMinimaxImageGenerationProvider(
         headers,
         body,
         signal: req.signal,
-        timeoutMs: req.timeoutMs ?? (isH3 ? H3_TIMEOUT_MS : undefined),
+        timeoutMs:
+          req.timeoutMs ??
+          (isH3
+            ? resolveTimeoutMs("plugin.minimax.h3-image-generation", H3_TIMEOUT_MS, req.cfg)
+            : undefined),
         fetchFn: fetch,
         allowPrivateNetwork,
         ssrfPolicy: req.ssrfPolicy,

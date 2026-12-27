@@ -2,6 +2,7 @@ import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   closeMemorySqliteWalMaintenance,
   configureMemorySqliteWalMaintenance,
@@ -12,6 +13,7 @@ import {
   MEMORY_INDEX_VECTOR_TABLE,
   openOpenClawAgentDatabaseReadOnly,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import {
   openOpenClawAgentSqliteWorkerStoreV2,
@@ -66,11 +68,12 @@ function hasSqliteVecExtension(db: DatabaseSync): boolean {
 }
 
 export async function resetPostgresMemoryDatabase(params: {
+  cfg?: OpenClawConfig;
   agentId: string;
   dbPath: string;
   workspaceDir: string;
 }): Promise<boolean> {
-  const lock = await waitForMemoryReindexLock(params.dbPath);
+  const lock = await waitForMemoryReindexLock(params.dbPath, { cfg: params.cfg });
   try {
     return await withMemoryWorkspaceLock(params.workspaceDir, () =>
       withMemoryIndexGeneration(params.dbPath, "write", async () => {
@@ -109,13 +112,14 @@ export async function resetPostgresMemoryDatabase(params: {
 }
 
 export async function resetMemoryDatabase(params: {
+  cfg?: OpenClawConfig;
   targetDb: DatabaseSync;
   dbPath: string;
   workspaceDir: string;
   vectorExtensionPath?: string;
 }): Promise<boolean> {
   const db = params.targetDb;
-  const lock = await waitForMemoryReindexLock(params.dbPath);
+  const lock = await waitForMemoryReindexLock(params.dbPath, { cfg: params.cfg });
   try {
     return await withMemoryWorkspaceLock(params.workspaceDir, async () =>
       withMemoryIndexGeneration(params.dbPath, "write", async () => {
@@ -246,7 +250,7 @@ export function openMemoryDatabaseAtPath(
   const db = openNodeSqliteDatabase(dbPath, { allowExtension });
   try {
     configureMemorySqliteWalMaintenance(db, {
-      busyTimeoutMs: 5000,
+      busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", 5000),
       databasePath: dbPath,
       ...(runMaintenance ? { runMaintenance } : {}),
     });

@@ -11,6 +11,13 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const [cwd, baseCommit, output] = process.argv.slice(1);
+const publicationGitTimeoutMs = Number(process.argv[4] ?? 60000);
+if (
+  !Number.isSafeInteger(publicationGitTimeoutMs) ||
+  publicationGitTimeoutMs < 1 ||
+  publicationGitTimeoutMs > 2147000000
+)
+  throw Error("Invalid Git timeout");
 const maxFile = 67108864;
 const maxTotal = 805306368;
 const maxEntries = 500000;
@@ -43,7 +50,7 @@ function git(args, options = {}) {
     {
       cwd,
       env,
-      timeout: 60000,
+      timeout: publicationGitTimeoutMs,
       maxBuffer: maxFile + 1,
       ...options,
     },
@@ -85,7 +92,7 @@ const worktreeConfig = spawnSync(
     "--get",
     "extensions.worktreeConfig",
   ],
-  { cwd, env, timeout: 60000, maxBuffer: 128 * 1024 },
+  { cwd, env, timeout: publicationGitTimeoutMs, maxBuffer: 128 * 1024 },
 );
 if (worktreeConfig.error || worktreeConfig.status !== 0) {
   throw new Error("Publication workspace has unsupported Git transport configuration");
@@ -105,7 +112,7 @@ for (const scope of scopes) {
     {
       cwd,
       env,
-      timeout: 60000,
+      timeout: publicationGitTimeoutMs,
       maxBuffer: 128 * 1024,
     },
   );

@@ -11,6 +11,7 @@ import { readNonEmptyStringPreservingWhitespace } from "@openclaw/normalization-
 import { BoundedBuffer } from "../../../../src/shared/bounded-buffer.ts";
 import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 registerTerminalEnglish();
 
@@ -189,7 +190,7 @@ export class TerminalConnection {
     try {
       result = await this.requestWhileHoldingStream(() =>
         this.client.request<TerminalOpenResult>(method, params, {
-          timeoutMs: TERMINAL_OPEN_WATCHDOG_MS,
+          timeoutMs: resolveUiTimeoutMs("ui.terminal.open", TERMINAL_OPEN_WATCHDOG_MS),
         }),
       );
     } catch (error) {

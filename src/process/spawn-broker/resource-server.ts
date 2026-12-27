@@ -3,6 +3,7 @@ import { chmod, mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { throwCollectedErrors, throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { encodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import type {
@@ -463,7 +464,10 @@ export async function createBrokerNativeResourceServer(options: {
       },
     });
     connections.add(transport);
-    socket.setTimeout(SPAWN_BROKER_STARTUP_TIMEOUT_MS, () => transport.close());
+    socket.setTimeout(
+      resolveTimeoutMs("process.spawn-broker-startup", SPAWN_BROKER_STARTUP_TIMEOUT_MS),
+      () => transport.close(),
+    );
     if (!live()) {
       transport.close();
     }

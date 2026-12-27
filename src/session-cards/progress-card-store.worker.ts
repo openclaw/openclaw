@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runSqliteWorkerTransactionSync } from "../infra/sqlite-transaction.js";
 import { bindSqliteWorkerDatabase } from "../infra/sqlite-worker-binding.js";
 import { isSqliteWorkerError, type SqliteWorkerBackend } from "../infra/sqlite-worker-contract.js";
@@ -36,7 +37,10 @@ export function bindSqliteWorkerBackend(
           {
             databaseLabel: context.databasePath,
             operationLabel: "progress-card.put",
-            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            ),
           },
         );
         return { ok: true, value };

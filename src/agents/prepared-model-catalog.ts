@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { prepareRemoteModelCatalogStartupSnapshot } from "../model-catalog/remote-overlay.js";
@@ -344,7 +345,10 @@ async function resolvePreparedModelCatalogOwnerSnapshotWithPolicy(
             activateStandalonePreparedModelRuntime(activationExact, {
               catalogMode: "live",
               force: true,
-              providerDiscoveryTimeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+              providerDiscoveryTimeoutMs: resolveTimeoutMs(
+                "agents.prepared-model-catalog-worker",
+                PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+              ),
             }),
           { refresh: true, providerIds: params.providerDiscoveryProviderIds },
         )

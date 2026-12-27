@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.wear.shared.OperationTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -8,7 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 
-internal const val CLAWHUB_INSTALL_REQUEST_TIMEOUT_MS = 125_000L
+internal val CLAWHUB_INSTALL_REQUEST_TIMEOUT_MS get() = OperationTimeout.SkillInstallResponse.resolve(OperationTimeout.SkillInstall.millis + 5_000L)
 internal const val CLAWHUB_SKILL_GATEWAY_UNAVAILABLE = "Update the Gateway to search and install ClawHub skills from Android."
 internal val CLAWHUB_SKILL_GATEWAY_METHODS = setOf("skills.search", "skills.detail", "skills.install")
 internal const val CLAWHUB_UNSCANNED_TRUST_STATE = "not-scanned-by-clawhub"
@@ -204,7 +205,7 @@ internal fun clawHubInstallParams(
     put("source", JsonPrimitive("clawhub"))
     put("slug", JsonPrimitive(slug))
     version?.trim()?.takeIf(String::isNotEmpty)?.let { put("version", JsonPrimitive(it)) }
-    put("timeoutMs", JsonPrimitive(120_000))
+    put("timeoutMs", JsonPrimitive(OperationTimeout.SkillInstall.millis))
   }.toString()
 
 internal fun skillEnabledParams(

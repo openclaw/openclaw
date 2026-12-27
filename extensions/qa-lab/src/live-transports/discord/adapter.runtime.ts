@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { createQaPollingErrorState } from "../../qa-transport.js";
@@ -70,9 +71,9 @@ export async function createDiscordQaTransportAdapter(
       throw new Error("Discord QA adapter is stopped");
     }
   };
-  const waitReady: AdapterDefinition["waitReady"] = async ({ gateway }) => {
+  const waitReady: AdapterDefinition["waitReady"] = async ({ gateway, timeoutMs }) => {
     assertActive();
-    await waitForDiscordChannelRunning(gateway as never, accountId);
+    await waitForDiscordChannelRunning(gateway, accountId, { timeoutMs });
     assertActive();
   };
   const pollingError = createQaPollingErrorState(() => stopped);
@@ -88,7 +89,7 @@ export async function createDiscordQaTransportAdapter(
           token: runtimeEnv.driverBotToken,
           channelId: runtimeEnv.channelId,
           afterSnowflake,
-          timeoutMs: 1_500,
+          timeoutMs: resolveTimeoutMs("plugin.qa-lab.discord.poll-messages", 1_500),
           predicate: (message: { senderId: string }) => message.senderId === sutIdentity.id,
         });
         assertActive();

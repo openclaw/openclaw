@@ -2,6 +2,7 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { resolveStateDir } from "../config/paths.js";
 import { registerSessionTranscriptSearchSqlite } from "../config/sessions/session-transcript-search-sqlite.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { assertEngineStoreExecutionAllowed } from "../infra/database-engine/admission-scope.js";
 import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync.js";
@@ -310,7 +311,12 @@ function* openOpenClawAgentDatabaseSteps(
     closeIdleOpenClawAgentDatabaseReadOnly(pathname);
     const db = openNodeSqliteDatabase(
       existingIdentity ? resolveExistingSqliteFileUri(pathname) : pathname,
-      { allowExtension, timeout: engineInput ? undefined : OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+      {
+        allowExtension,
+        timeout: engineInput
+          ? undefined
+          : resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+      },
     );
     openedDb = db;
     registerSessionTranscriptSearchSqlite(db);
@@ -429,14 +435,17 @@ function* openOpenClawAgentDatabaseSteps(
         assertCanonicalAgentPersistenceVersion(db, pathname);
         finishPhase("validation");
         configureSqlitePreSchemaPragmas(db, {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         });
         const writer =
           preparedLease && !isMainThread ? readOpenClawAgentDatabaseIdentity({ db }) : undefined;
         walMaintenance = configureStateSqliteConnectionPragmas(
           db,
           {
-            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            ),
             autoCheckpointPages: 0,
             databaseLabel: `openclaw-agent:${agentId}`,
             databasePath: pathname,

@@ -30,7 +30,7 @@ export const GITHUB_PUBLICATION_CONFIG_GUARD = {
   worktreeConfigArgs,
   script: String.raw`
 const scopes = ["--local"];
-const worktreeConfig = spawnSync("git", ${JSON.stringify(worktreeConfigArgs.slice(1))}, { cwd, env, timeout: 60000, maxBuffer: 128 * 1024 });
+const worktreeConfig = spawnSync("git", ${JSON.stringify(worktreeConfigArgs.slice(1))}, { cwd, env, timeout: publicationGitTimeoutMs, maxBuffer: 128 * 1024 });
 if (worktreeConfig.error || worktreeConfig.status !== 0) {
   throw new Error("Publication workspace has unsupported Git transport configuration");
 }
@@ -39,7 +39,7 @@ if (worktreeConfig.stdout.toString("utf8").trim() === "true") scopes.push("--wor
 for (const scope of scopes) {
   const result = spawnSync("git", ["config", scope, "--includes", "--get-regexp",
     ${JSON.stringify(githubPublicationUnsafeConfigArgs("--local").at(-1))}], {
-    cwd, env, timeout: 60000, maxBuffer: 128 * 1024,
+    cwd, env, timeout: publicationGitTimeoutMs, maxBuffer: 128 * 1024,
   });
   if (result.error || result.status !== 1 || result.stdout.length) {
     throw new Error("Publication workspace has unsupported Git transport configuration");

@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
@@ -98,7 +99,12 @@ function assertOpenClawStateLeaseWorkerOwned(
   requestSqliteWorkerOperationAdmission({
     stage,
     ...(purpose === "renew" && !isPostgresSqlConnection(database)
-      ? { deadlineMs: SQLITE_WORKER_ADMISSION_DEADLINE_MS }
+      ? {
+          deadlineMs: resolveTimeoutMs(
+            "infra.sqlite-worker-admission-deadline",
+            SQLITE_WORKER_ADMISSION_DEADLINE_MS,
+          ),
+        }
       : {}),
     facts: {
       kind: purpose === "write" ? "state-lease" : `state-lease-${purpose}`,
@@ -188,7 +194,7 @@ export function acquireOpenClawStateLeaseInWorker(
         }
         return result;
       },
-      OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
     );
   } catch (cause) {
     throw new OpenClawStateLeaseError("State lease acquisition could not complete", {

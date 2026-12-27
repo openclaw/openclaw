@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { toErrorObject } from "../../../infra/errors.js";
 
@@ -48,7 +49,7 @@ export function joinWithRunLivenessDeadline(input: {
     const onAbort = () => finish("abort");
     const timer = setTimeout(
       () => finish("timeout"),
-      input.timeoutMs ?? RUN_LIVENESS_JOIN_TIMEOUT_MS,
+      input.timeoutMs ?? resolveTimeoutMs("agents.run-liveness-join", RUN_LIVENESS_JOIN_TIMEOUT_MS),
     );
     timer.unref();
     if (input.runAbortSignal?.aborted) {

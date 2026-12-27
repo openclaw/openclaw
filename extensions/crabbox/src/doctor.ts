@@ -81,7 +81,7 @@ function createCrabboxCloudWorkerProfileCheck(openclawRoot: string): HealthCheck
       const probe = (binary: string) => {
         let pending = probes.get(binary);
         if (!pending) {
-          pending = managedBinary.probeCrabboxVersion(binary);
+          pending = managedBinary.probeCrabboxVersion(binary, undefined, undefined, ctx.cfg);
           probes.set(binary, pending);
         }
         return pending;
@@ -100,7 +100,7 @@ function createCrabboxCloudWorkerProfileCheck(openclawRoot: string): HealthCheck
           continue;
         }
         try {
-          managed ??= managedBinary.findManagedCrabboxBinary({ env: ctx.env });
+          managed ??= managedBinary.findManagedCrabboxBinary({ env: ctx.env, cfg: ctx.cfg });
           if (await managed) {
             continue;
           }
@@ -140,6 +140,7 @@ function createCrabboxCloudWorkerProfileCheck(openclawRoot: string): HealthCheck
       try {
         const { binary } = await managedBinary.ensureManagedCrabboxBinary({
           binary: managedBinary.resolveManagedCrabboxBinaryPath(ctx.env),
+          cfg: ctx.cfg,
           env: ctx.env,
         });
         return {

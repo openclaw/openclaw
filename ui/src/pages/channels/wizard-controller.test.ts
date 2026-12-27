@@ -44,6 +44,8 @@ const completedAccounts = [
 const scripted = (...steps: Array<[string, unknown]>) => createController(replies(...steps));
 afterEach(() => vi.useRealTimers());
 
+const boundedStep = { timeoutMs: null, signal: expect.any(AbortSignal), background: true };
+
 it("does not treat a colliding owner selection as the channel presentation", async () => {
   const owner = running(
     {
@@ -135,6 +137,7 @@ it("advances gateway-owned progress without inventing user answers", async () =>
     [
       "wizard.next",
       { sessionId: "s-progress", answer: { stepId: "step-token", value: "secret-token" } },
+      boundedStep,
     ],
     poll,
   ]);
@@ -168,10 +171,14 @@ it("ignores a gateway progress response after the wizard is cancelled", async ()
   expect(progressSignal?.aborted).toBe(true);
   expect(onChange).toHaveBeenCalledTimes(changeCountAfterCancel);
   expect(request.mock.calls.filter(([method]) => method === "wizard.next")).toHaveLength(1);
-  expect(request).toHaveBeenCalledWith("wizard.cancel", {
-    sessionId: "s-progress-cancel",
-    closeInput: true,
-  });
+  expect(request).toHaveBeenCalledWith(
+    "wizard.cancel",
+    {
+      sessionId: "s-progress-cancel",
+      closeInput: true,
+    },
+    boundedStep,
+  );
 });
 
 it("surfaces validation errors on the re-emitted step", async () => {
@@ -217,9 +224,15 @@ it.each([
     expect(controller.state).toEqual({ phase: "error", channel: "telegram", message });
     await controller.cancel();
     expect(request.mock.calls).toEqual([
-      ["wizard.start", { flow: "channels", channel: "telegram" }],
-      ["wizard.next", { sessionId: "s1", answer: { stepId: "step-token", value: "secret-token" } }],
-      ...(cancellable ? [["wizard.cancel", { sessionId: "s1", closeInput: true }]] : []),
+      ["wizard.start", { flow: "channels", channel: "telegram" }, boundedStep],
+      [
+        "wizard.next",
+        { sessionId: "s1", answer: { stepId: "step-token", value: "secret-token" } },
+        boundedStep,
+      ],
+      ...(cancellable
+        ? [["wizard.cancel", { sessionId: "s1", closeInput: true }, boundedStep]]
+        : []),
     ]);
   },
 );
@@ -252,7 +265,7 @@ it.each([
       expect(controller.state).toEqual({ phase: "error", channel: "telegram", message });
     }
     expect(request.mock.calls).toEqual([
-      ["wizard.start", { flow: "channels", channel: "telegram" }],
+      ["wizard.start", { flow: "channels", channel: "telegram" }, boundedStep],
     ]);
   },
 );

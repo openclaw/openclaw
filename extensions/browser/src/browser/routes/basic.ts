@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { redactCdpUrl } from "../cdp.helpers.js";
 import { countAriaSnapshotNodes } from "../cdp.js";
 import { getChromeMcpPid, probeChromeMcpSnapshot } from "../chrome-mcp.js";
@@ -105,12 +106,19 @@ async function buildBrowserStatus(
   let cdpReady: boolean;
   let pageReady = false;
   if (capabilities.usesChromeMcp) {
-    cdpReady = await profileCtx.isTransportAvailable(STATUS_CDP_TRANSPORT_TIMEOUT_MS, signal, {
-      onResult: (tabCount) => (pageReady = tabCount !== null),
-    });
+    cdpReady = await profileCtx.isTransportAvailable(
+      resolveTimeoutMs("plugin.browser.status.cdp-transport", STATUS_CDP_TRANSPORT_TIMEOUT_MS),
+      signal,
+      {
+        onResult: (tabCount) => (pageReady = tabCount !== null),
+      },
+    );
     cdpHttp = cdpReady;
   } else {
-    cdpReady = await profileCtx.isTransportAvailable(STATUS_CDP_TRANSPORT_TIMEOUT_MS, signal);
+    cdpReady = await profileCtx.isTransportAvailable(
+      resolveTimeoutMs("plugin.browser.status.cdp-transport", STATUS_CDP_TRANSPORT_TIMEOUT_MS),
+      signal,
+    );
     cdpHttp = cdpReady;
     pageReady = cdpReady;
   }

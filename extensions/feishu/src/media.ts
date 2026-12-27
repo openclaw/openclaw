@@ -10,6 +10,7 @@ import {
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import type { SavedMedia } from "openclaw/plugin-sdk/media-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ReplyPayloadTtsSupplement } from "openclaw/plugin-sdk/reply-payload";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -17,6 +18,7 @@ import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plug
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
 import { raceWithTimeoutAndAbort } from "./async.js";
+import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { createFeishuClient } from "./client.js";
 import { requestFeishuApi } from "./comment-shared.js";
 import { normalizeFeishuExternalKey } from "./external-keys.js";
@@ -65,14 +67,21 @@ const FEISHU_TRANSCODABLE_AUDIO_EXTS = new Set([
 
 function createConfiguredFeishuMediaClient(
   params: { cfg: ClawdbotConfig; accountId?: string },
-  httpTimeoutMs = FEISHU_MEDIA_HTTP_TIMEOUT_MS,
+  httpTimeoutMs?: number,
 ) {
   const account = resolveFeishuRuntimeAccount({ cfg: params.cfg, accountId: params.accountId });
   if (!account.configured) {
     throw new Error(`Feishu account "${account.accountId}" not configured`);
   }
 
-  return createFeishuClient({ ...account, httpTimeoutMs });
+  return createFeishuClient(
+    account,
+    httpTimeoutMs ??
+      resolveConfiguredHttpTimeoutMs(
+        account,
+        resolveTimeoutMs("plugin.feishu.media-http", FEISHU_MEDIA_HTTP_TIMEOUT_MS, params.cfg),
+      ),
+  );
 }
 
 type FeishuUploadResponse =
@@ -201,6 +210,7 @@ async function saveMessageResourceWithType(params: {
   fileKey: string;
   type: FeishuMessageResourceDownloadType;
   maxBytes: number;
+  cfg: ClawdbotConfig;
   originalFilename?: string;
 }): Promise<SavedMedia> {
   const response = await params.client.im.messageResource.get({
@@ -219,7 +229,7 @@ async function saveMessageResourceWithType(params: {
       (params.originalFilename
         ? recoverUtf8FileNameFromLatin1Header(params.originalFilename)
         : undefined),
-    FEISHU_MEDIA_HTTP_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.feishu.media-chunk-idle", FEISHU_MEDIA_HTTP_TIMEOUT_MS, params.cfg),
   );
 }
 
@@ -239,6 +249,7 @@ export async function saveMessageResourceFeishu(params: {
   }
   const client = createConfiguredFeishuMediaClient({ cfg, accountId });
   const request = {
+    cfg,
     client,
     messageId,
     fileKey: normalizedFileKey,
@@ -431,7 +442,10 @@ export function shouldSuppressFeishuTextForVoiceMedia(params: {
   });
 }
 
-async function probeMediaDurationMs(params: FeishuMedia): Promise<number | undefined> {
+async function probeMediaDurationMs(
+  params: FeishuMedia,
+  cfg: ClawdbotConfig,
+): Promise<number | undefined> {
   try {
     return await withTempWorkspace(
       { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "feishu-media-probe-" },
@@ -446,7 +460,7 @@ async function probeMediaDurationMs(params: FeishuMedia): Promise<number | undef
         const inputPath = await workspace.write(`input${inferredExt}`, params.buffer);
         const stdout = await runFfprobe(
           ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", inputPath],
-          { timeoutMs: 5_000 },
+          { timeoutMs: resolveTimeoutMs("plugin.feishu.media-duration-probe", 5_000, cfg) },
         );
         const seconds = Number.parseFloat(stdout.trim());
         if (!Number.isFinite(seconds) || seconds <= 0) {
@@ -464,7 +478,8 @@ async function probeMediaDurationMs(params: FeishuMedia): Promise<number | undef
 async function prepareVideoCover(
   buffer: Buffer,
   maxBytes: number,
-  uploadImage: (image: Buffer) => Promise<string>,
+  cfg: ClawdbotConfig,
+  uploadImage: (image: Buffer, timeoutMs: number) => Promise<string>,
 ): Promise<string | undefined> {
   try {
     const cover = await withTempWorkspace(
@@ -492,7 +507,7 @@ async function prepareVideoCover(
                 String(maxBytes + 1),
                 output,
               ],
-              { timeoutMs: 5_000 },
+              { timeoutMs: resolveTimeoutMs("plugin.feishu.video-cover-extract", 5_000, cfg) },
             );
           },
         });
@@ -502,7 +517,8 @@ async function prepareVideoCover(
     if (!cover.length || cover.length > maxBytes) {
       throw new Error("Video cover is empty or exceeds the image upload limit");
     }
-    const result = await raceWithTimeoutAndAbort(uploadImage(cover), { timeoutMs: 5_000 });
+    const timeoutMs = resolveTimeoutMs("plugin.feishu.video-cover-upload", 5_000, cfg);
+    const result = await raceWithTimeoutAndAbort(uploadImage(cover, timeoutMs), { timeoutMs });
     if (result.status !== "resolved") {
       throw new Error("Video cover upload timed out");
     }
@@ -623,7 +639,7 @@ export async function sendMediaFeishu(
 
   const durationMs =
     routing.msgType === "audio" || routing.msgType === "media"
-      ? await probeMediaDurationMs({ buffer, fileName: name, contentType })
+      ? await probeMediaDurationMs({ buffer, fileName: name, contentType }, cfg)
       : undefined;
   const upload = (uploadBuffer: Buffer, isImage: boolean, httpTimeoutMs?: number) =>
     runBeforeFeishuMessageDispatch(async () => {
@@ -672,7 +688,8 @@ export async function sendMediaFeishu(
       ? await prepareVideoCover(
           buffer,
           Math.min(mediaMaxBytes, FEISHU_MAX_IMAGE_UPLOAD_BYTES),
-          (image) => upload(image, true, 5_000),
+          cfg,
+          (image, timeoutMs) => upload(image, true, timeoutMs),
         )
       : undefined;
   const media =

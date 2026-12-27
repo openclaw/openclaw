@@ -8,7 +8,7 @@ import {
 import { ensureOutputDirectory } from "./src/browser/output-directories.js";
 
 export type ProfileFilesystemCommand =
-  | { type: "lock"; target: string; owner: string }
+  | { type: "lock"; target: string; owner: string; waitMs: number }
   | { type: "output-directory"; path: string }
   | { type: "mock-keychain"; userDataDir: string }
   | {
@@ -33,7 +33,12 @@ serveWorkerTasks<ProfileFilesystemReply, ProfileFilesystemCommand>(
           await withFileLock(
             command.target,
             {
-              retries: { retries: 600, factor: 1, minTimeout: 100, maxTimeout: 100 },
+              retries: {
+                retries: Math.floor(command.waitMs / 100),
+                factor: 1,
+                minTimeout: 100,
+                maxTimeout: 100,
+              },
               stale: 60_000,
               staleRecovery: "remove-if-definitely-stale",
               reentrantOwner: command.owner,

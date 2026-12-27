@@ -1,4 +1,5 @@
 import type { CausedAbortError, ChatAbortDiagnosticReason } from "../agents/run-termination.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isCurrentSessionControllerTurnInput } from "./session-controller.context.js";
 import {
@@ -164,7 +165,7 @@ export async function prepareSessionMutationCompetition(params: {
       settlement,
       timeoutMs:
         options.settleTimeoutMs === undefined
-          ? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS
+          ? resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS)
           : options.settleTimeoutMs,
       sessionKey: params.targets[0]?.sessionKey ?? params.entries[0]?.key ?? "unknown",
       kind: policy.kind,

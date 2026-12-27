@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   controlUiStatusSidebarBrand,
   controlUiStatusSidebarContent,
@@ -35,7 +36,7 @@ const recoveryScript = `(() => {
     if (controller || stopped) return;
     clearTimeout(timer);
     controller = new AbortController();
-    const timeout = setTimeout(() => controller?.abort(), 6000);
+    const timeout = setTimeout(() => controller?.abort(), Number(document.documentElement.dataset.recoveryTimeout) || 6000);
     try {
       const response = await fetch(location.href, {
         cache: "no-store",
@@ -90,7 +91,7 @@ const MASCOT_STYLES = openClawMascotStyles({
 
 function renderControlUiUnavailableDocument(title: string): string {
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="en" data-recovery-timeout="${resolveTimeoutMs("gateway.ui.recovery-probe", 6_000)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark"><title>OpenClaw — Temporarily unavailable</title>
 <style>
 :root{color-scheme:light;--bg:#f8f8f8;--text:#353535;--text-strong:#202020;--muted:#5e5e5e;--accent:#bd4531;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.55;letter-spacing:-.01em;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased}

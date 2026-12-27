@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { AgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginServiceContext,
   OpenClawPluginApi,
@@ -19,7 +20,9 @@ import { createWorkspaceFile } from "./workspace-file-create.js";
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const DIRECTORY_PAGE_SIZE = 4096;
-const WORKSPACE_REQUEST_TIMEOUT_MS = 60_000;
+function workspaceRequestTimeoutMs() {
+  return resolveTimeoutMs("plugin.file-transfer.workspace-request", 60_000);
+}
 
 class FileFetchTooLargeError extends Error {
   readonly code = "FILE_TOO_LARGE";
@@ -80,7 +83,7 @@ export function createNodeWorkspaceBridge(options: {
         command,
         params: { followSymlinks: false, ...params },
         signal,
-        timeoutMs: WORKSPACE_REQUEST_TIMEOUT_MS,
+        timeoutMs: workspaceRequestTimeoutMs(),
       }),
     );
     signal.throwIfAborted();
@@ -136,7 +139,7 @@ export function createNodeWorkspaceBridge(options: {
         maxMessageBytes: FILE_FETCH_CHUNK_BYTES,
         signal,
         assertCurrent,
-        timeoutMs: WORKSPACE_REQUEST_TIMEOUT_MS,
+        timeoutMs: workspaceRequestTimeoutMs(),
       });
       void channel.closed.catch(() => {});
       let unsubscribe: (() => void) | undefined;
@@ -340,7 +343,7 @@ export function createNodeWorkspaceBridge(options: {
       const pageSize = options.boundedReplies ? BOUNDED_DIRECTORY_PAGE_SIZE : DIRECTORY_PAGE_SIZE;
       const signal = options.boundedReplies
         ? AbortSignal.any([
-            AbortSignal.timeout(WORKSPACE_REQUEST_TIMEOUT_MS),
+            AbortSignal.timeout(workspaceRequestTimeoutMs()),
             ...(params.signal ? [params.signal] : []),
           ])
         : params.signal;

@@ -33,6 +33,7 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
       const signal = args[2]?.signal;
       signal?.throwIfAborted();
       const disableDraft = await ensureManagedLlamaServerForChat({
+        config: ctx.config,
         provider: providerConfig,
         model: selectedModel,
         ...(signal ? { signal } : {}),
@@ -144,7 +145,10 @@ export function registerLlamaCppProvider(
       return prepareLlamaServerDynamicModel(ctx);
     },
     reconcileLocalService: async (ctx) =>
-      (await import("./managed-server.js")).reconcileManagedLlamaServer(ctx),
+      (await import("./managed-server.js")).reconcileManagedLlamaServer({
+        ...ctx,
+        config: api.config,
+      }),
     classifyFailoverReason: ({ errorMessage }) =>
       isLlamaCppModelCacheError(errorMessage) ? "model_not_found" : undefined,
     formatUserFacingError: ({ errorMessage }) =>

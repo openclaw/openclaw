@@ -8,6 +8,7 @@ import {
 } from "../open-external-url.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 import { browserSignOutUrl, signedInIssuer } from "./browser-sign-out.ts";
 import {
   OPENCLAW_ID_CALLBACK_KEY_PREFIX,
@@ -139,10 +140,13 @@ function awaitCallback(state: string): Promise<OpenClawIdCallbackMessage> {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     };
-    const timer = window.setTimeout(() => {
-      stop();
-      reject(new Error("Sign-in timed out. Try again."));
-    }, SIGN_IN_TIMEOUT_MS);
+    const timer = window.setTimeout(
+      () => {
+        stop();
+        reject(new Error("Sign-in timed out. Try again."));
+      },
+      resolveUiTimeoutMs("ui.openclaw-id.sign-in", SIGN_IN_TIMEOUT_MS),
+    );
     stopListening = listen(window, "storage", onStorage);
   });
 }

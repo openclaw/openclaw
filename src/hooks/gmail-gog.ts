@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveBrewExecutable } from "../infra/brew.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
@@ -51,7 +52,7 @@ async function probeGogTokenEnv(
       executable,
     );
     const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.args], {
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("hooks.gmail-gog.probe-gog-token-env", 5_000),
       env: options.env,
       signal,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
@@ -114,7 +115,7 @@ export async function inspectGog(options: GogOptions = {}): Promise<GogInspectio
 
 async function inspectBrew(brew: string, args: string[], options: GogOptions): Promise<string> {
   const result = await runUtf8CommandWithTimeout([brew, ...args], {
-    timeoutMs: 10_000,
+    timeoutMs: resolveTimeoutMs("hooks.gmail-gog.inspect-brew", 10_000),
     env: { ...options.env, HOMEBREW_NO_AUTO_UPDATE: "1" },
     signal: options.signal,
     maxOutputBytes: { stdout: 256 * 1024, stderr: 16 * 1024 },
@@ -231,7 +232,10 @@ export async function upgradeGog(
         };
       }
       const result = await runUtf8CommandWithTimeout([current.brew, ...args], {
-        timeoutMs: args[0] === "update" ? 300_000 : 900_000,
+        timeoutMs:
+          args[0] === "update"
+            ? resolveTimeoutMs("hooks.gmail.update", 300_000)
+            : resolveTimeoutMs("hooks.gmail.create", 900_000),
         env: { ...options.env, HOMEBREW_NO_AUTO_UPDATE: "1" },
         signal,
         outputCapture: "discard",

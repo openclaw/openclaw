@@ -1,4 +1,5 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { EXEC_HOST_RESPONSE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
@@ -62,10 +63,13 @@ export function resolveNodeExecTimeouts(
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
   const invokeGraceMs =
-    5_000 + (execHost === "app" && runTimeoutSec > 0 ? EXEC_HOST_RESPONSE_GRACE_MS : 0);
+    5_000 +
+    (execHost === "app" && runTimeoutSec > 0
+      ? resolveTimeoutMs("infra.exec-host-response-grace", EXEC_HOST_RESPONSE_GRACE_MS)
+      : 0);
   const invokeDeadlineMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
-      ? 10_000
+      ? resolveTimeoutMs("agents.exec-tool.invoke-deadline", 10_000)
       : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, invokeGraceMs));
   return {
     runTimeoutMs:
@@ -73,7 +77,10 @@ export function resolveNodeExecTimeouts(
         ? addSafeTimeoutDelayGraceMs(runTimeoutSec * 1000, 0, { minMs: 0 })
         : 0,
     invokeDeadlineMs,
-    invokeWaitMs: addSafeTimeoutDelayGraceMs(invokeDeadlineMs, 5_000),
+    invokeWaitMs: addSafeTimeoutDelayGraceMs(
+      invokeDeadlineMs,
+      resolveTimeoutMs("agents.exec.invoke-grace", 5_000),
+    ),
   };
 }
 

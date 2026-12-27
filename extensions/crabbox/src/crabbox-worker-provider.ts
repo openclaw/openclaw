@@ -69,10 +69,9 @@ import {
 import { createCrabboxWorkerTeardown } from "./crabbox-worker-teardown.js";
 import {
   countCrabboxProvisionSetupPhases,
-  CRABBOX_DESKTOP_WARMUP_TIMEOUT_MS,
-  CRABBOX_PROJECT_PREPARATION_TIMEOUT_MS,
-  CRABBOX_SETUP_TIMEOUT_MS,
-  CRABBOX_WARMUP_TIMEOUT_MS,
+  resolveCrabboxProjectPreparationTimeoutMs,
+  resolveCrabboxSetupTimeoutMs,
+  resolveCrabboxWarmupTimeoutMs,
   resolveCrabboxDestroyTimeoutMs,
   resolveCrabboxLifecycleTimeoutMs,
   resolveCrabboxNodeEnrollmentTimeoutMs,
@@ -216,9 +215,7 @@ export function createCrabboxWorkerProvider(
     if (parsed.warmImage && !nodeRuntimeIdentity) {
       throw new WorkerProviderError("Crabbox warm images require a prepared node runtime identity");
     }
-    const warmupTimeoutMs = parsed.desktop
-      ? CRABBOX_DESKTOP_WARMUP_TIMEOUT_MS
-      : CRABBOX_WARMUP_TIMEOUT_MS;
+    const warmupTimeoutMs = resolveCrabboxWarmupTimeoutMs(parsed.desktop);
     const protectedSetup = Object.keys(parsed.setupSecrets ?? {}).length > 0;
     const project = supportsResolvedCrabboxProjectPreparation(parsed)
       ? options?.project
@@ -253,10 +250,10 @@ export function createCrabboxWorkerProvider(
     );
     const setupDeadline =
       deadline +
-      countCrabboxProvisionSetupPhases(parsed) * CRABBOX_SETUP_TIMEOUT_MS +
+      countCrabboxProvisionSetupPhases(parsed) * resolveCrabboxSetupTimeoutMs() +
       2 * nodeBootstrapTimeoutMs +
       (project
-        ? CRABBOX_PROJECT_PREPARATION_TIMEOUT_MS +
+        ? resolveCrabboxProjectPreparationTimeoutMs() +
           resolveCrabboxWarmImageCaptureTimeoutMs(parsed.provider)
         : 0);
     const context = {
@@ -369,7 +366,7 @@ export function createCrabboxWorkerProvider(
             id: leaseId,
             provider: parsed.provider,
             heartbeatIntervalMs: parsed.heartbeatIntervalMs,
-            heartbeatTimeoutMs: parsed.heartbeatTimeoutMs,
+            idleTimeoutMs: parsed.idleTimeoutMs,
             idleTimeout: parsed.idleTimeout,
             lifetime: confirmedWarmupLifetime(
               inspected.lifetime,
@@ -425,7 +422,8 @@ export function createCrabboxWorkerProvider(
               project,
               inspectPrepared: true,
               signal: preparationSignal,
-              timeoutMs: () => remainingProvisionTimeout(setupDeadline, CRABBOX_SETUP_TIMEOUT_MS),
+              timeoutMs: () =>
+                remainingProvisionTimeout(setupDeadline, resolveCrabboxSetupTimeoutMs()),
             });
           } catch (error) {
             preparationSignal.throwIfAborted();
@@ -489,7 +487,7 @@ export function createCrabboxWorkerProvider(
                     project,
                     signal: workSignal,
                     timeoutMs: () =>
-                      remainingProvisionTimeout(setupDeadline, CRABBOX_SETUP_TIMEOUT_MS),
+                      remainingProvisionTimeout(setupDeadline, resolveCrabboxSetupTimeoutMs()),
                     recordRecipePreparation: (metadata) =>
                       warmImages.noteRecipePreparation(leaseId, metadata, () => {
                         workSignal.throwIfAborted();
@@ -614,7 +612,7 @@ export function createCrabboxWorkerProvider(
               setup,
               timeoutMs:
                 resolveCrabboxNodeEnrollmentTimeoutMs(enrollment.bootstrapTimeoutMs) +
-                (desktop && !project ? CRABBOX_SETUP_TIMEOUT_MS : 0),
+                (desktop && !project ? resolveCrabboxSetupTimeoutMs() : 0),
               forwardedEnv: nodeEnrollmentSetup.forwardedEnv,
             });
           if (inspectWorkspace && project?.inspectPreparedWorkspace) {

@@ -8,6 +8,7 @@ import {
 } from "node:http";
 import { request as httpsRequest, type Agent as HttpsAgent } from "node:https";
 import { PassThrough, Writable, type Readable } from "node:stream";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { toForwardableResponseHeaders } from "./response-headers.js";
 import {
   createSecretEgressBodyTransform,
@@ -418,7 +419,7 @@ export function forwardSecretEgressRequest(
   const timer = releaseBudget
     ? setTimeout(
         () => refuse("request-timeout", 504, "Secret egress proxy upload timed out.\n"),
-        300_000,
+        resolveTimeoutMs("secrets.proxy-forward.forward-secret-egress-request", 300_000),
       )
     : undefined;
   timer?.unref();

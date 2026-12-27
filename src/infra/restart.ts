@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { abortPendingChannelReloads } from "../gateway/server-reload-generation.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -145,7 +146,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
             onReady: () => deferred && restartLog.info(`${label} active work drained`),
           },
           maxWaitMs: isUpdateRestart(scheduledReason)
-            ? UPDATE_RESTART_DEFERRAL_TIMEOUT_MS
+            ? resolveTimeoutMs("infra.update-restart-deferral", UPDATE_RESTART_DEFERRAL_TIMEOUT_MS)
             : resolveGatewayRestartDeferralTimeoutMs(),
           reason: scheduledReason,
           timeoutIntent: { force: true, ...(scheduledReason ? { reason: scheduledReason } : {}) },

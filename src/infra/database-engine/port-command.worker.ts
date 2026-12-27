@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../errno.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
@@ -382,7 +383,10 @@ export async function executeDatabasePortTask(
           return refreshPostgresPlannerStatistics(db, anchor.namespace);
         },
         process.env,
-        { connectionTimeoutMillis: 5_000, query_timeout: 15_000 },
+        {
+          connectionTimeoutMillis: resolveTimeoutMs("infra.port-command.connection", 5_000),
+          query_timeout: resolveTimeoutMs("infra.port-command.query", 15_000),
+        },
       );
     }
     return;

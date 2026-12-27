@@ -53,7 +53,23 @@ function createContext(
 }
 
 beforeEach(() => vi.useFakeTimers({ now: 0 }));
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+it.each([
+  [500, 500],
+  [180_000, 150_000],
+] as const)(
+  "applies a %i ms meeting probe limit to an explicit wait and its fallback",
+  (limit, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "meeting-bot.probe-max": limit }));
+    expect(resolveMeetingProbeTimeoutMs(undefined, 150_000)).toBe(expected);
+    expect(resolveMeetingProbeTimeoutMs(150_000, 1)).toBe(expected);
+    expect(resolveMeetingProbeTimeoutMs(100, 1)).toBe(100);
+  },
+);
 
 it.each([
   ["transcribe", undefined, false, false],

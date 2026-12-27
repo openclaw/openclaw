@@ -1,8 +1,9 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const SLACK_RESPONSE_URL_BODY_LIMIT_BYTES = 16 * 1024;
-const SLACK_RESPONSE_URL_BODY_TIMEOUT_MS = 30_000;
 
 export function isSlackInvalidBlocksError(error: unknown): boolean {
   const record = asOptionalRecord(error);
@@ -32,7 +33,10 @@ function isSlackResponseLike(value: unknown): value is SlackResponseLike {
   );
 }
 
-export async function isSlackInvalidBlocksResponse(response: unknown): Promise<boolean> {
+export async function isSlackInvalidBlocksResponse(
+  response: unknown,
+  cfg?: OpenClawConfig,
+): Promise<boolean> {
   if (!isSlackResponseLike(response)) {
     return isSlackInvalidBlocksError(response);
   }
@@ -40,7 +44,10 @@ export async function isSlackInvalidBlocksResponse(response: unknown): Promise<b
     const body = await readResponseTextLimited(
       response as Response,
       SLACK_RESPONSE_URL_BODY_LIMIT_BYTES,
-      { timeoutMs: SLACK_RESPONSE_URL_BODY_TIMEOUT_MS },
+      {
+        timeoutMs: resolveTimeoutMs("plugin.slack.response-url.body", 30_000, cfg),
+        chunkTimeoutMs: resolveTimeoutMs("plugin.slack.response-url.body-idle", 10_000, cfg),
+      },
     );
     if (body.trim().toLowerCase() === "invalid_blocks") {
       return true;

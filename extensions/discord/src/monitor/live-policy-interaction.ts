@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { DiscordLivePolicy, DiscordLivePolicyReader } from "./live-policy.js";
 
@@ -8,9 +9,13 @@ export async function readDiscordInteractionPolicy(
 ): Promise<DiscordLivePolicy | null> {
   const timeout = new Error("Discord interaction access policy resolution timed out");
   try {
-    return await withTimeout(readPolicy(), INTERACTION_POLICY_WAIT_MS, {
-      createError: () => timeout,
-    });
+    return await withTimeout(
+      readPolicy(),
+      resolveTimeoutMs("plugin.discord.interaction-policy", INTERACTION_POLICY_WAIT_MS),
+      {
+        createError: () => timeout,
+      },
+    );
   } catch (error) {
     if (error !== timeout) {
       throw error;

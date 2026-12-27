@@ -8,6 +8,7 @@ import {
 } from "../agents/mcp-client-elicitation.js";
 import { bindMcpClientElicitation } from "../agents/mcp-client-elicitation.runtime.js";
 import { createMcpRequestLifecycle } from "../agents/mcp-request-lifecycle.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../infra/node-commands.js";
 import type { NodeHostClient } from "./client.js";
 
@@ -45,14 +46,19 @@ function forwardQuestion(gateway: NodeHostClient, id?: string): McpElicitationHa
 
 export function bindNodeMcpElicitation(client: Client, gateway: NodeHostClient) {
   const withElicitation = bindMcpClientElicitation(client);
-  const lifecycle = createMcpRequestLifecycle(MCP_ELICITATION_TIMEOUT_MS);
+  const lifecycle = createMcpRequestLifecycle(
+    resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
+  );
   return async <T>(
     id: string | undefined,
     options: { timeout: number; signal: AbortSignal },
     request: (options: { timeout: number; signal: AbortSignal }) => Promise<T>,
   ) => {
     const call = new AbortController();
-    const timeout = Math.min(MAX_TIMER_TIMEOUT_MS, options.timeout + MCP_ELICITATION_TIMEOUT_MS);
+    const timeout = Math.min(
+      MAX_TIMER_TIMEOUT_MS,
+      options.timeout + resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
+    );
     try {
       return await lifecycle.run(
         { requestTimeoutMs: options.timeout },

@@ -12,7 +12,11 @@ import {
   getTelegramRequestAuthority,
   withoutTelegramRequestAuthority,
 } from "./request-authority.js";
-import { getTelegramUploadBytes, resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
+import {
+  getTelegramUploadBytes,
+  resolveTelegramRequestTimeoutMs,
+  type TelegramTimeoutConfig,
+} from "./request-timeouts.js";
 
 type TelegramFetchInput = Parameters<NonNullable<ApiClientOptions["fetch"]>>[0];
 type TelegramFetchInit = Parameters<NonNullable<ApiClientOptions["fetch"]>>[1];
@@ -57,6 +61,7 @@ const TELEGRAM_TIMEOUT_FALLBACK_METHODS = new Set([
 export function createTelegramClientFetch(params: {
   fetchImpl: TelegramClientFetch;
   timeoutSeconds?: unknown;
+  cfg?: TelegramTimeoutConfig;
   shutdownSignal?: unknown;
   transport?: Partial<Pick<TelegramTransport, "forceFallback" | "sourceFetch">>;
 }): TelegramCompatFetch {
@@ -72,6 +77,7 @@ export function createTelegramClientFetch(params: {
       method,
       params.timeoutSeconds,
       getTelegramUploadBytes(),
+      params.cfg,
     );
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal

@@ -1,6 +1,8 @@
 import type { EventEmitter } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import { createMatrixStartupAbortError } from "../startup-abort.js";
 import {
   isMatrixReadySyncState,
@@ -10,13 +12,15 @@ import {
 import { isMatrixAccessTokenInvalidatedError } from "./client-support.js";
 
 export async function waitForMatrixInitialSyncReady(params: {
+  cfg?: MatrixTimeoutConfig;
   emitter: EventEmitter;
   state: MatrixSyncState | null;
   error?: unknown;
   timeoutMs?: number;
   abortSignal?: AbortSignal;
 }): Promise<void> {
-  const timeoutMs = params.timeoutMs ?? 30_000;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("plugin.matrix.startup", 30_000, params.cfg);
   if (isMatrixReadySyncState(params.state)) {
     return;
   }

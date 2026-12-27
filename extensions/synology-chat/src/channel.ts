@@ -224,7 +224,8 @@ async function sendSynologyChatText(ctx: Omit<ChannelMessageSendTextContext, "on
     text,
     ctx.to,
     account.allowInsecureSsl,
-    ...(dispatch ? [dispatch] : []),
+    dispatch,
+    ctx.cfg,
   );
   if (!result) {
     throw new Error("Failed to send message to Synology Chat");
@@ -240,6 +241,7 @@ async function sendSynologyChatMedia(ctx: SynologyMediaContext & { mediaUrl: str
   const account = resolveAccount(ctx.cfg ?? {}, ctx.accountId);
   const incomingUrl = requireIncomingUrl(account);
   const prepared = await prepareSynologyHostedMedia({
+    cfg: ctx.cfg,
     account,
     mediaUrl: ctx.mediaUrl,
     mediaAccess: ctx.mediaAccess,
@@ -258,6 +260,7 @@ async function sendSynologyChatMedia(ctx: SynologyMediaContext & { mediaUrl: str
     account.allowInsecureSsl,
     dispatch,
     caption,
+    ctx.cfg,
   ).catch(async (error: unknown) => {
     await Promise.allSettled([prepared.cleanup()]);
     throw error;

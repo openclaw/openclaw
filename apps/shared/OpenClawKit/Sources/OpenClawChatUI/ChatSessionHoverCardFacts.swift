@@ -200,8 +200,7 @@ import OpenClawProtocol
                 do {
                     _ = try await request(.init(
                         method: "controlUi.sessionPullRequests.subscribe",
-                        params: params,
-                        timeoutMs: 15000))
+                        params: params))
                     if generation == self.generation {
                         self.subscribedKeys = keys
                         // Retain eviction intent until the server has acknowledged removing that key.

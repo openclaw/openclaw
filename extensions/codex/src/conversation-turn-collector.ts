@@ -117,7 +117,7 @@ export function createCodexConversationTurnCollector(threadId: string) {
       completion ??= createDeferred<{ replyText: string }>();
       return raceWithTimeout(
         completion.promise,
-        resolveTimerTimeoutMs(params.timeoutMs, 100, 100),
+        resolveTimerTimeoutMs(params.timeoutMs, 100),
         () => {
           completed = true;
           throw new CodexConversationTurnTimeoutError();

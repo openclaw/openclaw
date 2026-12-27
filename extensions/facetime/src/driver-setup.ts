@@ -1,9 +1,12 @@
 import { resolve } from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 
 export type FaceTimeDriverStatus = "current" | "invalid" | "missing" | "outdated";
 
 type DriverSetupParams = {
+  fullConfig?: OpenClawConfig;
   pluginRoot: string;
   runCommandWithTimeout: PluginRuntime["system"]["runCommandWithTimeout"];
   signal?: AbortSignal;
@@ -27,7 +30,7 @@ export async function inspectFaceTimeDriver(
 ): Promise<FaceTimeDriverStatus> {
   const script = resolve(params.pluginRoot, "scripts", "install-driver.sh");
   const result = await params.runCommandWithTimeout(["/bin/sh", script, "--status"], {
-    timeoutMs: 10_000,
+    timeoutMs: resolveTimeoutMs("plugin.facetime.driver.status", 10_000, params.fullConfig),
   });
   if (result.code !== 0) {
     throw new Error(result.stderr || result.stdout || `driver status exited ${result.code}`);

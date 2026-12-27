@@ -1,6 +1,8 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { resolveFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonObjectResponse,
   readResponseTextLimited,
@@ -37,6 +39,7 @@ export type PluralKitMessageInfo = {
 
 export async function fetchPluralKitMessageInfo(params: {
   messageId: string;
+  cfg?: OpenClawConfig;
   config?: DiscordPluralKitConfig;
   fetcher?: typeof fetch;
   signal?: AbortSignal;
@@ -53,9 +56,14 @@ export async function fetchPluralKitMessageInfo(params: {
     headers.Authorization = params.config.token.trim();
   }
   const url = `${PLURALKIT_API_BASE}/messages/${params.messageId}`;
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.discord.pluralkit-lookup",
+    PLURALKIT_LOOKUP_TIMEOUT_MS,
+    params.cfg,
+  );
   const timeout = buildTimeoutAbortSignal({
     signal: params.signal,
-    timeoutMs: PLURALKIT_LOOKUP_TIMEOUT_MS,
+    timeoutMs,
     operation: "discord.pluralkit.lookup",
     url,
   });
@@ -69,14 +77,18 @@ export async function fetchPluralKitMessageInfo(params: {
       return null;
     }
     if (!res.ok) {
-      const text = await readResponseTextLimited(res, PLURALKIT_ERROR_BODY_LIMIT_BYTES).catch(
-        () => "",
-      );
+      const text = await readResponseTextLimited(res, PLURALKIT_ERROR_BODY_LIMIT_BYTES, {
+        signal: timeout.signal,
+        chunkTimeoutMs: timeoutMs,
+      }).catch(() => "");
       const redacted = text.trim() ? redactToolPayloadText(text.trim()) : "";
       const detail = redacted ? `: ${redacted}` : "";
       throw new Error(`PluralKit API failed (${res.status})${detail}`);
     }
-    return (await readProviderJsonObjectResponse(res, "PluralKit message")) as PluralKitMessageInfo;
+    return (await readProviderJsonObjectResponse(res, "PluralKit message", {
+      signal: timeout.signal,
+      chunkTimeoutMs: timeoutMs,
+    })) as PluralKitMessageInfo;
   } finally {
     timeout.cleanup();
   }

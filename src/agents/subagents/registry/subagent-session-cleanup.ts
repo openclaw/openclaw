@@ -6,6 +6,7 @@ import { isSessionLifecycleChangedGatewayError } from "../../../config/sessions/
 import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
 import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import type { ExpectedSessionMutationTarget } from "../../../gateway/session-sharing-authorization.js";
@@ -275,7 +276,8 @@ export async function deleteSubagentSessionForCleanup(
               value: { deleteGatewaySession },
             } = await prepareGatewayLifecycleDispatch({
               method: "sessions.delete",
-              timeoutMs: params.timeoutMs ?? 10_000,
+              timeoutMs:
+                params.timeoutMs ?? resolveTimeoutMs("agents.subagent-session-cleanup", 10_000),
               signal: lifetime,
               prepare: async () => {
                 await prepareDispatchCurrent?.();
@@ -303,7 +305,7 @@ export async function deleteSubagentSessionForCleanup(
       return params.callGateway({
         method: "sessions.delete",
         params: cleanupParams,
-        timeoutMs: params.timeoutMs ?? 10_000,
+        timeoutMs: params.timeoutMs ?? resolveTimeoutMs("agents.subagent-session-cleanup", 10_000),
         ...(prepareDispatchCurrent ? { prepareDispatchCurrent } : {}),
         onDispatch: () => {
           dispatchStarted = true;

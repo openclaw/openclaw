@@ -1,3 +1,4 @@
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import createDOMPurify from "dompurify";
 import frameScriptUrl from "./frame.js?url&no-inline";
@@ -20,7 +21,7 @@ const MAX_SOURCE_LENGTH = 20_000;
 const MAX_EDGES = 200;
 const MAX_SVG_LENGTH = 1_000_000;
 const MAX_SVG_ELEMENTS = 5_000;
-const RENDER_TIMEOUT_MS = 15_000;
+export type MermaidTimeoutSettings = { timeouts?: Readonly<Record<string, number>> };
 const SANDBOX_SCRIPT_HASHES_META = "openclaw-sandbox-script-hashes";
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const LOCAL_REFERENCE = /^url\(["']?(#[^\s"'()]+)["']?\)$/u;
@@ -122,7 +123,11 @@ const SVG_ATTRIBUTES = [
 type MermaidFrame = {
   frame: HTMLIFrameElement;
   ready: Promise<void>;
-  render: (source: string, theme: MermaidTheme) => Promise<string>;
+  render: (
+    source: string,
+    theme: MermaidTheme,
+    settings?: MermaidTimeoutSettings,
+  ) => Promise<string>;
   dispose: (error: Error) => void;
 };
 
@@ -183,7 +188,7 @@ function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
   return new XMLSerializer().serializeToString(svg);
 }
 
-function createMermaidFrame(): MermaidFrame {
+function createMermaidFrame(settings?: MermaidTimeoutSettings): MermaidFrame {
   if (!peleScriptUrl) {
     throw new MermaidTransientError("The diagram engine script URL was not injected.");
   }
@@ -228,7 +233,7 @@ function createMermaidFrame(): MermaidFrame {
         renderer = undefined;
       }
     },
-    render(source, theme) {
+    render(source, theme, renderSettings) {
       if (disposed || !frame.isConnected) {
         return Promise.reject(new MermaidTransientError("Mermaid renderer is unavailable."));
       }
@@ -237,7 +242,7 @@ function createMermaidFrame(): MermaidFrame {
         pending = { id, resolve, reject };
         timeout = window.setTimeout(
           () => instance.dispose(new MermaidTransientError("Mermaid diagram rendering timed out.")),
-          RENDER_TIMEOUT_MS,
+          resolvePackageTimeoutMs("mermaid.render", 15_000, renderSettings),
         );
         channel.port1.postMessage({
           id,
@@ -325,7 +330,7 @@ function createMermaidFrame(): MermaidFrame {
   };
   timeout = window.setTimeout(
     () => instance.dispose(new MermaidTransientError("Mermaid renderer could not be loaded.")),
-    RENDER_TIMEOUT_MS,
+    resolvePackageTimeoutMs("mermaid.frame-load", 15_000, settings),
   );
   if (hashes.length === 0) {
     attach();
@@ -350,7 +355,11 @@ function createMermaidFrame(): MermaidFrame {
   return instance;
 }
 
-export function renderMermaidSvg(source: string, theme: MermaidTheme): Promise<string> {
+export function renderMermaidSvg(
+  source: string,
+  theme: MermaidTheme,
+  settings?: MermaidTimeoutSettings,
+): Promise<string> {
   if (!source.trim() || source.length > MAX_SOURCE_LENGTH) {
     const message = `Mermaid diagrams must contain 1–${MAX_SOURCE_LENGTH} characters.`;
     return Promise.reject(source.trim() ? new MermaidTooLargeError(message) : new Error(message));
@@ -359,11 +368,11 @@ export function renderMermaidSvg(source: string, theme: MermaidTheme): Promise<s
     if (renderer && !renderer.frame.isConnected) {
       renderer.dispose(new MermaidTransientError("Mermaid renderer was removed."));
     }
-    renderer ??= createMermaidFrame();
+    renderer ??= createMermaidFrame(settings);
     const active = renderer;
     try {
       await active.ready;
-      return sanitizeMermaidSvg(await active.render(source, theme), theme.background);
+      return sanitizeMermaidSvg(await active.render(source, theme, settings), theme.background);
     } catch (error) {
       active.dispose(error instanceof Error ? error : new Error(String(error)));
       throw error;

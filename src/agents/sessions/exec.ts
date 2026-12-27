@@ -1,4 +1,5 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isErrno } from "../../infra/errno.js";
 import { createWindowsOutputDecoder } from "../../infra/windows-encoding.js";
 import { createChildProcessOutputRelease } from "../../process/child-process.js";
@@ -108,7 +109,8 @@ export async function execCommand(
       adapter.kill("SIGTERM");
       if (process.platform === "win32") {
         cancelForceKill = scheduleAbsoluteDeadline(
-          performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS,
+          performance.now() +
+            resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
           () => adapter?.kill("SIGKILL"),
           () => performance.now(),
         );

@@ -234,16 +234,31 @@ describe("Zalo API request methods", () => {
     expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
   });
 
-  it("keeps getUpdates on the long-poll request timeout", async () => {
-    using setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
-    const fetcher = createOkFetcher();
+  it.each([
+    [undefined, undefined, undefined, 30, 35_000],
+    [undefined, 120_500, 1500, 121, 122_500],
+    [undefined, 2400, 400, 3, 3400],
+    [45, 500, undefined, 45, 50_000],
+  ] as const)(
+    "keeps the wire long poll and client request timeout aligned (%s/%s/%s)",
+    async (timeout, configured, grace, expectedSec, expectedMs) => {
+      using setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
+      const fetcher = createOkFetcher();
 
-    await getUpdates("test-token", { timeout: 45 }, fetcher);
+      const timeouts: Record<string, number> = {};
+      if (configured !== undefined) {
+        timeouts["plugin.zalo.long-poll"] = configured;
+      }
+      if (grace !== undefined) {
+        timeouts["plugin.zalo.long-poll-grace"] = grace;
+      }
+      await getUpdates("test-token", { timeout, cfg: { timeouts } }, fetcher);
 
-    expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), 50_000);
-    const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo getUpdates request");
-    expect(init?.body).toBe(JSON.stringify({ timeout: "45" }));
-  });
+      expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), expectedMs);
+      const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo getUpdates request");
+      expect(init?.body).toBe(JSON.stringify({ timeout: String(expectedSec) }));
+    },
+  );
 
   it("keeps URL-only photo sends past the default and bounds the media window", async () => {
     vi.useFakeTimers();

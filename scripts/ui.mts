@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { isPidDefinitelyDead } from "../src/shared/pid-alive.ts";
 import { normalizeControlUiBuildInfo } from "../ui/src/build-info-normalizers.ts";
 import { readCurrentGitCommit, resolveBuildIdentityEnvironment } from "./lib/build-identity.mts";
@@ -24,7 +25,6 @@ const repoRoot = path.resolve(here, "..");
 const uiDir = path.join(repoRoot, "ui");
 const requireFromUi = createRequire(path.join(uiDir, "package.json"));
 
-const FORWARDED_SIGNAL_KILL_GRACE_MS = 5_000;
 const PUBLISH_RENAME_DELAYS_MS = [100, 200, 400, 800, 1600];
 const PUBLISH_RENAME_WAIT = new Int32Array(new SharedArrayBuffer(4));
 
@@ -203,12 +203,15 @@ function runSpawnCall(spawnCall: UiSpawnCall, label: string): void {
           forwardedSignalTreeComplete = tree.complete;
           signalProcessTree(child, signal, forwardedSignalPids);
           forwardedSignalDrainTimer = setInterval(waitForForwardedSignalChildren, 25);
-          forceKillTimer = setTimeout(() => {
-            if (processTreeIsAlive(forwardedSignalPids)) {
-              forcedSignalCleanup = true;
-              signalProcessTree(child, "SIGKILL", forwardedSignalPids);
-            }
-          }, FORWARDED_SIGNAL_KILL_GRACE_MS);
+          forceKillTimer = setTimeout(
+            () => {
+              if (processTreeIsAlive(forwardedSignalPids)) {
+                forcedSignalCleanup = true;
+                signalProcessTree(child, "SIGKILL", forwardedSignalPids);
+              }
+            },
+            resolveTimeoutMs("build.ui.shutdown", 5_000),
+          );
           forceKillTimer.unref?.();
         }
       },

@@ -14,6 +14,7 @@ import {
   type GatewayHello,
 } from "../cli/state-dir-gateway-check.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import { hasActiveGatewayExecCredential } from "../flows/doctor-gateway-exec-credential.js";
@@ -234,7 +235,10 @@ export async function collectGatewayHealthFindings(
     const status = await callGateway<StatusSummary>({
       method: "status",
       params: { includeChannelSummary: false },
-      timeoutMs: 3000,
+      timeoutMs: resolveTimeoutMs(
+        "commands.doctor-gateway-health.collect-gateway-health-findings",
+        3000,
+      ),
       sharedStateMode: "read-only",
       config: ctx.cfg,
       configPath: ctx.configPath,
@@ -654,7 +658,10 @@ export async function probeGatewayMemoryStatus(params: {
     const payload = await requestGateway<DoctorMemoryStatusPayload>({
       method: "doctor.memory.status",
       params: { probe: false },
-      timeoutMs: 8_000,
+      timeoutMs: resolveTimeoutMs(
+        "commands.doctor-gateway-health.probe-gateway-memory-status",
+        8_000,
+      ),
       sharedStateMode: "read-only",
       config: params.cfg,
     });

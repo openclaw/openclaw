@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import type { DatabaseEngineId } from "../infra/database-engine/types.js";
@@ -85,7 +86,10 @@ function openDaemonRuntimePinDatabase(pathname: string, writable: boolean) {
       writable ? resolveExistingSqliteFileUri(pathname) : pathname,
       {
         readOnly: !writable,
-        timeout: 5000,
+        timeout: resolveTimeoutMs(
+          "daemon.runtime-pin-store.open-daemon-runtime-pin-database",
+          5000,
+        ),
       },
     );
     return {

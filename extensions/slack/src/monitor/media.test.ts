@@ -16,11 +16,7 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackFile } from "../types.js";
-import {
-  resolveSlackAttachmentContent,
-  resolveSlackMedia,
-  SLACK_MEDIA_READ_IDLE_TIMEOUT_MS,
-} from "./media.js";
+import { resolveSlackAttachmentContent, resolveSlackMedia } from "./media.js";
 import { resolveSlackMessageContent } from "./message-handler/prepare-content.js";
 import { resolveSlackThreadStarter } from "./thread.js";
 
@@ -297,53 +293,75 @@ describe("resolveSlackMedia", () => {
     },
   );
 
-  it("passes bounded media download timeouts while preserving Slack auth", async () => {
-    saveMediaBufferMock.mockResolvedValue(createSavedMedia("/tmp/test.jpg", "image/jpeg"));
-    mockFetch.mockResolvedValueOnce(mediaResponse("image data", "image/jpeg"));
+  it.each([
+    [undefined, undefined, 60_000],
+    [120_000, undefined, 120_000],
+    [500, 27, 27],
+  ] as const)(
+    "passes media read idle budget (setting %s, call %s) while preserving Slack auth",
+    async (configured, readIdleTimeoutMs, expected) => {
+      saveMediaBufferMock.mockResolvedValue(createSavedMedia("/tmp/test.jpg", "image/jpeg"));
+      mockFetch.mockResolvedValueOnce(mediaResponse("image data", "image/jpeg"));
 
-    const result = await resolveMedia({ files: [privateFile("test.jpg")] });
-
-    expectSlackMediaResult(result);
-    const [fetchOptions] = expectDefined(readRemoteMediaBufferMock.mock.calls[0], "read call");
-    expect(fetchOptions).toMatchObject({
-      readIdleTimeoutMs: SLACK_MEDIA_READ_IDLE_TIMEOUT_MS,
-      requestInit: { signal: expect.any(AbortSignal) },
-    });
-    expect(new Headers(fetchOptions.requestInit?.headers).get("Authorization")).toBe(
-      "Bearer xoxb-test-token",
-    );
-  });
-
-  it("returns null when a media download exceeds the total timeout", async () => {
-    vi.useFakeTimers();
-    try {
-      let abortSignal: AbortSignal | undefined;
-      readRemoteMediaBufferMock.mockImplementationOnce(
-        (params) =>
-          new Promise<never>((_resolve, reject) => {
-            abortSignal = params.requestInit?.signal ?? undefined;
-            abortSignal?.addEventListener(
-              "abort",
-              () => {
-                reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
-              },
-              { once: true },
-            );
-          }),
-      );
-
-      const resultPromise = resolveMedia({
-        files: [privateFile("slow.jpg")],
-        totalTimeoutMs: 25,
+      const result = await resolveMedia({
+        files: [privateFile("test.jpg")],
+        cfg: {
+          timeouts: configured === undefined ? {} : { "plugin.slack.media.read-idle": configured },
+        },
+        readIdleTimeoutMs,
       });
 
-      await vi.advanceTimersByTimeAsync(25);
-      await expect(resultPromise).resolves.toBeNull();
-      expect(abortSignal?.aborted).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      expectSlackMediaResult(result);
+      const [fetchOptions] = expectDefined(readRemoteMediaBufferMock.mock.calls[0], "read call");
+      expect(fetchOptions).toMatchObject({
+        readIdleTimeoutMs: expected,
+        requestInit: { signal: expect.any(AbortSignal) },
+      });
+      expect(new Headers(fetchOptions.requestInit?.headers).get("Authorization")).toBe(
+        "Bearer xoxb-test-token",
+      );
+    },
+  );
+
+  it.each([
+    [undefined, 150_000],
+    [25, 25],
+  ] as const)(
+    "aborts a media download at its total budget (call %s)",
+    async (totalTimeoutMs, expectedMs) => {
+      vi.useFakeTimers();
+      try {
+        let abortSignal: AbortSignal | undefined;
+        readRemoteMediaBufferMock.mockImplementationOnce(
+          (params) =>
+            new Promise<never>((_resolve, reject) => {
+              abortSignal = params.requestInit?.signal ?? undefined;
+              abortSignal?.addEventListener(
+                "abort",
+                () => {
+                  reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                },
+                { once: true },
+              );
+            }),
+        );
+
+        const resultPromise = resolveMedia({
+          files: [privateFile("slow.jpg")],
+          cfg: { timeouts: { "plugin.slack.media.download": 150_000 } },
+          totalTimeoutMs,
+        });
+
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(abortSignal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(resultPromise).resolves.toBeNull();
+        expect(abortSignal?.aborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([
     { name: "skips id-only files when files.info returns no private URL", fails: false },

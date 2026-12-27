@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import type { NodeRuntimeInstallCommand } from "../../../node-runtime-recovery.mjs";
 import { parseNodeReleaseVersion } from "../../../node-version.mjs";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { nodeVersionSatisfiesEngine } from "../../infra/runtime-guard.js";
@@ -32,7 +33,12 @@ export async function resolveTargetNodeRuntime(params: {
   }
   let nodeVersion: string | undefined;
   try {
-    const signal = AbortSignal.timeout(resolveTimerTimeoutMs(params.timeoutMs, 30_000));
+    const signal = AbortSignal.timeout(
+      resolveTimerTimeoutMs(
+        params.timeoutMs,
+        resolveTimeoutMs("cli.update-command-node-runtime-resolution.target-node-runtime", 30_000),
+      ),
+    );
     const response = await fetch("https://nodejs.org/dist/index.json", {
       signal,
       redirect: "error",

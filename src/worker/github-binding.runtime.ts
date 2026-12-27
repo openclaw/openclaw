@@ -10,6 +10,7 @@ import {
   writeManagedGitHubProfileFiles,
 } from "../agents/github-tool-identity.js";
 import type { PreparedGitHubToolEnvironment } from "../agents/github-tool-identity.types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { executeGitCommand } from "../infra/git-exec.js";
@@ -38,7 +39,7 @@ async function bindWorkerGitHubCheckout(
   signal?: AbortSignal,
 ) {
   logWorkerStartupPhase("github-checkout-start");
-  const git = (args: string[], timeoutMs = 5_000) =>
+  const git = (args: string[], timeoutMs = resolveTimeoutMs("worker.github-binding.git", 5_000)) =>
     executeGitCommand(cwd, args, {
       baseEnv,
       timeoutMs,

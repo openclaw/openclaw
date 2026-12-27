@@ -6,6 +6,7 @@ import {
   readAvatarGatewayContext,
   registerAvatarGatewayReset,
 } from "./identity-avatar-context.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 export type ClientGeolocation = {
   city?: string;
@@ -53,7 +54,7 @@ async function requestGeolocation(ip: string): Promise<ClientGeolocationResult> 
   try {
     const response = await fetchGatewayContextResource(
       `${origin ?? ""}/plugins/geolocation/lookup?ip=${encodeURIComponent(ip)}`,
-      LOOKUP_TIMEOUT_MS,
+      resolveUiTimeoutMs("ui.geolocation.lookup", LOOKUP_TIMEOUT_MS),
     );
     return response.ok ? readLocation(await response.json()) : { status: "unavailable" };
   } catch {

@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { DesktopHostConfig } from "../config/types.desktop.js";
 import { classifyRfbSecurity, connectRfbServer } from "../gateway/desktop/rfb-probe.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -113,7 +114,7 @@ async function runNodeDesktopStreamCommand(params: {
   const probe = await connectRfbServer({
     host: "127.0.0.1",
     port: params.port,
-    timeoutMs: PROBE_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("node-host.desktop-stream-command.probe", PROBE_TIMEOUT_MS),
     signal: params.signal,
   });
   if (probe.kind !== "rfb") {

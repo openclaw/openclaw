@@ -12,6 +12,8 @@
 
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/host-timeout.sh"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_CREDS="$HOME/.claude/.credentials.json"
 STATE_FILE="$HOME/.openclaw/auth-monitor-state"
@@ -55,7 +57,7 @@ send_notification() {
 
     if [ -n "$NOTIFY_NTFY" ]; then
         echo "Sending via ntfy.sh to $NOTIFY_NTFY..."
-        if curl -fsS --connect-timeout 5 --max-time 15 -o /dev/null \
+        if curl -fsS --connect-timeout "$(openclaw_timeout_seconds auth-monitor.notify-connect 5)" --max-time "$(openclaw_timeout_seconds auth-monitor.notify 15)" -o /dev/null \
             -H "Title: OpenClaw Auth Alert" \
             -H "Priority: $priority" \
             -H "Tags: warning,key" \

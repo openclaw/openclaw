@@ -82,7 +82,11 @@ it("serves configured native facts and local auth only on Mac hosts", async () =
     maxTokens: 1_024,
     compat: { supportsTools: true, supportsJsonSchemaResponseFormat: true },
   });
-  expect([configured?.apiKey, configured?.localService]).toEqual([undefined, undefined]);
+  expect([configured?.apiKey, configured?.localService, configured?.timeoutSeconds]).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
   const auth = () =>
     provider.resolveSyntheticAuth?.({ provider: "apple-fm", providerConfig: configured });
   expect(auth()).toMatchObject({ apiKey: "apple-fm-local" });
@@ -130,6 +134,10 @@ it.each([
       expect(await result).toMatchObject({ profiles: [], defaultModel: "apple-fm/system" });
     }
   }
-  expect(native.probe).toHaveBeenCalledWith({ signal: context.signal, env: {} });
+  expect(native.probe).toHaveBeenCalledWith({
+    config: context.config,
+    signal: context.signal,
+    env: {},
+  });
   expect(native.createAppleFmNative).toHaveBeenCalledExactlyOnceWith("/src/apple-fm");
 });

@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Markdown
 import Observation
+import OpenClawKit
 import SwiftUI
 
 let chatLinkPreviewTitleMaxCharacters = 120
@@ -12,7 +13,6 @@ let chatLinkPreviewImageBodyMaxBytes = 1024 * 1024
 let chatLinkPreviewImageMaxPixelSize = 600
 let chatLinkPreviewImageMaxSourcePixels = 64 * 1024 * 1024
 private let chatLinkPreviewMaxRedirects = 3
-private let chatLinkPreviewTimeout: TimeInterval = 6
 private let chatLinkPreviewCacheEntries = 64
 private let chatLinkPreviewImageCacheEntries = 32
 
@@ -396,19 +396,22 @@ final class ChatLinkPreviewFetcher: @unchecked Sendable {
     typealias HostPolicy = @Sendable (URL) -> Bool
     typealias ConnectionPolicy = @Sendable ([String?]) -> Bool
 
-    private let configuration: URLSessionConfiguration
-    private let timeout: TimeInterval
+    private let configuration: URLSessionConfiguration?
+    private let timeout: TimeInterval?
+    private let defaults: UserDefaults
     private let hostPolicy: HostPolicy
     private let connectionPolicy: ConnectionPolicy
 
     init(
-        configuration: URLSessionConfiguration = .chatLinkPreview,
-        timeout: TimeInterval = chatLinkPreviewTimeout,
+        configuration: URLSessionConfiguration? = nil,
+        timeout: TimeInterval? = nil,
+        defaults: UserDefaults = .standard,
         hostPolicy: @escaping HostPolicy = chatLinkPreviewAllowsHost,
         connectionPolicy: @escaping ConnectionPolicy = ChatLinkPreviewFetcher.publicConnectionsOnly)
     {
         self.configuration = configuration
         self.timeout = timeout
+        self.defaults = defaults
         self.hostPolicy = hostPolicy
         self.connectionPolicy = connectionPolicy
     }
@@ -449,14 +452,16 @@ final class ChatLinkPreviewFetcher: @unchecked Sendable {
             mode: mode,
             hostPolicy: self.hostPolicy,
             connectionPolicy: self.connectionPolicy)
-        let session = URLSession(configuration: self.configuration, delegate: delegate, delegateQueue: nil)
-        var request = URLRequest(url: originalURL, timeoutInterval: self.timeout)
+        let timeout = self.timeout ?? NativeTimeouts.seconds("chat.linkPreview", default: 6, defaults: self.defaults)
+        let configuration = self.configuration ?? .chatLinkPreview(timeout: timeout)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        var request = URLRequest(url: originalURL, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue(mode.accept, forHTTPHeaderField: "Accept")
         request.httpShouldHandleCookies = false
         let task = session.dataTask(with: request)
         let deadline = Task {
-            try? await Task.sleep(for: .seconds(self.timeout))
+            try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled else { return }
             delegate.abort(task)
         }
@@ -482,15 +487,15 @@ final class ChatLinkPreviewFetcher: @unchecked Sendable {
 }
 
 extension URLSessionConfiguration {
-    fileprivate static var chatLinkPreview: URLSessionConfiguration {
+    fileprivate static func chatLinkPreview(timeout: TimeInterval) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        configuration.timeoutIntervalForRequest = chatLinkPreviewTimeout
-        configuration.timeoutIntervalForResource = chatLinkPreviewTimeout
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
         configuration.connectionProxyDictionary = [:]
         return configuration
     }

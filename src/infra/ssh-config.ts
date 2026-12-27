@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveSshClient } from "./ssh-client.js";
 import type { SshParsedTarget } from "./ssh-tunnel.js";
@@ -79,7 +80,7 @@ export async function resolveSshConfig(
       maxOutputBytes: SSH_CONFIG_OUTPUT_MAX_CHARS,
       outputCapture: "head",
       terminateOnOutputLimit: true,
-      timeoutMs: Math.max(200, opts.timeoutMs ?? 800),
+      timeoutMs: Math.max(200, opts.timeoutMs ?? resolveTimeoutMs("infra.ssh-config", 800)),
       signal: opts.signal,
     });
     if (result.code !== 0 || result.termination !== "exit" || !result.stdout.trim()) {

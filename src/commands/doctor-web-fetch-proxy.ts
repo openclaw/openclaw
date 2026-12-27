@@ -1,6 +1,7 @@
 import tls from "node:tls";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { hasEnvHttpProxyConfigured } from "../infra/net/proxy-env.js";
@@ -83,7 +84,7 @@ export async function noteWebFetchProxyDiagnostic(params: {
       host: DIRECT_PROBE_HOST,
       port: DIRECT_PROBE_PORT,
       servername: DIRECT_PROBE_HOST,
-      timeout: DIRECT_PROBE_TIMEOUT_MS,
+      timeout: resolveTimeoutMs("commands.direct-probe", DIRECT_PROBE_TIMEOUT_MS),
     });
     const finish = (result: DirectConnectivity) => {
       socket.destroy();

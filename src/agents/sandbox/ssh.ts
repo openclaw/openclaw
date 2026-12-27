@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutSeconds } from "../../config/timeout-defaults.js";
 import { parseSshTarget } from "../../infra/ssh-tunnel.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { resolveUserPath } from "../../utils.js";
@@ -101,7 +102,7 @@ export async function createSshSandboxSessionFromSettings(
         `  HostName ${parsed.host}`,
         `  Port ${parsed.port}`,
         "  BatchMode yes",
-        "  ConnectTimeout 5",
+        "  ConnectTimeout " + resolveTimeoutSeconds("sandbox.ssh.connect", 5),
         "  ServerAliveInterval 15",
         "  ServerAliveCountMax 3",
         `  StrictHostKeyChecking ${settings.strictHostKeyChecking ? "yes" : "no"}`,

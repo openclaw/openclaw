@@ -76,6 +76,7 @@ export type QuicksilverSocketMessage =
   | { type: "input-ack" }
   | { type: "send-ack" };
 export type QuicksilverSocketWorkerData = QuicksilverSocketMediaOptions & {
+  socketCloseTimeoutMs: number;
   url: string;
   options: Parameters<OpenAIQuicksilverSocketFactory>[1];
 };

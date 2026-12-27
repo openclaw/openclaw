@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { requireGitCommandOutput } from "../../infra/git-exec.js";
 import { readGitHead, resolveGitRefsBase } from "../../infra/git-root.js";
 import { WorktreeRepositoryError } from "./errors.js";
@@ -35,7 +36,7 @@ async function listRepositoryBranchRefs(
       ...patterns,
     ],
     {
-      timeoutMs: 1_500,
+      timeoutMs: resolveTimeoutMs("agents.branches.list-repository-branch-refs", 1_500),
       maxOutputBytes: BRANCH_INVENTORY_MAX_OUTPUT_BYTES,
     },
   );
@@ -121,10 +122,12 @@ export async function readRepositoryBranches(
   const remoteHead = await runGit(
     sourceRoot,
     ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-    { timeoutMs: 1_500 },
+    { timeoutMs: resolveTimeoutMs("agents.branches.repository-branches", 1_500) },
   );
   const defaultRef = remoteHead.code === 0 ? remoteHead.stdout.trim() : undefined;
-  const head = await runGit(sourceRoot, ["symbolic-ref", "--quiet", "HEAD"], { timeoutMs: 1_500 });
+  const head = await runGit(sourceRoot, ["symbolic-ref", "--quiet", "HEAD"], {
+    timeoutMs: resolveTimeoutMs("agents.branches.repository-branches", 1_500),
+  });
   const headRef = head.code === 0 ? head.stdout.trim() : undefined;
   branchesUnavailable ||= remoteHead.termination !== "exit" || head.termination !== "exit";
   const resolveBranch = async (ref: string | undefined) => {

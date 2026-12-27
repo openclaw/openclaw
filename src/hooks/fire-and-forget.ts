@@ -3,13 +3,15 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const DEFAULT_MAX_CONCURRENT_FIRE_AND_FORGET_HOOKS = 16;
 const DEFAULT_MAX_QUEUED_FIRE_AND_FORGET_HOOKS = 256;
-const DEFAULT_FIRE_AND_FORGET_HOOK_TIMEOUT_MS = 2_000;
+const getDefaultFireAndForgetHookTimeoutMs = () =>
+  resolveTimeoutMs("hooks.fire-and-forget-hook", 2_000);
 const MAX_HOOK_LOG_MESSAGE_LENGTH = 500;
 
 type FireAndForgetHookJob = {
@@ -104,8 +106,8 @@ export function fireAndForgetBoundedHook(
     asPositiveInteger(options.maxConcurrency) ?? DEFAULT_MAX_CONCURRENT_FIRE_AND_FORGET_HOOKS;
   const maxQueue = asPositiveInteger(options.maxQueue) ?? DEFAULT_MAX_QUEUED_FIRE_AND_FORGET_HOOKS;
   const timeoutMs = resolveTimerTimeoutMs(
-    asPositiveInteger(options.timeoutMs) ?? DEFAULT_FIRE_AND_FORGET_HOOK_TIMEOUT_MS,
-    DEFAULT_FIRE_AND_FORGET_HOOK_TIMEOUT_MS,
+    asPositiveInteger(options.timeoutMs) ?? getDefaultFireAndForgetHookTimeoutMs(),
+    getDefaultFireAndForgetHookTimeoutMs(),
   );
 
   if (state.active >= maxConcurrency && state.queue.length >= maxQueue) {

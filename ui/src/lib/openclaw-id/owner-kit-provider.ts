@@ -3,6 +3,7 @@ import {
   type RecoveryMlDsa87Provider,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { listen } from "../reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
 
 const STARTUP_TIMEOUT_MS = 30_000;
 
@@ -96,7 +97,10 @@ async function openLibcrux(signal: AbortSignal): Promise<OwnerKitSupport> {
     worker.postMessage({ ...operation, id } satisfies MlDsaRequest, transfer);
     return { id, bytes: request.promise };
   };
-  const startupTimer = setTimeout(close, STARTUP_TIMEOUT_MS);
+  const startupTimer = setTimeout(
+    close,
+    resolveUiTimeoutMs("ui.openclaw-id.provider-startup", STARTUP_TIMEOUT_MS),
+  );
   const loaded = await ready.promise;
   clearTimeout(startupTimer);
   signal.throwIfAborted();

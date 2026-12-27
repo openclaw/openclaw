@@ -4,6 +4,7 @@ import {
   type SessionPublicShareGrant,
 } from "../config/sessions/session-public-share.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { withHookTimeout } from "../plugins/hook-timeout.js";
@@ -44,7 +45,7 @@ export async function notifyPublicSessionPublished(
         },
         { agentId },
       ),
-      100,
+      resolveTimeoutMs("hooks.public-session-published", 100),
     ).catch(() => {});
   }
 }

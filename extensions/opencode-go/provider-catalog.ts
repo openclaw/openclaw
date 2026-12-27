@@ -1,4 +1,5 @@
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOpenAICompatibleLiveModels,
@@ -83,7 +84,9 @@ const opencodeGoCatalog = createUpstreamProviderCatalog({
   metadataEndpoint: OPENCODE_UPSTREAM_CATALOG_ENDPOINT,
   modelsEndpoint: OPENCODE_GO_MODELS_ENDPOINT,
   anthropicBaseUrl: OPENCODE_GO_ANTHROPIC_BASE_URL,
-  timeoutMs: OPENCODE_GO_MODELS_TIMEOUT_MS,
+  get timeoutMs() {
+    return resolveTimeoutMs("plugin.opencode-go.model-discovery", OPENCODE_GO_MODELS_TIMEOUT_MS);
+  },
   ttlMs: OPENCODE_GO_MODELS_CACHE_TTL_MS,
   auditContext: "opencode-go-model-discovery",
   starterModelAuditContext: "opencode-go-onboarding-model-discovery",

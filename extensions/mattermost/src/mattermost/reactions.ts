@@ -85,6 +85,7 @@ async function runMattermostReaction(
   }
 
   const client = createMattermostClient({
+    cfg: params.cfg,
     baseUrl,
     botToken,
     allowPrivateNetwork: resolved.config.network?.dangerouslyAllowPrivateNetwork === true,

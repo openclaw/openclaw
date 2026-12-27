@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { truncateUtf16Safe } from "../../packages/normalization-core/src/utf16-slice.js";
 import { retryClawHubRead } from "../../src/infra/clawhub-retry.js";
 import { runTasksWithConcurrency } from "../../src/utils/run-with-concurrency.js";
@@ -82,7 +83,6 @@ type ClawHubPublishablePluginPackageFilters = {
 };
 
 const CLAWHUB_DEFAULT_REGISTRY = "https://clawhub.ai";
-const CLAWHUB_REQUEST_TIMEOUT_MS = 30_000;
 const CLAWHUB_RESPONSE_BODY_MAX_BYTES = 64 * 1024;
 const CLAWHUB_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const CLAWHUB_ERROR_BODY_MAX_CHARS = 400;
@@ -137,7 +137,8 @@ async function fetchClawHubRequest(
   signal: AbortSignal;
   timeoutPromise: Promise<never>;
 }> {
-  const timeoutMs = options.requestTimeoutMs ?? CLAWHUB_REQUEST_TIMEOUT_MS;
+  const timeoutMs =
+    options.requestTimeoutMs ?? resolveTimeoutMs("release.plugin.clawhub-request", 30_000);
   const controller = new AbortController();
   const timeoutError = Object.assign(
     new Error(`ClawHub request timed out after ${timeoutMs}ms: ${url.href}`),

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { GatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
 import { sendJsonNoStore } from "openclaw/plugin-sdk/http-response-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isJsonContentType, readRequestBodyWithLimit } from "openclaw/plugin-sdk/webhook-ingress";
 import type { BeamContinueService } from "./continuation-v2.js";
@@ -74,7 +75,7 @@ export async function handleBeamSendRequest(params: {
     } else {
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: BEAM_MAX_BODY_BYTES,
-        timeoutMs: 10_000,
+        timeoutMs: Math.min(10_000, resolveTimeoutMs("plugin.beam.webhook-read", 10_000)),
         destroyOnLimit: false,
         encoding: "latin1",
       });

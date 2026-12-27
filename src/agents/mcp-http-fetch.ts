@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
@@ -137,7 +138,11 @@ function buildMcpHttpFetchWithRedirectPolicy(
       streamTimeoutMs:
         params.requestTimeoutMs === undefined
           ? undefined
-          : Math.max(params.requestTimeoutMs, globalUndiciStreamTimeoutMs ?? 300_000),
+          : Math.max(
+              params.requestTimeoutMs,
+              globalUndiciStreamTimeoutMs ??
+                resolveTimeoutMs("agents.mcp-http-fetch.global-undici-stream", 300_000),
+            ),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
       ...(policy ? { policy } : {}),

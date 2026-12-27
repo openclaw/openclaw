@@ -4,8 +4,9 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
+import { parseTcpPort, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -375,6 +376,7 @@ async function hasVerifiedModel(file: string, artifact: ModelArtifact): Promise<
 }
 
 export async function ensureLlamaCppModel(params: {
+  config?: OpenClawConfig;
   source: string;
   cacheDir: string;
   download: boolean;
@@ -430,6 +432,7 @@ export async function ensureLlamaCppModel(params: {
         throw new Error(`${problem}${repair}`);
       }
       await downloadVerifiedFile({
+        config: params.config,
         url: artifact.url,
         destination,
         expectedSha256: artifact.expectedSha256,
@@ -467,6 +470,7 @@ async function writePreset(presetPath: string, contents: string): Promise<void> 
 async function updatePreset(
   presetPath: string,
   params: LlamaServerPresetOptions & {
+    config?: OpenClawConfig;
     reconcileOrigin?: string;
     initialContents?: string;
     signal?: AbortSignal;
@@ -545,7 +549,14 @@ async function updatePreset(
         if (changed === undefined) {
           return true;
         }
-        if (!(await hasLlamaServerModelLoadFailed(reconcileOrigin, chatModel.id, params.signal))) {
+        if (
+          !(await hasLlamaServerModelLoadFailed(
+            reconcileOrigin,
+            chatModel.id,
+            params.config,
+            params.signal,
+          ))
+        ) {
           return false;
         }
         await writePreset(presetPath, changed);
@@ -563,6 +574,7 @@ async function updatePreset(
 
 export async function reconcileManagedLlamaServer(
   params: {
+    config?: OpenClawConfig;
     baseUrl: string;
     signal?: AbortSignal;
   },
@@ -580,6 +592,11 @@ export async function reconcileManagedLlamaServer(
     if (!revision || (revision.applied === revision.preset && !weights?.pending)) {
       return;
     }
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.llama-cpp.preset-reload",
+      LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS,
+      params.config,
+    );
     const request = async (action: "reload" | "list" | "unload", signal = params.signal) => {
       const unload = action === "unload";
       const route = unload
@@ -592,7 +609,7 @@ export async function reconcileManagedLlamaServer(
         configuredLocalOriginBaseUrl: origin,
         policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
         signal,
-        timeoutMs: LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS,
+        timeoutMs,
         auditContext: unload
           ? "llama-server-refilled-model"
           : action === "reload"
@@ -666,10 +683,7 @@ export async function reconcileManagedLlamaServer(
     }
     const retiring = weights.pending;
     if (!retiring.settling) {
-      const stop = AbortSignal.any([
-        weights.changed.signal,
-        AbortSignal.timeout(LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS),
-      ]);
+      const stop = AbortSignal.any([weights.changed.signal, AbortSignal.timeout(timeoutMs)]);
       retiring.settling = (async () => {
         for (let intervalMs = 25; ; intervalMs = Math.min(250, intervalMs * 2)) {
           const current = await request("list", stop);
@@ -719,6 +733,7 @@ async function findAvailableLlamaServerPort(preferred = LLAMA_CPP_DEFAULT_PORT):
 }
 
 export async function prepareManagedLlamaServer(params: {
+  config?: OpenClawConfig;
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
@@ -749,6 +764,7 @@ export async function prepareManagedLlamaServer(params: {
   }
   command ??= (
     await ensureLlamaServerInstalled({
+      config: params.config,
       asset,
       signal: params.signal,
       onProgress: params.onProgress,
@@ -848,6 +864,7 @@ export async function prepareManagedLlamaServer(params: {
   params.signal?.throwIfAborted();
   try {
     presetUpdate = await updatePreset(presetPath, {
+      config: params.config,
       signal: params.signal,
       defaultDirectIo: await lookupDirectIoDefault({ ...params, command, asset }),
       chatModel: params.chatModel,
@@ -919,6 +936,7 @@ function buildIsolatedMediaRouterArgs(args: readonly string[], port: number, pre
 }
 
 export async function ensureManagedLlamaServerForChat(params: {
+  config?: OpenClawConfig;
   provider: ModelProviderConfig;
   model: {
     id: string;
@@ -977,6 +995,7 @@ export async function ensureManagedLlamaServerForChat(params: {
     ));
   const port = Number(new URL(params.provider.baseUrl).port);
   const managed = await prepareManagedLlamaServer({
+    config: params.config,
     chatModel: {
       mode: "configure",
       id: params.model.id,

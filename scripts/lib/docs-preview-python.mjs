@@ -1,8 +1,13 @@
 import { spawnSync } from "node:child_process";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 
 export function resolvePreviewPython(
   platform = process.platform,
-  probe = (command, args) => spawnSync(command, args, { encoding: "utf8", timeout: 5_000 }),
+  probe = (command, args) =>
+    spawnSync(command, args, {
+      encoding: "utf8",
+      timeout: resolveTimeoutMs("docs.preview.python-probe", 5_000),
+    }),
 ) {
   const candidates =
     platform === "win32"

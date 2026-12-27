@@ -1,5 +1,6 @@
 import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { codeModeGcAttribution, logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { readToolTurnHandoff, runWithToolTurnHandoffContext } from "./agent-tools.abort.js";
@@ -154,7 +155,12 @@ export async function runCodeModeExec(params: {
           ...workerCatalog,
         },
         {
-          timeoutMs: remainingMs + CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+          timeoutMs:
+            remainingMs +
+            resolveTimeoutMs(
+              "agents.code-mode-worker-watchdog-grace",
+              CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+            ),
           executor: config.executor,
           runtimeConfig: params.ctx.runtimeConfig ?? params.ctx.config,
           signal,
@@ -385,7 +391,12 @@ async function resumeCodeModeExecution(
           pendingRequests: pending.map(({ id, method, args }) => ({ id, method, args })),
         },
         {
-          timeoutMs: timeoutMs + CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+          timeoutMs:
+            timeoutMs +
+            resolveTimeoutMs(
+              "agents.code-mode-worker-watchdog-grace",
+              CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+            ),
           executor: params.config.executor,
           signal: params.signal,
           inlineHost: createInlineHost(params, pending, () => {}, delivery.release),

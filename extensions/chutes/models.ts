@@ -1,4 +1,6 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
@@ -56,7 +58,7 @@ const CACHE_TTL = 5 * 60 * 1000;
 
 export async function discoverChutesModels(
   accessToken?: string,
-  options: { discoveryMode?: "strict" } = {},
+  { config, ...options }: { config?: OpenClawConfig; discoveryMode?: "strict" } = {},
 ): Promise<ModelDefinitionConfig[]> {
   const provider = await buildLiveModelProviderConfig({
     ...options,
@@ -65,7 +67,7 @@ export async function discoverChutesModels(
     providerConfig: { baseUrl: CHUTES_BASE_URL, api: "openai-completions" },
     models: CHUTES_MODEL_CATALOG,
     discoveryApiKey: normalizeOptionalString(accessToken),
-    timeoutMs: 10_000,
+    timeoutMs: resolveTimeoutMs("plugin.chutes.model-discovery", 10_000, config),
     ttlMs: CACHE_TTL,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(CHUTES_BASE_URL),
     auditContext: "chutes-model-discovery",

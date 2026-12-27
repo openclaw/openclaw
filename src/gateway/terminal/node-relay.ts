@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS } from "../../infra/node-commands.js";
 import { BoundedBuffer } from "../../shared/bounded-buffer.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -63,7 +64,10 @@ export async function createNodeRelayBackend(params: {
       command: params.command,
       params: params.params,
       timeoutMs: 0,
-      idleTimeoutMs: NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+      idleTimeoutMs: resolveTimeoutMs(
+        "infra.node-commands.node-duplex-invoke-idle",
+        NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+      ),
       signal: abort.signal,
       onDispatchReady: dispatchReady.resolve,
       onProgress: (chunk) => {

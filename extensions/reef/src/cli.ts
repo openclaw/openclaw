@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
 import { mutateConfigFile } from "openclaw/plugin-sdk/config-mutation";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { fingerprint } from "../protocol/index.js";
 import {
   parseReefRelayUrl,
@@ -98,7 +99,7 @@ function currentReefConfig(): ReefChannelConfig | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-async function loadConfiguredManager(): Promise<{
+async function loadConfiguredManager(appConfig?: OpenClawConfig): Promise<{
   config: ReefChannelConfig;
   keys: ReefKeys;
   manager: ReefFriendManager;
@@ -111,7 +112,7 @@ async function loadConfiguredManager(): Promise<{
   const runtime = getReefRuntime();
   const relayUrl = parseReefRelayUrl(config.relayUrl);
   await assertReefIdentityBinding(runtime, { handle: config.handle, relayUrl });
-  const transport = new ReefTransportClient(relayUrl, config.handle, keys);
+  const transport = new ReefTransportClient(relayUrl, config.handle, keys, { config: appConfig });
   const pairing = createChannelPairingController({
     core: runtime,
     channel: "reef",
@@ -171,7 +172,11 @@ async function writeReefMigrationStateDir(stateDir: string): Promise<void> {
   });
 }
 
-async function runRegister(output: ReefCliOutput, options: RegisterOptions): Promise<void> {
+async function runRegister(
+  output: ReefCliOutput,
+  options: RegisterOptions,
+  appConfig?: OpenClawConfig,
+): Promise<void> {
   if (!options.email.includes("@")) {
     throw new Error("A valid --email is required.");
   }
@@ -214,7 +219,9 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
     throw error;
   }
 
-  const bootstrap = new ReefTransportClient(relayUrl, requestedHandle ?? "pending", keys);
+  const bootstrap = new ReefTransportClient(relayUrl, requestedHandle ?? "pending", keys, {
+    config: appConfig,
+  });
   const stored = await loadReefSetupSession(runtime);
   const token = options.token?.trim();
   const storedSession =
@@ -251,7 +258,7 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
     pinnedModel: options.guardModel ?? guardDefaults.pinnedModel,
     apiKeyEnv: options.guardEnv ?? guardDefaults.apiKeyEnv,
     policyVersion: options.guardPolicy,
-    timeoutMs: 30_000,
+    timeoutMs: Math.min(120_000, Math.max(100, resolveTimeoutMs("plugin.reef.guard", 30_000))),
   };
   const provisional = {
     enabled: true,
@@ -288,7 +295,7 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
       throw error;
     }
   }
-  const transport = new ReefTransportClient(relayUrl, handle, keys);
+  const transport = new ReefTransportClient(relayUrl, handle, keys, { config: appConfig });
   let effectivePolicy = options.policy;
   try {
     await transport.createHandle(resolvedSession, options.policy);
@@ -352,7 +359,13 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
   ]);
 }
 
-export function registerReefCli({ program }: { program: Command }): void {
+export function registerReefCli({
+  program,
+  config: appConfig,
+}: {
+  program: Command;
+  config?: OpenClawConfig;
+}): void {
   const reef = program
     .command("reef")
     .description("Register on a Reef relay and manage guarded claw-to-claw friendships");
@@ -372,7 +385,11 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--guard-env <name>", "Env var holding the guard API key (default depends on provider)")
     .option("--guard-policy <version>", "Guard policy version", "reef-v1")
     .option("--json", "Emit JSON", false)
-    .action(reefCliAction<RegisterOptions, []>(runRegister));
+    .action(
+      reefCliAction<RegisterOptions, []>((output, options) =>
+        runRegister(output, options, appConfig),
+      ),
+    );
 
   reef
     .command("status")
@@ -380,7 +397,7 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--json", "Emit JSON", false)
     .action(
       reefCliAction<{ json: boolean }, []>(async (output) => {
-        const { config, keys, manager } = await loadConfiguredManager();
+        const { config, keys, manager } = await loadConfiguredManager(appConfig);
         const friends = await manager.list();
         const printed = fingerprint(keys.signing.publicKey, keys.encryption.publicKey);
         emit(
@@ -420,7 +437,7 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--json", "Emit JSON", false)
     .action(
       reefCliAction<{ json: boolean }, []>(async (output) => {
-        const { manager } = await loadConfiguredManager();
+        const { manager } = await loadConfiguredManager(appConfig);
         const minted = await manager.mintCode();
         const expires = new Date(minted.expires * 1000).toISOString();
         emit(output, { code: minted.code, expires }, [
@@ -435,7 +452,7 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--json", "Emit JSON", false)
     .action(
       reefCliAction<{ json: boolean }, [string, string]>(async (output, _options, handle, tier) => {
-        const { manager } = await loadConfiguredManager();
+        const { manager } = await loadConfiguredManager(appConfig);
         const peer = handle.replace(/^@/, "").toLowerCase();
         const autonomy = ReefAutonomySchema.parse(tier);
         await manager.setAutonomy(peer, autonomy);
@@ -457,7 +474,7 @@ export function registerReefCli({ program }: { program: Command }): void {
           target: "Reef friend request",
           params: { peer, code: options.code },
           runLocal: async ({ assertCurrent }) => {
-            const { manager } = await loadConfiguredManager();
+            const { manager } = await loadConfiguredManager(appConfig);
             return manager.request(peer, options.code, assertCurrent);
           },
         });
@@ -473,7 +490,7 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--json", "Emit JSON", false)
     .action(
       reefCliAction<{ json: boolean }, []>(async (output) => {
-        const { manager } = await loadConfiguredManager();
+        const { manager } = await loadConfiguredManager(appConfig);
         const friends = await manager.list();
         emit(
           output,
@@ -502,7 +519,7 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--json", "Emit JSON", false)
     .action(
       reefCliAction<{ json: boolean }, [string]>(async (output, _options, handle) => {
-        const { manager } = await loadConfiguredManager();
+        const { manager } = await loadConfiguredManager(appConfig);
         const peer = handle.replace(/^@/, "").toLowerCase();
         await manager.remove(peer);
         emit(output, { peer, status: "removed" }, [`Removed @${peer}.`]);

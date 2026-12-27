@@ -5,12 +5,12 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-registration";
 import { areDiagnosticsEnabledForProcess } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
 import { isCodexAppServerStartupError, resolveCodexStartupTimeoutMs } from "./attempt-timeouts.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
 import type { CodexAppServerClient } from "./client.js";
-import { resolveCodexAppServerRequestTimeoutMs } from "./config-options.js";
 import type {
   CodexAppServerRequestMethod,
   CodexAppServerRequestParams,
@@ -23,6 +23,7 @@ import type {
   CodexControlRequestObservation,
   CodexControlRequestPhase,
 } from "./request-observation.js";
+import { resolveCodexControlRequestTimeoutMs } from "./request-timeout.js";
 import { CodexAppServerRpcError, CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import type { CodexAppServerClientOptions } from "./shared-client.js";
 import { withAbortableTimeout, withTimeout } from "./timeout.js";
@@ -89,7 +90,12 @@ export async function requestCodexAppServerClientJson<T = JsonValue | undefined>
       if (sandboxGuard.block) {
         throw new Error(sandboxGuard.block);
       }
-      const timeoutMs = params.timeoutMs ?? 60_000;
+      const timeoutMs =
+        params.timeoutMs ??
+        resolveCodexControlRequestTimeoutMs(
+          undefined,
+          params.config ?? params.client.timeoutConfig,
+        );
       const method = params.method;
       const requestParams = params.requestParams;
       const attemptWaiterFinished =
@@ -229,13 +235,7 @@ function assertRequestOwnerCurrent(assertCurrent?: () => void): void {
   }
 }
 
-const CODEX_USAGE_ISOLATED_SHUTDOWN = { forceKillDelayMs: 200, exitTimeoutMs: 300 } as const;
-const CODEX_ACCOUNT_READ_MAX_TIMEOUT_MS = 4_000;
 const CODEX_ACCOUNT_READ_DEADLINE_MARGIN_MS = 250;
-const CODEX_USAGE_DEADLINE_RESERVE_MS =
-  CODEX_USAGE_ISOLATED_SHUTDOWN.forceKillDelayMs +
-  CODEX_USAGE_ISOLATED_SHUTDOWN.exitTimeoutMs +
-  CODEX_ACCOUNT_READ_DEADLINE_MARGIN_MS;
 
 export async function readCodexAppServerUsage(
   options: Pick<
@@ -267,6 +267,10 @@ export async function readCodexAppServerUsage(
   if (cached) {
     return cached;
   }
+  const isolatedShutdown = {
+    forceKillDelayMs: resolveTimeoutMs("plugin.codex.usage.force-kill", 200, options.config),
+    exitTimeoutMs: resolveTimeoutMs("plugin.codex.usage.exit", 300, options.config),
+  };
   const remainingMs = deadline - performance.now();
   if (remainingMs <= 0) {
     throw new Error("codex app-server usage read timed out");
@@ -284,11 +288,18 @@ export async function readCodexAppServerUsage(
       authRequirement: options.authRequirement,
       assertCurrent: options.assertCurrent,
       isolated: true,
-      isolatedShutdown: CODEX_USAGE_ISOLATED_SHUTDOWN,
+      isolatedShutdown,
     },
     async (request) => {
       const rateLimits = await request<JsonValue>({ method: "account/rateLimits/read" });
-      const accountEmail = await readCodexAccountEmailBestEffort(request, deadline);
+      const accountEmail = await readCodexAccountEmailBestEffort(
+        request,
+        deadline -
+          isolatedShutdown.forceKillDelayMs -
+          isolatedShutdown.exitTimeoutMs -
+          CODEX_ACCOUNT_READ_DEADLINE_MARGIN_MS,
+        options.config,
+      );
       return { rateLimits, ...(accountEmail ? { accountEmail } : {}) };
     },
   );
@@ -297,10 +308,11 @@ export async function readCodexAppServerUsage(
 async function readCodexAccountEmailBestEffort(
   request: CodexAppServerScopedRequest,
   deadline: number,
+  config?: CodexAppServerJsonClientOptions["config"],
 ): Promise<string | undefined> {
   const boundMs = Math.min(
-    CODEX_ACCOUNT_READ_MAX_TIMEOUT_MS,
-    deadline - performance.now() - CODEX_USAGE_DEADLINE_RESERVE_MS,
+    resolveTimeoutMs("plugin.codex.usage.account-read", 4_000, config),
+    deadline - performance.now(),
   );
   if (boundMs <= 0) {
     return undefined;
@@ -323,11 +335,13 @@ export async function withCodexAppServerJsonClient<T>(
     scope: { assertCurrent: () => void; abort: (reason: Error) => void },
   ) => Promise<T>,
 ): Promise<T> {
-  const timeoutMs = params.timeoutMs ?? 60_000;
+  const timeoutMs =
+    params.timeoutMs ?? resolveCodexControlRequestTimeoutMs(params.pluginConfig, params.config);
   const acquireTimeoutMs = params.isolated
     ? timeoutMs
     : resolveCodexStartupTimeoutMs({
-        requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(params.pluginConfig),
+        config: params.config,
+        requestTimeoutMs: resolveCodexControlRequestTimeoutMs(params.pluginConfig, params.config),
       });
   const timeoutMessage = params.timeoutMessage ?? "codex app-server request timed out";
   const startedAt = performance.now();
@@ -498,8 +512,12 @@ export async function withCodexAppServerJsonClient<T>(
           deadlinePhase = undefined;
           if (params.isolated) {
             await client.closeAndWait({
-              exitTimeoutMs: params.isolatedShutdown?.exitTimeoutMs ?? 2_000,
-              forceKillDelayMs: params.isolatedShutdown?.forceKillDelayMs ?? 250,
+              exitTimeoutMs:
+                params.isolatedShutdown?.exitTimeoutMs ??
+                resolveTimeoutMs("plugin.codex.transport.exit", 2_000, params.config),
+              forceKillDelayMs:
+                params.isolatedShutdown?.forceKillDelayMs ??
+                resolveTimeoutMs("plugin.codex.request.isolated-force-kill", 250, params.config),
             });
           } else {
             releaseLeasedSharedCodexAppServerClient(client);

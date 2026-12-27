@@ -1,5 +1,6 @@
 import { asNullableRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { bindGatewayLifecycleRequest } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -13,7 +14,8 @@ import { deleteSubagentSessionForCleanup } from "../registry/subagent-session-cl
 import { cleanupMaterializedSubagentAttachments } from "./subagent-attachments.js";
 import { callSubagentGateway, type SubagentGatewayRequest } from "./subagent-spawn-gateway.js";
 
-const SUBAGENT_CONTROL_GATEWAY_TIMEOUT_MS = 60_000;
+const getSubagentControlGatewayTimeoutMs = () =>
+  resolveTimeoutMs("agents.subagent-control-gateway", 60_000);
 type GatewayCall = (options: SubagentGatewayRequest) => Promise<unknown>;
 type AcceptedRunAbortParams = {
   childSessionKey: string;
@@ -204,7 +206,7 @@ function requestProvisionalSessionCleanup(
     childSessionKey,
     callGateway: options?.callGateway ?? callSubagentGateway,
     deleteTranscript: true,
-    timeoutMs: options?.timeoutMs ?? SUBAGENT_CONTROL_GATEWAY_TIMEOUT_MS,
+    timeoutMs: options?.timeoutMs ?? getSubagentControlGatewayTimeoutMs(),
   });
 }
 
@@ -299,7 +301,7 @@ async function requestAcceptedRunAbort(params: AcceptedRunAbortParams): Promise<
           },
         }
       : {}),
-    timeoutMs: params.timeoutMs ?? SUBAGENT_CONTROL_GATEWAY_TIMEOUT_MS,
+    timeoutMs: params.timeoutMs ?? getSubagentControlGatewayTimeoutMs(),
   });
 }
 
@@ -314,7 +316,7 @@ export async function terminateAcceptedCollectorRun(params: {
   sessionCleanup?: "delete-on-abort-miss" | "preserve";
 }): Promise<void> {
   const call = params.callGateway ?? callSubagentGateway;
-  const timeoutMs = params.timeoutMs ?? SUBAGENT_CONTROL_GATEWAY_TIMEOUT_MS;
+  const timeoutMs = params.timeoutMs ?? getSubagentControlGatewayTimeoutMs();
   try {
     const response = await requestAcceptedRunAbort(params);
     if (

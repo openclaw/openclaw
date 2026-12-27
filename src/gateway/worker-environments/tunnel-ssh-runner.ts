@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { releaseChildProcessOutputAfterExit } from "../../process/child-process.js";
 import {
@@ -127,10 +128,15 @@ export const workerSshRunner: WorkerSshRunner = {
             return;
           }
           child.kill("SIGTERM");
-          await settlesWithin(exited, STOP_GRACE_MS);
+          await settlesWithin(exited, resolveTimeoutMs("gateway.stop-grace", STOP_GRACE_MS));
           if (!exitedSettled) {
             const killDelivered = child.kill("SIGKILL");
-            if (!(await settlesWithin(exited, STOP_KILL_WAIT_MS))) {
+            if (
+              !(await settlesWithin(
+                exited,
+                resolveTimeoutMs("gateway.stop-kill-wait", STOP_KILL_WAIT_MS),
+              ))
+            ) {
               throw workerSshProcessError(
                 killDelivered
                   ? "SSH child did not exit after SIGKILL; it may still be running"

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
 import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
@@ -358,7 +359,7 @@ async function createContainerSandboxBackend(
         const container = await readDockerPersistentContainer(
           boundEngine,
           containerId,
-          AbortSignal.timeout(30_000),
+          AbortSignal.timeout(resolveTimeoutMs("agents.docker-backend", 30_000)),
         );
         assertCurrent();
         if (container.kind !== "running") {
@@ -383,7 +384,7 @@ async function createContainerSandboxBackend(
             const inspected = await execContainer(
               boundEngine,
               ["image", "inspect", "--format", "{{.Id}}", allocation.cfg.image],
-              { signal: AbortSignal.timeout(30_000) },
+              { signal: AbortSignal.timeout(resolveTimeoutMs("agents.docker-backend", 30_000)) },
             );
             assertCurrent();
             const id = inspected.stdout.trim();
@@ -487,7 +488,7 @@ export async function createPodmanSandboxBackend(
   );
 }
 
-const IDLE_STOP_TIMEOUT_MS = 30_000;
+const getIdleStopTimeoutMs = () => resolveTimeoutMs("agents.docker-backend.idle-stop", 30_000);
 
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
@@ -525,7 +526,7 @@ function createContainerSandboxBackendManager(
       assertCurrent();
       const runtimeEngine = bindTarget(target);
       let step: "inspect" | "unpause" | "stop" = "inspect";
-      let signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+      let signal = AbortSignal.timeout(getIdleStopTimeoutMs());
       try {
         const state = await containerState(runtimeEngine, entry.containerName, {
           strict: true,
@@ -538,7 +539,7 @@ function createContainerSandboxBackendManager(
         }
 
         // A slow inspection must not spend the shared unpause and stop budget.
-        signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+        signal = AbortSignal.timeout(getIdleStopTimeoutMs());
         const options = { assertCurrent, prepareCurrent, signal };
         if (state.paused) {
           step = "unpause";

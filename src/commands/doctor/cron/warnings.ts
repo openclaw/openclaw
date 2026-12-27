@@ -15,6 +15,7 @@ import { listReadOnlyChannelPluginsForConfigAsync } from "../../../channels/plug
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { listCronDefaultDestinationChannels } from "../../../config/cron-default-destinations.js";
 import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveCronDeliveryPlan } from "../../../cron/delivery-plan.js";
 import type { CronJob } from "../../../cron/types.js";
@@ -236,7 +237,10 @@ export async function collectLegacyWhatsAppCrontabHealthWarning(
     crontab = (
       await (params.readCrontab
         ? params.readCrontab()
-        : runExec("crontab", ["-l"], { logOutput: false, timeoutMs: CRONTAB_READ_TIMEOUT_MS }))
+        : runExec("crontab", ["-l"], {
+            logOutput: false,
+            timeoutMs: resolveTimeoutMs("commands.crontab-read", CRONTAB_READ_TIMEOUT_MS),
+          }))
     ).stdout;
   } catch {
     return null;

@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { prepareSessionSourceAuthority } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { openCommandStdinFile } from "../../process/command-stdin-file.js";
@@ -454,7 +455,13 @@ export async function stageRepositoryCheckpointArtifacts(
         await runExec(
           "git",
           workspaceResultGitCommand(root, ["hash-object", "-w", "--stdin"]).slice(1),
-          { stdinFile: pack.stdinFile, timeoutMs: WORKSPACE_RESULT_GIT_TIMEOUT_MS },
+          {
+            stdinFile: pack.stdinFile,
+            timeoutMs: resolveTimeoutMs(
+              "gateway.workspace-result-git",
+              WORKSPACE_RESULT_GIT_TIMEOUT_MS,
+            ),
+          },
         )
       ).stdout.trim();
     } catch (error) {

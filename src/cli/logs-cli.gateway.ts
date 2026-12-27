@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayRequestFunction } from "../gateway/call-options.js";
 import { callGatewayFromCliWithTransport } from "./gateway-rpc.js";
 import { parseTimeoutMsWithFallback } from "./parse-timeout.js";
@@ -11,7 +12,11 @@ export type LogsFollowConnection = {
 };
 
 export function parseLogsTimeoutMs(timeout: unknown): number {
-  return parseTimeoutMsWithFallback(timeout, 30_000, { invalidType: "error" });
+  return parseTimeoutMsWithFallback(
+    timeout,
+    resolveTimeoutMs("cli.logs-cli-gateway.parse-logs-timeout", 30_000),
+    { invalidType: "error" },
+  );
 }
 
 export async function requestLogsTail(

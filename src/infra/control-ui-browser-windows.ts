@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 import type {
   ControlUiBrowserDiscovery,
@@ -86,7 +87,10 @@ $items = @(
 
 export async function discoverWindowsControlUiBrowsers(): Promise<ControlUiBrowserDiscovery> {
   const { stdout } = await runExec(
-    getWindowsPowerShellExePath(process.env, performance.now() + 500),
+    getWindowsPowerShellExePath(
+      process.env,
+      performance.now() + resolveTimeoutMs("infra.browser-windows-powershell", 500),
+    ),
     [
       "-NoLogo",
       "-NoProfile",
@@ -94,7 +98,11 @@ export async function discoverWindowsControlUiBrowsers(): Promise<ControlUiBrows
       "-Command",
       DISCOVER_WINDOWS_BROWSERS.replace("@BROWSERS@", JSON.stringify(BROWSERS)),
     ],
-    { timeoutMs: 5_000, maxBuffer: 64 * 1024, logOutput: false },
+    {
+      timeoutMs: resolveTimeoutMs("infra.browser-windows-list", 5_000),
+      maxBuffer: 64 * 1024,
+      logOutput: false,
+    },
   );
   const inventory: unknown = JSON.parse(stdout.replace(/^\uFEFF/, ""));
   if (

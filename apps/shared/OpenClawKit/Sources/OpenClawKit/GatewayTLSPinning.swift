@@ -665,6 +665,9 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
     private var expectedAuthority: GatewayTLSAuthority?
     private lazy var session: URLSession = {
         let config = self.allowsStoredCredentials ? URLSessionConfiguration.default : .ephemeral
+        if let timeout = NativeTimeouts.overrideMilliseconds("gateway.urlSessionResource") {
+            config.timeoutIntervalForResource = Double(timeout) / 1000
+        }
         if !self.allowsStoredCredentials {
             config.httpShouldSetCookies = false
             config.httpCookieStorage = nil

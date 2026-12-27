@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
+import { resolveTimeoutMs } from "../config/timeout-defaults.ts";
 import { resolveDiagnosticProcessEnv, resolveEnvironmentValue } from "./process-env.ts";
 
-const DEFAULT_TIMEOUT_MS = 5_000;
+const getDefaultTimeoutMs = () => resolveTimeoutMs("infra.windows-process-start.query", 5_000);
 export const WINDOWS_PROCESS_START_TIMEOUT_MS = 10_000;
 const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 declare const SEALED_RUNTIME_BUILD: boolean;
@@ -98,7 +99,10 @@ function parseWindowsProcessStartTime(raw: Buffer | string): number | null {
 
 export function readWindowsProcessStartTimeSync(
   pid: number,
-  timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "infra.windows-process-start.total",
+    WINDOWS_PROCESS_START_TIMEOUT_MS,
+  ),
   env: NodeJS.ProcessEnv = process.env,
 ): number | null {
   if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
@@ -124,7 +128,7 @@ export function readWindowsProcessStartTimeSync(
     {
       encoding: "utf8",
       env: resolveDiagnosticProcessEnv(env, "win32"),
-      timeout: Math.min(powershellBudgetMs, DEFAULT_TIMEOUT_MS),
+      timeout: Math.min(powershellBudgetMs, getDefaultTimeoutMs()),
       windowsHide: true,
     },
   );
@@ -169,7 +173,7 @@ export function readWindowsProcessStartTimeSync(
     {
       encoding: "utf8",
       env: resolveDiagnosticProcessEnv(env, "win32"),
-      timeout: Math.min(cimBudgetMs, DEFAULT_TIMEOUT_MS),
+      timeout: Math.min(cimBudgetMs, getDefaultTimeoutMs()),
       windowsHide: true,
     },
   );

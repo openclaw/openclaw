@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
@@ -106,7 +107,7 @@ export function readSchemaVersions(env: NodeJS.ProcessEnv = process.env): Schema
       }
       return openNodeSqliteDatabase(file, {
         readOnly: true,
-        timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
       });
     };
     let state: number;

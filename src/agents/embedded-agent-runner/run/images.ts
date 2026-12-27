@@ -13,6 +13,7 @@ import {
   type ModelInputContent,
   type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
@@ -292,9 +293,18 @@ async function loadMediaFromRef(
             ? {
                 maxBytes: options.maxBytes,
                 localRoots,
-                bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                bodyTimeoutMs: resolveTimeoutMs(
+                  "media.fetch.total",
+                  DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                ),
               }
-            : { maxBytes: options.maxBytes, bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS },
+            : {
+                maxBytes: options.maxBytes,
+                bodyTimeoutMs: resolveTimeoutMs(
+                  "media.fetch.total",
+                  DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                ),
+              },
         );
 
     options.signal?.throwIfAborted();

@@ -1,4 +1,4 @@
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimerTimeoutMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   resolveProviderOperationTimeoutMs,
@@ -13,48 +13,88 @@ const MSTEAMS_SHAREPOINT_UPLOAD_MIN_BYTES_PER_SECOND = 256 * 1024;
 const MSTEAMS_INBOUND_ENRICHMENT_TIMEOUT_MS = 10_000;
 const MSTEAMS_INBOUND_MEDIA_TIMEOUT_MS = 120_000;
 
-export type MSTeamsRequestDeadline = ProviderOperationDeadline;
+export type MSTeamsTimeoutSettings = NonNullable<Parameters<typeof resolveTimeoutMs>[2]>;
 
-export function createMSTeamsInboundEnrichmentDeadline(): MSTeamsRequestDeadline {
-  return createProviderOperationDeadline({
-    label: "MS Teams inbound preprocessing",
-    timeoutMs: MSTEAMS_INBOUND_ENRICHMENT_TIMEOUT_MS,
-  });
+export function pickMSTeamsTimeoutSettings(cfg?: MSTeamsTimeoutSettings): MSTeamsTimeoutSettings {
+  return cfg?.timeouts ? { timeouts: cfg.timeouts } : {};
 }
 
-export function createMSTeamsInboundMediaDeadline(): MSTeamsRequestDeadline {
-  return createProviderOperationDeadline({
-    label: "MS Teams inbound media",
-    timeoutMs: MSTEAMS_INBOUND_MEDIA_TIMEOUT_MS,
-  });
+export type MSTeamsRequestDeadline = ProviderOperationDeadline & { chunkTimeoutMs?: number };
+
+function inboundDeadline(
+  label: string,
+  timeoutMs: number,
+  defaultTimeoutMs: number,
+): MSTeamsRequestDeadline {
+  return {
+    ...createProviderOperationDeadline({ label, timeoutMs }),
+    ...(timeoutMs !== defaultTimeoutMs ? { chunkTimeoutMs: timeoutMs } : {}),
+  };
 }
 
-export function resolveMSTeamsRequestTimeoutMs(deadline?: MSTeamsRequestDeadline): number {
+export function createMSTeamsInboundEnrichmentDeadline(
+  cfg?: MSTeamsTimeoutSettings,
+): MSTeamsRequestDeadline {
+  return inboundDeadline(
+    "MS Teams inbound preprocessing",
+    resolveTimeoutMs(
+      "plugin.msteams.inbound-enrichment",
+      MSTEAMS_INBOUND_ENRICHMENT_TIMEOUT_MS,
+      cfg,
+    ),
+    MSTEAMS_INBOUND_ENRICHMENT_TIMEOUT_MS,
+  );
+}
+
+export function createMSTeamsInboundMediaDeadline(
+  cfg?: MSTeamsTimeoutSettings,
+): MSTeamsRequestDeadline {
+  return inboundDeadline(
+    "MS Teams inbound media",
+    resolveTimeoutMs("plugin.msteams.inbound-media", MSTEAMS_INBOUND_MEDIA_TIMEOUT_MS, cfg),
+    MSTEAMS_INBOUND_MEDIA_TIMEOUT_MS,
+  );
+}
+
+export function resolveMSTeamsRequestTimeoutMs(
+  deadline?: MSTeamsRequestDeadline,
+  cfg?: MSTeamsTimeoutSettings,
+): number {
+  const fallback = () =>
+    resolveTimeoutMs("plugin.msteams.request", MSTEAMS_REQUEST_TIMEOUT_MS, cfg);
   return deadline
     ? resolveProviderOperationTimeoutMs({
         deadline,
-        defaultTimeoutMs: deadline.timeoutMs ?? MSTEAMS_REQUEST_TIMEOUT_MS,
+        defaultTimeoutMs: deadline.timeoutMs ?? fallback(),
       })
-    : MSTEAMS_REQUEST_TIMEOUT_MS;
+    : fallback();
 }
 
 export async function withMSTeamsRequestDeadline<T>(params: {
   deadline?: MSTeamsRequestDeadline;
+  cfg?: MSTeamsTimeoutSettings;
   label: string;
   work: () => Promise<T>;
 }): Promise<T> {
-  const timeoutMs = resolveMSTeamsRequestTimeoutMs(params.deadline);
+  const timeoutMs = resolveMSTeamsRequestTimeoutMs(params.deadline, params.cfg);
   return await withTimeout(params.work(), timeoutMs, params.label);
 }
 
-export function resolveMSTeamsSharePointUploadTimeoutMs(sizeInBytes: number): number {
+export function resolveMSTeamsSharePointUploadTimeoutMs(
+  sizeInBytes: number,
+  cfg?: MSTeamsTimeoutSettings,
+): number {
   const transferBudgetMs = Math.ceil(
     (sizeInBytes / MSTEAMS_SHAREPOINT_UPLOAD_MIN_BYTES_PER_SECOND) * 1000,
   );
-  return resolveTimerTimeoutMs(
-    MSTEAMS_SHAREPOINT_UPLOAD_BASE_TIMEOUT_MS + transferBudgetMs,
-    MSTEAMS_SHAREPOINT_UPLOAD_BASE_TIMEOUT_MS,
-    1,
+  return resolveTimeoutMs(
+    "plugin.msteams.sharepoint-upload",
+    resolveTimerTimeoutMs(
+      MSTEAMS_SHAREPOINT_UPLOAD_BASE_TIMEOUT_MS + transferBudgetMs,
+      MSTEAMS_SHAREPOINT_UPLOAD_BASE_TIMEOUT_MS,
+      1,
+    ),
+    cfg,
   );
 }
 function createMSTeamsRequestTimeoutError(label: string, timeoutMs: number): Error {
@@ -66,11 +106,16 @@ function createMSTeamsRequestTimeoutError(label: string, timeoutMs: number): Err
 export async function withMSTeamsAbortableRequestTimeout<T>(params: {
   label: string;
   timeoutMs?: number;
-  work: (signal: AbortSignal) => Promise<T>;
+  cfg?: MSTeamsTimeoutSettings;
+  work: (signal: AbortSignal, timeoutMs: number) => Promise<T>;
 }): Promise<T> {
   const controller = new AbortController();
-  const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, MSTEAMS_REQUEST_TIMEOUT_MS, 1);
-  const work = Promise.resolve().then(() => params.work(controller.signal));
+  const timeoutMs = resolveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveMSTeamsRequestTimeoutMs(undefined, params.cfg),
+    1,
+  );
+  const work = Promise.resolve().then(() => params.work(controller.signal, timeoutMs));
   try {
     return await withTimeout(work, timeoutMs, {
       createError: () => createMSTeamsRequestTimeoutError(params.label, timeoutMs),

@@ -1,4 +1,5 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureSqliteWorkerClosePolicy } from "./bun-sqlite-library.js";
 import { captureStateDatabaseAccess } from "./gateway-state-owner.js";
@@ -592,7 +593,11 @@ export class SqliteWorkerBroker {
         signal?.removeEventListener("abort", abort);
         releaseInput();
         let failure = error;
-        if (failure === undefined && Date.now() - started >= ADMISSION_TIMEOUT_MS) {
+        if (
+          failure === undefined &&
+          Date.now() - started >=
+            resolveTimeoutMs("infra.sqlite-worker-admission", ADMISSION_TIMEOUT_MS)
+        ) {
           this.warnAdmission(this.waiters.get(slot)?.size ?? 0, Date.now() - started);
           failure = new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
         }
@@ -604,10 +609,13 @@ export class SqliteWorkerBroker {
         }
       };
       const abort = () => resume(signal?.reason ?? new Error("SQLite worker operation canceled"));
-      const timer = setTimeout(() => {
-        this.warnAdmission(this.waiters.get(slot)?.size ?? 0, Date.now() - started);
-        resume(new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"));
-      }, ADMISSION_TIMEOUT_MS);
+      const timer = setTimeout(
+        () => {
+          this.warnAdmission(this.waiters.get(slot)?.size ?? 0, Date.now() - started);
+          resume(new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"));
+        },
+        resolveTimeoutMs("infra.sqlite-worker-admission", ADMISSION_TIMEOUT_MS),
+      );
       const releaseInput = this.inputAdmission.retain(bytes);
       waiters.add(resume);
       this.waiters.set(slot, waiters);

@@ -6,6 +6,7 @@ import type {
 } from "../auto-reply/get-reply-options.types.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import { resolveMainSessionKey } from "../config/sessions.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { writeJsonWithoutCharset } from "../infra/http-json.js";
@@ -232,7 +233,10 @@ export function validateMcpLoopbackRequest(params: {
 }
 
 export function resolveMcpHttpBodyTimeoutMs(): number {
-  return readPositiveIntEnv("OPENCLAW_MCP_LOOPBACK_BODY_TIMEOUT_MS", DEFAULT_MCP_BODY_TIMEOUT_MS);
+  return readPositiveIntEnv(
+    "OPENCLAW_MCP_LOOPBACK_BODY_TIMEOUT_MS",
+    resolveTimeoutMs("gateway.mcp-http-request.mcp-body", DEFAULT_MCP_BODY_TIMEOUT_MS),
+  );
 }
 
 export function resolveMcpCliCaptureKey(

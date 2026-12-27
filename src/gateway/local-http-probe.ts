@@ -2,6 +2,7 @@ import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { TLSSocket } from "node:tls";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createNodeProxyAgent } from "../infra/net/node-proxy-agent.js";
 import { registerManagedProxyGatewayLoopbackBypass } from "../infra/net/proxy/proxy-lifecycle.js";
@@ -184,7 +185,7 @@ export function createConfiguredGatewayLocalProbe(
         host: "127.0.0.1",
         port,
         pathname: "/healthz",
-        timeoutMs: 3_000,
+        timeoutMs: resolveTimeoutMs("gateway.local-http-probe.web-socket-target", 3_000),
         signal,
       });
       return response?.tlsFingerprint

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { expectDefined } from "../../packages/normalization-core/src/expect.js";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import { runTasksWithConcurrency } from "../../src/utils/run-with-concurrency.js";
@@ -41,7 +42,6 @@ function parsePluginNpmDistTagOverride(value: string | undefined): "extended-sta
   throw new Error(`Unknown npm dist-tag override: ${value}. Expected "extended-stable".`);
 }
 
-const PLUGIN_NPM_VIEW_TIMEOUT_MS = 60_000;
 const PLUGIN_NPM_RELEASE_PLAN_CONCURRENCY = 8;
 
 function readPluginPackageJson(path: string): unknown {
@@ -352,6 +352,7 @@ function isNpmViewTimeoutError(error: unknown): error is Error & { code: "ETIMED
 }
 
 function runNpmView(args: string[]): string {
+  const timeoutMs = resolveTimeoutMs("release.plugin.npm-view", 60_000);
   const tempDir = mkdtempSync(join(tmpdir(), "openclaw-plugin-npm-view-"));
   const userconfigPath = join(tempDir, "npmrc");
   writeFileSync(userconfigPath, "");
@@ -361,12 +362,12 @@ function runNpmView(args: string[]): string {
       encoding: "utf8",
       killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: PLUGIN_NPM_VIEW_TIMEOUT_MS,
+      timeout: timeoutMs,
     }).trim();
   } catch (error) {
     if (isNpmViewTimeoutError(error)) {
       throw Object.assign(
-        new Error(`npm view timed out after ${PLUGIN_NPM_VIEW_TIMEOUT_MS}ms.`, {
+        new Error(`npm view timed out after ${timeoutMs}ms.`, {
           cause: error,
         }),
         { code: "ETIMEDOUT" as const },

@@ -1,5 +1,5 @@
 import type { BaseProbeResult } from "openclaw/plugin-sdk/channel-contract";
-import type { TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { makeProxyFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
@@ -35,6 +35,7 @@ export type TelegramProbe = BaseProbeResult & {
 };
 
 export type TelegramProbeOptions = {
+  cfg?: OpenClawConfig;
   proxyUrl?: string;
   network?: TelegramNetworkConfig;
   accountId?: string;
@@ -59,7 +60,7 @@ export function resolveProbeTransport(
     typeof autoSelectFamily === "boolean" ? String(autoSelectFamily) : "default";
   const dnsResultOrderKey = options?.network?.dnsResultOrder ?? "default";
   const apiRootKey = options?.apiRoot?.trim() ?? "";
-  const cacheKey = `${cacheIdentityKind}:${cacheIdentity}::${proxyKey}::${autoSelectFamilyKey}::${dnsResultOrderKey}::${apiRootKey}`;
+  const cacheKey = `${cacheIdentityKind}:${cacheIdentity}::${proxyKey}::${autoSelectFamilyKey}::${dnsResultOrderKey}::${apiRootKey}::${JSON.stringify(options?.cfg?.timeouts ?? {})}`;
   const cached = probeTransportCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -69,6 +70,7 @@ export function resolveProbeTransport(
   const proxyFetch = proxyUrl ? makeProxyFetch(proxyUrl) : undefined;
   const transport = resolveTelegramTransport(proxyFetch, {
     network: options?.network,
+    cfg: options?.cfg,
   });
 
   probeTransportCache.set(cacheKey, transport);

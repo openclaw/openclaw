@@ -81,14 +81,20 @@ describe("Codex catalog refresh deadline", () => {
     expect(transport.release).toHaveBeenCalledOnce();
   });
 
-  it("honors an explicit shorter deadline and cannot publish a late result", async () => {
+  it.each([
+    { name: "top-level deadline", configuredMs: 750, discovery: undefined },
+    { name: "discovery override", configuredMs: 20_000, discovery: { timeoutMs: 750 } },
+  ])("honors the $name without publishing a late result", async ({ configuredMs, discovery }) => {
     const owner = createCodexAppServerModelCatalog("codex");
-    const configured = { ...pluginConfig, discovery: { timeoutMs: 750 } };
-    const rejected = expect(owner.load(params, configured)).rejects.toThrow(/timed out/);
+    const configured = { ...pluginConfig, discovery };
+    const config = { timeouts: { "plugin.codex.model-discovery": configuredMs } };
+    const rejected = expect(owner.load({ ...params, config }, configured)).rejects.toThrow(
+      /timed out/,
+    );
     await advance(750);
     await rejected;
     await vi.advanceTimersByTimeAsync(5_100);
-    expect(owner.read(readParams, configured)).toBeUndefined();
+    expect(owner.read({ ...readParams, config }, configured)).toBeUndefined();
     expectReleasedAfter("account/read", "config/read", "model/list");
   });
 });

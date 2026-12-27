@@ -1,4 +1,5 @@
 import { receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
@@ -207,7 +208,9 @@ function createPreparationSession(
       Atomics.add(progressSignal, 0, 1);
       Atomics.notify(progressSignal, 0);
     }
-    const deadline = performance.now() + 15_000;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs("plugins.plugin-generation-preparation.request-host", 15_000);
     for (;;) {
       // SAFETY: This private port is transferred only to the matching host callback protocol.
       const message = receiveMessageOnPort(callbacks)?.message as

@@ -1,6 +1,7 @@
 import { sleepWithAbort } from "@openclaw/retry";
 import { createMemo, Loading, onCleanup, Show } from "solid-js";
 import { lookupClientGeolocation, type ClientGeolocation } from "../lib/geolocation-lookup.ts";
+import { OperationRetryWindow } from "../lib/operation-retry-window.ts";
 import { Icon } from "./solid/icon.tsx";
 
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
@@ -15,13 +16,8 @@ export function IpLocation(props: { ip?: string }) {
     }
     const controller = new AbortController();
     onCleanup(() => controller.abort());
-    for (const delay of [0, ...RETRY_DELAYS_MS]) {
-      if (delay) {
-        await sleepWithAbort(delay, controller.signal).catch(() => undefined);
-      }
-      if (controller.signal.aborted) {
-        return null;
-      }
+    const retries = new OperationRetryWindow("ui.geolocation.retry-window");
+    for (let attempt = 0; !controller.signal.aborted; attempt++) {
       const result = await lookupClientGeolocation(address);
       if (controller.signal.aborted || !host.isConnected) {
         return null;
@@ -29,6 +25,11 @@ export function IpLocation(props: { ip?: string }) {
       if (result.status !== "unavailable") {
         return result.status === "located" ? result.location : null;
       }
+      const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]!;
+      if (!retries.admits(delay, attempt < RETRY_DELAYS_MS.length)) {
+        return null;
+      }
+      await sleepWithAbort(delay, controller.signal).catch(() => undefined);
     }
     return null;
   });

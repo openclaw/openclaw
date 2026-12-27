@@ -16,6 +16,7 @@ import type {
 import type { SqliteWorkerDatabaseContext } from "../../infra/sqlite-worker-database-context.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-contract.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import {
   publishUnchangedSessionTranscriptAuthority,
   readStagedSessionTranscriptAuthority,
@@ -190,7 +191,7 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
         },
         {
           operationLabel: `sessions.transcript-index.${command.type}`,
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
           databaseLabel: context.databasePath,
         },
       ),

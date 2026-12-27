@@ -9,6 +9,7 @@ import {
   runGit,
 } from "../../agents/worktrees/git.js";
 import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { ignoreMissingPath } from "../../infra/errno.js";
 import { executeGitCommand, requireGitCommandOutput } from "../../infra/git-exec.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
@@ -20,7 +21,7 @@ import {
 } from "./workspace-inventory-limits.js";
 import { runWorkspaceInventoryCommandToFile } from "./workspace-sync-inventory.js";
 
-const GIT_TIMEOUT_MS = 10 * 60_000;
+const getGitTimeoutMs = () => resolveTimeoutMs("gateway.workspace-git-base.git", 10 * 60_000);
 const COMMIT_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 
 export type WorkerLocalProjectSnapshot = {
@@ -48,9 +49,9 @@ export async function prepareWorkerProjectSnapshot(params: {
   params.signal?.throwIfAborted();
   const root = await fsp.realpath(params.localPath);
   const options = {
-    timeoutMs: GIT_TIMEOUT_MS,
+    timeoutMs: getGitTimeoutMs(),
     signal: params.signal,
-    env: workerSshCommandOptions({ timeoutMs: GIT_TIMEOUT_MS }).baseEnv,
+    env: workerSshCommandOptions({ timeoutMs: getGitTimeoutMs() }).baseEnv,
   };
   const gitAdmin = await fsp.lstat(path.join(root, ".git")).catch(ignoreMissingPath);
   if (!gitAdmin) {
@@ -185,7 +186,7 @@ export async function prepareWorkerWorkspaceGitPack(
           baseEnv: params.baseEnv,
           env: gitEnvironment({ GIT_NO_LAZY_FETCH: "1" }),
           signal,
-          timeoutMs: GIT_TIMEOUT_MS,
+          timeoutMs: getGitTimeoutMs(),
         }),
       ).trim();
       if (donor === `${retainedCommit} missing`) {
@@ -214,7 +215,7 @@ export async function prepareWorkerWorkspaceGitPack(
         outputPath: objectListPath,
         baseEnv: params.baseEnv,
         signal,
-        timeoutMs: GIT_TIMEOUT_MS,
+        timeoutMs: getGitTimeoutMs(),
         maxOutputBytes: MAX_WORKSPACE_INVENTORY_PATH_BYTES,
       });
       await fsp.appendFile(objectListPath, `${baseCommit}\n`);
@@ -248,7 +249,7 @@ export async function prepareWorkerWorkspaceGitPack(
           outputPath: objectSizesPath,
           baseEnv: params.baseEnv,
           signal,
-          timeoutMs: GIT_TIMEOUT_MS,
+          timeoutMs: getGitTimeoutMs(),
           maxOutputBytes: MAX_WORKSPACE_INVENTORY_PATH_BYTES,
         });
         const sizeLines = (await fsp.readFile(objectSizesPath, "utf8")).split("\n");
@@ -303,7 +304,7 @@ export async function prepareWorkerWorkspaceGitPack(
             baseEnv: directPackEnv,
             outputPath: packIdPath,
             signal,
-            timeoutMs: GIT_TIMEOUT_MS,
+            timeoutMs: getGitTimeoutMs(),
             maxOutputBytes: 4096,
           });
           const packId = (await fsp.readFile(packIdPath, "utf8")).trim();
@@ -358,7 +359,7 @@ export async function prepareWorkerWorkspaceGitPack(
         baseEnv: params.baseEnv,
         outputPath: packPath,
         signal,
-        timeoutMs: GIT_TIMEOUT_MS,
+        timeoutMs: getGitTimeoutMs(),
         maxOutputBytes: MAX_WORKSPACE_INVENTORY_TOTAL_BYTES,
       });
       return { packPath };

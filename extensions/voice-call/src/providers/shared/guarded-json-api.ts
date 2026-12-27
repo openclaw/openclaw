@@ -1,10 +1,11 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readResponseTextPrefix,
   readResponseWithLimit,
 } from "openclaw/plugin-sdk/response-limit-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { fetchWithSsrFGuard } from "../../../api.js";
-const VOICE_CALL_PROVIDER_API_TIMEOUT_MS = 30_000;
 const PROVIDER_JSON_RESPONSE_MAX_BYTES = 1 * 1024 * 1024;
 const PROVIDER_ERROR_RESPONSE_MAX_BYTES = 8 * 1024;
 
@@ -15,6 +16,7 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
   body?: Record<string, unknown> | URLSearchParams;
   allowNotFound?: boolean;
   timeoutMs?: number;
+  cfg?: OpenClawConfig;
   allowedHostnames: string[];
   auditContext: string;
   errorPrefix: string;
@@ -35,7 +37,8 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
     },
     policy: { allowedHostnames: params.allowedHostnames },
     auditContext: params.auditContext,
-    timeoutMs: params.timeoutMs ?? VOICE_CALL_PROVIDER_API_TIMEOUT_MS,
+    timeoutMs:
+      params.timeoutMs ?? resolveTimeoutMs("plugin.voice-call.carrier-api", 30_000, params.cfg),
   });
 
   try {

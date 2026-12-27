@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { listConnectedNodePluginTools } from "../../gateway/node-plugin-tool-snapshot.js";
 import { NODE_MCP_TOOLS_CALL_COMMAND } from "../../infra/node-commands.js";
 import { addSafeTimeoutDelayGraceMs } from "../../utils/timer-delay.js";
@@ -23,12 +24,18 @@ export function resolveNodesToolInvokeTimeouts(params: {
     readPositiveIntegerParam(params.input, "invokeTimeoutMs") ??
     (params.operationTimeoutMs === undefined
       ? undefined
-      : addSafeTimeoutDelayGraceMs(params.operationTimeoutMs, 30_000));
+      : addSafeTimeoutDelayGraceMs(
+          params.operationTimeoutMs,
+          resolveTimeoutMs("agents.nodes-tool-invoke.add-safe-timeout-delay-grace", 30_000),
+        ));
   const transportTimeoutMs =
     params.gatewayOpts.timeoutMs ??
     (invokeTimeoutMs === undefined
       ? undefined
-      : addSafeTimeoutDelayGraceMs(invokeTimeoutMs, 30_000));
+      : addSafeTimeoutDelayGraceMs(
+          invokeTimeoutMs,
+          resolveTimeoutMs("agents.nodes-tool-invoke.add-safe-timeout-delay-grace", 30_000),
+        ));
   return {
     gatewayOpts:
       transportTimeoutMs === undefined

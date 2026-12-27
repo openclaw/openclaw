@@ -15,6 +15,7 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import type { ComputerContextEpoch } from "../agents/tools/computer-tool.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -235,9 +236,12 @@ export async function runWorkerDescriptor(
       void connection.stop();
       return;
     }
-    forcedStopTimer = setTimeout(() => {
-      void connection.stop();
-    }, WORKER_REMOTE_CANCEL_GRACE_MS);
+    forcedStopTimer = setTimeout(
+      () => {
+        void connection.stop();
+      },
+      resolveTimeoutMs("worker.remote-cancel-grace", WORKER_REMOTE_CANCEL_GRACE_MS),
+    );
     forcedStopTimer.unref();
   };
   options.signal?.addEventListener("abort", abortFromCaller, { once: true });
@@ -453,7 +457,7 @@ export async function runWorkerDescriptor(
                         "turn-admission",
                         { ...event, runEpoch: descriptor.admission.ownerEpoch },
                         undefined,
-                        WORKER_TURN_ADMISSION_TIMEOUT_MS,
+                        resolveTimeoutMs("worker.turn-admission", WORKER_TURN_ADMISSION_TIMEOUT_MS),
                         onWritten,
                       );
                       if (!response.ok) {

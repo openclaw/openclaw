@@ -8,6 +8,7 @@ import {
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOsHomeRelativePath } from "../infra/home-dir.js";
 import { loadJsonFileThroughSymlink } from "../infra/json-file.js";
@@ -196,7 +197,7 @@ function readCodexKeychainAuthRecord(options?: {
       `security find-generic-password -s "Codex Auth" -a "${account}" -w`,
       {
         encoding: "utf8",
-        timeout: 5000,
+        timeout: resolveTimeoutMs("agents.cli-credentials.codex-keychain-auth-record", 5000),
         stdio: ["pipe", "pipe", "pipe"],
       },
     ).trim();
@@ -323,7 +324,7 @@ export function readCodexCliActiveApiKey(options?: {
   try {
     status = execSyncImpl("codex login status 2>&1", {
       encoding: "utf8",
-      timeout: 5000,
+      timeout: resolveTimeoutMs("agents.cli-credentials.codex-cli-active-api-key", 5000),
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, CODEX_HOME: codexHome },
     }).trim();

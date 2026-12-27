@@ -7,7 +7,10 @@ import {
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
-import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolvePositiveTimerTimeoutMs,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import {
   isProviderApiKeyConfigured,
   isProviderApiKeyConfiguredAsync,
@@ -421,7 +424,7 @@ export async function runComfyWorkflow(params: {
   );
   const timeoutMs = resolvePositiveTimerTimeoutMs(
     params.timeoutMs ?? readConfigInteger(capabilityConfig, "timeoutMs"),
-    DEFAULT_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.comfy.workflow", DEFAULT_TIMEOUT_MS, params.cfg),
   );
   const providerModel = normalizeOptionalString(params.model) || DEFAULT_COMFY_MODEL;
 

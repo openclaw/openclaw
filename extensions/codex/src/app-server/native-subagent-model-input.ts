@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { readThreadParentThreadId, readThreadSpawnSource } from "./native-subagent-assignment.js";
@@ -314,7 +315,11 @@ export async function prepareNativeModelToolInput(
           request.signal && capture.source?.signal
             ? AbortSignal.any([request.signal, capture.source.signal])
             : (request.signal ?? capture.source?.signal),
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.codex.native-subagent.input-thread-read",
+          30_000,
+          request.config ?? dependencies.client.timeoutConfig,
+        ),
         assertCurrent,
       },
     );

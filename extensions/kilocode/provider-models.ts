@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
@@ -129,7 +130,7 @@ export async function discoverKilocodeModels(
     endpoint: KILOCODE_MODELS_URL,
     providerConfig: { baseUrl: KILOCODE_BASE_URL, api: "openai-completions" },
     models: buildStaticCatalog(),
-    timeoutMs: DISCOVERY_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.kilocode.model-discovery", DISCOVERY_TIMEOUT_MS),
     ttlMs: 0,
     readRows(body: unknown): readonly unknown[] {
       const data = (body as { data?: unknown } | undefined)?.data;

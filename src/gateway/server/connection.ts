@@ -6,6 +6,7 @@ import { resolvePreauthHandshakeTimeoutMs } from "../../../packages/gateway-clie
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { GATEWAY_STARTUP_PENDING_CLOSE_CAUSE } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getRuntimeConfig } from "../../config/io.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { recordPairedNodeDisconnection } from "../../infra/device-pairing-node.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { commitPresence, upsertPresence } from "../../infra/system-presence.js";
@@ -452,7 +453,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
             const drained = await nodeLifecycleDispatch.drain();
             if (!drained) {
               logGateway.warn(
-                `node lifecycle dispatch drain timed out after ${NODE_LIFECYCLE_DISPATCH_DRAIN_TIMEOUT_MS}ms conn=${connId}`,
+                `node lifecycle dispatch drain timed out after ${resolveTimeoutMs("gateway.node-lifecycle-dispatch.drain", NODE_LIFECYCLE_DISPATCH_DRAIN_TIMEOUT_MS)}ms conn=${connId}`,
               );
             }
           }

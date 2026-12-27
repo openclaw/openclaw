@@ -6,6 +6,7 @@ import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createAgentHarnessToolExecutionRegistry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   closeCodexStartupClientBestEffort,
   interruptCodexTurnAndWaitBestEffort,
@@ -99,6 +100,7 @@ export function createCodexAttemptTurnState(resources: StartedCodexAttemptResour
       state.localCompletionRequested = true;
     }
     const completed = await interruptCodexTurnAndWaitBestEffort(resourceState.client, {
+      config: params.config,
       threadId: resourceState.thread.threadId,
       turnId,
     });
@@ -169,7 +171,11 @@ export function createCodexAttemptTurnState(resources: StartedCodexAttemptResour
     startedAtMs: connection.attemptStartedAt,
     startedAtMonotonicMs: connection.attemptStartedAtMonotonicMs,
     timeoutMs: params.timeoutMs,
-    settlementTimeoutMs: TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
+    settlementTimeoutMs: resolveTimeoutMs(
+      "plugin.codex.turn.settlement",
+      TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
+      params.config,
+    ),
     signal: runAbortController.signal,
     onDeadlineChanged: params.onAttemptDeadlineChanged,
     onTimeout: (timeout) => {

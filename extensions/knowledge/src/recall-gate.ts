@@ -1,9 +1,11 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type {
   DecisionAnswerV2,
   DecisionOutcomeV2,
   DecisionQuestionV2,
   DecisionRuntimeV2,
 } from "openclaw/plugin-sdk/decisions";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { Type, type Static } from "typebox";
 
 export const RecallGateConfig = Type.Object(
@@ -106,7 +108,10 @@ export type RecallGatePolicy = {
   pageChars: number;
 };
 
-export function parseRecallGate(value: RecallGateConfig | undefined): RecallGatePolicy | undefined {
+export function parseRecallGate(
+  value: RecallGateConfig | undefined,
+  hostConfig?: Pick<OpenClawConfig, "timeouts">,
+): RecallGatePolicy | undefined {
   if (!value || value.mode === "off") {
     return undefined;
   }
@@ -117,7 +122,9 @@ export function parseRecallGate(value: RecallGateConfig | undefined): RecallGate
     highThreshold: Math.max(value.highThreshold ?? 0.75, mediumThreshold ?? 0),
     ...(mediumThreshold !== undefined ? { mediumThreshold } : {}),
     ...(skipHintBelow !== undefined ? { skipHintBelow } : {}),
-    timeoutMs: value.timeoutMs ?? 1500,
+    get timeoutMs() {
+      return value.timeoutMs ?? resolveTimeoutMs("plugin.knowledge.recall-gate", 1_500, hostConfig);
+    },
     maxIndexChars: value.maxIndexChars ?? 24_000,
     maxCandidates: value.maxCandidates ?? 10,
     excerpts: value.excerpts ?? 4,
@@ -243,6 +250,7 @@ export async function decide(params: {
   decisions: DecisionRuntimeV2;
   agentId: string;
   signal: AbortSignal;
+  startedAt?: number;
   assertCurrent?: () => void;
 }): Promise<GateResult> {
   const { policy, entries, message, signal } = params;
@@ -253,7 +261,7 @@ export async function decide(params: {
   if (offered === 0 || !message.trim()) {
     return { status: "ok", offered, shortlisted: 0, decisions: [] };
   }
-  const started = performance.now();
+  const started = params.startedAt ?? performance.now();
   const evaluate: Evaluate = (questions) => {
     params.assertCurrent?.();
     const remaining = Math.max(1, Math.round(policy.timeoutMs - (performance.now() - started)));

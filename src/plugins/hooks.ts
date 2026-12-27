@@ -12,6 +12,7 @@ import {
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import { recordRuntimeActionDecision } from "../audit/runtime-action-decision.js";
 import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
@@ -527,7 +528,7 @@ export function createHookRunner(
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
         if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
           logger?.debug?.(
-            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${resolveTimeoutMs("plugins.project-memory-budget", PROJECT_MEMORY_BUDGET_MS)}ms)`,
           );
           assertActive();
           continue;

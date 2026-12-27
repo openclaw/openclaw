@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import type { OpenAICompletionsOptions } from "../provider-options.js";
 import { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } from "../provider-types.js";
@@ -218,6 +218,7 @@ describe("openai completions transport", () => {
   it.each([
     {
       name: "configured SDK timeout",
+      callTimeout: undefined,
       model: { id: "mlx-community/Qwen3-30B-A3B-6bit", provider: "mlx", requestTimeoutMs: 900_000 },
       context: replyContext("Reply OK"),
       expected: {
@@ -228,11 +229,21 @@ describe("openai completions transport", () => {
     },
     {
       name: "generic endpoints without the ModelStudio turn guard",
+      callTimeout: undefined,
       model: { provider: "custom-openai-compatible" },
       context: { systemPrompt: "runtime-only system prompt", messages: [], tools: [] },
-      expected: { roles: ["system"] },
+      expected: { timeout: "800", roles: ["system"] },
     },
-  ])("streams loopback requests with $name", async ({ model, context, expected }) => {
+    {
+      name: "per-call SDK timeout",
+      callTimeout: 700_000,
+      model: { provider: "mlx", requestTimeoutMs: 900_000 },
+      context: replyContext("Reply OK"),
+      expected: { timeout: "700" },
+    },
+  ])("streams loopback requests with $name", async ({ model, context, expected, callTimeout }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"ai.openai-sdk-request":800000}');
+    onTestFinished(() => vi.unstubAllEnvs());
     let captured: { path?: string; timeout?: string; model?: string; roles?: string[] } = {};
     await withServer(
       (req, res, body) => {
@@ -258,7 +269,7 @@ describe("openai completions transport", () => {
         const stream = createOpenAICompletionsTransportStreamFn()(
           { ...makeCompletionsModel({ baseUrl, reasoning: false }), ...model },
           context,
-          { apiKey: "test-key" },
+          { apiKey: "test-key", timeoutMs: callTimeout },
         );
         const { text, terminal } = await collectStream(stream);
         expect(captured).toMatchObject({

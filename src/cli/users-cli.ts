@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
@@ -13,7 +14,11 @@ function addUsersGatewayOptions(command: Command) {
   return command
     .option("--url <url>", "Gateway WebSocket URL (defaults to gateway.remote.url when configured)")
     .option("--token <token>", "Gateway token (if required)")
-    .option("--timeout <ms>", "Timeout in ms", String(DEFAULT_USERS_TIMEOUT_MS))
+    .option(
+      "--timeout <ms>",
+      "Timeout in ms",
+      String(resolveTimeoutMs("cli.users-cli.users", DEFAULT_USERS_TIMEOUT_MS)),
+    )
     .option("--json", "Output JSON", false);
 }
 

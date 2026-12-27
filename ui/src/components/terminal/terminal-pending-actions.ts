@@ -1,5 +1,6 @@
 import { refreshControlUiServiceWorker } from "../../app/sw-refresh.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { TerminalPanelToggleDetail } from "../panel-toggle-contract.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import { disposeTerminalController } from "./terminal-controller-lifecycle.ts";
@@ -203,22 +204,25 @@ export function createTerminalIntentQueue(persistent = true) {
       return;
     }
     const generation = ownedFenceGeneration;
-    ownedRefreshTimer = globalThis.setTimeout(() => {
-      ownedRefreshTimer = null;
-      if (
-        ownedFenceHost !== fenceHost ||
-        generation !== fenceHost.currentGeneration() ||
-        !ownedRefreshPending ||
-        ownedActions.length === 0
-      ) {
-        return;
-      }
-      ownedRefreshTimedOut = true;
-      ownedTimeoutHost = fenceHost;
-      fenceHost.showTimeout();
-      fenceHost.setBooting(false);
-      publishHosts();
-    }, CATALOG_TERMINAL_READY_TIMEOUT_MS);
+    ownedRefreshTimer = globalThis.setTimeout(
+      () => {
+        ownedRefreshTimer = null;
+        if (
+          ownedFenceHost !== fenceHost ||
+          generation !== fenceHost.currentGeneration() ||
+          !ownedRefreshPending ||
+          ownedActions.length === 0
+        ) {
+          return;
+        }
+        ownedRefreshTimedOut = true;
+        ownedTimeoutHost = fenceHost;
+        fenceHost.showTimeout();
+        fenceHost.setBooting(false);
+        publishHosts();
+      },
+      resolveUiTimeoutMs("ui.terminal.refresh-fence", CATALOG_TERMINAL_READY_TIMEOUT_MS),
+    );
   }
   function releaseRefreshFence(host: TerminalIntentHost): void {
     if (ownedFenceHost !== host) {

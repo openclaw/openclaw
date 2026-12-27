@@ -215,7 +215,7 @@ export async function runMatrixQaE2eeVerificationNoticeNoTriggerScenario(
             token,
           }),
         roomId,
-        timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs),
+        timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context),
       });
       if (result.matched) {
         throw new Error(`unexpected E2EE verification-notice reply: ${result.event.eventId}`);
@@ -225,7 +225,7 @@ export async function runMatrixQaE2eeVerificationNoticeNoTriggerScenario(
           `encrypted room key: ${roomKey}`,
           `encrypted room id: ${roomId}`,
           `verification notice event: ${noticeEventId}`,
-          `waited ${resolveMatrixQaNoReplyWindowMs(context.timeoutMs)}ms with no SUT reply`,
+          `waited ${resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context)}ms with no SUT reply`,
         ].join("\n"),
       };
     },

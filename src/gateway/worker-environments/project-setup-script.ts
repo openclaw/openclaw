@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { gitMaintenanceEnvironmentExpression } from "../../infra/git-maintenance-env.js";
 import type { WorkerProvider } from "../../plugins/capability-provider.types.js";
 import type { EnvironmentRecipe, LifecycleCommand } from "./environment-recipe.js";
-import { DEFAULT_NODE_TOOLCHAIN_SETUP_SH } from "./node-toolchain.js";
-import { PREPARE_REPOSITORY_NODE_JS } from "./repository-node-toolchain.js";
+import { createNodeToolchainSetup } from "./node-toolchain.js";
+import { createPrepareRepositoryNodeScript } from "./repository-node-toolchain.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
   MAX_WORKSPACE_INVENTORY_ENTRIES,
@@ -100,7 +101,8 @@ const argv = typeof command === "string" ? ["/bin/sh", "-c", command] : command;
 return await run(command);
 }`;
 
-export const PREPARE_PROJECT_WORKSPACE_JS = `async (input, inspectOnly = false, phaseDurationsMs = {}) => {
+export function createPrepareProjectWorkspaceScript(): string {
+  return `async (input, inspectOnly = false, phaseDurationsMs = {}) => {
 const startedAt = performance.now();
 let phaseStart = startedAt;
 const phase = (name) => { const now = performance.now(); phaseDurationsMs[name] = (phaseDurationsMs[name] ?? 0) + Math.round(now - phaseStart); phaseStart = now; };
@@ -114,11 +116,11 @@ process.umask(0o077);
 const machineHome = fs.realpathSync(os.homedir());
 let setupPath = process.env.PATH;
 const env = { PATH: process.env.PATH, HOME: machineHome, LANG: "C.UTF-8", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull, ...${gitMaintenanceEnvironmentExpression(
-  [
-    [JSON.stringify("core.hooksPath"), "os.devNull"],
-    [JSON.stringify("core.fsmonitor"), JSON.stringify("false")],
-  ],
-)}, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" };
+    [
+      [JSON.stringify("core.hooksPath"), "os.devNull"],
+      [JSON.stringify("core.fsmonitor"), JSON.stringify("false")],
+    ],
+  )}, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" };
 const ownedDirectory = (parent, name, create = false) => {
   const target = path.join(parent, name);
   if (create && !fs.existsSync(target)) fs.mkdirSync(target, { mode: 0o700 });
@@ -128,7 +130,7 @@ const ownedDirectory = (parent, name, create = false) => {
 };
 const git = (root, args) => {
   // Git operations share the seed preparation budget.
-  const timeout = 600000;
+  const timeout = ${resolveTimeoutMs("gateway.project-preparation", 600_000)};
   const maxBuffer = 262144;
   const result = spawnSync("git", ["-C", root, ...args], { env, encoding: "utf8", timeout, maxBuffer });
   if (result.error || result.status !== 0) {
@@ -141,7 +143,7 @@ const git = (root, args) => {
   return result.stdout.trim();
 };
 const manifest = (root, baseCommit = input.baseCommit, priorRefs = [], manifestHome = machineHome, memoFiles = []) => {
-  const result = spawnSync(process.execPath, ["-e", manifestScript, root, baseCommit, "eligible", ...priorRefs.map((ref) => ref.slice(7)), ...memoFiles.map((file) => "memo:" + file)], { env: { ...env, HOME: manifestHome }, encoding: "utf8", timeout: 600000, maxBuffer: 262144 });
+  const result = spawnSync(process.execPath, ["-e", manifestScript, root, baseCommit, "eligible", ...priorRefs.map((ref) => ref.slice(7)), ...memoFiles.map((file) => "memo:" + file)], { env: { ...env, HOME: manifestHome }, encoding: "utf8", timeout: ${resolveTimeoutMs("gateway.workspace-manifest-script", 600_000)}, maxBuffer: 262144 });
   if (result.status !== 0 || !/^sha256:[a-f0-9]{64}$/.test(result.stdout.trim())) throw new Error("Prepared project manifest verification failed: " + (result.stderr?.trim() || result.error?.message || result.status));
   return result.stdout.trim();
 };
@@ -325,7 +327,7 @@ const runSetup = (command, workspaceDir, homeDir) => {
     throw new Error("Prepared project pristine baseline changed");
   }
   phase("gitUpdate");
-  if (fresh || changed) setupPath = await (${PREPARE_REPOSITORY_NODE_JS})(workspaceDir, homeDir, machineHome, Boolean(changed)) ?? setupPath;
+  if (fresh || changed) setupPath = await (${createPrepareRepositoryNodeScript()})(workspaceDir, homeDir, machineHome, Boolean(changed)) ?? setupPath;
   phase("toolchainPreparation");
   const recipePreparation = { source: recipe.source, ...(recipe.ignoredPropertiesNote ? { ignoredPropertiesNote: recipe.ignoredPropertiesNote } : {}), phaseDurationsMs };
   let setupFailure;
@@ -370,6 +372,7 @@ const runSetup = (command, workspaceDir, homeDir) => {
   phase("preparedManifest");
   return { workspaceDir, homeDir, sourceManifestRef, preparedManifestRef, recipePreparation, ...(captureSkipped ? { captureSkipped } : {}) };
 }`;
+}
 
 export function createProjectSetupScript(
   input: {
@@ -394,9 +397,9 @@ if [ -n "\${HOME:-}" ] && [ -L "$HOME/.openclaw-worker" ]; then
   echo 'Prepared project directory escaped its owner' >&2
   exit 1
 fi
-${DEFAULT_NODE_TOOLCHAIN_SETUP_SH}
+${createNodeToolchainSetup(true)}
 node <<'PROJECT_SETUP_SCRIPT'
-(${PREPARE_PROJECT_WORKSPACE_JS})(${JSON.stringify({ ...input, ...(setupEnv ? { setupEnv } : {}) })}, ${inspectOnly})
+(${createPrepareProjectWorkspaceScript()})(${JSON.stringify({ ...input, ...(setupEnv ? { setupEnv } : {}) })}, ${inspectOnly})
   .then((result) => {
     process.stdout.write(JSON.stringify(result ?? null));
   })
@@ -427,7 +430,10 @@ export async function runWorkerProjectLifecycle(params: {
     return;
   }
   params.assertCurrent();
-  const timeoutMs = 10 * 60_000;
+  const timeoutMs = resolveTimeoutMs(
+    "gateway.project-setup-script.worker-project-lifecycle",
+    10 * 60_000,
+  );
   const createScript = (setupEnv: Record<string, string> = {}) => {
     PreparedSetupEnvironment.parse(setupEnv);
     return `const run = ${RUN_ENVIRONMENT_COMMAND_JS};

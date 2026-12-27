@@ -1,4 +1,5 @@
 import { normalizeOptionalTrimmedStringRecord } from "openclaw/plugin-sdk/collection-input-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   UnifiedModelCatalogEntry,
   UnifiedModelCatalogProviderContext,
@@ -25,8 +26,6 @@ import type {
 } from "openclaw/plugin-sdk/video-generation";
 import { OPENROUTER_BASE_URL } from "./provider-catalog.js";
 import { fetchOpenRouterVideoGet } from "./video-http.js";
-
-const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 
 type OpenRouterVideoModelCatalogCapabilities = VideoGenerationProviderCapabilities & {
   allowedPassthroughParameters?: readonly string[];
@@ -147,7 +146,8 @@ async function fetchOpenRouterModels(params: {
   baseUrl: string | undefined;
   apiKey: string;
   request: OpenRouterVideoRequestConfig;
-  timeoutMs: number;
+  timeoutMs?: number;
+  cfg: UnifiedModelCatalogProviderContext["config"];
 }): Promise<unknown[]> {
   const request = sanitizeConfiguredModelProviderRequest(params.request);
   const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
@@ -168,7 +168,9 @@ async function fetchOpenRouterModels(params: {
         url: `${params.surface}/models`,
         baseUrl,
         headers,
-        timeoutMs: params.timeoutMs,
+        timeoutMs:
+          params.timeoutMs ??
+          resolveTimeoutMs("plugin.openrouter.media-model-catalog", 60_000, params.cfg),
         allowPrivateNetwork,
         dispatcherPolicy,
         auditContext: `openrouter-${kind}-models`,
@@ -195,7 +197,8 @@ export async function listOpenRouterImageModelCatalog(
     baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
     apiKey,
     request: ctx.config.models?.providers?.openrouter?.request,
-    timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+    timeoutMs: ctx.timeoutMs,
+    cfg: ctx.config,
   });
   const ids = new Set(
     payload.flatMap((model) => {
@@ -223,7 +226,8 @@ export async function listOpenRouterVideoModelCatalog(
     baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
     apiKey,
     request: ctx.config.models?.providers?.openrouter?.request,
-    timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+    timeoutMs: ctx.timeoutMs,
+    cfg: ctx.config,
   });
   const entries: Array<UnifiedModelCatalogEntry<OpenRouterVideoModelCatalogCapabilities>> = [];
   const seen = new Set<string>();
@@ -269,7 +273,8 @@ export async function resolveOpenRouterVideoModelCapabilities(
     baseUrl: ctx.cfg?.models?.providers?.openrouter?.baseUrl,
     apiKey: auth.apiKey,
     request: ctx.cfg?.models?.providers?.openrouter?.request,
-    timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+    timeoutMs: ctx.timeoutMs,
+    cfg: ctx.cfg,
   });
   const model = payload.find(
     (row): row is Record<string, unknown> =>

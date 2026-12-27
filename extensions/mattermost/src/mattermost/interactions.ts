@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { sendJsonWithoutCharset as sendInteractionResponse } from "openclaw/plugin-sdk/http-response-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeOptionalString,
@@ -333,7 +334,10 @@ export function createMattermostInteractionHandler<TAdmitted = undefined>(params
     try {
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: INTERACTION_MAX_BODY_BYTES,
-        timeoutMs: INTERACTION_BODY_TIMEOUT_MS,
+        timeoutMs: Math.min(
+          INTERACTION_BODY_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.mattermost.interaction-read", INTERACTION_BODY_TIMEOUT_MS),
+        ),
         destroyOnLimit: false,
       });
       payload = parseInteractionPayload(raw);

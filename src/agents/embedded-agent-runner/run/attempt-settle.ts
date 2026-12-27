@@ -7,6 +7,7 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../../config/sessions/transcript-write-context.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { waitForAbortSignal } from "../../../infra/abort-signal.js";
 import {
   cancelExecRequestOwners,
@@ -185,7 +186,7 @@ async function runSettledPhase(
         ...(afterRunBudgetTimeout ? {} : { runAbortSignal: input.runAbortController.signal }),
         onTimeout: () => {
           log.warn(
-            `pending subscription events did not settle within ${RUN_LIVENESS_JOIN_TIMEOUT_MS}ms; ` +
+            `pending subscription events did not settle within ${resolveTimeoutMs("agents.run-liveness-join", RUN_LIVENESS_JOIN_TIMEOUT_MS)}ms; ` +
               `proceeding to stream settlement: runId=${attempt.runId}`,
           );
         },

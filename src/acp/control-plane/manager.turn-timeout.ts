@@ -1,6 +1,7 @@
 import type { AcpRuntimeSessionMode } from "@openclaw/acp-core/runtime/types";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { settlesWithin } from "../../shared/settle-within.js";
@@ -8,7 +9,8 @@ import { AcpRuntimeError } from "../runtime/errors.js";
 import type { ActiveTurnState, SessionAcpMeta } from "./manager.types.js";
 import { resolveRuntimeOptionsFromMeta } from "./runtime-options.js";
 
-const ACP_TURN_TIMEOUT_CLEANUP_GRACE_MS = 2_000;
+const getAcpTurnTimeoutCleanupGraceMs = () =>
+  resolveTimeoutMs("acp.acp-turn-timeout-cleanup-grace", 2_000);
 const ACP_TURN_TIMEOUT_REASON = "turn-timeout";
 export const ACP_TURN_TIMEOUT_DETAIL_CODE = "TURN_TIMEOUT";
 
@@ -100,10 +102,10 @@ async function awaitCleanupWithGrace(params: {
       `acp-manager: ${detached ? "detached " : ""}timed-out turn ${params.label} cleanup failed for ${params.sessionKey}: ${String(error)}`,
     );
   });
-  if (!(await settlesWithin(observedCleanupPromise, ACP_TURN_TIMEOUT_CLEANUP_GRACE_MS))) {
+  if (!(await settlesWithin(observedCleanupPromise, getAcpTurnTimeoutCleanupGraceMs()))) {
     detached = true;
     logVerbose(
-      `acp-manager: timed-out turn ${params.label} cleanup exceeded ${ACP_TURN_TIMEOUT_CLEANUP_GRACE_MS}ms for ${params.sessionKey}`,
+      `acp-manager: timed-out turn ${params.label} cleanup exceeded ${getAcpTurnTimeoutCleanupGraceMs()}ms for ${params.sessionKey}`,
     );
     return false;
   }

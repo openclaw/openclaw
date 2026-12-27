@@ -17,14 +17,9 @@ export type SlackQaRuntimeEnv = z.infer<typeof slackQaCredentialPayloadSchema>;
 
 export type SlackChannelReadinessMode = "connected" | "started";
 
-export const SLACK_QA_DEFAULT_READY_TIMEOUT_MS = 45_000;
 export const SLACK_QA_READY_STABILITY_MS = 3_000;
 export const SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS = 30_000;
-export const SLACK_QA_APPROVAL_CHECKPOINT_DEFAULT_TIMEOUT_MS = 120_000;
-export const SLACK_QA_REACTION_VERIFY_TIMEOUT_MS = 15_000;
-export const SLACK_QA_NATIVE_DATA_VERIFY_TIMEOUT_MS = 15_000;
 export const SLACK_QA_INVALID_TABLE_DATA_ROW_COUNT = 101;
-export const SLACK_QA_LOG_TAIL_TIMEOUT_MS = 20_000;
 export const SLACK_QA_INVALID_TABLE_CAPTION = "QA invalid_blocks fallback";
 export const SLACK_QA_INVALID_TABLE_HEADERS = ["Row", "Value"] as const;
 export const SLACK_QA_CHART_TITLE = "QA latency trend";
@@ -206,11 +201,12 @@ export type SlackQaApprovalContext = Pick<
   SlackQaScenarioContext,
   "sutIdentity" | "sutReadClient"
 > & {
+  cfg?: OpenClawConfig;
   gateway: Pick<QaGatewayChild, "call">;
 };
 
 export type SlackQaScenarioImplementation = {
-  buildRun: (sutUserId: string) => SlackQaScenarioRun;
+  buildRun: (sutUserId: string, cfg?: OpenClawConfig) => SlackQaScenarioRun;
   configOverrides?: SlackQaConfigOverrides;
 };
 
@@ -245,7 +241,6 @@ export type SlackApprovalCheckpointMessage = {
 export const SLACK_QA_APPROVAL_CHECKPOINT_DIR_ENV = "OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_DIR";
 export const SLACK_QA_APPROVAL_CHECKPOINT_TIMEOUT_MS_ENV =
   "OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_TIMEOUT_MS";
-export const SLACK_QA_WEB_API_TIMEOUT_MS = 45_000;
 export const slackQaCredentialPayloadSchema = z.object({
   channelId: z.string().trim().min(1),
   driverBotToken: z.string().trim().min(1),

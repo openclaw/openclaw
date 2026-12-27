@@ -3,6 +3,7 @@ import {
   resolveConfigPath,
   resolveStateDir,
 } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { resolveSecretInputRef } from "../../config/types.secrets.js";
 import { readLastGatewayErrorLine } from "../../daemon/diagnostics.js";
@@ -199,9 +200,13 @@ async function gatherDaemonStatusImpl(
 ) {
   const startedAt = performance.now();
   const localPortOverride = resolveGatewayLocalPortOverride(opts.rpc);
-  const timeoutMs = parseTimeoutMsWithFallback(opts.rpc.timeout, 10_000, {
-    invalidType: "error",
-  });
+  const timeoutMs = parseTimeoutMsWithFallback(
+    opts.rpc.timeout,
+    resolveTimeoutMs("cli.daemon.status", 10_000),
+    {
+      invalidType: "error",
+    },
+  );
   const { service, state: serviceState } = await readDaemonServiceStatus({
     env: process.env,
     timeoutMs:

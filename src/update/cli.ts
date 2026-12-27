@@ -14,6 +14,7 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -58,7 +59,8 @@ import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
-const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
+const updateRunDeadlineMs = () =>
+  resolveTimeoutMs("update.prepare-deadline", PREPARE_DEADLINE_MS) + 30 * 60_000;
 const UPDATE_TIMEOUT_MESSAGE =
   "The update did not finish in time. Run `openclaw update status` to see it.";
 
@@ -205,7 +207,8 @@ async function delegateInstalledPackageUpdate(
   await assertGlobalUpdateOwner({
     root: opts.runningRoot,
     installKind: "package",
-    timeoutMs: opts.timeoutMs ?? 10_000,
+    timeoutMs:
+      opts.timeoutMs ?? resolveTimeoutMs("update.cli.delegate-installed-package-update", 10_000),
   });
   const { order, sameBuild, installedTarget } = frontend;
   const notice = (message: string) =>
@@ -260,7 +263,7 @@ async function delegateInstalledPackageUpdate(
   const preparationJson = Boolean(action && opts.json);
   await releaseOpenClawStateDatabaseCustody();
   const result = await runCommandWithTimeout(argv, {
-    timeoutMs: opts.timeoutMs ?? RUN_DEADLINE_MS,
+    timeoutMs: opts.timeoutMs ?? updateRunDeadlineMs(),
     stdinFileDescriptor: process.stdin.fd,
     outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
     onOutputChunk: (chunk, stream) => {
@@ -301,7 +304,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     return;
   }
   const deadline: ReleaseUpdateDeadline = {
-    at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
+    at: startedAt + (opts.timeoutMs ?? updateRunDeadlineMs()),
     expired: new UpdatePreMutationError("timeout", UPDATE_TIMEOUT_MESSAGE),
   };
   const switchingToPackage =
@@ -569,7 +572,7 @@ async function requestLocalGatewayRestart(
       ...connection,
       method: "gateway.restart.request",
       params: { reason: "update.run" },
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("update.cli.request-local-gateway-restart", 30_000),
       prepareDispatchCurrent: releaseOpenClawStateDatabaseCustody,
     });
     if (!response.ok) {
@@ -680,7 +683,11 @@ async function followRun(
     const trial = await readTrial().catch(() => undefined);
     if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {
       rollback = `${trial.outcome?.reason ?? "new build failed to start"}; the previous release was restored`;
-      deadline.at = Math.min(deadline.at, Date.now() + GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS);
+      deadline.at = Math.min(
+        deadline.at,
+        Date.now() +
+          resolveTimeoutMs("gateway.restart-replacement", GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS),
+      );
     }
     return trial === null ? "none" : (trial?.phase ?? "unreadable");
   };
@@ -692,7 +699,7 @@ async function followRun(
           ...connection,
           method: "update.runs.get",
           params: { runId },
-          timeoutMs: 10_000,
+          timeoutMs: resolveTimeoutMs("update.cli", 10_000),
           signal,
         });
         record = run ?? prepared;

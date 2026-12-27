@@ -17,7 +17,9 @@ import {
   type AcpRuntimeStatus,
   type AcpRuntimeTurnResult,
 } from "acpx/runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logError } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import {
   asOptionalRecord,
@@ -92,6 +94,7 @@ import {
 type BaseAcpxRuntimeTestOptions = ConstructorParameters<typeof BaseAcpxRuntime>[1];
 type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
   getProbeAgent?: () => string | undefined;
+  openclawTimeoutConfig?: Pick<OpenClawConfig, "timeouts">;
   openclawLegacyBareSessionKeys?: ReadonlySet<string>;
   openclawWrapperRoot?: string;
   openclawGatewayInstanceId?: string;
@@ -417,6 +420,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly processLeaseStore: AcpxProcessLeaseStore | undefined;
   private readonly launchLeaseScope = new AsyncLocalStorage<AcpxLaunchLeaseContext | undefined>();
   private readonly cwd: string;
+  private readonly timeoutConfig?: Pick<OpenClawConfig, "timeouts">;
   private readonly permissionMode: AcpRuntimeOptions["permissionMode"];
   private readonly idleWorkers = new Map<
     string,
@@ -428,7 +432,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly turnToolAttachments = new Set<string>();
   private readonly exactResumeGenerations = new WeakSet<AcpxGeneration>();
 
-  constructor(options: OpenClawAcpxRuntimeOptions, testOptions?: Record<string, unknown>) {
+  constructor(
+    { openclawTimeoutConfig, ...options }: OpenClawAcpxRuntimeOptions,
+    testOptions?: Record<string, unknown>,
+  ) {
     this.legacyBareSessionKeys = new Set(options.openclawLegacyBareSessionKeys);
     this.wrapperRoot = options.openclawWrapperRoot;
     this.gatewayInstanceId = options.openclawGatewayInstanceId;
@@ -438,6 +445,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     this.managedToolsMcpBridgeEnabled =
       this.pluginToolsMcpBridgeEnabled || this.openclawToolsMcpBridgeEnabled;
     this.cwd = options.cwd;
+    this.timeoutConfig = openclawTimeoutConfig;
     this.permissionMode = options.permissionMode;
     this.sessionStore = createResetAwareSessionStore(options.sessionStore, {
       gatewayInstanceId: this.gatewayInstanceId,
@@ -1394,23 +1402,30 @@ export class AcpxRuntime implements CompleteAcpRuntime {
               const signal = resolveBridgeSession(input.handle)?.native ? input.signal : undefined;
               let deadline: NodeJS.Timeout | undefined;
               const cancelPrompt = () => {
-                deadline = setTimeout(() => {
-                  const record = generation.records.get(recordId);
-                  const worker = record?.pid ? this.liveWorkers.get(record.pid) : undefined;
-                  if (
-                    worker?.scope.kind === "runtime-session" &&
-                    worker.scope.sessionKey === request.handle.sessionKey &&
-                    record?.lastRequestId === input.requestId &&
-                    worker.startedAt === record.agentStartedAt
-                  ) {
-                    void forceStopAcpxWorker(
-                      worker.pid,
-                      () => deadline !== undefined && this.liveWorkers.get(worker.pid) === worker,
-                    ).catch((error: unknown) =>
-                      logError(`acpx: worker ${worker.pid} teardown failed: ${String(error)}`),
-                    );
-                  }
-                }, ACPX_NATIVE_CANCEL_GRACE_MS).unref();
+                deadline = setTimeout(
+                  () => {
+                    const record = generation.records.get(recordId);
+                    const worker = record?.pid ? this.liveWorkers.get(record.pid) : undefined;
+                    if (
+                      worker?.scope.kind === "runtime-session" &&
+                      worker.scope.sessionKey === request.handle.sessionKey &&
+                      record?.lastRequestId === input.requestId &&
+                      worker.startedAt === record.agentStartedAt
+                    ) {
+                      void forceStopAcpxWorker(
+                        worker.pid,
+                        () => deadline !== undefined && this.liveWorkers.get(worker.pid) === worker,
+                      ).catch((error: unknown) =>
+                        logError(`acpx: worker ${worker.pid} teardown failed: ${String(error)}`),
+                      );
+                    }
+                  },
+                  resolveTimeoutMs(
+                    "plugin.acpx.native-cancel-grace",
+                    ACPX_NATIVE_CANCEL_GRACE_MS,
+                    this.timeoutConfig,
+                  ),
+                ).unref();
                 const reason = "native-turn-aborted";
                 const cancelled =
                   generation.records.get(recordId)?.lastRequestId === input.requestId

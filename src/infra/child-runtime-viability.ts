@@ -3,6 +3,7 @@ import { accessSync, constants, statSync, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getSpawnBroker } from "../process/spawn-broker/context-state.js";
 import { restoreExecaResult } from "../process/spawn-broker/execa-protocol.js";
@@ -143,7 +144,7 @@ function runtimeProbeOptions(options: { env?: NodeJS.ProcessEnv; cwd?: string } 
     encoding: "utf8" as const,
     cwd: options.cwd ?? path.parse(process.execPath).root,
     env: options.env ?? { ...process.env, NODE_OPTIONS: undefined },
-    timeout: 1_000,
+    timeout: resolveTimeoutMs("infra.child-runtime-viability.runtime-probe-options", 1_000),
     maxBuffer: 8_192,
     windowsHide: true,
   };

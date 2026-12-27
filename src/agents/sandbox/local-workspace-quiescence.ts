@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -269,7 +270,12 @@ export async function quiesceLocalWorkspace(params: {
         "{{.Id}} {{.State.Running}} {{.State.Paused}}",
         expectedId ?? containerName,
       ],
-      { allowFailure: true, signal: AbortSignal.timeout(30_000) },
+      {
+        allowFailure: true,
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("agents.local-workspace-quiescence.quiesce-local-workspace", 30_000),
+        ),
+      },
     );
     params.assertCurrent();
     if (inspect.code !== 0) {
@@ -337,7 +343,11 @@ export async function quiesceLocalWorkspace(params: {
       await runtime.assertCurrent();
       phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.pause");
       phaseStartedAt = startedAt = performance.now();
-      await execContainer(engine, ["pause", id], { signal: AbortSignal.timeout(30_000) });
+      await execContainer(engine, ["pause", id], {
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("agents.local-workspace-quiescence.signal", 30_000),
+        ),
+      });
       log.info(
         `Local workspace pause: reason=${reason} scope=${scope} count=${++pauseCounts[reason]}`,
         {
@@ -369,7 +379,9 @@ export async function quiesceLocalWorkspace(params: {
         observePhase("unpause");
         const result = await execContainer(engine, ["unpause", id], {
           allowFailure: true,
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(
+            resolveTimeoutMs("agents.local-workspace-quiescence", 30_000),
+          ),
         });
         if (result.code !== 0) {
           resumeError = new Error(
@@ -382,7 +394,9 @@ export async function quiesceLocalWorkspace(params: {
         observePhase("resumeInspect");
         const observed = await execContainer(engine, ["inspect", "-f", "{{.State.Paused}}", id], {
           allowFailure: true,
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(
+            resolveTimeoutMs("agents.local-workspace-quiescence", 30_000),
+          ),
         });
         params.assertCurrent();
         if (observed.code !== 0) {

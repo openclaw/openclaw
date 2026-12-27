@@ -1,6 +1,9 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.resolveInvokeExecutionTimeoutMs
+import ai.openclaw.app.ui.chat.buildWidgetClient
 import ai.openclaw.app.voice.TalkChime
+import ai.openclaw.wear.shared.OperationTimeoutSettings
 import android.content.Context
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +17,21 @@ import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 class SecurePrefsTest {
+  @Test
+  fun persistedTimeoutsReachNativeTransportAndRespectInvokeOverrides() {
+    val store = RuntimeEnvironment.getApplication().getSharedPreferences("timeouts", Context.MODE_PRIVATE)
+    OperationTimeoutSettings.install(store, watch = false)
+    assertEquals(8_000, buildWidgetClient(null).callTimeoutMillis)
+    for (ms in listOf(250L, 80_000L)) {
+      assertTrue(OperationTimeoutSettings.save("""{"inlineWidget":$ms,"nodeInvoke":$ms}"""))
+      OperationTimeoutSettings.install(store, watch = false)
+      assertEquals(ms.toInt(), buildWidgetClient(null).callTimeoutMillis)
+      assertEquals(ms, resolveInvokeExecutionTimeoutMs(null))
+      assertEquals(1_234L, resolveInvokeExecutionTimeoutMs(1_234))
+      assertEquals(null, resolveInvokeExecutionTimeoutMs(0))
+    }
+  }
+
   private fun testPrefs(context: android.app.Application): SecurePrefs =
     SecurePrefs(
       context,

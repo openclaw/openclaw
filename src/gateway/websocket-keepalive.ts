@@ -1,4 +1,5 @@
 import type { Socket } from "node:net";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 export type WebSocketKeepaliveSocket = {
   readonly readyState: number;
@@ -150,7 +151,7 @@ export function startWebSocketKeepalive(
     if (onMissedPong && transport) {
       writeTimeoutActive = true;
       transport.on("timeout", reportMissedPong);
-      transport.setTimeout(PING_WRITE_TIMEOUT_MS);
+      transport.setTimeout(resolveTimeoutMs("gateway.ping-write", PING_WRITE_TIMEOUT_MS));
     }
     try {
       ping(
@@ -165,12 +166,15 @@ export function startWebSocketKeepalive(
               clearWriteTimeout();
               if (!error) {
                 if (controlUiSocket) {
-                  controlUiPongTimer = setTimeout(() => {
-                    controlUiPongTimer = undefined;
-                    if (awaitingPong === attempt && socket.readyState === 1) {
-                      reportMissedPong();
-                    }
-                  }, CONTROL_UI_PONG_GRACE_MS);
+                  controlUiPongTimer = setTimeout(
+                    () => {
+                      controlUiPongTimer = undefined;
+                      if (awaitingPong === attempt && socket.readyState === 1) {
+                        reportMissedPong();
+                      }
+                    },
+                    resolveTimeoutMs("gateway.control-ui-pong-grace", CONTROL_UI_PONG_GRACE_MS),
+                  );
                 } else {
                   pongDeadline = performance.now() + DEFAULT_PONG_GRACE_MS;
                 }

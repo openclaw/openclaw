@@ -1,19 +1,18 @@
 import type { ImageGenerationProvider } from "openclaw/plugin-sdk/image-generation";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
 } from "openclaw/plugin-sdk/provider-http";
 import {
   CLAWROUTER_IMAGE_CAPABILITIES,
-  CLAWROUTER_IMAGE_TIMEOUT_MS,
   GOOGLE_IMAGE_CAPABILITIES,
   GOOGLE_IMAGE_MODELS,
   isClawRouterGoogleImageModel,
   isClawRouterMiniMaxH3ImageModel,
   MINIMAX_H3_IMAGE_CAPABILITIES,
   MINIMAX_H3_IMAGE_MODELS,
-  MINIMAX_H3_IMAGE_TIMEOUT_MS,
 } from "./image-model-catalog.js";
 
 const loadRuntime = createLazyRuntimeModule(() => import("./image-generation-runtime.js"));
@@ -35,8 +34,8 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
       const google = isClawRouterGoogleImageModel(req.model);
       const minimaxH3 = isClawRouterMiniMaxH3ImageModel(req.model);
       const defaultTimeoutMs = minimaxH3
-        ? MINIMAX_H3_IMAGE_TIMEOUT_MS
-        : CLAWROUTER_IMAGE_TIMEOUT_MS;
+        ? resolveTimeoutMs("plugin.clawrouter.image-generation.minimax-h3", 610_000, req.cfg)
+        : resolveTimeoutMs("plugin.clawrouter.image-generation", 180_000, req.cfg);
       const deadline = createProviderOperationDeadline({
         timeoutMs: req.timeoutMs ?? defaultTimeoutMs,
         label: google
@@ -49,8 +48,7 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
       req.signal?.throwIfAborted();
       const remaining = createProviderOperationTimeoutResolver({
         deadline,
-        defaultTimeoutMs:
-          google || minimaxH3 ? defaultTimeoutMs : (deadline.timeoutMs ?? defaultTimeoutMs),
+        defaultTimeoutMs: deadline.timeoutMs ?? defaultTimeoutMs,
       });
       remaining();
       if (google) {

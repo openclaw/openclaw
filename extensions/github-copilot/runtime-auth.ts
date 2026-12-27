@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { PUBLIC_GITHUB_COPILOT_DOMAIN, resolveGithubCopilotDomain } from "./domain.js";
 import { CopilotRuntimeAuthError } from "./runtime-auth-error.js";
@@ -74,7 +75,12 @@ export async function resolveCopilotRuntimeAuth(params: {
   });
   const userUrl = copilotUserUrl(domain);
   const fetchImpl = params.fetchImpl ?? fetch;
-  const signal = AbortSignal.timeout(COPILOT_RUNTIME_AUTH_TIMEOUT_MS);
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.github-copilot.runtime-auth",
+    COPILOT_RUNTIME_AUTH_TIMEOUT_MS,
+    params.config,
+  );
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
     const response = await fetchImpl(userUrl, {
       method: "GET",
@@ -102,7 +108,7 @@ export async function resolveCopilotRuntimeAuth(params: {
     if (signal.aborted) {
       throw new CopilotRuntimeAuthError({
         reason: "timeout",
-        timeoutMs: COPILOT_RUNTIME_AUTH_TIMEOUT_MS,
+        timeoutMs,
         cause: error,
       });
     }

@@ -1,6 +1,7 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { SsrFBlockedError } from "openclaw/plugin-sdk/ssrf-runtime";
 import { fetchWithSsrFGuard, type RuntimeEnv } from "../runtime-api.js";
@@ -41,6 +42,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
   roomToken: string;
   runtime?: RuntimeEnv;
   timeoutMs?: number;
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   verifyGroupRoom?: boolean;
   beforeRequest?: () => void;
 }): Promise<NextcloudTalkRoomKind | undefined> {
@@ -89,7 +91,13 @@ export async function resolveNextcloudTalkRoomKind(params: {
       url: `${baseUrl}/ocs/v2.php/apps/spreed/api/v4/room/${roomToken}`,
       ...buildNextcloudTalkOcsOptions(auth, account.config.network?.dangerouslyAllowPrivateNetwork),
       auditContext: "nextcloud-talk.room-info",
-      timeoutMs: params.timeoutMs ?? NEXTCLOUD_TALK_ROOM_INFO_TIMEOUT_MS,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs(
+          "plugin.nextcloud-talk.room-info",
+          NEXTCLOUD_TALK_ROOM_INFO_TIMEOUT_MS,
+          params.cfg,
+        ),
       ...(params.beforeRequest ? { beforeRequest: params.beforeRequest } : {}),
     });
   } catch (error) {

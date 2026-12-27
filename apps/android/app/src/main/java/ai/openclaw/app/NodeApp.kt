@@ -8,6 +8,7 @@ import ai.openclaw.app.wear.GoogleWearMessageSender
 import ai.openclaw.app.wear.GoogleWearPeerResolver
 import ai.openclaw.app.wear.WearProxyBridge
 import ai.openclaw.app.wear.WearRealtimeChannelRegistry
+import ai.openclaw.wear.shared.OperationTimeoutSettings
 import android.app.Application
 import android.content.res.Configuration
 import android.os.StrictMode
@@ -137,6 +138,7 @@ class NodeApp : Application() {
 
   override fun onCreate() {
     super.onCreate()
+    OperationTimeoutSettings.install(getSharedPreferences(SecurePrefs.plainPrefsName, MODE_PRIVATE), watch = false)
     browserSessions
     NativeStringResources.install(this)
     if (BuildConfig.DEBUG) {

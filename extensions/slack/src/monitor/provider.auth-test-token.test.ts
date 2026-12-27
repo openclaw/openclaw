@@ -336,7 +336,14 @@ describe("presence polling transport", () => {
 
     const clock = createGatewaySchedulerClock();
     const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-    const monitor = startSlackMonitor((options) => monitorSlackProvider({ ...options, scheduler }));
+    const sdkTimeout = vi.spyOn(AbortSignal, "timeout");
+    const monitor = startSlackMonitor((options) =>
+      monitorSlackProvider({
+        ...options,
+        config: { ...options.config, timeouts: { "plugin.slack.presence.request": 73_000 } },
+        scheduler,
+      }),
+    );
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       const handler = await getSlackHandlerOrThrow("message");
@@ -355,6 +362,7 @@ describe("presence polling transport", () => {
       void clock.wake();
       await vi.waitFor(() => expect(server.requestCount).toBe(1), { timeout: 1_000 });
 
+      expect(sdkTimeout).toHaveBeenCalledWith(73_000);
       const startedAt = Date.now();
       monitor.controller.abort();
       const outcome = await Promise.race([
@@ -372,6 +380,7 @@ describe("presence polling transport", () => {
       await clock.advanceBy(60_000);
       expect(server.requestCount).toBe(1);
     } finally {
+      sdkTimeout.mockRestore();
       clearTimeout(deadline);
       monitor.controller.abort();
       await server.close();
@@ -409,7 +418,10 @@ describe("user identity provider transport", () => {
   }
 
   it("uses the authenticated human id as the mention target", async () => {
-    const config = userSocketConfig({ channels: { C1: { enabled: true, requireMention: true } } });
+    const config = {
+      ...userSocketConfig({ channels: { C1: { enabled: true, requireMention: true } } }),
+      timeouts: { "plugin.slack.startup-auth.request": 6000 },
+    };
     await resetSlackTestState(config);
     client.auth.test.mockResolvedValueOnce(userAuth);
     client.conversations.info.mockResolvedValueOnce(generalChannel);
@@ -422,6 +434,7 @@ describe("user identity provider transport", () => {
     expect(state.createSlackStartupAuthClientMock).toHaveBeenCalledWith(
       "test-user-token",
       expect.any(Object),
+      config,
     );
     const handler = await getSlackHandlerOrThrow("message");
 

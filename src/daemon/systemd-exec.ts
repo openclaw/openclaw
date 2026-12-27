@@ -1,5 +1,6 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { execFileUtf8, type ExecResult } from "./exec-file.js";
 import {
@@ -201,7 +202,8 @@ async function execSystemdUserCommand(
       resolveSystemdUserTransport(
         env,
         stopInspection
-          ? getServiceInspectionClock()() + SYSTEMD_STOP_INSPECTION_TIMEOUT_MS
+          ? getServiceInspectionClock()() +
+              resolveTimeoutMs("daemon.systemd-stop-inspection", SYSTEMD_STOP_INSPECTION_TIMEOUT_MS)
           : deadline,
         stopInspection ? undefined : assertCurrent,
       );

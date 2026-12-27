@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isLocalProviderBaseUrl } from "../../agents/model-provider-local.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
@@ -17,7 +18,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 
 const PREFLIGHT_CACHE_TTL_MS = 5 * 60_000;
-const PREFLIGHT_TIMEOUT_MS = 2_500;
+const getPreflightTimeoutMs = () => resolveTimeoutMs("cron.model-preflight", 2_500);
 const MAX_PREFLIGHT_ERROR_CAUSE_DEPTH = 8;
 const MAX_PREFLIGHT_ERROR_CHARS = 1_000;
 
@@ -110,7 +111,7 @@ function isPreflightTimeout(error: unknown): boolean {
 function formatPreflightError(error: unknown): string {
   const causeDetails = formatErrorMessageWithCode(error);
   const classified = isPreflightTimeout(error)
-    ? `Local provider preflight exceeded its configured ${PREFLIGHT_TIMEOUT_MS}ms deadline | ${causeDetails}`
+    ? `Local provider preflight exceeded its configured ${getPreflightTimeoutMs()}ms deadline | ${causeDetails}`
     : causeDetails;
   return classified.length <= MAX_PREFLIGHT_ERROR_CHARS
     ? classified
@@ -143,7 +144,7 @@ async function probeLocalProviderEndpoint(baseUrl: string): Promise<void> {
     throw new Error(`Unsupported local provider protocol: ${url.protocol}`);
   }
   const { signal, cleanup } = buildTimeoutAbortSignal({
-    timeoutMs: PREFLIGHT_TIMEOUT_MS,
+    timeoutMs: getPreflightTimeoutMs(),
     operation: "cron-model-provider-preflight",
     url: baseUrl,
   });

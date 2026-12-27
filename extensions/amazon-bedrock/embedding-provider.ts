@@ -15,6 +15,7 @@ import {
   type MemoryEmbeddingProvider,
   type MemoryEmbeddingProviderCreateOptions,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -295,7 +296,7 @@ export async function hasAwsCredentials(
   try {
     const credentials = await defaultProvider({
       ignoreCache: true,
-      timeout: 1000,
+      timeout: resolveTimeoutMs("plugin.amazon-bedrock.embedding-credential-probe", 1000),
       maxRetries: 0,
     })();
     return typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0;

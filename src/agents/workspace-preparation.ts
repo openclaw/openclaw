@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -112,7 +113,7 @@ export async function runWorkspacePreparation<T>(
     predecessors,
     settlesWithin(
       admission.catch(() => {}),
-      STALLED_DISCOVERY_MS,
+      resolveTimeoutMs("agents.stalled-discovery", STALLED_DISCOVERY_MS),
     ),
   ]).then(() => {});
   return (await admission).completion;

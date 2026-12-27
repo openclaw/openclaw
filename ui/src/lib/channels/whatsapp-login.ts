@@ -2,6 +2,7 @@ import { retryAsync, sleepWithAbort } from "@openclaw/retry";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import { isSetupAdmissionBusyError } from "../gateway-errors.ts";
+import { configuredUiTimeoutMs } from "../ui-timeouts.ts";
 import type { ChannelGatewayClient, ChannelsState } from "./state.ts";
 
 const WHATSAPP_QR_LOGIN_LIFETIME_MS = 180_000;
@@ -65,11 +66,18 @@ export function createWhatsAppLogin(owner: {
   }
 
   function startWhatsAppLogin(force: boolean, accountId?: string) {
+    const budgetMs = configuredUiTimeoutMs("ui.whatsapp.login-start");
+    const deadline = budgetMs === undefined ? undefined : performance.now() + budgetMs;
     return runWhatsAppRequest(
       (client, signal) =>
         retryAsync(
-          () =>
-            client.request<{
+          () => {
+            const timeoutMs =
+              deadline === undefined ? undefined : Math.ceil(deadline - performance.now());
+            if (timeoutMs !== undefined && timeoutMs <= 0) {
+              throw new DOMException("WhatsApp login timed out", "TimeoutError");
+            }
+            return client.request<{
               message?: string;
               qrDataUrl?: string;
               sessionKey?: string;
@@ -80,17 +88,24 @@ export function createWhatsAppLogin(owner: {
               {
                 channel: "whatsapp",
                 force,
-                timeoutMs: 30_000,
+                timeoutMs: timeoutMs ?? 30_000,
                 ...(accountId ? { accountId } : {}),
               },
-              { signal },
-            ),
+              { signal, timeoutMs },
+            );
+          },
           {
-            attempts: 6,
+            attempts: budgetMs === undefined ? 6 : 1 + Math.ceil(budgetMs / 300),
             minDelayMs: 300,
             maxDelayMs: 2_000,
             shouldRetry: isSetupAdmissionBusyError,
-            sleep: (ms) => sleepWithAbort(ms, signal),
+            sleep: (ms) =>
+              sleepWithAbort(
+                deadline === undefined
+                  ? ms
+                  : Math.max(0, Math.min(ms, deadline - performance.now())),
+                signal,
+              ),
           },
         ),
       (res) => {
@@ -114,6 +129,7 @@ export function createWhatsAppLogin(owner: {
   }
 
   function waitWhatsAppLogin(accountId?: string, passive?: () => boolean) {
+    const timeoutMs = configuredUiTimeoutMs("ui.whatsapp.login-wait");
     return runWhatsAppRequest(
       (client, signal) =>
         client.request<{
@@ -125,12 +141,12 @@ export function createWhatsAppLogin(owner: {
           "web.login.wait",
           {
             channel: "whatsapp",
-            timeoutMs: WHATSAPP_QR_LOGIN_LIFETIME_MS,
+            timeoutMs: timeoutMs ?? WHATSAPP_QR_LOGIN_LIFETIME_MS,
             currentQrDataUrl: state.whatsappLoginQrDataUrl ?? undefined,
             ...(state.whatsappLoginSessionKey ? { sessionKey: state.whatsappLoginSessionKey } : {}),
             ...(accountId ? { accountId } : {}),
           },
-          { signal },
+          { signal, timeoutMs },
         ),
       (res) => {
         state.whatsappLoginExpired = res.code === "qr-expired" || res.code === "wait-timeout";

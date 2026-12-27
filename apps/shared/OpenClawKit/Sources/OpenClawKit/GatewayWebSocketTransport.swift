@@ -59,7 +59,9 @@ public protocol WebSocketRequestSending: WebSocketTasking {
 }
 
 public struct WebSocketTaskBox: @unchecked Sendable {
-    public static let pingTimeout: Duration = .seconds(10)
+    public static var pingTimeout: Duration {
+        .milliseconds(NativeTimeouts.milliseconds("gateway.ping", default: 10000))
+    }
 
     public let task: any WebSocketTasking
     public init(task: any WebSocketTasking) {

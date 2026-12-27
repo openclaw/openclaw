@@ -1,4 +1,5 @@
 #if os(iOS)
+import OpenClawKit
 import SwiftUI
 import WebKit
 
@@ -146,6 +147,10 @@ struct ChatYouTubeCard: View {
 private final class YouTubeCoverLoader: NSObject, URLSessionTaskDelegate {
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
+        if let timeout = NativeTimeouts.overrideMilliseconds("chat.youTubeCover") {
+            config.timeoutIntervalForRequest = Double(timeout) / 1000
+            config.timeoutIntervalForResource = Double(timeout) / 1000
+        }
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         return URLSession(configuration: config, delegate: YouTubeCoverLoader(), delegateQueue: nil)
@@ -177,6 +182,7 @@ private struct YouTubePlayer: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         var request = URLRequest(url: self.video.player)
+        request.timeoutInterval = NativeTimeouts.seconds("chat.youTubePlayer", default: request.timeoutInterval)
         if let id = Bundle.main.bundleIdentifier {
             request.setValue("https://\(id.lowercased())/", forHTTPHeaderField: "Referer")
         }

@@ -11,6 +11,7 @@ import { resolveNativeModelPrimary } from "../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import type { UtilityCompletionAttempt } from "../agents/utility-completion.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
@@ -18,7 +19,8 @@ import { runSummaryWork } from "./summary-work.js";
 import type { TranscriptSessionDescriptor, TranscriptsSummary } from "./types.js";
 
 const MODEL_SUMMARY_INPUT_MAX_CHARS = 48_000;
-const MODEL_SUMMARY_TIMEOUT_MS = 20_000;
+const getModelSummaryTimeoutMs = () =>
+  resolveTimeoutMs("transcripts.summary-model.model-summary", 20_000);
 
 function boundedText(limit: number) {
   return z
@@ -144,7 +146,7 @@ export async function summarizeTranscriptsWithModel(params: {
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<TranscriptsSummary | undefined> {
-  const deadline = monotonicNow() + MODEL_SUMMARY_TIMEOUT_MS;
+  const deadline = monotonicNow() + getModelSummaryTimeoutMs();
   const abort = new AbortController();
   const signal = AbortSignal.any(
     [abort.signal, params.abortSignal, getAsyncWorkSignal()].filter(
@@ -251,7 +253,7 @@ export async function summarizeTranscriptsWithModel(params: {
     return undefined;
   };
   try {
-    timer = setTimeout(() => abort.abort(), MODEL_SUMMARY_TIMEOUT_MS);
+    timer = setTimeout(() => abort.abort(), getModelSummaryTimeoutMs());
     timer.unref();
     return await run();
   } catch {

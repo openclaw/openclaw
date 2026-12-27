@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 type ActiveVaultMutation = { active: boolean };
 
 const activeVaultMutations = new AsyncLocalStorage<ReadonlyMap<string, ActiveVaultMutation>>();
@@ -65,11 +65,18 @@ export async function withMemoryWikiVaultMutation<T>(
   const lease = { active: true };
   const nextActive = new Map(active ?? []);
   nextActive.set(key, lease);
-  return await vaultMutationQueue.enqueue(key, () =>
-    withFileLock(
+  return await vaultMutationQueue.enqueue(key, () => {
+    const waitMs = resolveTimeoutMs("plugin.memory-wiki.mutation-lock", 300_000);
+    const retryMs = Math.min(500, waitMs);
+    return withFileLock(
       path.join(key, ".openclaw-wiki", "mutation"),
       {
-        retries: { retries: 600, factor: 1, minTimeout: 500, maxTimeout: 500 },
+        retries: {
+          retries: Math.floor(waitMs / retryMs),
+          factor: 1,
+          minTimeout: retryMs,
+          maxTimeout: retryMs,
+        },
         stale: 60_000,
         staleRecovery: "remove-if-definitely-stale",
       },
@@ -80,6 +87,6 @@ export async function withMemoryWikiVaultMutation<T>(
           lease.active = false;
         }
       },
-    ),
-  );
+    );
+  });
 }

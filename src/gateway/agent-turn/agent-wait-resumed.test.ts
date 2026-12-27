@@ -48,6 +48,33 @@ function runTurn(runId: string, end: Record<string, unknown>, resumesRunId?: str
 const waitResumed = (timeoutMs: number, runId = "yielded-run") =>
   prepareExactAgentTurnWait({ dedupe: new Map() }, { runId, resumed: true, timeoutMs }).wait();
 
+it.each([
+  [undefined, undefined, 30_000],
+  [100, undefined, 100],
+  [65_000, undefined, 65_000],
+  [65_000, 200, 200],
+] as const)(
+  "uses the configured wait %s unless overridden with %s",
+  async (agentWaitTimeoutMs, timeoutMs, expected) => {
+    vi.useFakeTimers();
+    const context = {
+      dedupe: new Map(),
+      getRuntimeConfig: () => ({ gateway: { agentWaitTimeoutMs } }),
+    };
+    const settled = vi.fn();
+    const wait = prepareExactAgentTurnWait(context, { runId: "deadline-run", timeoutMs })
+      .wait()
+      .then(settled);
+    await vi.advanceTimersByTimeAsync(expected - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledWith(
+      expect.objectContaining({ result: { runId: "deadline-run", status: "timeout" } }),
+    );
+    await wait;
+  },
+);
+
 function awaitedCommand(id: string) {
   const command = createProcessSessionFixture({ id, backgrounded: true });
   command.notifySessionTarget = { ...chat, generation: "origin" };

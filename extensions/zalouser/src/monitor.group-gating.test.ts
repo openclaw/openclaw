@@ -356,6 +356,7 @@ describe("zalouser monitor group mention gating", () => {
 
   async function startMonitorForStartupResolution(
     accountConfig: ResolvedZalouserAccount["config"],
+    config: OpenClawConfig,
   ) {
     installRuntime();
     const abortController = new AbortController();
@@ -363,7 +364,7 @@ describe("zalouser monitor group mention gating", () => {
     await withMonitorIngressQueue(async (ingressQueue) => {
       await monitorZalouserProvider({
         account: createAccount(accountConfig),
-        config: createConfig(),
+        config,
         runtime: createRuntimeEnv(),
         abortSignal: abortController.signal,
         ingressQueue,
@@ -450,6 +451,7 @@ describe("zalouser monitor group mention gating", () => {
 
     expect(sendMessageZalouserMock).toHaveBeenCalledTimes(1);
     expect(sendMessageZalouserMock).toHaveBeenCalledWith("u-1", replyText, {
+      cfg: createConfig(),
       isGroup: false,
       profile: "default",
       textMode: "markdown",
@@ -636,20 +638,24 @@ describe("zalouser monitor group mention gating", () => {
     listZaloFriendsMock.mockResolvedValue([{ userId: "123", displayName: "Alice" }]);
     listZaloGroupsMock.mockResolvedValue([{ groupId: "g-trusted", name: "Trusted Team" }]);
 
-    await startMonitorForStartupResolution({
-      ...(enabled ? { dangerouslyAllowNameMatching: true } : {}),
-      dmPolicy: "allowlist",
-      allowFrom: ["Alice"],
-      groupPolicy: "allowlist",
-      groupAllowFrom: ["Alice"],
-      groups: {
-        "Trusted Team": { enabled: true },
+    const config = { ...createConfig(), timeouts: { "plugin.zalouser.session-restore": 710 } };
+    await startMonitorForStartupResolution(
+      {
+        ...(enabled ? { dangerouslyAllowNameMatching: true } : {}),
+        dmPolicy: "allowlist",
+        allowFrom: ["Alice"],
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["Alice"],
+        groups: {
+          "Trusted Team": { enabled: true },
+        },
       },
-    });
+      config,
+    );
 
     for (const lookup of [listZaloFriendsMock, listZaloGroupsMock]) {
       if (enabled) {
-        expect(lookup).toHaveBeenCalledWith("default");
+        expect(lookup).toHaveBeenCalledWith("default", { cfg: config });
       } else {
         expect(lookup).not.toHaveBeenCalled();
       }

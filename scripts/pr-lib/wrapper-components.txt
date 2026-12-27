@@ -935,6 +935,7 @@ src/config/skill-workshop-plugin-migration.ts
 src/config/source-value-projection.ts
 src/config/state-dir.ts
 src/config/talk.ts
+src/config/timeout-defaults.ts
 src/config/types.models.ts
 src/config/types.secrets.ts
 src/config/types.tools.ts

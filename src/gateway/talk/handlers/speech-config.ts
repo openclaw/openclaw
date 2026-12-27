@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { TalkProviderConfig } from "../../../config/types.gateway.js";
 import type { OpenClawConfig, TtsConfig, TtsProviderConfigMap } from "../../../config/types.js";
 import type { SpeechProviderPlugin } from "../../../plugins/types.js";
@@ -125,7 +126,8 @@ export function buildTalkTtsConfig(
     cfg: config,
     baseTtsConfig: baseTts,
     talkProviderConfig: providerConfig,
-    timeoutMs: baseTts.timeoutMs ?? 30_000,
+    timeoutMs:
+      baseTts.timeoutMs ?? resolveTimeoutMs("gateway.speech-config.talk-tts-config", 30_000),
   });
   const talkTts: TtsConfig = {
     ...baseTts,

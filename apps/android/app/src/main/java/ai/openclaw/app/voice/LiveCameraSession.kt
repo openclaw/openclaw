@@ -3,6 +3,7 @@ package ai.openclaw.app.voice
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.wear.shared.OperationTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,7 +63,7 @@ internal class LiveCameraSession(
             put("transport", JsonPrimitive("webrtc"))
             put("capabilities", JsonArray(listOf("camera-frame", "gateway-control-v1").map(::JsonPrimitive)))
           }.toString(),
-          timeoutMs = 45_000,
+          timeoutMs = OperationTimeout.LiveCameraCreate.millis,
         ) { enqueue ->
           check(isCurrent()) { "Live camera conversation changed." }
           enqueue()
@@ -131,7 +132,7 @@ internal class LiveCameraSession(
           put("sessionKey", JsonPrimitive(target.callKey))
           put("voiceSessionId", JsonPrimitive(voiceSessionId))
         }.toString(),
-        timeoutMs = 8_000,
+        timeoutMs = OperationTimeout.LiveCameraClose.millis,
       )
     } catch (failure: CancellationException) {
       throw failure

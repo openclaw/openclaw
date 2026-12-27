@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { resolveAggregateSqliteInspectionTimeoutMs } from "./sqlite-readonly-worker.js";
@@ -30,7 +31,10 @@ export async function resolveUpdateFinalizationTimeoutMs(
     }),
   );
   return (
-    Math.max(perStepTimeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS, stateBudgetMs) *
+    Math.max(
+      perStepTimeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
+      stateBudgetMs,
+    ) *
     (FINALIZE_PROCESS_STEP_BUDGET_MULTIPLIER + (options.pluginCount ?? 0))
   );
 }

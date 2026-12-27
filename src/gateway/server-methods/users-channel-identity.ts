@@ -13,6 +13,7 @@ import {
   resolveChannelConfigActivationFacts,
   resolveChannelConfigRecord,
 } from "../../config/channel-config-activation.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
 import {
@@ -33,7 +34,7 @@ type Pending = {
   close: () => void;
 };
 const pending = new Map<string, Pending>();
-const TIMEOUT_MS = 5 * 60_000;
+const getTimeoutMs = () => resolveTimeoutMs("gateway.users-channel-identity", 5 * 60_000);
 function cancel(key: string) {
   const flow = pending.get(key);
   pending.delete(key);
@@ -203,7 +204,7 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
           if (pending.get(key) === flow) {
             cancel(key);
           }
-        }, TIMEOUT_MS + 60_000);
+        }, getTimeoutMs() + 60_000);
         cleanup.unref();
         const flow: Pending = {
           requestId,
@@ -228,7 +229,7 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
         let redirectUri = "";
         void session
           .authorizePrepared({
-            timeoutMs: TIMEOUT_MS,
+            timeoutMs: getTimeoutMs(),
             prepare: (redirectUrl) => {
               assertCurrent();
               redirectUri = redirectUrl;

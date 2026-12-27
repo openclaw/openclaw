@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readFileHandleBounded, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type {
@@ -116,6 +117,7 @@ function decodeFrame(frame: Uint8Array): Record<string, unknown> {
 }
 
 export async function runCodexNodeAppServer(params: {
+  config?: OpenClawConfig;
   command: string;
   workspace: OpenClawPluginNodeWorkspaceLease;
   io: OpenClawPluginNodeHostCommandIo;
@@ -145,6 +147,7 @@ export async function runCodexNodeAppServer(params: {
   const effects = new Set<Promise<void>>();
   const internal = new Map<string, ReturnType<typeof createDeferred<unknown>>>();
   const owner = createCodexNodeAppServerProcessOwner({
+    config: params.config,
     child: () => child,
     unsubscribe: () => {
       unsubscribe?.();

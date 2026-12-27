@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 
 let cachedName: Promise<string | null> | undefined;
@@ -8,7 +9,7 @@ let cachedName: Promise<string | null> | undefined;
 async function readAccountCommand(command: string, args: string[]): Promise<string | null> {
   try {
     const { stdout } = await runExec(command, args, {
-      timeoutMs: 1000,
+      timeoutMs: resolveTimeoutMs("infra.host-account-name.account-command", 1000),
       maxBuffer: 16 * 1024,
       logOutput: false,
     });

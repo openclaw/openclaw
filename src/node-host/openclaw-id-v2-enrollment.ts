@@ -7,6 +7,7 @@ import {
   type JoinProof,
   type NodeDescription,
 } from "../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -29,7 +30,7 @@ async function request(
       url: new URL(path, origin).href,
       auditContext: "node-openclaw-id-v2",
       signal,
-      timeoutMs: 15_000,
+      timeoutMs: resolveTimeoutMs("node-host.openclaw-id-v2-enrollment", 15_000),
       maxRedirects: 0,
       requireHttps: protocol === "https:",
       policy: { hostnameAllowlist: [hostname], allowPrivateNetwork: protocol === "http:" },
@@ -115,7 +116,9 @@ export async function enrollNodeV2(params: {
 }): Promise<NodeV2Target> {
   const { secret, ...pin } = params.link;
   registerSecretValueForRedaction(secret);
-  const deadline = AbortSignal.timeout(7 * 24 * 60 * 60 * 1000);
+  const deadline = AbortSignal.timeout(
+    resolveTimeoutMs("node-host.openclaw-id-v2-enrollment.enroll-node-v2", 7 * 24 * 60 * 60 * 1000),
+  );
   const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
   try {
     const origins = await routing(pin.hostname, params.discoveryUrl, params.relayUrl, signal);

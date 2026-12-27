@@ -580,25 +580,43 @@ describe("Slack live QA runtime helpers", () => {
     expect(get).toHaveBeenCalledWith({ channel: "C123456789", full: true, timestamp: "123.456" });
   });
 
-  it("aborts and awaits the agent before stopping even when acknowledgements fail", async () => {
-    const call = vi.fn().mockRejectedValue(new Error("gateway unavailable"));
-    const stopGateway = vi.fn();
-    await quiesceCodexApprovalAgentRun({
-      context: { gateway: { call } } as never,
-      preserveDebugArtifacts: true,
-      runId: "run-123",
-      sessionKey: "agent:qa:approval",
-      stopGateway,
-    });
-    expect(call.mock.calls).toEqual([
-      ["chat.abort", { runId: "run-123", sessionKey: "agent:qa:approval" }, { timeoutMs: 10_000 }],
-      ["agent.wait", { runId: "run-123", timeoutMs: 10_000 }, { timeoutMs: 15_000 }],
-    ]);
-    expect(stopGateway).toHaveBeenCalledWith(true);
-    expect(stopGateway.mock.invocationCallOrder[0]).toBeGreaterThan(
-      call.mock.invocationCallOrder[1]!,
-    );
-  });
+  it.each([
+    { configured: undefined, expected: 10_000 },
+    { configured: 1_250, expected: 1_250 },
+    { configured: 44_000, expected: 44_000 },
+    { configured: -1, expected: 10_000 },
+  ])(
+    "quiesces the agent with its configured wait ($configured) even on RPC failure",
+    async ({ configured, expected }) => {
+      const call = vi.fn().mockRejectedValue(new Error("gateway unavailable"));
+      const stopGateway = vi.fn();
+      await quiesceCodexApprovalAgentRun({
+        context: {
+          gateway: { call },
+          cfg: {
+            timeouts:
+              configured === undefined ? {} : { "plugin.qa-lab.slack.agent-quiesce": configured },
+          },
+        } as never,
+        preserveDebugArtifacts: true,
+        runId: "run-123",
+        sessionKey: "agent:qa:approval",
+        stopGateway,
+      });
+      expect(call.mock.calls).toEqual([
+        [
+          "chat.abort",
+          { runId: "run-123", sessionKey: "agent:qa:approval" },
+          { timeoutMs: 10_000 },
+        ],
+        ["agent.wait", { runId: "run-123", timeoutMs: expected }, { timeoutMs: expected + 5_000 }],
+      ]);
+      expect(stopGateway).toHaveBeenCalledWith(true);
+      expect(stopGateway.mock.invocationCallOrder[0]).toBeGreaterThan(
+        call.mock.invocationCallOrder[1]!,
+      );
+    },
+  );
 
   it("ignores unrelated SUT replies but rejects the scenario marker during mention-gating", async () => {
     vi.useFakeTimers();

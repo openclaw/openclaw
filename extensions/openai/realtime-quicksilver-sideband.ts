@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort, toErrorObject } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { RawData } from "ws";
@@ -90,7 +91,7 @@ function waitForSocketOpen(params: {
       );
     const timeout = setTimeout(
       () => finish(new Error("GPT-Live sideband connection timed out")),
-      SIDEBAND_CONNECT_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.openai.quicksilver-sideband-connect", SIDEBAND_CONNECT_TIMEOUT_MS),
     ).unref();
     params.socket.once("open", onOpen);
     params.socket.on("error", onError);

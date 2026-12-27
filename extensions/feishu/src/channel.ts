@@ -1422,8 +1422,8 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
           buildProbeChannelStatusSummary(snapshot, {
             port: snapshot.port ?? null,
           }),
-        probeAccount: async ({ account }) =>
-          await (await loadFeishuChannelRuntime()).probeFeishu(account),
+        probeAccount: async ({ account, timeoutMs }) =>
+          await (await loadFeishuChannelRuntime()).probeFeishu(account, { timeoutMs }),
         resolveAccountSnapshot: ({ account, runtime }) => ({
           accountId: account.accountId,
           enabled: account.enabled,

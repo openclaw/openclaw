@@ -1,17 +1,19 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { withTimeout } from "./app-server/timeout.js";
 import { rememberCodexCatalogCursor } from "./session-catalog-limits.js";
 import {
   CatalogParamsError,
+  codexCatalogNodeInvokeTimeoutMs,
   CODEX_APP_SERVER_THREADS_LIST_COMMAND,
   CODEX_SESSION_CATALOG_MAX_PAGE_LIMIT,
-  NODE_INVOKE_TIMEOUT_MS,
   unwrapNodeInvokePayload,
   parseCatalogPage,
 } from "./session-catalog-parsing.js";
 import type { CodexSessionCatalogSession } from "./session-catalog-types.js";
 
 export async function lookupNodeCodexCatalogRecord(params: {
+  config?: OpenClawConfig;
   agentId: string;
   runtime: PluginRuntime;
   nodeId: string;
@@ -26,7 +28,7 @@ export async function lookupNodeCodexCatalogRecord(params: {
     }
   | { kind: "missing" | "cursor-cycle" }
 > {
-  const deadline = performance.now() + NODE_INVOKE_TIMEOUT_MS;
+  const deadline = performance.now() + codexCatalogNodeInvokeTimeoutMs(params.config);
   const unverified = () =>
     new CatalogParamsError("Codex session eligibility could not be verified");
   const remaining = () => {

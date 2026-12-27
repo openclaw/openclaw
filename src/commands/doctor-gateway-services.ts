@@ -9,6 +9,7 @@ import { formatGatewayServiceInstallationDrift } from "../cli/daemon-cli/shared.
 import type { OpenClawConfig } from "../config/config.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { isDefaultInstallIdentity, resolveGatewayPort, resolveIsNixMode } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveSecretInputRef } from "../config/types.secrets.js";
 import { formatGatewayHeapLimitReport, inspectGatewayHeapLimit } from "../daemon/gateway-heap.js";
 import {
@@ -97,15 +98,15 @@ type GatewayServiceConfigRepairOptions = {
   serviceMaintenance?: DoctorGatewayInstallationMaintenance;
 };
 
-const DOCTOR_LAUNCHCTL_TIMEOUT_MS = 5_000;
+const getDoctorLaunchctlTimeoutMs = () => resolveTimeoutMs("commands.doctor-launchctl", 5_000);
 const DOCTOR_LAUNCHCTL_CONFIRM_POLL_MS = 100;
 async function confirmLegacyLaunchdServiceUnloaded(serviceTarget: string): Promise<boolean> {
-  const deadline = Date.now() + DOCTOR_LAUNCHCTL_TIMEOUT_MS;
+  const deadline = Date.now() + getDoctorLaunchctlTimeoutMs();
   while (Date.now() < deadline) {
     const remainingMs = Math.max(1, deadline - Date.now());
     const probe = await execLaunchctl(
       ["print", serviceTarget],
-      Math.min(DOCTOR_LAUNCHCTL_TIMEOUT_MS, remainingMs),
+      Math.min(getDoctorLaunchctlTimeoutMs(), remainingMs),
     );
     if (probe.code !== 0) {
       return isLaunchctlNotLoaded(probe);
@@ -168,8 +169,8 @@ async function cleanupLegacyLaunchdService(params: {
   plistPath: string;
 }): Promise<{ status: "removed"; destination?: string } | { status: "failed"; reason: string }> {
   const domain = typeof process.getuid === "function" ? `gui/${process.getuid()}` : "gui/501";
-  await execLaunchctl(["bootout", domain, params.plistPath], DOCTOR_LAUNCHCTL_TIMEOUT_MS);
-  await execLaunchctl(["unload", params.plistPath], DOCTOR_LAUNCHCTL_TIMEOUT_MS);
+  await execLaunchctl(["bootout", domain, params.plistPath], getDoctorLaunchctlTimeoutMs());
+  await execLaunchctl(["unload", params.plistPath], getDoctorLaunchctlTimeoutMs());
 
   if (!(await confirmLegacyLaunchdServiceUnloaded(`${domain}/${params.label}`))) {
     return { status: "failed", reason: "launchctl could not confirm unload" };

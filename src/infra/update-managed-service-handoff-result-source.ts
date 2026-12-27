@@ -50,7 +50,7 @@ async function observeUnrecordedRecovery() {
     try {
       const { waitForGatewayUpdateRecovery } = await import(pathToFileURL(params.recoveryModulePath).href);
       if (!ownsManagedUpdateLease()) return;
-      const health = await waitForGatewayUpdateRecovery(params.recovery.version, params.recovery.buildId, Math.min(params.recoveryTimeoutMs, 3000));
+      const health = await waitForGatewayUpdateRecovery(params.recovery.version, params.recovery.buildId, Math.min(params.recoveryTimeoutMs, params.recoveryHealthTimeoutMs ?? 3000));
       if (!ownsManagedUpdateLease()) return;
       const running = health.runtime?.status === "running";
       const versionMatch = health.gatewayVersion === params.recovery.version &&

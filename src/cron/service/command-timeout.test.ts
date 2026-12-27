@@ -75,6 +75,37 @@ describe("scheduled command timeouts", () => {
   });
   afterAll(() => receipts.close());
 
+  it.each([
+    [undefined, undefined, 600_000],
+    [923, undefined, 923],
+    [1_200_003, undefined, 1_200_003],
+    [923, 7, 7_000],
+    [923, 0, 2_147_483_647],
+  ] as const)(
+    "passes cron.jobTimeoutMs=%s and job timeoutSeconds=%s to the process",
+    async (configured, timeoutSeconds, expected) => {
+      using spawn = vi.spyOn(commandExec, "runCommandWithTimeout").mockResolvedValue({
+        code: 0,
+        stdout: "",
+        stderr: "",
+        signal: null,
+        killed: false,
+        termination: "exit",
+      });
+      const { job, state } = commandFixture("command-default-timeout");
+      job.delivery = { mode: "none" };
+      job.payload = { kind: "command", argv: ["unused"], timeoutSeconds };
+      state.deps.cronConfig = { jobTimeoutMs: configured, agentTurnTimeoutMs: 567 };
+      await expect(
+        executeJobCoreWithTimeout(state, job, { migrationPending: false }),
+      ).resolves.toMatchObject({ status: "ok" });
+      expect(spawn).toHaveBeenCalledWith(
+        ["unused"],
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    },
+  );
+
   it.for(["deadline", "operator cancellation", "deadline before output"] as const)(
     "settles a real command after %s and reports only deadlines",
     async (interruption, { signal }) => {

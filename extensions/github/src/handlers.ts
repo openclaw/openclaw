@@ -5,6 +5,7 @@ import {
   type GatewayRequestHandlerOptions,
 } from "openclaw/plugin-sdk/gateway-runtime";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   ControlUiGitHubError,
@@ -43,7 +44,7 @@ async function loadGitHubImage(url: string): Promise<{ url: string; dataUrl: str
   const { response, release } = await fetchWithSsrFGuard({
     url,
     requireHttps: true,
-    timeoutMs: 15_000,
+    timeoutMs: resolveTimeoutMs("plugin.github.image-download", 15_000),
     maxRedirects: 3,
     capture: false,
     policy: { hostnameAllowlist: IMAGE_HOSTS },

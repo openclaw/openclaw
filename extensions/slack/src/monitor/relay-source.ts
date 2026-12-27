@@ -1,6 +1,8 @@
 import { Buffer } from "node:buffer";
 import { isIP } from "node:net";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   computeBackoff,
   sleepWithAbort,
@@ -48,6 +50,7 @@ export type SlackRelayEventAcceptor = (event: {
 
 export async function monitorSlackRelaySource(params: {
   config: SlackRelaySourceConfig;
+  cfg?: OpenClawConfig;
   acceptRelayEvent: SlackRelayEventAcceptor;
   runtime: RuntimeEnv;
   abortSignal?: AbortSignal;
@@ -60,7 +63,7 @@ export async function monitorSlackRelaySource(params: {
   while (!params.abortSignal?.aborted) {
     let connection: WebSocket | undefined;
     try {
-      connection = await openRelayWebSocket(params.config, params.abortSignal);
+      connection = await openRelayWebSocket(params.config, params.abortSignal, params.cfg);
       reconnectAttempts = 0;
       disconnectedAt = undefined;
       params.setStatus?.({
@@ -107,13 +110,14 @@ export async function monitorSlackRelaySource(params: {
 function openRelayWebSocket(
   config: SlackRelaySourceConfig,
   abortSignal?: AbortSignal,
+  cfg?: OpenClawConfig,
 ): Promise<WebSocket> {
   if (abortSignal?.aborted) {
     return Promise.reject(new Error("Slack relay websocket aborted before connect"));
   }
   return new Promise((resolve, reject) => {
     const url = buildRelayWebSocketUrl(config);
-    const ws = new WebSocket(url, buildRelayWebSocketOptions(config.authToken, url));
+    const ws = new WebSocket(url, buildRelayWebSocketOptions(config.authToken, url, cfg));
 
     const cleanup = () => {
       ws.off("open", onOpen);
@@ -227,7 +231,11 @@ function runRelayWebSocket(params: {
   });
 }
 
-export function buildRelayWebSocketOptions(authToken: string, url: string): ClientOptions {
+export function buildRelayWebSocketOptions(
+  authToken: string,
+  url: string,
+  cfg?: OpenClawConfig,
+): ClientOptions & { closeTimeout: number } {
   const agent = url.startsWith("wss:")
     ? createNodeProxyAgent({ mode: "env", targetUrl: url, protocol: "https" })
     : undefined;
@@ -236,7 +244,8 @@ export function buildRelayWebSocketOptions(authToken: string, url: string): Clie
     headers: {
       Authorization: `Bearer ${authToken}`,
     },
-    handshakeTimeout: 30_000,
+    handshakeTimeout: resolveTimeoutMs("plugin.slack.relay.handshake", 30_000, cfg),
+    closeTimeout: resolveTimeoutMs("plugin.slack.relay.close", 30_000, cfg),
     maxPayload: SLACK_RELAY_MAX_PAYLOAD_BYTES,
     perMessageDeflate: false,
   };

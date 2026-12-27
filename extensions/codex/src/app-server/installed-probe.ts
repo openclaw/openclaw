@@ -4,6 +4,7 @@ import { access, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout, signalProcessTree } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import {
@@ -19,16 +20,23 @@ import {
   resolveCodexAppServerSpawnEnv,
   resolveCodexAppServerSpawnInvocation,
 } from "./transport-stdio.js";
+import type { CodexTimeoutConfig } from "./transport.js";
 
 const HANDSHAKE_MAX_OUTPUT_CHARS = 1024 * 1024;
 const HANDSHAKE_EXIT_TIMEOUT_MS = 2_000;
 const INITIALIZE_REQUEST_ID = 1;
 
-async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
+async function assertProbeCanOverrideStorage(
+  timeoutMs: number,
+  config?: CodexTimeoutConfig,
+): Promise<void> {
   const metadataOptions = {
     baseEnv: { ...process.env, LC_ALL: "C" },
     input: "",
-    timeoutMs: Math.min(1_000, timeoutMs),
+    timeoutMs: Math.min(
+      resolveTimeoutMs("plugin.codex.installed.metadata", 1_000, config),
+      timeoutMs,
+    ),
     maxOutputBytes: 4_096,
     killProcessTree: true,
     killSignal: "SIGKILL" as const,
@@ -95,10 +103,13 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
 
 export async function probeCodexAppServerHandshake(
   command: string,
-  timeoutMs: number = HANDSHAKE_TIMEOUT_MS,
+  timeoutMs?: number,
+  config?: CodexTimeoutConfig,
 ): Promise<string | undefined> {
-  const deadline = performance.now() + timeoutMs;
-  await assertProbeCanOverrideStorage(timeoutMs);
+  const budgetMs =
+    timeoutMs ?? resolveTimeoutMs("plugin.codex.installed.probe", HANDSHAKE_TIMEOUT_MS, config);
+  const deadline = performance.now() + budgetMs;
+  await assertProbeCanOverrideStorage(budgetMs, config);
   const codexHome = await mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-codex-probe-"),
   );
@@ -111,7 +122,7 @@ export async function probeCodexAppServerHandshake(
     if (remainingMs <= 0) {
       throw new Error("selection probe timed out before initialize");
     }
-    return await exchangeInitialize(command, codexHome, remainingMs, interpreter);
+    return await exchangeInitialize(command, codexHome, remainingMs, interpreter, config);
   } finally {
     await rm(codexHome, { recursive: true, force: true });
   }
@@ -122,6 +133,7 @@ async function exchangeInitialize(
   codexHome: string,
   timeoutMs: number,
   interpreter: Pick<CodexAppServerStartOptions, "managedNodePath">,
+  config?: CodexTimeoutConfig,
 ): Promise<string | undefined> {
   const options: CodexAppServerStartOptions = {
     transport: "stdio",
@@ -152,7 +164,14 @@ async function exchangeInitialize(
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
       signalProcessTree(child.pid, "SIGKILL", { detached });
     }
-    await Promise.race([closed, delay(HANDSHAKE_EXIT_TIMEOUT_MS, undefined, { ref: false })]);
+    await Promise.race([
+      closed,
+      delay(
+        resolveTimeoutMs("plugin.codex.installed.probe-exit", HANDSHAKE_EXIT_TIMEOUT_MS, config),
+        undefined,
+        { ref: false },
+      ),
+    ]);
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();

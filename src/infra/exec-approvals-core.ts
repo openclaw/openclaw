@@ -6,6 +6,8 @@ import type {
   StreamApprovalProposal,
 } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
@@ -256,6 +258,17 @@ export type ExecApprovalsResolved = {
 };
 
 export const DEFAULT_EXEC_APPROVAL_TIMEOUT_MS = 1_800_000;
+
+export function defaultExecApprovalTimeoutMs() {
+  return resolveTimeoutMs("approvals.exec", DEFAULT_EXEC_APPROVAL_TIMEOUT_MS);
+}
+
+export function execApprovalTransportTimeoutMs() {
+  return addSafeTimeoutDelayGraceMs(
+    defaultExecApprovalTimeoutMs(),
+    resolveTimeoutMs("approvals.exec-grace", 10_000),
+  );
+}
 
 export function stripExecApprovalsSocketCredentials(file: ExecApprovalsFile): ExecApprovalsFile {
   const { path: _path, token: _token, ...metadata } = file.socket ?? {};

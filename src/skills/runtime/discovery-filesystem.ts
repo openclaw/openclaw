@@ -4,6 +4,7 @@ import type { resolveSandboxFsPathWithMounts } from "../../agents/sandbox/fs-pat
 import type { SandboxMountPlanInput } from "../../agents/sandbox/mount-plan.prepare.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
 import type { SandboxContext } from "../../agents/sandbox/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { restoreNativeErrorResponse } from "../../infra/native-error-response.js";
 import { createWorkerMutationAuthority } from "../../infra/worker-mutation-authority.js";
 import { decodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
@@ -44,7 +45,7 @@ export function createSkillsFilesystemOperations(
             relativePath,
             maxBytes,
           },
-          { timeoutMs: 120_000 },
+          { timeoutMs: resolveTimeoutMs("skills.discovery-filesystem", 120_000) },
         );
         if (result.kind !== "companion") {
           throw new Error("Unexpected Skills companion response");
@@ -69,7 +70,7 @@ export function createSkillsFilesystemOperations(
       result = await worker.run(
         { ...request, nativeMode, stateOwnerPath, authority: authority?.buffer },
         {
-          timeoutMs: 120_000,
+          timeoutMs: resolveTimeoutMs("skills.discovery-filesystem.filesystem-mutation", 120_000),
           onNotification: (notification) => {
             if (notification === "authority") {
               authority?.onNotification();
@@ -132,7 +133,15 @@ export function createSkillsFilesystemOperations(
     nativeMode = getFsSafeNativeConfig().mode,
   ) {
     const worker = await getWorker();
-    const result = await worker.run({ kind: "library", input, nativeMode }, { timeoutMs: 120_000 });
+    const result = await worker.run(
+      { kind: "library", input, nativeMode },
+      {
+        timeoutMs: resolveTimeoutMs(
+          "skills.discovery-filesystem.skill-library-filesystem-task",
+          120_000,
+        ),
+      },
+    );
     if (result.kind !== "library") {
       throw new Error("Unexpected skill library filesystem response");
     }
@@ -171,7 +180,7 @@ export function createSkillsFilesystemOperations(
     const worker = await getWorker();
     const result = await worker.run(
       { kind: "sandbox-path", nativeMode, input },
-      { timeoutMs: 120_000 },
+      { timeoutMs: resolveTimeoutMs("skills.discovery-filesystem.sandbox-fs-path", 120_000) },
     );
     if (result.kind !== "sandbox-path") {
       throw new Error("Unexpected sandbox filesystem path response");
@@ -212,7 +221,7 @@ export function createSkillsFilesystemOperations(
             : [],
         },
       },
-      { timeoutMs: 120_000 },
+      { timeoutMs: resolveTimeoutMs("skills.discovery-filesystem.sandbox-fs-context", 120_000) },
     );
     if (result.kind !== "sandbox-projection") {
       throw new Error("Unexpected sandbox filesystem projection response");

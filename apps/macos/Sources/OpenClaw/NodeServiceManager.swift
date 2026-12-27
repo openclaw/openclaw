@@ -55,11 +55,21 @@ enum NodeServiceManager {
     static func waitUntilRunning(profile: AppProfile = .current) async -> Bool {
         if self.skipUnderProfile(profile, action: "status poll") { return false }
         guard let arguments = self.launchdProgramArguments(profile: profile), !arguments.isEmpty else { return false }
+        let deadline = AppTimeouts.overrideMilliseconds("macos.service.nodeReady")
+            .map { ContinuousClock.now + .milliseconds($0) }
+        let probe = AppTimeouts.seconds("macos.service.status", default: 10)
         var consecutiveRunningChecks = 0
-        for attempt in 0..<20 {
+        var attempt = 0
+        while !Task.isCancelled, deadline.map({ ContinuousClock.now < $0 }) ?? (attempt < 20) {
+            attempt += 1
+            let remaining = deadline.map { instant in
+                let value = ContinuousClock.now.duration(to: instant).components
+                return Double(value.seconds) + Double(value.attoseconds) / 1e18
+            }
+            if let remaining, remaining <= 0 { return false }
             let result = await self.runServiceCommandResult(
                 "status",
-                timeout: 10,
+                timeout: remaining.map { min(probe, $0) } ?? probe,
                 quiet: true)
             if result.success,
                let object = result.parsed?.object,
@@ -70,8 +80,9 @@ enum NodeServiceManager {
             } else {
                 consecutiveRunningChecks = 0
             }
-            if attempt < 19 {
-                try? await Task.sleep(for: .milliseconds(250))
+            if deadline != nil || attempt < 20 {
+                let wake = ContinuousClock.now + .milliseconds(250)
+                try? await Task.sleep(until: min(deadline ?? wake, wake), clock: .continuous)
             }
         }
         return false
@@ -89,7 +100,7 @@ extension NodeServiceManager {
                 _ = await predecessor?.value
                 let result = await NodeServiceManager.runServiceCommandResult(
                     action,
-                    timeout: action == "stop" ? 15 : 20,
+                    timeout: AppTimeouts.seconds("macos.service.action", default: action == "stop" ? 15 : 20),
                     quiet: false)
                 guard let error = NodeServiceManager.errorMessage(
                     from: result,

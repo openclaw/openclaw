@@ -9,6 +9,7 @@ import { jsonResult } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-helpers.js";
+import { resolveSessionsSendGatewayTimeoutMs } from "./sessions-send-helpers.js";
 
 export function captureSessionsSendResumeCaller(
   retainedSourceAssertion?: () => void,
@@ -73,7 +74,7 @@ export async function resumeSessionsSendTask(params: {
             expectedExistingSessionId: subagentResume.childSessionId,
           },
           sessionMutationCommitGuard: params.assertCurrent,
-          timeoutMs: 10_000,
+          timeoutMs: resolveSessionsSendGatewayTimeoutMs(params.cfg),
         },
         subagentResume,
       ),

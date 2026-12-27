@@ -6,6 +6,7 @@ import {
   runInDetachedAsyncContext,
 } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fetchWithSsrFGuard,
   isBlockedHostnameOrIp,
@@ -30,7 +31,6 @@ import {
 import {
   OVERLOAD_BODY,
   OVERLOAD_HEADERS,
-  REQUEST_TIMEOUT_MS,
   isCodexCatalogRequest,
   rejectBusyUpgrade,
   rejectUnsupportedHttpOperation,
@@ -51,13 +51,12 @@ import {
   createCodexInferenceUpstream,
   type CodexInferenceUpstreamOptions,
 } from "./inference-upstream.js";
+import type { CodexTimeoutConfig } from "./transport.js";
 import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 const MAX_WEBSOCKETS = 64;
 const MAX_RESIDENTS = MAX_WEBSOCKETS + MAX_UPLOADS;
-const HANDSHAKE_TIMEOUT_MS = 10_000;
-const IDLE_WEBSOCKET_MS = 60_000;
 
 type ResidentTicket = {
   signal: AbortSignal;
@@ -70,6 +69,7 @@ type ResidentTicket = {
 export async function createCodexInferenceProxy(
   params: CodexInferenceUpstreamOptions & {
     configurationIdentity?: string;
+    config?: CodexTimeoutConfig;
     assertCurrent: () => void;
     bindModelExecution?: (
       request: CodexInferenceModelRequest,
@@ -82,6 +82,21 @@ export async function createCodexInferenceProxy(
     pathPrefix,
     policy: upstreamPolicy,
   } = createCodexInferenceUpstream(params);
+  const requestTimeoutMs = resolveTimeoutMs(
+    "plugin.codex.inference.request",
+    30_000,
+    params.config,
+  );
+  const handshakeTimeoutMs = resolveTimeoutMs(
+    "plugin.codex.inference.handshake",
+    10_000,
+    params.config,
+  );
+  const idleWebSocketMs = resolveTimeoutMs(
+    "plugin.codex.inference.websocket-idle",
+    60_000,
+    params.config,
+  );
   const lifetime = new AbortController();
   const assertCurrent = () => {
     lifetime.signal.throwIfAborted();
@@ -214,7 +229,7 @@ export async function createCodexInferenceProxy(
     res.setHeader("Connection", "close");
     const controller = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, controller.signal]);
-    const deadlineAtMs = Date.now() + REQUEST_TIMEOUT_MS;
+    const deadlineAtMs = Date.now() + requestTimeoutMs;
     let releasePermit: (() => void) | null = null;
     let resident: ReturnType<typeof reserveResident> = null;
     let upload: Awaited<ReturnType<typeof prepareHttp>> | undefined;
@@ -242,7 +257,15 @@ export async function createCodexInferenceProxy(
         }
         if (catalog) {
           stage = "upstream";
-          await relayCodexCatalogRequest(req, res, target, upstreamPolicy, signal, assertCurrent);
+          await relayCodexCatalogRequest(
+            req,
+            res,
+            target,
+            upstreamPolicy,
+            signal,
+            assertCurrent,
+            requestTimeoutMs,
+          );
           return;
         }
         releasePermit = await acquireUpload(signal, deadlineAtMs);
@@ -346,8 +369,8 @@ export async function createCodexInferenceProxy(
     });
   });
   server.maxConnections = MAX_WEBSOCKETS + MAX_UPLOADS * 4;
-  server.requestTimeout = REQUEST_TIMEOUT_MS;
-  server.headersTimeout = HANDSHAKE_TIMEOUT_MS;
+  server.requestTimeout = requestTimeoutMs;
+  server.headersTimeout = handshakeTimeoutMs;
   server.on("upgrade", (req, socket, head) => {
     void (async () => {
       let remote: WebSocket | undefined;
@@ -357,8 +380,8 @@ export async function createCodexInferenceProxy(
       const { promise: setupSettled, resolve: finishSetup } = createDeferred();
       let resident: ReturnType<typeof reserveResident> = null;
       const controller = new AbortController();
-      const deadlineAtMs = Date.now() + HANDSHAKE_TIMEOUT_MS;
-      const deadlineAtMonotonicMs = performance.now() + HANDSHAKE_TIMEOUT_MS;
+      const deadlineAtMs = Date.now() + handshakeTimeoutMs;
+      const deadlineAtMonotonicMs = performance.now() + handshakeTimeoutMs;
       let releasePermit: (() => void) | null = null;
       let framePending = false;
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -535,7 +558,7 @@ export async function createCodexInferenceProxy(
                   idleConnections.add(close);
                 }
                 clearTimeout(idleTimer);
-                idleTimer = setTimeout(close, IDLE_WEBSOCKET_MS);
+                idleTimer = setTimeout(close, idleWebSocketMs);
                 idleTimer.unref();
                 reclaimIdle();
               };
@@ -547,7 +570,7 @@ export async function createCodexInferenceProxy(
                 try {
                   releaseUpload = await acquireUpload(
                     prepared.signal,
-                    Date.now() + REQUEST_TIMEOUT_MS,
+                    Date.now() + requestTimeoutMs,
                     prepared.bytes.length,
                   );
                   prepared.signal.throwIfAborted();

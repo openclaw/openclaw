@@ -47,6 +47,7 @@ export function createLineBot(opts: LineBotOptions) {
 
   const groupHistories = new Map<string, HistoryEntry[]>();
   const spool = createLineWebhookSpool({
+    cfg: startupConfig,
     accountId: account.accountId,
     runtime,
     deliver: async (events, _destination, control) => {

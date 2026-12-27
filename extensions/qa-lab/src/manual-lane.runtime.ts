@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { asPositiveFiniteNumber, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { toQaError } from "./errors.js";
 import { createQaGatewayChild } from "./gateway-child.js";
 import { startQaLabServer } from "./lab-server.js";
@@ -72,7 +72,11 @@ export async function runQaManualLane(params: {
 
     const timeoutMs =
       asPositiveFiniteNumber(params.timeoutMs) ??
-      resolveQaLiveTurnTimeoutMs(params, 120_000, params.primaryModel);
+      resolveTimeoutMs(
+        "plugin.qa-lab.manual-agent-turn",
+        resolveQaLiveTurnTimeoutMs(params, 120_000, params.primaryModel),
+        gateway.cfg,
+      );
     const delivery = transport.buildAgentDelivery({
       target: "dm:qa-operator",
     });
@@ -89,7 +93,7 @@ export async function runQaManualLane(params: {
         replyChannel: delivery.replyChannel,
         replyTo: delivery.replyTo,
       },
-      { timeoutMs: 30_000 },
+      { timeoutMs: resolveTimeoutMs("plugin.qa-lab.agent-start", 30_000, gateway.cfg) },
     )) as { runId?: string };
 
     if (!started.runId) {
@@ -102,7 +106,7 @@ export async function runQaManualLane(params: {
         runId: started.runId,
         timeoutMs,
       },
-      { timeoutMs: resolveQaGatewayTimeoutWithGraceMs(timeoutMs) },
+      { timeoutMs: resolveQaGatewayTimeoutWithGraceMs(timeoutMs, gateway.cfg) },
     )) as { status?: string; error?: string };
 
     await sleep(500);

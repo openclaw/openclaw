@@ -16,6 +16,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
@@ -660,7 +661,12 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       ...this.requestInit,
       method: "DELETE",
       headers,
-      signal: AbortSignal.timeout(SESSION_TERMINATION_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        resolveTimeoutMs(
+          "agents.mcp-http-transport.session-termination",
+          SESSION_TERMINATION_TIMEOUT_MS,
+        ),
+      ),
     });
     void response.body?.cancel().catch(() => undefined);
     if (!response.ok && response.status !== 404 && response.status !== 405) {

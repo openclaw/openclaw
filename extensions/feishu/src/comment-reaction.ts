@@ -5,7 +5,6 @@ import { encodeQuery, formatFeishuApiError } from "./comment-shared.js";
 import { parseFeishuCommentTarget, type CommentFileType } from "./comment-target.js";
 
 const COMMENT_TYPING_REACTION_TYPE = "Typing";
-const COMMENT_REACTION_TIMEOUT_MS = 30_000;
 const activeCommentTypingReactions = new Set<string>();
 
 function buildCommentTypingReactionKey(params: {
@@ -43,7 +42,6 @@ async function requestCommentTypingReactionWithClient(params: {
         reply_id: params.replyId,
         reaction_type: COMMENT_TYPING_REACTION_TYPE,
       },
-      timeout: COMMENT_REACTION_TIMEOUT_MS,
     });
     if (response.code === 0) {
       return true;

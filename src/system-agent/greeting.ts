@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SystemAgentChatQuestion } from "../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { CONFIG_AUDIT_SCOPE, type ConfigAuditRecord } from "../config/io.audit.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { HealthSummary } from "../gateway/health/types.js";
 import { getHealthCache } from "../gateway/server/health-state.js";
 import {
@@ -296,7 +297,10 @@ async function resolveUncachedSystemAgentGreeting(params: {
   cacheKey: object;
   at: number;
 }): Promise<string> {
-  const timeoutMs = SYSTEM_AGENT_GREETING_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutMs(
+    "system-agent.system-agent-greeting",
+    SYSTEM_AGENT_GREETING_TIMEOUT_MS,
+  );
   let plan: SystemAgentGreetingPlan | null;
   try {
     plan = await raceWithTimeout(

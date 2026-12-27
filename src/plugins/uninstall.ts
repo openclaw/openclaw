@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { isMissingPathError } from "../infra/errno.js";
@@ -523,7 +524,10 @@ export async function applyPluginUninstallDirectoryRemoval(
       ]),
       {
         cwd: removal.cleanup.npmRoot,
-        timeoutMs: 300_000,
+        timeoutMs: resolveTimeoutMs(
+          "plugins.uninstall.apply-plugin-uninstall-directory-removal",
+          300_000,
+        ),
         env: createSafeNpmInstallEnv(process.env, {
           legacyPeerDeps: true,
           npmConfigCwd: removal.cleanup.npmRoot,

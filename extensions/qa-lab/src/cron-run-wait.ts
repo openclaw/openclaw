@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 
 type QaCronRunLogEntry = {
   ts?: number;
@@ -26,11 +26,12 @@ export async function waitForCronRunCompletion(params: {
   intervalMs?: number;
   gatewayCallTimeoutMs?: number;
 }) {
-  const timeoutMs = params.timeoutMs ?? 90_000;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.cron.run-completion", 90_000);
   const intervalMs = resolveTimerTimeoutMs(params.intervalMs ?? 1_000, 1_000, 0);
   const gatewayCallTimeoutMs = resolveTimerTimeoutMs(
-    params.gatewayCallTimeoutMs ?? 30_000,
-    30_000,
+    params.gatewayCallTimeoutMs,
+    resolveTimeoutMs("plugin.qa-lab.cron.runs-request", 30_000),
     1,
   );
   const startedAt = Date.now();

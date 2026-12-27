@@ -1,5 +1,6 @@
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fileExists,
   isPrivateNetworkAllowedByPolicy,
@@ -122,7 +123,10 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   opts.signal?.throwIfAborted();
   const atomic = opts.ref !== undefined;
   const armId = bumpUploadArmId();
-  const timeout = normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS);
+  const timeout = normalizeTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
+  );
   const controller = new AbortController();
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
@@ -277,7 +281,10 @@ export async function armDialogViaPlaywright(
   },
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
-  const timeout = normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS);
+  const timeout = normalizeTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
+  );
   if (opts.assertCurrent) {
     await assertInteractionCurrent(opts);
   }
@@ -317,7 +324,10 @@ export async function waitForDownloadViaPlaywright(
 ): Promise<BrowserDownloadResult> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
-  const timeout = normalizeTimeoutMs(opts.timeoutMs, 120_000);
+  const timeout = normalizeTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.browser.download", 120_000),
+  );
   const navigationPolicy = interactionNavigationPolicy(opts);
   const policyDenial = new AbortController();
   const signal = opts.signal
@@ -403,7 +413,10 @@ export async function downloadViaPlaywright(
   }
   const state = ensurePageState(page);
   restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
-  const timeout = normalizeTimeoutMs(opts.timeoutMs, 120_000);
+  const timeout = normalizeTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.browser.download", 120_000),
+  );
 
   const ref = requireRef(opts.ref);
   const outPath = readNonBlankString(opts.path);
@@ -500,7 +513,10 @@ export async function downloadCurrentDocumentViaPlaywright(
       await assertInteractionCurrent(opts);
       assertCurrentDocument();
     }
-    const timeout = normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS);
+    const timeout = normalizeTimeoutMs(
+      opts.timeoutMs,
+      resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
+    );
     const capture = createExplicitDownloadCapture({
       page,
       state: ensurePageState(page),

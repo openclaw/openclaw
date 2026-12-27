@@ -18,6 +18,7 @@ import {
   resolveNewStateDir,
   resolveStateDir,
 } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { decodeShellText } from "../infra/command-explainer/shell-text.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
@@ -1016,7 +1017,10 @@ async function readLegacySystemdGatewayTarget(
   target: SystemdServiceReadTarget,
   options?: SystemdDiscoveryOptions,
 ): Promise<SystemdServiceReadTarget | null> {
-  const timeoutMs = options?.checkDeadline?.() ?? options?.timeoutMs ?? 5000;
+  const timeoutMs =
+    options?.checkDeadline?.() ??
+    options?.timeoutMs ??
+    resolveTimeoutMs("daemon.systemd-scope.legacy-systemd-gateway-target", 5000);
   const now = getServiceInspectionClock();
   const deadline = now() + timeoutMs;
   const location = await readSystemdServiceCommandLocation(

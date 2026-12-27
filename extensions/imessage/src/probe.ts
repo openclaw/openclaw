@@ -1,5 +1,7 @@
 import path from "node:path";
 import type { BaseProbeResult } from "openclaw/plugin-sdk/channel-contract";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -31,6 +33,7 @@ export type IMessageProbe = BaseProbeResult & {
 };
 
 export type IMessageProbeOptions = {
+  cfg?: OpenClawConfig;
   cliPath?: string;
   dbPath?: string;
   remoteHost?: string;
@@ -233,7 +236,11 @@ export async function probeIMessage(
   timeoutMs?: number,
   opts: IMessageProbeOptions = {},
 ): Promise<IMessageProbe> {
-  const cfg = opts.cliPath || opts.dbPath ? undefined : await captureRuntimeConfigAsyncReader()();
+  const cfg =
+    opts.cliPath || opts.dbPath
+      ? undefined
+      : (opts.cfg ?? (await captureRuntimeConfigAsyncReader()()));
+  const timeoutConfig = opts.cfg ?? cfg;
   const explicitCliPath = opts.cliPath?.trim() || cfg?.channels?.imessage?.cliPath?.trim();
   const cliPath = explicitCliPath || "imsg";
   const dbPath = opts.dbPath?.trim() || cfg?.channels?.imessage?.dbPath?.trim();
@@ -242,7 +249,9 @@ export async function probeIMessage(
     remoteHost: opts.remoteHost ?? cfg?.channels?.imessage?.remoteHost,
   });
   const effectiveTimeout =
-    timeoutMs ?? cfg?.channels?.imessage?.probeTimeoutMs ?? DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS;
+    timeoutMs ??
+    timeoutConfig?.channels?.imessage?.probeTimeoutMs ??
+    resolveTimeoutMs("plugin.imessage.probe", DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS, timeoutConfig);
 
   if (
     (opts.platform ?? process.platform) !== "darwin" &&
@@ -283,6 +292,7 @@ export async function probeIMessage(
   });
 
   const client = await createIMessageRpcClient({
+    ...(timeoutConfig ? { timeouts: timeoutConfig.timeouts } : {}),
     cliPath,
     dbPath,
     remoteHost,

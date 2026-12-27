@@ -1,6 +1,8 @@
 import type { GroupMetadata, WASocket, WAMessageKey, proto } from "baileys";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { getChildLogger, info } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -27,10 +29,7 @@ import {
   WhatsAppAuthUnstableError,
 } from "./session.js";
 import { closeWhatsAppSocketAndWait } from "./socket-close.js";
-import {
-  DEFAULT_WHATSAPP_SOCKET_TIMING,
-  type WhatsAppSocketTimingOptions,
-} from "./socket-timing.js";
+import { resolveWhatsAppSocketTiming, type WhatsAppSocketTimingOptions } from "./socket-timing.js";
 
 const LOGGED_OUT_STATUS = 401;
 const POST_PAIRING_RESTART_STATUS = 515;
@@ -224,6 +223,7 @@ export async function waitForWhatsAppLoginResult(params: {
   verbose: boolean;
   runtime: RuntimeEnv;
   waitForConnection?: typeof waitForWaConnection;
+  cfg?: OpenClawConfig;
   socketTiming?: WhatsAppSocketTimingOptions;
   onQr?: (qr: string) => void;
   onSocketReplaced?: (sock: WaSocket) => void;
@@ -242,6 +242,7 @@ export async function waitForWhatsAppLoginResult(params: {
     try {
       currentSock = await createWaSocket(false, params.verbose, {
         authDir: params.authDir,
+        cfg: params.cfg,
         ...params.socketTiming,
         onQr: params.onQr,
         beforeCredentialPersistence: params.beforeCredentialPersistence,
@@ -395,6 +396,7 @@ export class WhatsAppConnectionController {
       abortSignal?: AbortSignal;
       sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
       isNonRetryableStatus?: (statusCode: unknown) => boolean;
+      cfg?: OpenClawConfig;
       socketTiming?: WhatsAppSocketTimingOptions;
     },
   ) {
@@ -404,7 +406,7 @@ export class WhatsAppConnectionController {
     this.sleep = params.sleep ?? sleepWithAbort;
     this.isNonRetryableStatus = params.isNonRetryableStatus ?? (() => false);
     this.socketTiming = {
-      ...DEFAULT_WHATSAPP_SOCKET_TIMING,
+      ...resolveWhatsAppSocketTiming(undefined, params.cfg),
       ...params.socketTiming,
     };
     this.socketRef = { current: null };
@@ -545,6 +547,7 @@ export class WhatsAppConnectionController {
     try {
       sock = await createWaSocket(false, this.params.verbose, {
         authDir: this.authDir,
+        cfg: this.params.cfg,
         ...this.socketTiming,
         ...(params.getMessage ? { getMessage: params.getMessage } : {}),
         ...(params.cachedGroupMetadata ? { cachedGroupMetadata: params.cachedGroupMetadata } : {}),
@@ -767,11 +770,15 @@ export class WhatsAppConnectionController {
     clearInterval(connection.heartbeat ?? undefined);
     clearInterval(connection.watchdogTimer ?? undefined);
     if (connection.backgroundTasks.size > 0) {
-      await raceWithTimeout(Promise.allSettled(connection.backgroundTasks), 15_000, () => {
-        getChildLogger({ module: "whatsapp" }).warn(
-          "Last-route writes timed out; continuing teardown",
-        );
-      });
+      await raceWithTimeout(
+        Promise.allSettled(connection.backgroundTasks),
+        resolveTimeoutMs("plugin.whatsapp.last-route-drain", 15_000, this.params.cfg),
+        () => {
+          getChildLogger({ module: "whatsapp" }).warn(
+            "Last-route writes timed out; continuing teardown",
+          );
+        },
+      );
       connection.backgroundTasks.clear();
     }
     try {
@@ -819,10 +826,18 @@ export class WhatsAppConnectionController {
 
   private async finishSocketCleanup(cleanup: WhatsAppSocketCleanup): Promise<void> {
     if (!cleanup.socketClosed) {
-      await closeWhatsAppSocketAndWait(cleanup.sock, "OpenClaw WhatsApp socket close");
+      await closeWhatsAppSocketAndWait(
+        cleanup.sock,
+        "OpenClaw WhatsApp socket close",
+        this.params.cfg,
+      );
       cleanup.socketClosed = true;
     }
-    const queueResult = await waitForCredsSaveQueueWithTimeout(this.authDir);
+    const queueResult = await waitForCredsSaveQueueWithTimeout(
+      this.authDir,
+      undefined,
+      this.params.cfg,
+    );
     if (queueResult === "timed_out") {
       throw new Error("WhatsApp credential persistence did not drain before owner release");
     }
@@ -867,6 +882,7 @@ export class WhatsAppConnectionController {
         const ownerLease = await acquireWhatsAppGatewayConnectionOwner(
           this.authDir,
           this.ownerAcquireAbortController.signal,
+          this.params.cfg,
         );
         try {
           if (this.shuttingDown) {

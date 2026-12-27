@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compareOpenClawVersions } from "../config/version.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
@@ -116,7 +117,10 @@ export async function refreshRemoteModelCatalog(params: {
     const fetchParams = {
       url,
       init: { headers },
-      timeoutMs: REMOTE_MODEL_CATALOG_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "model-catalog.remote-refresh.remote-model-catalog",
+        REMOTE_MODEL_CATALOG_TIMEOUT_MS,
+      ),
       signal: params.signal,
       auditContext: "remote-model-catalog",
     } as const;

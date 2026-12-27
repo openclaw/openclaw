@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import {
@@ -92,7 +93,9 @@ async function stopRevokedPrivateContainer(
   if (privateContainers.get(key) !== container || !container.revoked) {
     return false;
   }
-  const signal = AbortSignal.timeout(30_000);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs("agents.container-lifecycle.stop-revoked-private-container", 30_000),
+  );
   const killed = await execContainer(engine, ["kill", container.id], {
     allowFailure: true,
     signal,

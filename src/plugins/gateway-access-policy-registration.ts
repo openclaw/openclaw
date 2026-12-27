@@ -1,5 +1,6 @@
 import { types } from "node:util";
 import type { GatewayOperatorAccessCause } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import {
@@ -162,7 +163,7 @@ export function bindPluginGatewayAccessPolicy(
                     stopReason: "access-removed",
                   }),
                 ),
-                30_000,
+                resolveTimeoutMs("plugins.gateway-access-policy-registration", 30_000),
                 "Gateway access-grant Stop deadline elapsed",
               );
             } catch (error) {

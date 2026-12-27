@@ -1,8 +1,10 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   MAX_DATE_TIMESTAMP_MS,
   resolveDateTimestampMs,
   resolveExpiresAtMsFromDurationSeconds,
+  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { waitForLocalOAuthCallback } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -21,7 +23,6 @@ const GOOGLE_MEET_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_MEET_TOKEN_HOST = "oauth2.googleapis.com";
 const GOOGLE_MEET_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
 const GOOGLE_OAUTH_TOKEN_JSON_MAX_BYTES = 256 * 1024;
-const GOOGLE_OAUTH_REQUEST_TIMEOUT_MS = 30_000;
 const GOOGLE_MEET_SCOPES = [
   "https://www.googleapis.com/auth/meetings.space.created",
   "https://www.googleapis.com/auth/meetings.space.readonly",
@@ -72,7 +73,10 @@ type GoogleTokenPayload = {
   token_type?: string;
 };
 
-async function executeGoogleTokenRequest(body: URLSearchParams) {
+async function executeGoogleTokenRequest(
+  body: URLSearchParams,
+  cfg?: Pick<OpenClawConfig, "timeouts">,
+) {
   const refreshing = body.get("grant_type") === "refresh_token";
   let dispatched = false;
   const { response, release } = await fetchWithSsrFGuard({
@@ -90,7 +94,7 @@ async function executeGoogleTokenRequest(body: URLSearchParams) {
     },
     policy: { allowedHostnames: [GOOGLE_MEET_TOKEN_HOST] },
     auditContext: "google-meet.oauth.token",
-    timeoutMs: GOOGLE_OAUTH_REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.google-meet.oauth.token-request", 30_000, cfg),
   }).catch((cause: unknown) => {
     if (!refreshing) {
       throw cause;
@@ -209,6 +213,7 @@ export async function exchangeGoogleMeetAuthCode(params: {
   clientSecret?: string;
   code: string;
   verifier: string;
+  fullConfig?: Pick<OpenClawConfig, "timeouts">;
 }) {
   return await executeGoogleTokenRequest(
     tokenRequestBody({
@@ -219,6 +224,7 @@ export async function exchangeGoogleMeetAuthCode(params: {
       redirect_uri: GOOGLE_MEET_REDIRECT_URI,
       code_verifier: params.verifier,
     }),
+    params.fullConfig,
   );
 }
 
@@ -226,6 +232,7 @@ export async function refreshGoogleMeetAccessToken(params: {
   clientId: string;
   clientSecret?: string;
   refreshToken: string;
+  fullConfig?: Pick<OpenClawConfig, "timeouts">;
 }) {
   return await executeGoogleTokenRequest(
     tokenRequestBody({
@@ -234,6 +241,7 @@ export async function refreshGoogleMeetAccessToken(params: {
       grant_type: "refresh_token",
       refresh_token: params.refreshToken,
     }),
+    params.fullConfig,
   );
 }
 

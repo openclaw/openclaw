@@ -5,6 +5,7 @@ import {
   isStandaloneRuntimeExecutable,
   resolveOpenClawCliInvocation,
 } from "../../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { DEFAULT_RELAY_TIMEOUT_MS } from "./native-hook-relay-constants.js";
 import type { NativeHookRelayEvent, NativeHookRelayProvider } from "./native-hook-relay-types.js";
@@ -55,7 +56,10 @@ export function buildNativeHookRelayCommandWithStateDatabase(params: {
   nice?: number | false;
   nodeExecutable?: string;
 }): string {
-  const timeoutMs = normalizePositiveInteger(params.timeoutMs, DEFAULT_RELAY_TIMEOUT_MS);
+  const timeoutMs = normalizePositiveInteger(
+    params.timeoutMs,
+    resolveTimeoutMs("agents.native-hook-relay", DEFAULT_RELAY_TIMEOUT_MS),
+  );
   const target = params.executable
     ? { executable: params.executable, kind: "cli" as const }
     : resolveNativeHookRelayExecutable();

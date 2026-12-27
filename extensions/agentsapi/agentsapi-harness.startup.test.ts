@@ -38,9 +38,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each(["reasoning update", "stream connection", "first event", "active native work"])(
-  "bounds resumed session startup at %s without discarding its binding",
-  async (phase) => {
+it.each([
+  { phase: "reasoning update", configured: 17_000, expected: 17_000 },
+  { phase: "stream connection", configured: 150_000, expected: 150_000 },
+  { phase: "first event", configured: undefined, expected: 120_000 },
+  { phase: "active native work", configured: -1, expected: 120_000 },
+])(
+  "bounds resumed session startup at $phase without discarding its binding",
+  async ({ phase, configured, expected }) => {
     await withPersistenceFixture("session-fixture", async (fixture) => {
       await fixture.run();
       const saved = await fixture.openStore().lookup(fixture.params.sessionId);
@@ -91,6 +96,12 @@ it.each(["reasoning update", "stream connection", "first event", "active native 
       const onAttemptAbort = vi.fn();
       const result = fixture.harness.runAttempt({
         ...fixture.params,
+        config: {
+          ...fixture.params.config,
+          ...(configured === undefined
+            ? {}
+            : { timeouts: { "plugin.agentsapi.startup": configured } }),
+        },
         runId: "resumed-stalled-turn",
         timeoutMs: 600_000,
         abortSignal: controller.signal,
@@ -98,7 +109,9 @@ it.each(["reasoning update", "stream connection", "first event", "active native 
       });
       try {
         const signal = await blocked.promise;
-        await vi.advanceTimersByTimeAsync(120_000);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
         expect(signal.aborted).toBe(phase !== "active native work");
         if (phase === "active native work") {
           controller.abort();

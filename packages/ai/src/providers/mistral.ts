@@ -11,6 +11,7 @@ import { ReasoningEffort$inboundSchema } from "@mistralai/mistralai/models/compo
 import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
@@ -102,8 +103,14 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
     try {
       const apiKey = requireApiKey(model.provider, options?.apiKey);
 
+      const host = getAiTransportHost();
+      const requestedTimeoutMs = options?.timeoutMs ?? host.resolveModelRequestTimeoutMs(model);
+      const timeoutMs =
+        requestedTimeoutMs ?? resolvePackageTimeoutMs("ai.mistral-sdk-request", 300_000);
       const boundedFetcher = createBoundedMistralFetcher(
-        getAiTransportHost().buildModelFetch(model) ?? fetch,
+        (requestedTimeoutMs === undefined
+          ? host.buildModelFetch(model)
+          : host.buildModelFetch(model, requestedTimeoutMs)) ?? fetch,
       );
       let mistralResponse: Response | undefined;
       let reportedResponse: Response | undefined;
@@ -119,6 +126,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         apiKey,
         serverURL: model.baseUrl,
         httpClient,
+        timeoutMs,
         retryConfig: { strategy: "none" },
       });
 

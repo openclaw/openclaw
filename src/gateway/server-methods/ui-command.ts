@@ -17,6 +17,7 @@ import {
   getGatewayToolCallerIdentity,
   resolveGatewayPersonalToolParticipant,
 } from "../../agents/tools/gateway-caller-context.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
@@ -54,7 +55,10 @@ function waitForPresentation(
         reason,
       });
     const disconnected = () => unverified("client-disconnected");
-    const timer = setTimeout(() => unverified("client-timeout"), PRESENTATION_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => unverified("client-timeout"),
+      resolveTimeoutMs("gateway.ui-command.presentation", PRESENTATION_TIMEOUT_MS),
+    );
     presentations.set(requestId, { recipient, portalId, finish });
     recipient.connectionSignal?.addEventListener("abort", disconnected, { once: true });
   });

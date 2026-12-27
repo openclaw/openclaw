@@ -1,3 +1,7 @@
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/frame-guards.js";
@@ -6,7 +10,11 @@ import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { CallGatewayBaseOptions } from "./call-options.js";
 import { MODEL_RUN_OUTPUT } from "./events.js";
 
-export function resolveGatewayCallTimeout(timeoutValue: unknown): {
+export function resolveGatewayCallTimeout(
+  timeoutValue: unknown,
+  configuredTimeoutMs?: number,
+  fallbackMs = 10_000,
+): {
   timeoutMs: number | null;
   startupTimeoutMs: number;
   safeTimerTimeoutMs: number;
@@ -17,14 +25,16 @@ export function resolveGatewayCallTimeout(timeoutValue: unknown): {
   const resolvedHandshakeTimeoutMs = hasEnvHandshakeTimeout
     ? resolvePreauthHandshakeTimeoutMs()
     : undefined;
-  const defaultTimeoutMs =
-    typeof resolvedHandshakeTimeoutMs === "number" && resolvedHandshakeTimeoutMs > 10_000
-      ? resolvedHandshakeTimeoutMs
-      : 10_000;
+  const configured = asSafeIntegerInRange(configuredTimeoutMs, {
+    min: 1,
+    max: MAX_TIMER_TIMEOUT_MS,
+  });
+  const defaultTimeoutMs = Math.max(configured ?? fallbackMs, resolvedHandshakeTimeoutMs ?? 0);
   const explicitTimeoutMs =
     typeof timeoutValue === "number" && Number.isFinite(timeoutValue) ? timeoutValue : undefined;
   const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
-  const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
+  const timeoutMs =
+    timeoutValue === null ? null : (explicitTimeoutMs ?? configured ?? defaultTimeoutMs);
   const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
   return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
 }

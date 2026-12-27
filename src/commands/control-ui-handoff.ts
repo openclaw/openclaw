@@ -2,6 +2,7 @@ import type { PeerCertificate } from "node:tls";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveGatewayPort } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayTlsConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayInteractiveSurfaceAuth } from "../gateway/auth-surface-resolution.js";
@@ -164,7 +165,10 @@ export async function waitForControlUiDocument(params: {
   onPending?: () => void;
   signal?: AbortSignal;
 }): Promise<ControlUiDocumentReadiness> {
-  const deadline = monotonicNow() + (params.timeoutMs ?? CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS);
+  const deadline =
+    monotonicNow() +
+    (params.timeoutMs ??
+      resolveTimeoutMs("infra.control-ui-assets-build", CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS));
   let tlsFingerprint: string | undefined;
   let tlsConnect: Record<string, unknown> | undefined;
 
@@ -201,7 +205,13 @@ export async function waitForControlUiDocument(params: {
       configuredLocalOriginBaseUrl: origin,
       policy: { allowedOrigins: [origin] },
       maxRedirects: 0,
-      timeoutMs: Math.min(CONTROL_UI_DOCUMENT_REQUEST_TIMEOUT_MS, remainingMs),
+      timeoutMs: Math.min(
+        resolveTimeoutMs(
+          "commands.control-ui-document-request",
+          CONTROL_UI_DOCUMENT_REQUEST_TIMEOUT_MS,
+        ),
+        remainingMs,
+      ),
       capture: false,
       auditContext: "gateway-control-ui-readiness",
       ...(tlsConnect ? { dispatcherPolicy: { mode: "direct" as const, connect: tlsConnect } } : {}),
@@ -252,7 +262,10 @@ export async function waitForControlUiDocument(params: {
                   const snippet = await readResponseTextSnippet(diagnostic.response, {
                     maxBytes: CONTROL_UI_DOCUMENT_ERROR_MAX_BYTES,
                     maxChars: CONTROL_UI_DOCUMENT_ERROR_MAX_BYTES,
-                    timeoutMs: CONTROL_UI_DOCUMENT_REQUEST_TIMEOUT_MS,
+                    timeoutMs: resolveTimeoutMs(
+                      "commands.control-ui-document-request",
+                      CONTROL_UI_DOCUMENT_REQUEST_TIMEOUT_MS,
+                    ),
                   }).catch(() => undefined);
                   detail = snippet ? sanitizeTerminalText(snippet) : undefined;
                 }

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { isWSL } from "../infra/wsl.js";
@@ -46,7 +47,7 @@ export const SYSTEMD_SERVICE_AUDIT_CODES = {
   systemdExecDelegation: "systemd-exec-delegation",
 } as const;
 
-const SYSTEMD_AUDIT_TIMEOUT_MS = 10_000;
+const getSystemdAuditTimeoutMs = () => resolveTimeoutMs("daemon.systemd-audit", 10_000);
 
 type UnitDirective = { section: string; key: string; value: string };
 
@@ -294,7 +295,7 @@ export async function auditSystemdUnit(
         "--property",
         "After,Wants,RestartUSec,KillMode,LoadState,ActiveState,TimeoutStopUSec,ControlGroup,Delegate,DelegateSubgroup",
       ],
-      timeoutMs && timeoutMs > 0 ? timeoutMs : SYSTEMD_AUDIT_TIMEOUT_MS,
+      timeoutMs && timeoutMs > 0 ? timeoutMs : getSystemdAuditTimeoutMs(),
     ),
   );
   const entries = manager.code === 0 ? parseKeyValueOutput(manager.stdout, "=") : undefined;
@@ -383,7 +384,7 @@ export async function auditSystemdUnit(
       execSystemctl(
         ["show", managerUnit, "--no-page", "--property", "LoadState,TimeoutStopUSec"],
         env,
-        timeoutMs && timeoutMs > 0 ? timeoutMs : SYSTEMD_AUDIT_TIMEOUT_MS,
+        timeoutMs && timeoutMs > 0 ? timeoutMs : getSystemdAuditTimeoutMs(),
       ),
     ).catch(() => undefined);
     const hostEntries = host?.code === 0 ? parseKeyValueOutput(host.stdout, "=") : undefined;

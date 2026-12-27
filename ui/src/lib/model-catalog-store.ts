@@ -135,7 +135,11 @@ export async function loadModelCatalog(
   const key = modelCatalogKey(params);
   if (!params.refresh) {
     const snapshot = modelCatalogCache.get(client)?.snapshot;
-    if (snapshot && (timeoutMs == null || timeoutMs >= 1_000) && snapshot.matches(params, key)) {
+    if (
+      snapshot &&
+      (timeoutMs == null || timeoutMs >= snapshot.timeoutMs) &&
+      snapshot.matches(params, key)
+    ) {
       // Short URLs acquire their scope from publication; the lookup below still
       // requires the exact projection before reusing its result.
       await racePromiseWithAbortSignal(snapshot.promise, signal, (aborted) => aborted.reason);

@@ -10,6 +10,8 @@ import type {
 import type { EventCreateParams } from "openai/resources/beta/agents/sessions/events";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { responseWithRelease } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveProviderRequestHeaders } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
@@ -157,12 +159,15 @@ export class AgentsApiClient {
   constructor(
     apiKey: string,
     private readonly assertCurrent: () => void,
+    config?: OpenClawConfig,
     assertRequestCurrent: () => void = assertCurrent,
   ) {
+    const timeout = resolveTimeoutMs("plugin.agentsapi.http-request", 0, config) || undefined;
     const agents = new OpenAI({
       apiKey,
       baseURL: null,
       maxRetries: 0,
+      timeout: timeout ?? OpenAI.DEFAULT_TIMEOUT,
       defaultHeaders: {
         Authorization: `Bearer ${apiKey}`,
         "OpenAI-Organization": null,
@@ -181,6 +186,10 @@ export class AgentsApiClient {
           url,
           init: { ...init, headers: omitNullRequestHeaders(headers) },
           signal: init?.signal ?? undefined,
+          ...(timeout && {
+            streamTimeoutMs: timeout,
+            dispatcherPolicy: { mode: "direct", connect: { timeout } },
+          }),
           beforeRequest: assertRequestCurrent,
         });
         const response = responseWithRelease(guarded.response, guarded.release);

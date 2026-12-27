@@ -346,6 +346,7 @@ export function createSlackReplyDeliveryPlan(params: {
 }
 
 export async function deliverSlackSlashReplies(params: {
+  cfg?: OpenClawConfig;
   replies: ReplyPayload[];
   respond: SlackRespondFn;
   ephemeral: boolean;
@@ -559,7 +560,7 @@ export async function deliverSlackSlashReplies(params: {
   ) => {
     for (const message of messages) {
       const response = await respond(message);
-      if (await isSlackInvalidBlocksResponse(response)) {
+      if (await isSlackInvalidBlocksResponse(response, params.cfg)) {
         throw new Error("Slack rejected the native-data fallback blocks with invalid_blocks.");
       }
       onVisible();
@@ -593,7 +594,7 @@ export async function deliverSlackSlashReplies(params: {
         let rejectedNativeBlocks = false;
         try {
           const response = await respond(planned.message);
-          rejectedNativeBlocks = await isSlackInvalidBlocksResponse(response);
+          rejectedNativeBlocks = await isSlackInvalidBlocksResponse(response, params.cfg);
           if (!rejectedNativeBlocks) {
             markVisible();
           }

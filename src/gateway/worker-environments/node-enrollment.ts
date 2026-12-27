@@ -2,6 +2,7 @@ import os from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isLinkLocalIpAddress, isUnspecifiedIpAddress } from "@openclaw/net-policy/ip";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
@@ -31,10 +32,7 @@ import {
 } from "./bootstrap-timeouts.js";
 import type { DeviceWorkerAvailability } from "./device-provider.js";
 import type { NodeBootstrapArtifact } from "./node-bootstrap-artifact-contract.js";
-import {
-  DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
-  BUNDLE_NODE_TOOLCHAIN_SETUP_SH,
-} from "./node-toolchain.js";
+import { createNodeToolchainSetup } from "./node-toolchain.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 import type { WorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
 
@@ -210,10 +208,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       buildId: prepared.artifact.buildId,
       manifestSha256: prepared.artifact.manifestSha256,
       enabledPluginIds: prepared.artifact.enabledPluginIds,
-      linuxToolchainSetup:
-        prepared.artifact.install === "bundle"
-          ? BUNDLE_NODE_TOOLCHAIN_SETUP_SH
-          : DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
+      linuxToolchainSetup: createNodeToolchainSetup(prepared.artifact.install !== "bundle"),
       ...(prepared.installLock
         ? {
             installLock: grantArtifact(
@@ -361,7 +356,9 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
         displayName: truncateUtf16Safe(`Cloud worker ${owner.profileId}`, 64),
         signal: enrollmentSignal,
         waitForDeviceId: async () => {
-          const deadline = Date.now() + NODE_ENROLLMENT_TIMEOUT_MS;
+          const deadline =
+            Date.now() +
+            resolveTimeoutMs("gateway.bootstrap.node-enrollment", NODE_ENROLLMENT_TIMEOUT_MS);
           while (Date.now() < deadline) {
             enrollmentSignal.throwIfAborted();
             const live = options.store.get(owner.environmentId);

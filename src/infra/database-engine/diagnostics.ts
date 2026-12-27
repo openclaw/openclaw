@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { hasErrnoCode } from "../errno.js";
 import { parseGatewayLockPayload } from "../gateway-lock-payload.js";
 import { decodeGatewayOwnerLease } from "../gateway-owner-lease.read.js";
@@ -160,7 +161,10 @@ async function inspectPostgres(
           await client.query(success ? "COMMIT" : "ROLLBACK");
         }
       },
-      { connectionTimeoutMillis: 3_000, query_timeout: 3_000 },
+      {
+        connectionTimeoutMillis: resolveTimeoutMs("infra.diagnostics.connection", 3_000),
+        query_timeout: resolveTimeoutMs("infra.diagnostics.query", 3_000),
+      },
     );
   } catch {
     if (result.connectivity === "reachable") {

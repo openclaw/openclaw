@@ -7,6 +7,7 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveConfiguredMcpTransport } from "../config/mcp-config-normalize.js";
 import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { McpConfig } from "../config/types.mcp.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
@@ -48,7 +49,8 @@ export type ResolvedHttpMcpTransportConfig = ResolvedBaseMcpTransportConfig & {
 type ResolvedMcpTransportConfig = ResolvedStdioMcpTransportConfig | ResolvedHttpMcpTransportConfig;
 
 const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
-const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const getDefaultRequestTimeoutMs = () =>
+  resolveTimeoutMs("agents.mcp-transport-config.request", 60_000);
 const MAX_WARNED_DROPPED_STDIO_ENV_KEYS = 4096;
 const warnedDroppedStdioEnvKeys = createDedupeCache({
   ttlMs: 0,
@@ -68,11 +70,11 @@ function warnDroppedStdioEnvOnce(serverName: string, key: string): void {
 
 export function resolveMcpRequestTimeoutMs(
   rawServer: unknown,
-  fallbackMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  fallbackMs = getDefaultRequestTimeoutMs(),
 ): number {
   return (
     clampPositiveTimerTimeoutMs(asOptionalObjectRecord(rawServer)?.requestTimeoutMs) ??
-    resolvePositiveTimerTimeoutMs(fallbackMs, DEFAULT_REQUEST_TIMEOUT_MS)
+    resolvePositiveTimerTimeoutMs(fallbackMs, getDefaultRequestTimeoutMs())
   );
 }
 
@@ -104,7 +106,7 @@ export function resolveMcpTransportConfig(
   const common = () => ({
     connectionTimeoutMs: resolvePositiveTimerTimeoutMs(
       record?.connectionTimeoutMs,
-      DEFAULT_CONNECTION_TIMEOUT_MS,
+      resolveTimeoutMs("agents.mcp-transport-config.connection", DEFAULT_CONNECTION_TIMEOUT_MS),
     ),
     requestTimeoutMs: resolveMcpRequestTimeoutMs(rawServer),
     supportsParallelToolCalls: record?.supportsParallelToolCalls === true,

@@ -11,6 +11,7 @@ import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { resolveSubprocessExitCode } from "../cli/subprocess-exit-code.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding, HealthFindingSeverity } from "../flows/health-checks.js";
@@ -73,7 +74,10 @@ async function confirmAutomaticUpdateTriage(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(), 30_000);
+  const timer = setTimeout(
+    () => timeout.abort(),
+    resolveTimeoutMs("commands.triage.confirm-automatic-update-triage", 30_000),
+  );
   let answer: boolean | symbol;
   try {
     answer = await confirm({
@@ -110,12 +114,12 @@ async function collectTriageBundle(
     const result = await writeDiagnosticSupportExport({
       readHealthSnapshot: async () =>
         await callGatewayFromCliWithTransport("health", rpc, undefined, {
-          defaultTimeoutMs: 3000,
+          defaultTimeoutMs: resolveTimeoutMs("commands.triage.health-snapshot", 3000),
           sharedStateMode: "read-only",
         }),
       readGatewayCapabilities: async () =>
         await callGatewayFromCliWithTransport("diagnostics.capabilities", rpc, undefined, {
-          defaultTimeoutMs: 3000,
+          defaultTimeoutMs: resolveTimeoutMs("commands.triage.gateway-capabilities", 3000),
           sharedStateMode: "read-only",
         }),
       readStatusSnapshot: isDefaultInstallIdentity(redaction.env)
@@ -475,7 +479,7 @@ async function runTriage(
             env: targetEnv,
             signal: options.recovery?.signal,
             ...agentOptions,
-            timeoutMs: 10_000,
+            timeoutMs: resolveTimeoutMs("commands.triage", 10_000),
             killProcessTree: true,
             outputCapture: "tail",
             maxOutputBytes: 64 * 1024,

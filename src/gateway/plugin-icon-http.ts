@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import pLimit from "p-limit";
 import { startsWithSvgRootElement } from "../../packages/gateway-protocol/src/svg-image.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import {
@@ -211,9 +212,18 @@ async function loadCatalogIcon(params: {
       maxBytes: params.maxBytes ?? PLUGIN_ICON_MAX_BYTES,
       maxRedirects: PLUGIN_ICON_MAX_REDIRECTS,
       requireHttps: params.requireHttps,
-      timeoutMs: PLUGIN_ICON_REQUEST_TIMEOUT_MS,
-      responseHeaderTimeoutMs: PLUGIN_ICON_REQUEST_TIMEOUT_MS,
-      readIdleTimeoutMs: PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "gateway.plugin-icon-http.plugin-icon-request",
+        PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+      ),
+      responseHeaderTimeoutMs: resolveTimeoutMs(
+        "gateway.plugin-icon-http.plugin-icon-request",
+        PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+      ),
+      readIdleTimeoutMs: resolveTimeoutMs(
+        "gateway.plugin-icon-http.plugin-icon-request",
+        PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+      ),
       ...(params.beforeRequest ? { beforeRequest: params.beforeRequest } : {}),
       requestInit: {
         ...(params.signal ? { signal: params.signal } : {}),
@@ -233,7 +243,12 @@ async function loadCatalogIcon(params: {
 }
 
 async function loadLinkFavicon(hostname: string): Promise<HttpImageRepresentation | null> {
-  const signal = AbortSignal.timeout(PLUGIN_ICON_REQUEST_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs(
+      "gateway.plugin-icon-http.plugin-icon-request",
+      PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+    ),
+  );
   const beforeRequest = () => signal.throwIfAborted();
   const loadIcon = (iconUrl: string) =>
     loadCatalogIcon({
@@ -292,7 +307,10 @@ async function loadPluginIcon(
         const value = await fetchClawHubJson<unknown>({
           ...source,
           skipAuth: true,
-          timeoutMs: PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "gateway.plugin-icon-http.plugin-icon-request",
+            PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+          ),
           path: `/api/v1/packages/${encodeURIComponent(source.packageName)}`,
           retryTransientReads: false,
         });

@@ -8,10 +8,10 @@ extension OpenClawClientDatabases {
     static let historyPageCacheFilename = "gateway-history-pages.sqlite"
     static let historyPageDatabaseBytes = 32 * 1024 * 1024
 
-    static func openHistoryPageCache(at url: URL) throws -> DatabaseQueue {
+    static func openHistoryPageCache(at url: URL, defaults: UserDefaults = .standard) throws -> DatabaseQueue {
         var configuration = Configuration()
         configuration.label = "OpenClaw.gateway-history-pages"
-        configuration.busyMode = .timeout(5)
+        configuration.busyMode = .timeout(self.busyTimeout(defaults: defaults))
         configuration.prepareDatabase { db in
             try db.execute(sql: "PRAGMA secure_delete = ON")
         }

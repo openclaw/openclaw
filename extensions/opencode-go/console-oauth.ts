@@ -1,4 +1,5 @@
 import {
+  resolveTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
   positiveSecondsToSafeMilliseconds,
   resolveExpiresAtMsFromDurationMs,
@@ -49,7 +50,7 @@ async function postConsoleJson(
     },
     signal,
     beforeRequest,
-    timeoutMs: REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.opencode-go.console-oauth-request", REQUEST_TIMEOUT_MS),
     requireHttps: true,
     policy: { hostnameAllowlist: ["opencode.ai"] },
     auditContext: `opencode-go.console-oauth.${endpoint}`,

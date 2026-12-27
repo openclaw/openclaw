@@ -622,7 +622,10 @@ stop_packaged_app_if_running() {
 
   echo "⏹  Stopping packaged OpenClaw bundle (${pids[*]})"
   kill "${pids[@]}" 2>/dev/null || true
-  for _ in $(seq 1 40); do
+  local attempt deadline=0
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then deadline="$(mac_app_poll_deadline macos.package-process-stop)"; fi
+  for ((attempt=0; deadline || attempt < 40; attempt++)); do
+    if ((deadline)) && (($(mac_app_poll_remaining_ms "$deadline") <= 0)); then break; fi
     local alive=0
     for pid in "${pids[@]}"; do
       if kill -0 "$pid" 2>/dev/null; then
@@ -633,7 +636,10 @@ stop_packaged_app_if_running() {
     sleep 0.25
   done
   kill -KILL "${pids[@]}" 2>/dev/null || true
-  for _ in $(seq 1 20); do
+  deadline=0
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then deadline="$(mac_app_poll_deadline macos.package-process-reap)"; fi
+  for ((attempt=0; deadline || attempt < 20; attempt++)); do
+    if ((deadline)) && (($(mac_app_poll_remaining_ms "$deadline") <= 0)); then break; fi
     local alive=0
     for pid in "${pids[@]}"; do
       if kill -0 "$pid" 2>/dev/null; then

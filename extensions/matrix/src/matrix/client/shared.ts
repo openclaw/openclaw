@@ -6,6 +6,7 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { getMatrixRuntimeLifecycle, type MatrixRuntimeLifecycle } from "../../runtime.js";
 import type { CoreConfig } from "../../types.js";
@@ -17,7 +18,6 @@ import type { PreparedMatrixClientStorage } from "./create-client.js";
 import type { MatrixAuth } from "./types.js";
 
 const loadMatrixCreateClientDeps = createLazyRuntimeModule(() => import("./create-client.js"));
-const MATRIX_RETIREMENT_DRAIN_TIMEOUT_MS = 5_000;
 
 export type MatrixClientLeaseRole = "monitor" | "transient";
 export type MatrixClientReleaseMode = "stop" | "persist" | "discard";
@@ -49,6 +49,7 @@ type SharedMatrixClientLeaseState = {
 };
 
 type SharedMatrixClientState = {
+  cfg?: CoreConfig;
   client: MatrixClient;
   key: string;
   storageOwnerKey: string | null;
@@ -108,6 +109,7 @@ function buildSharedClientKey(auth: MatrixAuth): string {
 }
 
 async function createSharedMatrixClient(params: {
+  cfg?: CoreConfig;
   auth: MatrixAuth;
   timeoutMs?: number;
   lifecycle?: MatrixRuntimeLifecycle;
@@ -115,11 +117,12 @@ async function createSharedMatrixClient(params: {
 }): Promise<SharedMatrixClientState> {
   const { createMatrixClient } = await loadMatrixCreateClientDeps();
   const client = await createMatrixClient(
-    { ...params.auth, localTimeoutMs: params.timeoutMs },
+    { ...params.auth, cfg: params.cfg, localTimeoutMs: params.timeoutMs },
     params.preparedStorage,
   );
   return {
     client,
+    cfg: params.cfg,
     key: buildSharedClientKey(params.auth),
     storageOwnerKey: params.preparedStorage.storagePaths?.idbSnapshotPath ?? null,
     started: false,
@@ -248,6 +251,7 @@ async function resolveOpenSharedMatrixClientState(
     }
 
     const creationPromise = createSharedMatrixClient({
+      cfg: params.cfg,
       auth,
       timeoutMs: params.timeoutMs,
       lifecycle,
@@ -355,12 +359,13 @@ function forceReleaseLeases(state: SharedMatrixClientState, releasePromise: Prom
   state.noLeases.resolve();
 }
 
-function waitForRetirement(retirement: Promise<void>): Promise<void> {
+function waitForRetirement(retirement: Promise<void>, cfg?: CoreConfig): Promise<void> {
+  const timeoutMs = resolveTimeoutMs("plugin.matrix.shutdown", 5_000, cfg);
   return raceWithTimeout(
     retirement,
-    MATRIX_RETIREMENT_DRAIN_TIMEOUT_MS,
+    timeoutMs,
     () => {
-      throw new Error("Matrix client retirement did not settle within 5000ms");
+      throw new Error(`Matrix client retirement did not settle within ${timeoutMs}ms`);
     },
     { ref: false },
   );
@@ -372,7 +377,7 @@ function beginGenerationRetirement(params: {
 }): Promise<void> {
   const { state } = params;
   if (state.retirementPromise) {
-    return waitForRetirement(state.retirementPromise);
+    return waitForRetirement(state.retirementPromise, state.cfg);
   }
   state.phase = "retiring";
   if (state.leases.size === 0) {
@@ -432,7 +437,7 @@ function beginGenerationRetirement(params: {
     result.reject(state.poisonError);
   });
   abortTransientLeases(state);
-  return waitForRetirement(state.retirementPromise);
+  return waitForRetirement(state.retirementPromise, state.cfg);
 }
 
 function createSharedMatrixClientLease(

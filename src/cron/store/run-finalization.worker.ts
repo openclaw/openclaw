@@ -86,7 +86,7 @@ export function finalizeCronRunsInWorker(
             }
             const admissionDeferred = isDeferredCronAdmission(completed.job, completed);
             const storedJob = jobs.get(completed.jobId);
-            const timeoutMs = resolveCronJobTimeoutMs(completed.job);
+            const timeoutMs = resolveCronJobTimeoutMs(completed.job, policy.cronConfig);
             const remainingTimeoutMs =
               completed.remainingTimeoutMs ??
               (timeoutMs === undefined

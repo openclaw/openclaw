@@ -927,11 +927,12 @@ struct OnboardingView: View {
         openClawIDService: any OnboardingOpenClawIDService = OnboardingOpenClawIDSignInService(),
         // Nearby lists other computers; "On this Mac" already covers this Mac's own Gateway.
         discoveryModel: GatewayDiscoveryModel = GatewayDiscoveryModel(
-            localDisplayName: InstanceIdentity.displayName),
+            localDisplayName: InstanceIdentity.displayName,
+            timeoutOverride: AppTimeouts.overrideMilliseconds),
         aiSetupGateway: GatewayConnection = .shared,
         systemAgentDefaults: UserDefaults = AppDefaults.standard,
         aiSetupRouteIdentityProvider: (@MainActor () -> String?)? = nil,
-        configuredGatewayProbeTimeoutMs: Double = 15000,
+        configuredGatewayProbeTimeoutMs: Double = AppTimeouts.rpc("macos.onboarding.probe", default: 15000),
         gatewaySelectionPersister: (@MainActor () -> Bool)? = nil,
         dashboardHandoffOpener: @escaping @MainActor (OnboardingDashboardHandoff) -> Void = {
             switch $0 {

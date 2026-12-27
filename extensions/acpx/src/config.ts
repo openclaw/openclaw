@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatPluginConfigIssue } from "openclaw/plugin-sdk/extension-shared";
+import {
+  finiteSecondsToTimerSafeMilliseconds,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import {
   resolvePackageRuntimeProcessEntrypointUrl,
   resolveRuntimeWorkerArgv,
@@ -12,7 +17,7 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { splitCommandParts } from "./command-line.js";
-import { AcpxPluginConfigSchema } from "./config-schema.js";
+import { AcpxPluginConfigSchema, DEFAULT_ACPX_TIMEOUT_SECONDS } from "./config-schema.js";
 import type {
   AcpxPermissionMode,
   AcpxNonInteractivePermissionPolicy,
@@ -185,6 +190,18 @@ export function toAcpMcpServers(mcpServers: Record<string, McpServerConfig>) {
   }));
 }
 
+export function resolveAcpxOperationTimeoutMs(
+  rawConfig: unknown,
+  config?: Pick<OpenClawConfig, "timeouts">,
+): number {
+  const seconds = AcpxPluginConfigSchema.shape.timeoutSeconds.parse(
+    isRecord(rawConfig) ? rawConfig.timeoutSeconds : undefined,
+  );
+  return seconds === undefined
+    ? resolveTimeoutMs("plugin.acpx.runtime-operation", DEFAULT_ACPX_TIMEOUT_SECONDS * 1000, config)
+    : (finiteSecondsToTimerSafeMilliseconds(seconds) ?? 1);
+}
+
 export function resolveAcpxPluginConfig(params: {
   rawConfig: unknown;
   workspaceDir?: string;
@@ -227,7 +244,7 @@ export function resolveAcpxPluginConfig(params: {
       normalized.nonInteractivePermissions ?? DEFAULT_NON_INTERACTIVE_POLICY,
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
-    timeoutSeconds: normalized.timeoutSeconds,
+    timeoutSeconds: normalized.timeoutSeconds ?? DEFAULT_ACPX_TIMEOUT_SECONDS,
     agentProcessEnvAllow: normalized.agentProcessEnvAllow,
     agentProcessEnvBlock: normalized.agentProcessEnvBlock,
     mcpServers,

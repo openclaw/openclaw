@@ -1,5 +1,6 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { MAX_WORKSPACE_MANIFEST_BYTES } from "../gateway/worker-environments/workspace-inventory-limits.js";
 import type { WorkerWorkspaceManifestEntry } from "../gateway/worker-environments/workspace-manifest.js";
 import {
@@ -53,7 +54,10 @@ export async function initializeNodeWorkerGitWorkspace(params: {
           baseEnv,
           stdinFile: pack.stdinFile,
           signal: params.signal,
-          timeoutMs: TRANSFER_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "node-host.node-worker-workspace-commands.transfer",
+            TRANSFER_TIMEOUT_MS,
+          ),
           maxBuffer: 256 * 1024,
           logOutput: false,
         },

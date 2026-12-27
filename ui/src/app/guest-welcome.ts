@@ -1,6 +1,7 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
   GUEST_WELCOME_ENSURE_METHOD,
@@ -64,7 +65,7 @@ export class GuestWelcome {
   private client: GatewayBrowserClient | null = null;
   private epoch = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private pendingSince: number | null = null;
+  private pendingUntil: number | null = null;
   private settled = false;
 
   constructor(private readonly options: GuestWelcomeOptions) {}
@@ -92,7 +93,7 @@ export class GuestWelcome {
     if (!this.client || this.current.kind !== "failed") {
       return;
     }
-    this.pendingSince = null;
+    this.pendingUntil = null;
     this.publish({ kind: "pending" });
     void this.ensure();
   }
@@ -136,7 +137,7 @@ export class GuestWelcome {
       this.scope = scope;
       this.client = null;
       this.settled = false;
-      this.pendingSince = null;
+      this.pendingUntil = null;
       this.publish({ kind: "hidden" });
     }
     if (snapshot.client === this.client) {
@@ -153,7 +154,7 @@ export class GuestWelcome {
   }
 
   private fail(message: string | null): void {
-    this.pendingSince = null;
+    this.pendingUntil = null;
     this.publish({ kind: "failed", message });
   }
 
@@ -187,8 +188,8 @@ export class GuestWelcome {
         return;
       case "pending": {
         const now = Date.now();
-        this.pendingSince ??= now;
-        if (now - this.pendingSince >= 3 * 60_000) {
+        this.pendingUntil ??= now + resolveUiTimeoutMs("ui.guest-welcome.setup", 3 * 60_000);
+        if (now >= this.pendingUntil) {
           this.fail(null);
           return;
         }
@@ -198,7 +199,11 @@ export class GuestWelcome {
             this.timer = undefined;
             void this.ensure();
           },
-          Math.min(POLL_MAX_MS, Math.max(POLL_MIN_MS, result.retryAfterMs)),
+          Math.min(
+            this.pendingUntil - now,
+            POLL_MAX_MS,
+            Math.max(POLL_MIN_MS, result.retryAfterMs),
+          ),
         );
         return;
       }
@@ -207,7 +212,7 @@ export class GuestWelcome {
         return;
       case "ready": {
         this.settled = true;
-        this.pendingSince = null;
+        this.pendingUntil = null;
         this.publish({ kind: "hidden" });
         const key =
           VISITED_KEY_PREFIX +

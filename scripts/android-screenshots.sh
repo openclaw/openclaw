@@ -220,7 +220,12 @@ cleanup_started_emulator() {
   if [[ -n "${ADB_BIN:-}" && -n "${ADB_SERIAL:-}" ]]; then
     if "$ADB_BIN" -s "$ADB_SERIAL" emu kill >/dev/null 2>&1; then
       stopped=1
-      local deadline=$((SECONDS + 30))
+      local stop_seconds=30
+      if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+        source "$ROOT_DIR/scripts/lib/host-timeout.sh"
+        stop_seconds="$(openclaw_timeout_seconds android.emulator-stop "$stop_seconds")"
+      fi
+      local deadline=$((SECONDS + stop_seconds))
       while (( SECONDS < deadline )); do
         if ! "$ADB_BIN" devices | awk 'NR > 1 && $2 == "device" { print $1 }' | grep -Fxq "$ADB_SERIAL"; then
           break

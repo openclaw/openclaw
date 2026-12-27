@@ -21,6 +21,7 @@ import type {
   MemorySyncParams,
   MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveEmbeddingProviderIndexIdentity } from "./embeddings.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
 import type { MemoryEmbeddingCacheRetireFence } from "./manager-embedding-cache-retire.js";
@@ -117,8 +118,6 @@ type MemoryFullReindexRetryBackoff = {
   failedWithEmbeddings: boolean;
 };
 
-const VECTOR_LOAD_TIMEOUT_MS = 30_000;
-const GATEWAY_STOP_SYNC_GRACE_MS = 3_000;
 const FULL_REINDEX_RETRY_INITIAL_DELAY_MS = 30_000;
 const FULL_REINDEX_RETRY_MAX_DELAY_MS = 30 * 60_000;
 const log = createSubsystemLogger("memory");
@@ -247,7 +246,7 @@ export abstract class MemoryManagerSyncBase {
     const startGrace = () => {
       timer = setTimeout(
         () => this.stopController.abort(new Error("Gateway is stopping; retry after it restarts")),
-        GATEWAY_STOP_SYNC_GRACE_MS,
+        resolveTimeoutMs("plugin.memory-core.gateway-stop-sync-grace", 3_000, this.cfg),
       );
     };
     if (gatewaySignal?.aborted) {
@@ -635,10 +634,15 @@ export abstract class MemoryManagerSyncBase {
       const setup = database.isShadow
         ? database.withPrivateAccess(() => this.loadVectorExtension(), { reentrant: true })
         : this.loadVectorExtension();
+      const timeoutMs = resolveTimeoutMs(
+        "plugin.memory-core.vector-extension-load",
+        30_000,
+        this.cfg,
+      );
       database.vectorReady = this.withTimeout(
         setup,
-        VECTOR_LOAD_TIMEOUT_MS,
-        `sqlite-vec load timed out after ${Math.round(VECTOR_LOAD_TIMEOUT_MS / 1000)}s`,
+        timeoutMs,
+        `sqlite-vec load timed out after ${Math.round(timeoutMs / 1000)}s`,
       );
     }
     let ready;

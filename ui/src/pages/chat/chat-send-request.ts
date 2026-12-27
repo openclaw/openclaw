@@ -16,6 +16,7 @@ import {
   normalizeAgentId,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import {
@@ -202,7 +203,10 @@ export async function requestChatSend(
         attachments,
       },
       {
-        timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs:
+          hasAudio && !params.detachedCommand
+            ? null
+            : resolveUiTimeoutMs("ui.gateway.startup-admission", GATEWAY_STARTUP_ADMISSION_WAIT_MS),
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand

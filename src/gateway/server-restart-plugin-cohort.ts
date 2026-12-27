@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { UpdatePluginCohortCommitInput } from "../cli/update-cli/update-command-migrated-types.js";
 import { stripGatewayServiceMarkerEnv } from "../cli/update-cli/update-command-service-env.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "../config/future-version-guard.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -61,7 +62,7 @@ export async function commitRestartPluginCohort(
       baseEnv: {},
       env,
       signal: params.signal,
-      timeoutMs: UPDATE_RUNNER_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
       killProcessTree: true,
       requireProcessTreeExtinction: true,
       terminateOnOutputLimit: true,

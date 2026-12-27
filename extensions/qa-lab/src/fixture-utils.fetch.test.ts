@@ -24,6 +24,29 @@ describe("fetchQaFixtureJson", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("preserves an earlier caller cancellation", async () => {
+    const abort = new AbortController();
+    const result = fetchQaFixtureJson(
+      "https://qa.example.invalid/debug/requests",
+      { signal: abort.signal },
+      {
+        fetchImpl: async (_url, init) => {
+          const signal = init.signal!;
+          signal.throwIfAborted();
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted")),
+              { once: true },
+            );
+          });
+        },
+      },
+    );
+    abort.abort(new Error("caller stopped"));
+    await expect(result).rejects.toThrow("caller stopped");
+  });
+
   it("times out while reading stalled response bodies", async () => {
     const result = expect(
       fetchQaFixtureJson("https://qa.example.invalid/v1/responses", undefined, {

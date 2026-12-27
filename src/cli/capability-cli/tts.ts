@@ -1,4 +1,5 @@
 import { Option, type Command } from "commander";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { normalizeSpeechProviderId } from "../../tts/provider-registry-core.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -111,7 +112,7 @@ export function registerTtsCapabilityCommands(capability: Command): void {
         const { callGateway } = await import("../../gateway/call.js");
         const result = await callGateway({
           method: "tts.status",
-          timeoutMs: 30_000,
+          timeoutMs: resolveTimeoutMs("cli.tts", 30_000),
           signal: getAsyncWorkSignal(),
         });
         return { transport: "gateway", ...result };

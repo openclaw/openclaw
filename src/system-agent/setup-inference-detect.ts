@@ -14,6 +14,7 @@ import {
   resolveConfiguredSetupModelForAgent,
 } from "../agents/utility-model.js";
 import type { InferenceBackendCandidate } from "../commands/onboard-inference-ambient.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import { enablePluginInConfig } from "../plugins/enable.js";
 import {
@@ -396,7 +397,10 @@ export async function scanSetupInference(agentId?: string): Promise<{
     savedCandidates = saved;
   }
 
-  const timeoutMs = 30_000;
+  const timeoutMs = resolveTimeoutMs(
+    "system-agent.setup-inference-detect.scan-setup-inference",
+    30_000,
+  );
   const timedOut = await raceWithTimeout(
     async () => {
       try {

@@ -1,4 +1,5 @@
 import { constants } from "node:os";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { toErrorObject } from "../infra/errors.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
@@ -81,14 +82,17 @@ export async function spawnNodeTerminalPty(
     }
     stdout.resume();
     if (!helperExit) {
-      cleanupTimer ??= setTimeout(() => {
-        if (ptyPid !== undefined) {
-          signalPtySessionTree(ptyPid, "SIGKILL");
-        }
-        if (child.pid !== undefined) {
-          killProcessTree(child.pid, { force: true, detached: false });
-        }
-      }, CLEANUP_TIMEOUT_MS);
+      cleanupTimer ??= setTimeout(
+        () => {
+          if (ptyPid !== undefined) {
+            signalPtySessionTree(ptyPid, "SIGKILL");
+          }
+          if (child.pid !== undefined) {
+            killProcessTree(child.pid, { force: true, detached: false });
+          }
+        },
+        resolveTimeoutMs("process.terminal-pty-node.cleanup", CLEANUP_TIMEOUT_MS),
+      );
     }
   };
   const send = (message: TerminalPtyControl, initiate?: SpawnInitiation) => {
@@ -125,7 +129,7 @@ export async function spawnNodeTerminalPty(
   };
   const timeout = setTimeout(
     () => fail(new Error("Terminal Node worker startup timed out")),
-    STARTUP_TIMEOUT_MS,
+    resolveTimeoutMs("process.terminal-pty-node.startup", STARTUP_TIMEOUT_MS),
   );
   const finish = () => {
     if (exited || preparation || !helperExit || !outputEnded || !ipcClosed) {

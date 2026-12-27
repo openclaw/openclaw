@@ -6,6 +6,7 @@ import path from "node:path";
 import { text as consumeText } from "node:stream/consumers";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { coerceErrorMessage as errorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import {
   DEFAULT_SECRET_FILE_MAX_BYTES,
@@ -15,7 +16,6 @@ import { resolveTrustedOnePasswordCli } from "./onepassword-op-path.js";
 import { resolveOnePasswordSecretReference } from "./onepassword-secret-id.js";
 
 const OP_READ_CONCURRENCY = 4;
-const OP_READ_TIMEOUT_MS = 7_000;
 const MAX_SECRET_REFS_PER_REQUEST = 32;
 const MAX_SECRET_VALUE_BYTES = 64 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 512;
@@ -162,20 +162,21 @@ function opEnvironment(token) {
 }
 
 async function runOpRead(opCommand, token, secretReference) {
+  const timeoutMs = resolveTimeoutMs("plugin.onepassword.secret-read", 7_000);
   const result = await runCommandBuffered(
     [opCommand, "read", "--cache=false", "--no-newline", secretReference],
     {
       baseEnv: {},
       env: opEnvironment(token),
       maxOutputBytes: MAX_SECRET_VALUE_BYTES,
-      timeoutMs: OP_READ_TIMEOUT_MS,
+      timeoutMs,
     },
   );
   if (result.termination === "error" && result.error?.code === "ENOENT") {
     throw new Error(opMissingMessage(opCommand));
   }
   if (result.termination === "timeout") {
-    throw new Error(`op read timed out after ${OP_READ_TIMEOUT_MS}ms.`);
+    throw new Error(`op read timed out after ${timeoutMs}ms.`);
   }
   if (result.termination === "output-limit") {
     throw new Error("op read output exceeded the limit.");

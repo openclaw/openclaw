@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { DecisionRuntimeV2 } from "openclaw/plugin-sdk/decisions";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   asNullableRecord,
@@ -485,7 +486,12 @@ export function createBrowserTool(
         opts?.allowHostControl !== false,
       );
       const proxyRequest = nodeTarget
-        ? createBrowserNodeProxyRequest({ nodeTarget, allowAutomaticHostFallback, signal })
+        ? createBrowserNodeProxyRequest({
+            nodeTarget,
+            allowAutomaticHostFallback,
+            signal,
+            cfg: runtimeConfig,
+          })
         : null;
       if (proxyRequest) {
         profile = requestedProfile;
@@ -508,7 +514,11 @@ export function createBrowserTool(
           (isUserBrowserProfile ||
             (action === "profiles" && hasExistingSessionProfile(resolvedBrowser)))
         ) {
-          toolTimeoutMs = DEFAULT_EXISTING_SESSION_MANAGE_TIMEOUT_MS;
+          toolTimeoutMs = resolveTimeoutMs(
+            "plugin.browser.existing-session.manage",
+            DEFAULT_EXISTING_SESSION_MANAGE_TIMEOUT_MS,
+            runtimeConfig,
+          );
         } else if (
           PERSISTENT_TAB_ACTIONS.has(action) &&
           (usesPersistentPlaywright || proxyRequest !== null)
@@ -631,6 +641,7 @@ export function createBrowserTool(
       const dispatchTabAction = (tabParams: typeof params, implicitTargetId: string | undefined) =>
         executeBrowserTabAction({
           getConfig,
+          runtimeConfig,
           action,
           actRequest: action === "act" ? readActRequestParam(tabParams) : undefined,
           params: tabParams,

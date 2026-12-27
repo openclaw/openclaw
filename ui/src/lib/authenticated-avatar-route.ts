@@ -5,6 +5,7 @@ import {
   readAvatarGatewayContext,
   registerAvatarGatewayReset,
 } from "./identity-avatar-context.ts";
+import { resolveUiTimeoutMs } from "./ui-timeouts.ts";
 
 type AvatarRouteEntry = {
   blobUrl: string | null;
@@ -32,7 +33,7 @@ function retryAfterMs(response: Response): number | undefined {
   const delayMs = Number(value) * 1_000;
   return Number.isSafeInteger(delayMs) &&
     delayMs > 0 &&
-    delayMs <= AUTHENTICATED_AVATAR_MAX_RETRY_AFTER_MS
+    delayMs <= resolveUiTimeoutMs("ui.avatar.retry-after", AUTHENTICATED_AVATAR_MAX_RETRY_AFTER_MS)
     ? delayMs
     : undefined;
 }
@@ -79,13 +80,19 @@ async function fetchAvatarRoute(
   gatewayContext = false,
 ) {
   entry.unavailable = false;
-  const timeout = setTimeout(() => entry.controller.abort(), AUTHENTICATED_AVATAR_FETCH_TIMEOUT_MS);
+  const timeout = setTimeout(
+    () => entry.controller.abort(),
+    resolveUiTimeoutMs(
+      "ui.avatar.authenticated-fetch",
+      gatewayContext ? 5_000 : AUTHENTICATED_AVATAR_FETCH_TIMEOUT_MS,
+    ),
+  );
   let blobUrl: string | null = null;
   let notFound = false;
   let retryDelayMs: number | undefined;
   try {
     const response = gatewayContext
-      ? await fetchGatewayContextResource(url, 5_000, entry.controller.signal)
+      ? await fetchGatewayContextResource(url, entry.controller.signal)
       : await fetchWithControlUiAuth(
           url,
           { signal: entry.controller.signal },

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
@@ -14,7 +15,6 @@ import {
   type HistoryEntry,
 } from "./runtime-api.js";
 
-const TIMEOUT_MS = 5_000;
 const COOLDOWN_MS = 60_000;
 const MAX_ATTEMPTS = 3;
 const MAX_RECOVERIES = 1_000;
@@ -80,7 +80,11 @@ export function createMattermostThreadBackfill(params: {
     }
   };
 
-  const fetchEntries = async (turn: ThreadTurn, signal: AbortSignal): Promise<HistoryEntry[]> => {
+  const fetchEntries = async (
+    turn: ThreadTurn,
+    signal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<HistoryEntry[]> => {
     const query = new URLSearchParams({
       perPage: String(Math.min(historyLimit + 1, MAX_THREAD_POSTS)),
       direction: "up",
@@ -89,7 +93,7 @@ export function createMattermostThreadBackfill(params: {
     });
     const raw = await client.request<unknown>(
       `/posts/${encodeURIComponent(turn.threadRootId)}/thread?${query}`,
-      { signal, timeoutMs: TIMEOUT_MS },
+      { signal, timeoutMs },
     );
     signal.throwIfAborted();
     const thread = ThreadSchema.parse(raw);
@@ -118,7 +122,7 @@ export function createMattermostThreadBackfill(params: {
         method: "POST",
         body: JSON.stringify(senderIds),
         signal,
-        timeoutMs: TIMEOUT_MS,
+        timeoutMs,
       });
       signal.throwIfAborted();
     }
@@ -233,9 +237,10 @@ export function createMattermostThreadBackfill(params: {
     recovery.nextAttemptAt = Date.now() + COOLDOWN_MS;
     const owner = recovery;
     const controller = new AbortController();
+    const timeoutMs = resolveTimeoutMs("plugin.mattermost.thread-backfill", 5_000, cfg);
     const boundedOperation = raceWithTimeout(
       () => {
-        const operation = fetchEntries(turn, controller.signal);
+        const operation = fetchEntries(turn, controller.signal, timeoutMs);
         inFlight.add(operation);
         void operation.then(
           () => inFlight.delete(operation),
@@ -243,7 +248,7 @@ export function createMattermostThreadBackfill(params: {
         );
         return operation;
       },
-      TIMEOUT_MS,
+      timeoutMs,
       () => {
         const error = new DOMException("Mattermost thread recovery deadline", "TimeoutError");
         controller.abort(error);

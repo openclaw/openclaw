@@ -11,6 +11,7 @@ import {
 } from "../agents/session-activity-notes.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -445,13 +446,16 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       settledError || isDefinitiveRunLifecycle({ phase: lifecyclePhase, data: event.data });
     if (lifecyclePhase === "error" && !terminal) {
       clearPendingTerminalError(event.runId);
-      const timer = setTimeout(() => {
-        if (reader) {
-          work.background(() => work.handleEventAsync(event, true, reader));
-        } else {
-          work.handleEvent(event, true);
-        }
-      }, AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+      const timer = setTimeout(
+        () => {
+          if (reader) {
+            work.background(() => work.handleEventAsync(event, true, reader));
+          } else {
+            work.handleEvent(event, true);
+          }
+        },
+        resolveTimeoutMs("agents.terminal-retry-grace", AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
+      );
       pendingTerminalErrors.set(event.runId, timer);
       return;
     }

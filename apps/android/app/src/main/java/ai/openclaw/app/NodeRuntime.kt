@@ -135,6 +135,7 @@ import ai.openclaw.app.wear.WearRealtimeTalkController
 import ai.openclaw.app.wear.projectWearAgentPulse
 import ai.openclaw.app.wear.projectWearFullReply
 import ai.openclaw.app.wear.wearConnectionFailure
+import ai.openclaw.wear.shared.OperationTimeout
 import ai.openclaw.wear.shared.WearConnectionFailure
 import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
@@ -268,7 +269,7 @@ private data class SessionCatalogProgressOwner(
   val agentId: String?,
 )
 
-internal const val WEAR_AGENT_PULSE_PHONE_BUDGET_MILLIS = 8_000L
+internal val WEAR_AGENT_PULSE_PHONE_BUDGET_MILLIS get() = OperationTimeout.WatchPulse.millis
 
 internal suspend fun <T> readWearAgentPulseComponent(
   budgetMillis: Long,
@@ -2180,7 +2181,7 @@ class NodeRuntime internal constructor(
             gatewayId,
             "talk.session.create",
             params.toString(),
-            timeoutMs = 15_000,
+            timeoutMs = OperationTimeout.VoiceSessionCreate.millis,
           )
         GatewayTranscriptionSession(
           id = parseTalkSessionId(response),
@@ -2198,7 +2199,7 @@ class NodeRuntime internal constructor(
           session.gatewayId,
           "talk.session.appendAudio",
           params.toString(),
-          timeoutMs = 8_000,
+          timeoutMs = OperationTimeout.VoiceAppendAudio.millis,
         ) { error -> onError(error.message) }
       },
       closeTranscriptionSession = { session ->
@@ -2207,7 +2208,7 @@ class NodeRuntime internal constructor(
           session.gatewayId,
           "talk.session.close",
           params.toString(),
-          timeoutMs = 5_000,
+          timeoutMs = OperationTimeout.VoiceSessionClose.millis,
         )
       },
       sendToGateway = { message, onRunIdKnown ->
@@ -2221,7 +2222,7 @@ class NodeRuntime internal constructor(
             put("sessionKey", JsonPrimitive(resolveMainSessionKey()))
             put("message", JsonPrimitive(message))
             put("thinking", JsonPrimitive(chat.thinkingLevel.value))
-            put("timeoutMs", JsonPrimitive(30_000))
+            put("timeoutMs", JsonPrimitive(OperationTimeout.VoiceChatSend.millis))
             put("idempotencyKey", JsonPrimitive(idempotencyKey))
           }
         val response = operatorSession.requestForEndpoint(gatewayId, "chat.send", params.toString())
@@ -6485,7 +6486,7 @@ class NodeRuntime internal constructor(
     gatewayScope: GatewayDataScope,
     method: String,
     paramsJson: String?,
-    timeoutMs: Long = 15_000,
+    timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
   ): String {
     val response =
       (if (mode == NodeRuntimeMode.ScreenshotFixture) screenshotRequester(method, paramsJson) else null)
@@ -6498,7 +6499,7 @@ class NodeRuntime internal constructor(
     gatewayScope: GatewayDataScope,
     method: String,
     paramsJson: String?,
-    timeoutMs: Long = 15_000,
+    timeoutMs: Long = OperationTimeout.GatewayRequest.millis,
   ): JsonObject? = json.parseToJsonElement(requestGatewayData(gatewayScope, method, paramsJson, timeoutMs)).asObjectOrNull()
 
   private suspend fun requestGatewayApprovalData(
@@ -7286,7 +7287,7 @@ class NodeRuntime internal constructor(
         agentId?.takeIf { it.isNotBlank() }?.let { put("agentId", JsonPrimitive(it)) }
         put("scope", JsonPrimitive("uncommitted"))
       }
-    val payload = requestGatewayData(gatewayScope, GatewayMethod.SessionsDiff.rawValue, params.toString(), timeoutMs = 30_000)
+    val payload = requestGatewayData(gatewayScope, GatewayMethod.SessionsDiff.rawValue, params.toString(), timeoutMs = OperationTimeout.SessionDiff.millis)
     val snapshot = withContext(Dispatchers.Default) { json.decodeFromString<SessionDiffSnapshot>(payload) }
     if (!isGatewayDataScopeCurrent(gatewayScope)) throw CancellationException("gateway scope changed")
     check(snapshot.sessionKey == sessionKey) { "The gateway returned changes for a different conversation." }
@@ -7316,7 +7317,7 @@ class NodeRuntime internal constructor(
         put("agentId", JsonPrimitive(workspaceAgentId()))
         put("path", JsonPrimitive(path))
       }
-    val res = operatorSession.request("agents.workspace.get", params.toString(), timeoutMs = 30_000)
+    val res = operatorSession.request("agents.workspace.get", params.toString(), timeoutMs = OperationTimeout.WorkspaceFile.millis)
     return parseWorkspaceFile(json.parseToJsonElement(res))
       ?: throw IllegalStateException("agents.workspace.get returned no file")
   }
@@ -9107,7 +9108,7 @@ class NodeRuntime internal constructor(
       summary = channelsSummary,
       failureText = nativeText("Could not load channels."),
     ) { gatewayScope ->
-      val root = requestGatewayObject(gatewayScope, "channels.status", """{"probe":false,"timeoutMs":8000}""")
+      val root = requestGatewayObject(gatewayScope, "channels.status", """{"probe":false,"timeoutMs":${OperationTimeout.ChannelProbe.millis}}""")
       GatewayChannelsSummary(
         updatedAtMs = root.long("ts"),
         partial = root.boolean("partial"),

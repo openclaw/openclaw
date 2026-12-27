@@ -6,6 +6,7 @@ import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isDangerousHostInheritedEnvVarName } from "../infra/host-env-security.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -203,7 +204,7 @@ async function validateSnapshot(
     cwd: opts.cwd,
     env: buildTrustedSnapshotCaptureEnv(opts),
     command: `. ${shQuote(snapshotPath)} >/dev/null 2>&1`,
-    timeoutMs: 2_000,
+    timeoutMs: resolveTimeoutMs("agents.shell-snapshot.validate-snapshot", 2_000),
   });
   return exitCode === 0;
 }
@@ -249,7 +250,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
       cwd: opts.cwd,
       env: captureEnv,
       command: captureCommand,
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("agents.shell-snapshot.capture-shell-snapshot", 5_000),
     });
     if (exitCode !== 0) {
       return null;
@@ -473,14 +474,17 @@ async function runShell(opts: {
       }
     });
     const timeout = setTimeout(() => {
-      killProcessTree(child.pid ?? 0, { graceMs: 250, detached: true });
+      killProcessTree(child.pid ?? 0, {
+        graceMs: resolveTimeoutMs("agents.shell-snapshot", 250),
+        detached: true,
+      });
       finish(null);
     }, opts.timeoutMs);
     child.on("error", () => {
       finish(null);
     });
     child.on("exit", (status) => {
-      setTimeout(() => finish(status), 250);
+      setTimeout(() => finish(status), resolveTimeoutMs("agents.shell-snapshot", 250));
     });
     child.on("close", finish);
   });

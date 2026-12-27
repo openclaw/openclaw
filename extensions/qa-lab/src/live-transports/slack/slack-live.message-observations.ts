@@ -1,11 +1,11 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import type { QaGatewayChild } from "../../gateway-child.js";
 import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 import {
   type SlackChannelReadinessMode,
-  SLACK_QA_DEFAULT_READY_TIMEOUT_MS,
   SLACK_QA_READY_STABILITY_MS,
   type SlackAuthIdentity,
   type SlackObservedMessage,
@@ -185,16 +185,23 @@ export async function waitForSlackChannelStable(
   gateway: QaGatewayChild,
   accountId: string,
   mode: SlackChannelReadinessMode,
+  options?: { timeoutMs?: number; cfg?: OpenClawConfig },
 ) {
-  const startedAt = Date.now();
-  const timeoutMs = resolveSlackQaReadyTimeoutMs();
+  const cfg = options?.cfg ?? gateway.cfg;
+  const timeoutMs =
+    options?.timeoutMs ??
+    parseStrictPositiveInteger(process.env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS) ??
+    resolveTimeoutMs("plugin.qa-lab.slack.ready", 45_000, cfg);
+  const deadline = Date.now() + timeoutMs;
   let readySince: number | undefined;
-  while (Date.now() - startedAt < timeoutMs) {
+  let remainingMs = deadline - Date.now();
+  while (remainingMs > 0) {
     const readyStatus = await waitForLiveQaChannelAccount({
       gateway,
       channel: "slack",
       accountId,
-      timeoutMs: resolveSlackQaReadyTimeoutMs(),
+      timeoutMs: remainingMs,
+      cfg,
       pollMs: 500,
       isReady: (status) =>
         Boolean(status.running) &&
@@ -226,14 +233,14 @@ export async function waitForSlackChannelStable(
     if (readyForMs >= SLACK_QA_READY_STABILITY_MS) {
       return;
     }
-    await sleep(Math.max(500, SLACK_QA_READY_STABILITY_MS - readyForMs));
+    remainingMs = deadline - observedAt;
+    if (remainingMs <= 0) {
+      break;
+    }
+    await sleep(Math.min(remainingMs, Math.max(500, SLACK_QA_READY_STABILITY_MS - readyForMs)));
+    remainingMs = deadline - Date.now();
   }
   throw new Error(
     `slack account "${accountId}" did not remain ready for ${SLACK_QA_READY_STABILITY_MS}ms`,
   );
-}
-
-function resolveSlackQaReadyTimeoutMs(env: NodeJS.ProcessEnv = process.env) {
-  const raw = env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS;
-  return parseStrictPositiveInteger(raw) ?? SLACK_QA_DEFAULT_READY_TIMEOUT_MS;
 }

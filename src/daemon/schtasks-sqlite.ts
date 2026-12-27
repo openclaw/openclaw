@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isStateDatabaseMaintenanceContention } from "../infra/gateway-state-owner-record.js";
 import { isSqliteLockError, sqliteExtendedResultCode } from "../infra/sqlite-error-diagnostics.js";
 import { sleep } from "../utils.js";
@@ -10,7 +11,12 @@ export function isScheduledTaskSqliteSharingError(error: unknown): boolean {
 }
 
 export async function retryScheduledTaskLeaseRead<T>(read: () => T | Promise<T>): Promise<T> {
-  for (const deadline = performance.now() + 15_000; ;) {
+  for (
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs("daemon.schtasks-sqlite.retry-scheduled-task-lease-read", 15_000);
+    ;
+  ) {
     try {
       return await read();
     } catch (error) {

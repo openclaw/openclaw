@@ -311,24 +311,42 @@ describe("lmstudio-models", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])("caps discovery timeout with guarded=%s", async (guarded) => {
-    const response = Response.json({ models: [] });
-    guardedFetch.mockResolvedValue({ response, release: vi.fn(async () => undefined) });
-    const signal = new AbortController().signal;
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(signal);
-    const direct = vi.fn(async (_url: string | URL, _init?: RequestInit) => response);
-    const result = await fetchModels(direct, {
-      timeoutMs: Number.MAX_SAFE_INTEGER,
-      ...(guarded ? { ssrfPolicy: {} } : {}),
-    });
-    expect(result.reachable).toBe(true);
-    if (guarded) {
-      expect(guardedFetch.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: MAX_TIMER_TIMEOUT_MS });
-    } else {
-      expect(timeout).toHaveBeenCalledWith(MAX_TIMER_TIMEOUT_MS);
-      expect(direct.mock.calls[0]?.[1]?.signal).toBe(signal);
-    }
-  });
+  it.each([
+    { guarded: false, configured: undefined, override: undefined, expected: 5000 },
+    { guarded: true, configured: 600, override: undefined, expected: 600 },
+    { guarded: false, configured: 50_000, override: undefined, expected: 50_000 },
+    { guarded: true, configured: 0, override: undefined, expected: 5000 },
+    ...[false, true].map((guarded) => ({
+      guarded,
+      configured: 7500,
+      override: Number.MAX_SAFE_INTEGER,
+      expected: MAX_TIMER_TIMEOUT_MS,
+    })),
+  ])(
+    "uses discovery budget $expected at the transport (guarded=$guarded)",
+    async ({ guarded, configured, override, expected }) => {
+      const response = Response.json({ models: [] });
+      guardedFetch.mockResolvedValue({ response, release: vi.fn(async () => undefined) });
+      const signal = new AbortController().signal;
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(signal);
+      const direct = vi.fn(async (_url: string | URL, _init?: RequestInit) => response);
+      const result = await fetchModels(direct, {
+        config: {
+          timeouts:
+            configured === undefined ? {} : { "plugin.lmstudio.model-discovery": configured },
+        },
+        timeoutMs: override,
+        ...(guarded ? { ssrfPolicy: {} } : {}),
+      });
+      expect(result.reachable).toBe(true);
+      if (guarded) {
+        expect(guardedFetch.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: expected });
+      } else {
+        expect(timeout).toHaveBeenCalledWith(expected);
+        expect(direct.mock.calls[0]?.[1]?.signal).toBe(signal);
+      }
+    },
+  );
 
   it.each<[string, number, number, number | undefined, number]>([
     ["larger requested window", 4096, 32768, 8192, 8192],

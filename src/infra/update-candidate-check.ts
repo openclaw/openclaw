@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
 import {
@@ -87,11 +88,13 @@ export async function checkUpdateCandidate(params: {
     {
       cwd: params.root,
       baseEnv: env,
-      timeoutMs: params.timeoutMs ?? 120_000,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs("infra.update-candidate-check.check-update-candidate", 120_000),
       signal: params.signal,
       killProcessTree: true,
       requireProcessTreeExtinction: true,
-      killGraceMs: 500,
+      killGraceMs: resolveTimeoutMs("infra.update-candidate-check.kill-grace", 500),
       maxOutputBytes: { stdout: 64 * 1024, stderr: 64 * 1024 },
     },
   );

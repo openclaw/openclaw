@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   ProviderAuthFailure,
   resolveOpenAICodexAccessTokenExpiry,
@@ -184,7 +185,9 @@ async function requestOpenAIToken(
   options: TokenRequestOptions = {},
   existingRefreshToken?: string,
 ): Promise<TokenResult> {
-  const timeoutMs = options.timeoutMs ?? TOKEN_REQUEST_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs ??
+    resolveTimeoutMs("plugin.openai.oauth-token-request", TOKEN_REQUEST_TIMEOUT_MS);
   try {
     throwIfOAuthLoginAborted(options.signal);
     const { response: tokenResponse, text } = await withOpenAIOAuthResponse(

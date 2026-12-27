@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { captureActiveCronJobAgentDeletion } from "../cron/active-jobs.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
@@ -154,7 +155,7 @@ function runAgentDeletionWithLease<T>(
       scope: "core:agent-deletion",
       key: id,
       leaseMs: 60_000,
-      waitMs: 5_000,
+      waitMs: resolveTimeoutMs("agents.agent-lifecycle-registry.wait", 5_000),
       heartbeat: "worker",
       leaseLabel: "agent deletion",
       operationLabel: "agent.deletion.lease",

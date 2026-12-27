@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceAudioOutputPort,
@@ -209,7 +210,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     reserveOpenAIQuicksilverSession(this);
     const connectSignal = AbortSignal.any([
       this.abortController.signal,
-      AbortSignal.timeout(this.config.connectTimeoutMs ?? QUICKSILVER_CONNECT_TIMEOUT_MS),
+      AbortSignal.timeout(
+        this.config.connectTimeoutMs ??
+          resolveTimeoutMs("plugin.openai.quicksilver-connect", QUICKSILVER_CONNECT_TIMEOUT_MS),
+      ),
     ]);
     let auth: OpenAIQuicksilverAuth;
     try {

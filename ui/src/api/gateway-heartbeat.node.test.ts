@@ -1,6 +1,7 @@
 /** @vitest-environment node */
-import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -569,11 +570,11 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
-  it("bounds even a detached command when the Gateway supports receipts", async () => {
+  it("bounds a detached command without a caller budget when the Gateway supports receipts", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, ["long-operation-receipts-v1"]);
     const pending = client
-      .request("chat.send", {}, { timeoutMs: 300_000, detachedCommand: true })
+      .request("chat.send", {}, { detachedCommand: true })
       .catch(() => undefined);
     for (let seq = 1; seq <= 5; seq++) {
       await vi.advanceTimersByTimeAsync(10_000);
@@ -585,6 +586,37 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
     await pending;
   });
+
+  it.each(["sessions.title.prepare", "session.discussion.open"])(
+    "lets %s finish a long title without postponing a later request’s shorter watchdog",
+    async (method) => {
+      const client = createClient();
+      const ws = await connect(client);
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "session-title" ? 70_000 : key === "ui.gateway.first-reply" ? 2_000 : undefined,
+        ),
+      );
+      const title = client
+        .request(
+          method,
+          {},
+          method === "sessions.title.prepare" ? { timeoutMs: 75_000 } : undefined,
+        )
+        .catch(() => undefined);
+      for (let tick = 0; tick < 21; tick++) {
+        await vi.advanceTimersByTimeAsync(3_000);
+        ws.emitMessage({ type: "event", event: "tick" });
+      }
+      expect(ws.lastClose).toBeNull();
+      const other = client.request("sessions.list").catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+      await Promise.all([title, other]);
+    },
+  );
 
   it("keeps the connection when only a background request goes unanswered", async () => {
     const client = createClient();

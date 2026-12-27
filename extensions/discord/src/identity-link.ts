@@ -47,6 +47,7 @@ export const discordIdentityLink: NonNullable<ChannelPlugin["identityLink"]> = {
       async exchange({ code, redirectUri, signal, assertCurrent }) {
         assertCurrent();
         const token = await fetchDiscordJson({
+          cfg,
           url: "https://discord.com/api/oauth2/token",
           auditContext: "discord-profile-link-token",
           init: {
@@ -68,6 +69,7 @@ export const discordIdentityLink: NonNullable<ChannelPlugin["identityLink"]> = {
           throw new Error("Discord sign-in could not be verified. Try connecting again.");
         }
         const user = await fetchDiscordJson({
+          cfg,
           url: "https://discord.com/api/v10/users/@me",
           auditContext: "discord-profile-link-user",
           init: { signal, headers: { Authorization: "Bearer " + accessToken } },

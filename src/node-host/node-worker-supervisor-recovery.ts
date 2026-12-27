@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { NodeWorkerCapacity } from "./node-worker-capacity.js";
@@ -90,9 +91,17 @@ export function createNodeWorkerLaunchRecovery(
     if (awaitCleanup) {
       return await recovery.done;
     }
-    const observed = await raceWithTimeout(recovery.done, NODE_WORKER_STOP_GRACE_MS, () => null, {
-      ref: false,
-    });
+    const observed = await raceWithTimeout(
+      recovery.done,
+      resolveTimeoutMs(
+        "node-host.node-worker-supervisor-ownership.node-worker-stop-grace",
+        NODE_WORKER_STOP_GRACE_MS,
+      ),
+      () => null,
+      {
+        ref: false,
+      },
+    );
     if (observed !== null) {
       return observed;
     }
@@ -175,7 +184,12 @@ async function recoverNodeWorkerLaunch(params: {
       return latest();
     }
     if (receipt.workerCleanupMode === "windows-job") {
-      await delay(NODE_WORKER_STOP_GRACE_MS);
+      await delay(
+        resolveTimeoutMs(
+          "node-host.node-worker-supervisor-ownership.node-worker-stop-grace",
+          NODE_WORKER_STOP_GRACE_MS,
+        ),
+      );
     } else if ((await params.store.getMatching(receipt))?.workerDescendantsReaped !== true) {
       log.warn(
         `Worker ${receipt.launchId} lost its native process owner without recorded descendant extinction; capacity remains reserved.`,
@@ -200,7 +214,12 @@ async function recoverNodeWorkerLaunch(params: {
       }
       workerState = await waitForOwnedNodeWorkerTreeDeath(
         receipt.worker,
-        ownedAnchor ? undefined : NODE_WORKER_STOP_GRACE_MS,
+        ownedAnchor
+          ? undefined
+          : resolveTimeoutMs(
+              "node-host.node-worker-supervisor-ownership.node-worker-stop-grace",
+              NODE_WORKER_STOP_GRACE_MS,
+            ),
         async () =>
           (await stillOwned()) &&
           (!ownedAnchor || inspectNodeWorkerProcessIdentity(worker) === "live"),
@@ -219,7 +238,10 @@ async function recoverNodeWorkerLaunch(params: {
         await signalOwnedNodeWorkerTree(receipt.worker, "SIGKILL");
         workerState = await waitForOwnedNodeWorkerTreeDeath(
           receipt.worker,
-          NODE_WORKER_FORCE_STOP_WAIT_MS,
+          resolveTimeoutMs(
+            "node-host.node-worker-supervisor-ownership.node-worker-force-stop-wait",
+            NODE_WORKER_FORCE_STOP_WAIT_MS,
+          ),
           stillOwned,
         );
       }

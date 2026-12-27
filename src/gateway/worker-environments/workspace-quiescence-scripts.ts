@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { NodeWorkerWorkspaceQuiescenceInput } from "../../worker/node-workspace-protocol.js";
 import {
   WORKSPACE_QUIESCENCE_PROCESS_PROBE_JS as REMOTE_QUIESCENCE_PROBE_JS,
@@ -5,7 +6,13 @@ import {
 } from "./workspace-quiescence-process-probe.ts";
 import { WORKSPACE_QUIESCENCE_WINDOWS_LEASE_JS } from "./workspace-quiescence-windows-lease.ts";
 
-const QUIESCENCE_CONTEXT_JS = String.raw`const crypto = require("node:crypto");
+const PROBE_TIMEOUTS_JS = String.raw`const probeSettingsArg = process.argv.at(-1);
+const probeSettings = probeSettingsArg?.startsWith("--probe-ms=") ? probeSettingsArg.slice(11).split(",").map(Number) : [30000, 2000, 5000];
+if (probeSettings.length !== 3 || !probeSettings.every(n => Number.isSafeInteger(n) && n > 0 && n <= 2147000000)) throw Error("Invalid workspace probe timeouts");
+const [processProbeBudgetMs, processProbeAttemptMs, workspaceLockWaitMs] = probeSettings;`;
+
+const QUIESCENCE_CONTEXT_JS = String.raw`${PROBE_TIMEOUTS_JS}
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -309,7 +316,8 @@ return "";
 }
 `;
 
-const REMOTE_QUIESCENCE_WATCHDOG_JS = String.raw`${REMOTE_QUIESCENCE_PROBE_JS}
+const REMOTE_QUIESCENCE_WATCHDOG_JS = String.raw`${PROBE_TIMEOUTS_JS}
+${REMOTE_QUIESCENCE_PROBE_JS}
 let processProbe;
 ${REMOTE_QUIESCENCE_PROCESS_IDENTITY_JS}
 ${REMOTE_QUIESCENCE_PERSIST_LEASE_JS}
@@ -500,7 +508,7 @@ ${
     ? "const watchdog = { pid: process.pid };"
     : String.raw`const watchdog = ownedWatchdog ? { pid: process.pid } : childProcess.spawn(
   process.execPath,
-  ["-e", ${JSON.stringify(REMOTE_QUIESCENCE_WATCHDOG_JS)}, leasePath, nonce],
+  ["-e", ${JSON.stringify(REMOTE_QUIESCENCE_WATCHDOG_JS)}, leasePath, nonce, "--probe-ms=" + probeSettings.join(",")],
   { detached: true, stdio: "ignore" },
 );
 if (!ownedWatchdog) watchdog.unref();`
@@ -671,6 +679,17 @@ export function workspaceQuiescenceArguments(
         : [operation.nonce];
   if (watchdogLifetime && operation.action !== "renew") {
     args.push(watchdogLifetime, ...(operation.action === "acquire" ? [operation.nonce] : []));
+  }
+  const probe = [
+    resolveTimeoutMs("gateway.workspace.process-probe", 30_000),
+    resolveTimeoutMs("gateway.workspace.process-attempt", 2_000),
+    resolveTimeoutMs("gateway.workspace.lock-wait", 5_000),
+  ];
+  if (probe[0] !== 30_000 || probe[1] !== 2_000 || probe[2] !== 5_000) {
+    while (args.length < 4) {
+      args.push("");
+    }
+    args.push("--probe-ms=" + probe.join(","));
   }
   return [root, ...args];
 }

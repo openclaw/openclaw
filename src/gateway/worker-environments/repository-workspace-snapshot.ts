@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { assertRepositoryWorkspaceDiskIdentity } from "../../state/session-repository-workspaces.authority.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
@@ -155,7 +156,7 @@ export async function captureRepositoryDiskCheckpoint<T>(
         ),
         transportRetry: "never",
         assertCurrent,
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("gateway.repository-workspace-snapshot", 30_000),
       });
       assertCurrent();
       if (index.termination !== "exit" || index.code !== 0) {

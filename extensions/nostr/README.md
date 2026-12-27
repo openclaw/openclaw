@@ -59,6 +59,18 @@ openclaw plugins install @openclaw/nostr
 | `enabled`    | boolean  | `true`                                      | Enable/disable the channel                                 |
 | `name`       | string   | -                                           | Display name for the account                               |
 
+The following top-level `timeouts` entries use positive milliseconds:
+
+| Timeout key                      | Default | What stops waiting                                                                                                             |
+| -------------------------------- | ------: | ------------------------------------------------------------------------------------------------------------------------------ |
+| `plugin.nostr.dm-connect`        |   3,000 | A DM connection attempt, per relay                                                                                             |
+| `plugin.nostr.dm-publish-ack`    |   4,400 | Waiting for a relay to acknowledge a DM                                                                                        |
+| `plugin.nostr.backfill-confirm`  |  10,000 | Confirming that a relay finished its backlog; a late or synthetic EOSE never confirms the durable cursor                       |
+| `plugin.nostr.profile-publish`   |   5,000 | A profile publish, per relay. An override also applies to the connection and acknowledgement waits (normally 3,000 and 4,400). |
+| `plugin.nostr.profile-import`    |  10,000 | The entire import query. An override also applies to relay connection and subscription waits (normally 3,000 and 4,400).       |
+| `plugin.nostr.profile-body-read` |  30,000 | Reading an authenticated local profile request body                                                                            |
+| `plugin.nostr.profile-request`   |  30,000 | The Control UI waiting for a profile save or import; timing out does not undo server work                                      |
+
 ## Access Control
 
 ### DM Policies

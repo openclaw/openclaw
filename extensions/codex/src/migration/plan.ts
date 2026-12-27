@@ -493,6 +493,7 @@ export async function buildCodexMigrationPlan(
   const authOnly = isOnlyMigrationKind(ctx, "auth");
   const source = await discoverCodexSource({
     input: ctx.source,
+    config: ctx.config,
     memoryOnly,
     authOnly,
     evaluatePluginMigrationEligibility: !memoryOnly && !authOnly,

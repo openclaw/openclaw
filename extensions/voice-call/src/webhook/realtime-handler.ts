@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   isFutureDateTimestampMs,
+  resolveTimeoutMs,
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -78,7 +79,6 @@ const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
 const FORCED_CONSULT_NATIVE_DEDUPE_MS = 2_000;
 const FORCED_CONSULT_RESULT_MAX_CHARS = 1800;
 const CONSULT_TRANSCRIPT_SETTLE_MS = 350;
-const CONSULT_TRANSCRIPT_SETTLE_MAX_MS = 1_000;
 const RECENT_FINAL_USER_TRANSCRIPT_TTL_MS = 2_000;
 const BARGE_IN_REQUIRED_LOUD_CHUNKS = 2;
 const CALLER_SPEECH_RMS_THRESHOLD = 0.035;
@@ -804,6 +804,7 @@ export class RealtimeCallHandler {
     let nativeConsultOwner: ActiveRealtimeVoiceBridge | undefined = undefined;
     const { audioPacer, pendingMarkAcks, outboundGreeting, audioController, activity, hostSpeech } =
       createRealtimeCallPlayback({
+        cfg: this.coreConfig,
         ws,
         callRecord,
         callSid,
@@ -1501,7 +1502,13 @@ export class RealtimeCallHandler {
     owner: UserTranscriptState,
     startedAt: number,
   ): Promise<void> {
-    const deadline = startedAt + CONSULT_TRANSCRIPT_SETTLE_MAX_MS;
+    const deadline =
+      startedAt +
+      resolveTimeoutMs(
+        "plugin.voice-call.realtime.consult-transcript-settle",
+        1_000,
+        this.coreConfig,
+      );
     while (true) {
       const updatedAt = owner.partial?.updatedAt;
       if (!updatedAt) {

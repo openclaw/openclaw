@@ -3,6 +3,7 @@ import {
   resolveNonNegativeIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import type { ChannelAccountSnapshot, ChannelId } from "../channels/plugins/types.public.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
@@ -164,7 +165,11 @@ export function evaluateChannelHealth(
       lastDisconnectAt != null && (lastStartAt == null || lastDisconnectAt >= lastStartAt);
     if (
       disconnectBelongsToLifecycle &&
-      Math.max(0, policy.now - lastDisconnectAt) < CHANNEL_RECONNECT_GRACE_MS
+      Math.max(0, policy.now - lastDisconnectAt) <
+        resolveTimeoutMs(
+          "gateway.channel-health.channel-reconnect-grace",
+          CHANNEL_RECONNECT_GRACE_MS,
+        )
     ) {
       return { healthy: true, reason: "reconnect-grace" as const };
     }

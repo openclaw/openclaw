@@ -1,5 +1,6 @@
 import { inferControlUiPublicAssetPath } from "../../../app/public-assets.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 
 const WORKER_TIMEOUT_MS = 10_000;
 const DISPOSE_TIMEOUT_MS = 1_000;
@@ -31,7 +32,7 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
     disposed = true;
     pending = undefined;
     clearTimeout(timer);
-    timer = setTimeout(terminate, DISPOSE_TIMEOUT_MS);
+    timer = setTimeout(terminate, resolveUiTimeoutMs("ui.chat.pdf-dispose", DISPOSE_TIMEOUT_MS));
     try {
       worker.postMessage({ type: "dispose" }, []);
     } catch {
@@ -65,7 +66,7 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
       fail();
     }
   };
-  timer = setTimeout(fail, WORKER_TIMEOUT_MS);
+  timer = setTimeout(fail, resolveUiTimeoutMs("ui.chat.pdf-worker", WORKER_TIMEOUT_MS));
   const receive = ({ data }: MessageEvent<unknown>) => {
     if (disposed) {
       if (data && typeof data === "object" && "type" in data && data.type === "disposed") {
@@ -82,7 +83,7 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
       acceptsPdfBlob = "acceptsPdfBlob" in data && data.acceptsPdfBlob === true;
       clearTimeout(timer);
       if (pending) {
-        timer = setTimeout(fail, WORKER_TIMEOUT_MS);
+        timer = setTimeout(fail, resolveUiTimeoutMs("ui.chat.pdf-worker", WORKER_TIMEOUT_MS));
       }
       send();
       return;
@@ -124,7 +125,7 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
       pending = { generation: ++generation, bytes };
       if (ready) {
         clearTimeout(timer);
-        timer = setTimeout(fail, WORKER_TIMEOUT_MS);
+        timer = setTimeout(fail, resolveUiTimeoutMs("ui.chat.pdf-worker", WORKER_TIMEOUT_MS));
       }
       send();
     },

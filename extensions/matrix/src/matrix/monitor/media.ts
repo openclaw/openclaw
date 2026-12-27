@@ -1,10 +1,11 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import { MatrixMediaSizeLimitError, isMatrixMediaSizeLimitError } from "../media-errors.js";
 import type { EncryptedFile, MatrixClient } from "../sdk.js";
 
-const MATRIX_MEDIA_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
-
 export async function downloadMatrixMedia(params: {
+  cfg?: MatrixTimeoutConfig;
   client: MatrixClient;
   mxcUrl: string;
   contentType?: string;
@@ -23,7 +24,7 @@ export async function downloadMatrixMedia(params: {
 
   const options = {
     maxBytes: params.maxBytes,
-    readIdleTimeoutMs: MATRIX_MEDIA_DOWNLOAD_IDLE_TIMEOUT_MS,
+    readIdleTimeoutMs: resolveTimeoutMs("plugin.matrix.media-read-idle", 30_000, params.cfg),
   };
   let buffer: Buffer;
   if (params.file) {

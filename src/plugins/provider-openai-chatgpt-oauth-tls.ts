@@ -1,6 +1,7 @@
 import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runHttpTlsPreflight, type HttpTlsPreflightResult } from "../infra/http-tls-preflight.js";
 
@@ -64,7 +65,12 @@ export async function noteOpenAIOAuthTlsPrerequisites(params: {
   if (!shouldRunOpenAIOAuthTlsPrerequisites(params)) {
     return;
   }
-  const result = await runOpenAIOAuthTlsPreflight({ timeoutMs: 4000 });
+  const result = await runOpenAIOAuthTlsPreflight({
+    timeoutMs: resolveTimeoutMs(
+      "plugins.provider-openai-chatgpt-oauth-tls.note-open-aio-auth-tls-prerequisites",
+      4000,
+    ),
+  });
   if (result.ok || result.kind !== "tls-cert") {
     return;
   }

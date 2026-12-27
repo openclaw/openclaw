@@ -6,6 +6,7 @@ import {
   SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
   type SystemRunExecutionContext,
 } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isGatewayCredentialsRequiredError } from "../gateway/call.js";
 import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
 import {
@@ -410,7 +411,12 @@ export async function prepareNodeSystemRun(params: {
       : params.target.env;
   const prepareRaw = await callGatewayTool(
     "node.invoke",
-    { timeoutMs: 15_000 },
+    {
+      timeoutMs: resolveTimeoutMs(
+        "agents.bash-tools-exec-host-node-phases.node-system-run",
+        15_000,
+      ),
+    },
     {
       nodeId: params.target.nodeId,
       command: "system.run.prepare",
@@ -577,7 +583,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       if (!allowlist) {
         const snapshot = await callGatewayTool<{ file?: ExecApprovalsFile }>(
           "exec.approvals.node.get",
-          { timeoutMs: 10_000 },
+          { timeoutMs: resolveTimeoutMs("agents.bash-tools-exec-host-node-phases", 10_000) },
           { nodeId: params.target.nodeId },
         );
         if (snapshot?.file && typeof snapshot.file === "object") {

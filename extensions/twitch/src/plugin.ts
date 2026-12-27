@@ -153,7 +153,7 @@ export const twitchPlugin: ChannelPlugin<ResolvedTwitchAccount> =
             error: (msg) => runtime.error(msg),
             debug: (msg) => runtime.log(msg),
           };
-          return await resolveTwitchTargets(inputs, account, kind, log);
+          return await resolveTwitchTargets(inputs, account, kind, log, cfg);
         },
       },
       status: createComputedAccountStatusAdapter<ResolvedTwitchAccount>({

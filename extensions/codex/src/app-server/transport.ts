@@ -1,8 +1,11 @@
 import { finished } from "node:stream/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { StdioBrokerGeneration } from "openclaw/plugin-sdk/process-runtime";
 import { terminateCodexAppServerDescendants } from "./transport-process-containment.js";
 import { waitForCodexAppServerProcessRegistrationCleanup } from "./transport-process-registration.js";
+
+export type CodexTimeoutConfig = NonNullable<Parameters<typeof resolveTimeoutMs>[2]>;
 
 export type CodexAppServerCloseResult =
   | { exited: true; cleanup: "closed" | "terminated" | "uncertain" }
@@ -24,6 +27,7 @@ type TransportClose = {
 const CODEX_APP_SERVER_TRANSPORT_CLOSES = new WeakMap<object, TransportClose>();
 
 type TransportCloseOptions = {
+  config?: CodexTimeoutConfig;
   forceKillDelayMs?: number;
   drainStdio?: boolean;
   gracefulExit?: boolean;
@@ -84,11 +88,18 @@ function beginCodexAppServerTransportClose(
   const exitWaitReady = createDeferred<void>();
   let drain: StdioDrain | undefined;
   const drainStdio = () =>
-    (drain ??= ownStdioDrain(child, exitWaitReady.promise, options.exitTimeoutMs ?? 2_000));
+    (drain ??= ownStdioDrain(
+      child,
+      exitWaitReady.promise,
+      options.exitTimeoutMs ??
+        resolveTimeoutMs("plugin.codex.transport.exit", 2_000, options.config),
+    ));
   if (options.drainStdio) {
     void drainStdio();
   }
-  const forceKillDelayMs = options.forceKillDelayMs ?? 1_000;
+  const forceKillDelayMs =
+    options.forceKillDelayMs ??
+    resolveTimeoutMs("plugin.codex.transport.force-kill", 1_000, options.config);
   const releaseUndrainedPipes = () => {
     if (!drain) {
       child.stdout.destroy?.();
@@ -197,7 +208,8 @@ export async function closeCodexAppServerTransportAndWait(
     await (ownsDiagnosticClose ? closure.closing : closure.exitWaitReady);
     settled = await waitForCodexAppServerTransportExit(
       child,
-      options.exitTimeoutMs ?? 2_000,
+      options.exitTimeoutMs ??
+        resolveTimeoutMs("plugin.codex.transport.exit", 2_000, options.config),
       closure.closing.then(
         () => drain?.drained ?? true,
         () => false,

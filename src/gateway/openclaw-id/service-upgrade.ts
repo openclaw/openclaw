@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import {
   DISCOVERY_V2_SETUP_UNSUPPORTED,
@@ -55,7 +56,9 @@ export async function discoveryLacksV2(discoveryUrl: string) {
   try {
     const response = await fetch(new URL("/v2/account/claws", discoveryUrl), {
       redirect: "error",
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(
+        resolveTimeoutMs("gateway.service-upgrade.discovery-lacks-v2", 5_000),
+      ),
     });
     await response.body?.cancel();
     return response.status === 404;

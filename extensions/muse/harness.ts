@@ -31,7 +31,7 @@ import {
   resolveExecApprovalsFromFile,
 } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -195,7 +195,14 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: workspace });
       const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
       // One host per OpenClaw session: a stuck turn's force-close must not end its siblings.
-      const lease = await pool.acquire(workspace, apiKey, readOnly, undefined, params.sessionId);
+      const lease = await pool.acquire(
+        workspace,
+        apiKey,
+        readOnly,
+        undefined,
+        params.sessionId,
+        params.config,
+      );
       const { runtime } = lease;
       const compatibility = JSON.stringify([
         workspace,
@@ -247,9 +254,12 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           return;
         }
         if (!abortPromise) {
-          forceCloseTimer = setTimeout(() => {
-            void runtime.close();
-          }, 5000);
+          forceCloseTimer = setTimeout(
+            () => {
+              void runtime.close();
+            },
+            resolveTimeoutMs("plugin.muse.turn-interrupt", 5_000, params.config),
+          );
           forceCloseTimer.unref();
           const nativeTurn = turn;
           abortPromise = (async () => {
@@ -640,7 +650,10 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       catalogs.delete(params.agentDir);
       const request = catalogReader.read({
         config: params.config,
-        signal: AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30_000)]),
+        signal: AbortSignal.any([
+          catalogAbort.signal,
+          AbortSignal.timeout(resolveTimeoutMs("plugin.muse.model-catalog", 30_000, params.config)),
+        ]),
         assertCurrent: () => {
           if (disposed) {
             throw new Error("Muse harness has been disposed.");

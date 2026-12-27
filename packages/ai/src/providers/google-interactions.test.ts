@@ -414,9 +414,11 @@ describe("google-interactions provider", () => {
   it.each([
     { timeoutMs: 1234, modelTimeoutMs: 5678, expected: 1234 },
     { timeoutMs: undefined, modelTimeoutMs: 5678, expected: 5678 },
+    { timeoutMs: undefined, modelTimeoutMs: undefined, expected: 123_456 },
   ])(
     "retains configured plan request timeouts ($expected)",
     async ({ timeoutMs, modelTimeoutMs, expected }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", '{"ai.google-plan-request":123456}');
       const buildModelFetch = vi.fn((_model: Model, _timeoutMs?: number) => globalThis.fetch);
       mockSse(completedSse());
       configureAiTransportHost({

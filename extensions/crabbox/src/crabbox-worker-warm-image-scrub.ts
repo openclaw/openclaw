@@ -1,6 +1,10 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { CRABBOX_RUNTIME_NODE_PATH } from "./crabbox-worker-script.js";
 
-export const SCRUB_WORKER_STATE = `set -eu
+export function buildCrabboxWarmImageScrubScript() {
+  const termGraceMs = resolveTimeoutMs("plugin.crabbox.warm-image-scrub-term-grace", 1_000);
+  const exitWaitMs = resolveTimeoutMs("plugin.crabbox.warm-image-scrub-exit-wait", 1_000);
+  return `set -eu
 ${CRABBOX_RUNTIME_NODE_PATH}
 worker_root="$HOME/.openclaw/cloud-workers"
 node <<'CRABBOX_SCRUB_NODE_SCRIPT'
@@ -49,12 +53,14 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     if (!owned()) continue;
     try { process.kill(-pid, "SIGTERM"); }
     catch (error) { if (error.code === "ESRCH") continue; throw error; }
-    await delay(1000);
+    await delay(${termGraceMs});
     if (owned()) {
       try { process.kill(-pid, "SIGKILL"); }
       catch (error) { if (error.code === "ESRCH") continue; throw error; }
     }
-    for (let attempt = 0; attempt < 50 && owned(); attempt++) await delay(20);
+    for (let remaining = ${exitWaitMs}; remaining > 0 && owned(); remaining -= 20) {
+      await delay(Math.min(20, remaining));
+    }
     if (owned()) throw new Error("Cloud worker node did not exit before image capture");
   }
 })().catch((error) => { console.error(error.message); process.exitCode = 1; });
@@ -65,3 +71,4 @@ rm -rf "$HOME/.openclaw-worker/workspaces"
 # Replace the shell for this final command so deleting its uploaded script cannot interrupt cleanup.
 exec rm -rf -- .crabbox/env .crabbox/env-* .crabbox/scripts
 `;
+}

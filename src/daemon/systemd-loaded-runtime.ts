@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   runServiceInspectionGuard,
   withServiceInspectionBudget,
@@ -55,7 +56,9 @@ export async function readLoadedSystemdServiceRuntime(
     const unitName = target?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
     const scope = target?.scope ?? "user";
     const timeoutBudget =
-      timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000;
+      timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? timeoutMs
+        : resolveTimeoutMs("daemon.systemd-loaded.timeout-budget", 5000);
     const deadline = budget.now() + timeoutBudget;
     let remainingQueries = 5;
     const unavailable = () =>

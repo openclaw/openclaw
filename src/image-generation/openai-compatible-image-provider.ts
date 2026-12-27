@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGeneratedImageDownloadMaxBytes } from "../media/configured-max-bytes.js";
 import { resolveApiKeyForProvider } from "../plugin-sdk/provider-auth-runtime.js";
 import {
@@ -25,7 +26,8 @@ import { inlineOpenAiCompatibleImageUrls } from "./openai-compatible-image-urls.
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import type { ImageGenerationProviderCapabilities, ImageGenerationResult } from "./types.js";
 
-const DEFAULT_IMAGE_OPERATION_TIMEOUT_MS = 60_000;
+const getDefaultImageOperationTimeoutMs = () =>
+  resolveTimeoutMs("image-generation.image-operation", 60_000);
 
 type ModelProviderConfig = NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string];
 
@@ -178,7 +180,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
           ? options.buildEditRequest({ ...requestParams, mode })
           : options.buildGenerateRequest({ ...requestParams, mode });
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? options.defaultTimeoutMs ?? DEFAULT_IMAGE_OPERATION_TIMEOUT_MS,
+        timeoutMs: req.timeoutMs ?? options.defaultTimeoutMs ?? getDefaultImageOperationTimeoutMs(),
         label: options.failureLabels?.[mode] ?? operation,
       });
       const timeoutMs =
@@ -191,7 +193,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
       const remainingTimeoutMs = () =>
         resolveProviderOperationTimeoutMs({
           deadline,
-          defaultTimeoutMs: timeoutMs ?? DEFAULT_IMAGE_OPERATION_TIMEOUT_MS,
+          defaultTimeoutMs: timeoutMs ?? getDefaultImageOperationTimeoutMs(),
         });
       const requestOptions = {
         url: `${baseUrl.replace(/\/+$/u, "")}/images/${mode === "edit" ? "edits" : "generations"}`,

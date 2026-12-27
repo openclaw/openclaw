@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { GHSA_COMMAND_TIMEOUT_MS, runGhCommand } from "./lib/ghsa-patch-subprocess.mts";
 
 function usage(): void {
@@ -55,7 +56,7 @@ function deriveRepoFromOrigin(): string {
   const remote = execFileSync("git", ["remote", "get-url", "origin"], {
     encoding: "utf8",
     killSignal: "SIGKILL",
-    timeout: GHSA_COMMAND_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("maintenance.advisory.gh", GHSA_COMMAND_TIMEOUT_MS),
   }).trim();
   const httpsMatch = remote.match(/github\.com[/:]([^/]+)\/([^/.]+)(?:\.git)?$/);
   if (!httpsMatch) {

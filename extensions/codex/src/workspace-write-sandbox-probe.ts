@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/health";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import {
@@ -33,7 +34,6 @@ const PROBE_ARGS = [
   "--",
   "true",
 ];
-const PROBE_TIMEOUT_MS = 20_000;
 
 function renderCommand(argv: string[]): string {
   return argv
@@ -94,11 +94,16 @@ export async function probeCodexWorkspaceWriteSandbox(params: {
       const cwd = path.join(root, "workspace");
       await fs.mkdir(codexHome);
       await fs.mkdir(cwd);
+      const timeoutMs = resolveTimeoutMs(
+        "plugin.codex.doctor.workspace-write-probe",
+        20_000,
+        params.cfg,
+      );
       const result = await runUtf8CommandWithTimeout(argv, {
         cwd,
         baseEnv: { ...env, CODEX_HOME: codexHome },
         input: "",
-        timeoutMs: PROBE_TIMEOUT_MS,
+        timeoutMs,
         maxOutputBytes: 64 * 1024,
         outputCapture: "head",
         terminateOnOutputLimit: true,
@@ -113,7 +118,7 @@ export async function probeCodexWorkspaceWriteSandbox(params: {
           reason: result.outputLimitExceeded
             ? "Sandbox check output exceeded its capture limit."
             : result.termination === "timeout"
-              ? `Sandbox check timed out after ${PROBE_TIMEOUT_MS} ms.`
+              ? `Sandbox check timed out after ${timeoutMs} ms.`
               : `Sandbox check ended with ${result.signal ?? result.termination}.`,
         };
       }

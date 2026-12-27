@@ -88,6 +88,7 @@ final class WatchDirectNode {
         OpenClawSystemCommand.notify.rawValue,
     ]
 
+    private let httpTimeout: TimeInterval?
     private let networkMetrics: WatchURLSessionMetrics
     private let urlSession: URLSession
     private let notificationCenter = LiveNotificationCenter()
@@ -111,10 +112,12 @@ final class WatchDirectNode {
     }
 
     init() {
+        let timeout = NativeTimeouts.overrideMilliseconds("ios.watch.directHTTP").map { Double($0) / 1000 }
+        self.httpTimeout = timeout
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.waitsForConnectivity = true
-        sessionConfiguration.timeoutIntervalForRequest = 30
-        sessionConfiguration.timeoutIntervalForResource = 35
+        sessionConfiguration.timeoutIntervalForRequest = timeout ?? 30
+        sessionConfiguration.timeoutIntervalForResource = timeout ?? 35
         let networkMetrics = WatchURLSessionMetrics()
         self.networkMetrics = networkMetrics
         self.urlSession = URLSession(
@@ -514,7 +517,7 @@ final class WatchDirectNode {
             .appendingPathComponent(path)
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = path == "poll" ? 25 : 8
+        request.timeoutInterval = self.httpTimeout ?? (path == "poll" ? 25 : 8)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

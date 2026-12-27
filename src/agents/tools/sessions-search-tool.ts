@@ -10,6 +10,7 @@ import {
   transcriptSearchPhrases,
   type Phrase,
 } from "../../config/sessions/session-transcript-search-tokens.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
@@ -375,7 +376,7 @@ export function createSessionsSearchTool(opts?: {
             truncated?: boolean;
           }>({
             method: "sessions.search",
-            timeoutMs: 90_000,
+            timeoutMs: resolveTimeoutMs("agents.sessions-search-tool.search", 90_000),
             params: {
               query,
               limit: SESSIONS_SEARCH_MAX_LIMIT,

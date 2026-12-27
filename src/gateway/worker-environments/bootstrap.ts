@@ -9,6 +9,7 @@ import {
   WORKER_PROTOCOL_MAX_FEATURES,
   validateWorkerAdmissionHandshake,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isExactSemverVersion } from "../../infra/npm-registry-spec.js";
 import { normalizeScpRemotePath } from "../../infra/scp-host.js";
 import type { WorkerSshEndpoint } from "../../plugins/types.js";
@@ -272,6 +273,7 @@ package_integrity=$4
 receipt_json=$5
 upload=$6
 archive_sha256=$7
+lock_attempts=$8
 root=$HOME/${BOOTSTRAP_ROOT}
 install_dir=$root/$hash
 receipt=$install_dir/${BOOTSTRAP_RECEIPT}
@@ -366,7 +368,7 @@ while ! ln -s "$lock_identity" "$lock" 2>/dev/null; do
   fi
   if [ "$valid_owner" -eq 1 ] && kill -0 "$owner_pid" 2>/dev/null; then
     attempt=$((attempt + 1))
-    if [ "$attempt" -ge 60 ]; then
+    if [ "$attempt" -ge "$lock_attempts" ]; then
       printf '%s\n' 'worker bootstrap lock timed out' >&2
       exit ${LOCK_TIMEOUT_EXIT_CODE}
     fi
@@ -560,7 +562,10 @@ async function cleanupRemoteUpload(params: {
   runCommand: WorkerBootstrapCommandRunner;
   timeoutMs: number;
 }): Promise<void> {
-  const cleanupTimeoutMs = Math.min(params.timeoutMs, 10_000);
+  const cleanupTimeoutMs = Math.min(
+    params.timeoutMs,
+    resolveTimeoutMs("gateway.bootstrap.cleanup", 10_000),
+  );
   await runWorkerSshCandidates(params.prepared, cleanupTimeoutMs, (port, remainingTimeoutMs) => {
     return runSshScript({
       prepared: params.prepared,
@@ -628,7 +633,8 @@ export async function bootstrapWorker(
   dependencies: WorkerBootstrapDependencies,
 ): Promise<WorkerAdmissionHandshake> {
   const artifact = request.artifact;
-  const timeoutMs = dependencies.timeoutMs ?? DEFAULT_BOOTSTRAP_TIMEOUT_MS;
+  const timeoutMs =
+    dependencies.timeoutMs ?? resolveTimeoutMs("gateway.bootstrap", DEFAULT_BOOTSTRAP_TIMEOUT_MS);
   const transferTimeoutMs =
     artifact.install === "bundle"
       ? bundleTransferTimeoutMs(artifact.tarballBytes, timeoutMs)
@@ -717,6 +723,7 @@ export async function bootstrapWorker(
           JSON.stringify(receipt),
           preflight.path,
           artifact.install === "bundle" ? artifact.tarballSha256 : "",
+          String(Math.ceil(resolveTimeoutMs("gateway.bootstrap.lock", 60_000) / 1_000)),
         ],
         timeoutMs: remainingTimeoutMs,
         port,

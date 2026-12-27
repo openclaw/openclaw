@@ -1,4 +1,5 @@
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { UpdateCheckResult } from "../infra/update-check.js";
 import { runExec } from "../process/exec.js";
@@ -67,7 +68,9 @@ export async function createStatusScanCoreBootstrap<TAgentStatus>(
   const tailscaleMode = params.cfg.gateway?.tailscale?.mode ?? "off";
   const skipColdStartNetworkChecks =
     params.coldStart && !params.hasConfiguredChannels && params.opts.all !== true;
-  const statusTimeoutMs = params.opts.timeoutMs ?? 10_000;
+  const statusTimeoutMs =
+    params.opts.timeoutMs ??
+    resolveTimeoutMs("commands.status-scan-bootstrap.status-scan-core-bootstrap", 10_000);
   const tailscaleTimeoutMs = Math.min(1200, statusTimeoutMs);
   const tailscaleDnsPromise =
     tailscaleMode === "off"

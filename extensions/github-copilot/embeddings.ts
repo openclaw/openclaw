@@ -7,6 +7,7 @@ import {
   type MemoryEmbeddingProvider,
   type MemoryEmbeddingProviderAdapter,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonResponse,
   readResponseTextLimited,
@@ -168,7 +169,11 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
         url,
         init: { method: "GET", headers: discoveryHeaders },
         policy: ssrfPolicy,
-        timeoutMs: COPILOT_MODELS_LIST_DEFAULT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.github-copilot.model-discovery",
+          COPILOT_MODELS_LIST_DEFAULT_TIMEOUT_MS,
+          options.config,
+        ),
         auditContext: "memory-remote",
       });
       try {

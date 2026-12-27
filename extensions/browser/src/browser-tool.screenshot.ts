@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -38,6 +39,7 @@ export async function executeScreenshotAction({
   target,
   profile,
   requestedTimeoutMs,
+  runtimeConfig,
   signal,
   onTabActivity,
   opts,
@@ -48,6 +50,7 @@ export async function executeScreenshotAction({
   target: BrowserClientTarget;
   profile?: string;
   requestedTimeoutMs?: number;
+  runtimeConfig?: OpenClawConfig;
   signal?: AbortSignal;
   onTabActivity: (targetId: string | undefined) => void | Promise<void>;
   opts?: BrowserScreenshotOptions;
@@ -61,7 +64,13 @@ export async function executeScreenshotAction({
     element: readStringParam(params, "element"),
     type,
     labels: typeof params.labels === "boolean" ? params.labels : undefined,
-    timeoutMs: requestedTimeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+    timeoutMs:
+      requestedTimeoutMs ??
+      resolveTimeoutMs(
+        "plugin.browser.screenshot",
+        DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+        runtimeConfig,
+      ),
     profile,
     signal,
   });

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { NODE_WORKER_WORKSPACE_RETAIN_COMMAND } from "../../infra/node-commands.js";
 import {
   NODE_WORKER_BUNDLE_RETENTION_VERSION,
@@ -329,7 +330,7 @@ export function createNodeWorkspaceRetainCoordinator(
           node,
           command: NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
           params: input,
-          timeoutMs: RETAIN_COMMAND_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("gateway.retain-command", RETAIN_COMMAND_TIMEOUT_MS),
           signal: abortController.signal,
           isDispatchAuthorized,
           isCompletionAuthorized: isCurrent,

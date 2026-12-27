@@ -133,6 +133,7 @@ export function assertGoogleMeetAgentToolActionSupported(params: {
 
 export async function callGoogleMeetGatewayFromTool(params: {
   config: GoogleMeetConfig;
+  fullConfig?: OpenClawPluginApi["config"];
   action: keyof typeof googleMeetGatewayMethods;
   raw: Record<string, unknown>;
   runtime?: OpenClawPluginApi["runtime"];
@@ -141,7 +142,7 @@ export async function callGoogleMeetGatewayFromTool(params: {
     method: googleMeetGatewayMethods[params.action],
     params: params.raw,
     gateway: params.runtime?.gateway,
-    timeoutMs: resolveGoogleMeetGatewayOperationTimeoutMs(params.config),
+    timeoutMs: resolveGoogleMeetGatewayOperationTimeoutMs(params.config, params.fullConfig),
     scopes: ["operator.admin"],
     loadGatewayCli: loadGoogleMeetGatewayRuntimeModule,
   });

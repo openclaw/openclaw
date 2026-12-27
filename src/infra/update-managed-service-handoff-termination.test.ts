@@ -61,6 +61,7 @@ function createBoundary(action: "update" | "triage" = "update") {
     invocationCwd: "/fixture",
     logPath: "/fixture/helper.log",
     runId: "fixture-run",
+    diagnosticTimeoutMs: 60_000,
     recoveryTimeoutMs: 60_000,
     recoveryModulePath: "/fixture/install/dist/cli/daemon-cli.js",
     serviceRecovery: { kind: "systemd", unit: "openclaw-gateway.service" },

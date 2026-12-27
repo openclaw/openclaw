@@ -12,7 +12,6 @@ import {
   type SlackQaDirectTransportScenarioResult,
   type SlackAuthIdentity,
   type SlackApprovalCheckpointMessage,
-  SLACK_QA_WEB_API_TIMEOUT_MS,
   slackAuthTestSchema,
   slackPostMessageSchema,
   type SlackMessage,
@@ -26,9 +25,12 @@ import { loadSlackQaRuntime } from "./slack-plugin.runtime.js";
 
 const SLACK_QA_CHANNEL_HISTORY_LIMIT = 50;
 
-export async function getSlackIdentity(token: string): Promise<SlackAuthIdentity> {
+export async function getSlackIdentity(
+  token: string,
+  timeoutMs: number,
+): Promise<SlackAuthIdentity> {
   const { createSlackWebClient } = loadSlackQaRuntime();
-  const client = createSlackWebClient(token, { timeout: SLACK_QA_WEB_API_TIMEOUT_MS });
+  const client = createSlackWebClient(token, { timeout: timeoutMs });
   const auth = slackAuthTestSchema.parse(await client.auth.test());
   if (!auth.user_id) {
     throw new Error("Slack auth.test did not return user_id.");

@@ -5,6 +5,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { SecretsResolveResult } from "../../packages/gateway-protocol/src/schema/secrets.js";
 import { bindAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { resolveCommandSecretRefsViaGateway } from "./command-secret-gateway.js";
 
@@ -33,7 +34,9 @@ export async function callGatewaySecretsResolve(
         ? { optionalActivePaths: [...params.optionalActivePaths] }
         : {}),
     },
-    timeoutMs: params.gatewaySecretResolveTimeoutMs ?? 30_000,
+    timeoutMs:
+      params.gatewaySecretResolveTimeoutMs ??
+      resolveTimeoutMs("cli.command-secret-gateway-request.gateway-secret-resolve", 30_000),
     clientName: GATEWAY_CLIENT_NAMES.CLI,
     mode: GATEWAY_CLIENT_MODES.CLI,
   };

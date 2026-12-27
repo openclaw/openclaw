@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { isGatewayServiceEnv } from "./constants.js";
 import { readScheduledTaskCommand } from "./schtasks-layout.js";
@@ -116,7 +117,9 @@ export async function readGatewayServiceState(
         args.requireLoadedCommand &&
         !args.systemdReadBinding
       ) {
-        const deadline = inspectionDeadline ?? budget.now() + 5000;
+        const deadline =
+          inspectionDeadline ??
+          budget.now() + resolveTimeoutMs("daemon.service-state.inspection-deadline", 5000);
         return await withSystemdServiceReadBinding(
           baseEnv,
           () => admitSystemdServiceReadBinding(baseEnv, deadline, args.systemdReadTarget?.unitName),

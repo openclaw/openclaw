@@ -5,7 +5,10 @@ import {
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { extensionForMime, type MediaKind } from "openclaw/plugin-sdk/media-mime";
-import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  resolvePositiveTimerTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   assertOkOrThrowHttpError,
@@ -31,7 +34,6 @@ import {
 import type { GeneratedVideoAsset } from "openclaw/plugin-sdk/video-generation";
 import { DEFAULT_VYDRA_BASE_URL, normalizeVydraBaseUrl } from "./defaults.js";
 
-const DEFAULT_HTTP_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 2_500;
 const MAX_POLL_ATTEMPTS = 120;
 type VydraAuthStore = Parameters<typeof resolveApiKeyForProvider>[0]["store"];
@@ -166,12 +168,15 @@ export async function downloadVydraAsset(
 ): Promise<GeneratedVideoAsset> {
   const requestedTimeoutMs =
     typeof params.timeoutMs === "function" ? params.timeoutMs() : params.timeoutMs;
-  const timeoutMs = resolvePositiveTimerTimeoutMs(requestedTimeoutMs, DEFAULT_HTTP_TIMEOUT_MS);
+  const timeoutMs = resolvePositiveTimerTimeoutMs(
+    requestedTimeoutMs,
+    resolveTimeoutMs("plugin.vydra.asset-download", 120_000),
+  );
   const deadline = createProviderOperationDeadline({
     timeoutMs,
     label: `Vydra ${params.kind} download`,
   });
-  const resolveTimeoutMs = createProviderOperationTimeoutResolver({
+  const remainingMs = createProviderOperationTimeoutResolver({
     deadline,
     defaultTimeoutMs: timeoutMs,
   });
@@ -188,7 +193,7 @@ export async function downloadVydraAsset(
       signal: params.signal,
       ...(headers ? { headers } : {}),
     },
-    resolveTimeoutMs(),
+    remainingMs(),
     fetch,
     {
       ...(ssrfPolicy ? { ssrfPolicy } : {}),
@@ -198,12 +203,12 @@ export async function downloadVydraAsset(
   );
   try {
     await assertOkOrThrowHttpError(result.response, `Vydra ${params.kind} download failed`, {
-      bodyTimeoutMs: resolveTimeoutMs,
+      bodyTimeoutMs: remainingMs,
       onBodyTimeout: () => createProviderOperationTimeoutError(deadline),
     });
     const readOptions = {
       chunkTimeoutMs: 0,
-      timeoutMs: resolveTimeoutMs,
+      timeoutMs: remainingMs,
       onTimeout: () => createProviderOperationTimeoutError(deadline),
     };
     if (params.kind === "video") {
@@ -265,6 +270,10 @@ export async function runVydraGeneration(
     headerOrigin: new URL(baseUrl).origin,
     ...(params.ssrfPolicy ? { ssrfPolicy: params.ssrfPolicy } : {}),
   };
+  const requestTimeoutMs =
+    params.timeoutMs ??
+    (resolveTimeoutMs("plugin.vydra.generation-request", 0, params.cfg) || undefined);
+  const defaultRequestMs = params.deadlineTimeoutMs ?? requestTimeoutMs ?? 120_000;
   const operationLabel = `Vydra ${params.kind} generation`;
   const deadline =
     params.deadlineTimeoutMs === undefined
@@ -276,9 +285,9 @@ export async function runVydraGeneration(
   const timeoutMs = deadline
     ? resolveProviderOperationTimeoutMs({
         deadline,
-        defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+        defaultTimeoutMs: defaultRequestMs,
       })
-    : params.timeoutMs;
+    : requestTimeoutMs;
   const submitted = await postJsonResponse<unknown>({
     url: `${baseUrl}/models/${params.model}`,
     headers: requestPolicy.headers,
@@ -313,10 +322,10 @@ export async function runVydraGeneration(
       deadline:
         deadline ??
         createProviderOperationDeadline({
-          timeoutMs: params.timeoutMs,
+          timeoutMs: params.timeoutMs ?? resolveTimeoutMs("plugin.vydra.image-poll", 0, params.cfg),
           label: `Vydra job ${jobId}`,
         }),
-      defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+      defaultTimeoutMs: defaultRequestMs,
       fetchFn,
       maxAttempts: MAX_POLL_ATTEMPTS,
       pollIntervalMs: POLL_INTERVAL_MS,
@@ -346,7 +355,7 @@ export async function runVydraGeneration(
     timeoutMs: deadline
       ? createProviderOperationTimeoutResolver({
           deadline,
-          defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+          defaultTimeoutMs: defaultRequestMs,
         })
       : params.timeoutMs,
     maxBytes:

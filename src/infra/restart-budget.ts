@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS,
   GATEWAY_SHUTDOWN_RESERVE_MS,
@@ -11,7 +12,7 @@ export function resolveGatewayRestartDeferralTimeoutMs(): number;
 export function resolveGatewayRestartDeferralTimeoutMs(timeoutMs: unknown): number | undefined;
 export function resolveGatewayRestartDeferralTimeoutMs(timeoutMs?: unknown): number | undefined {
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) {
-    return DEFAULT_RESTART_DEFERRAL_TIMEOUT_MS;
+    return resolveTimeoutMs("infra.restart-deferral", DEFAULT_RESTART_DEFERRAL_TIMEOUT_MS);
   }
   return timeoutMs > 0 ? Math.floor(timeoutMs) : undefined;
 }
@@ -20,6 +21,9 @@ export function resolveGatewayRestartDrainTimeoutMs(intent?: GatewayRestartInten
   const reserveMs = GATEWAY_SHUTDOWN_RESERVE_MS + GATEWAY_SUPERVISOR_EXIT_MARGIN_MS;
   const waitMs =
     intent?.waitMs ??
-    (intent?.force ? GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS - reserveMs : undefined);
+    (intent?.force
+      ? resolveTimeoutMs("gateway.restart-replacement", GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS) -
+        reserveMs
+      : undefined);
   return intent?.force && waitMs === 0 ? 0 : resolveGatewayRestartDeferralTimeoutMs(waitMs);
 }

@@ -13,6 +13,8 @@ const fs = require("node:fs");
 const gitNullPath = process.platform === "win32" ? "NUL" : "/dev/null";
 const { spawnSync } = require("node:child_process");
 const paths = JSON.parse(fs.readFileSync(0, "utf8"));
+const publicationGitTimeoutMs = Number(process.argv[2] ?? 60000);
+if (!Number.isSafeInteger(publicationGitTimeoutMs) || publicationGitTimeoutMs < 1 || publicationGitTimeoutMs > 2147000000) throw Error("Invalid Git timeout");
 const cwd = process.cwd();
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
@@ -27,7 +29,7 @@ const result = spawnSync("git", ["--literal-pathspecs", "-c", "core.hooksPath=" 
   "-c", "core.fsmonitor=false", "-c", "core.attributesFile=" + gitNullPath,
   ...operation], {
   env,
-  input: paths.join("\0") + "\0", timeout: 60000, maxBuffer: 128 * 1024,
+  input: paths.join("\0") + "\0", timeout: publicationGitTimeoutMs, maxBuffer: 128 * 1024,
 });
 if (result.error || result.status !== 0) {
   throw new Error("Repository publication paths could not be restored; retry workspace preparation");

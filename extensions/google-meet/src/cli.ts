@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MeetingSetupCheck } from "openclaw/plugin-sdk/meeting-runtime";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import { generateHexPkceVerifierChallenge } from "openclaw/plugin-sdk/provider-auth";
@@ -234,11 +235,13 @@ async function writeArtifactOutput<T>(
 
 export function registerGoogleMeetCli(params: {
   program: Command;
+  fullConfig?: OpenClawConfig;
   config: GoogleMeetConfig;
   ensureRuntime: () => Promise<GoogleMeetRuntime>;
   oauthRuntime?: GoogleMeetOAuthRuntime;
 }): void {
-  const operationTimeoutMs = resolveGoogleMeetGatewayOperationTimeoutMs(params.config);
+  const operationTimeoutMs = () =>
+    resolveGoogleMeetGatewayOperationTimeoutMs(params.config, params.fullConfig);
   const root = params.program
     .command("googlemeet")
     .description("Google Meet participant utilities")
@@ -253,7 +256,7 @@ export function registerGoogleMeetCli(params: {
     .option("--client-secret <secret>", "OAuth client secret override")
     .option("--manual", "Use copy/paste callback flow instead of localhost callback")
     .option("--json", "Print the token payload as JSON", false)
-    .option("--timeout-sec <n>", "Local callback timeout in seconds", "300")
+    .option("--timeout-sec <n>", "Local callback timeout in seconds")
     .action(async (options: OAuthLoginOptions) => {
       const clientId = options.clientId?.trim() || params.config.oauth.clientId;
       const clientSecret = options.clientSecret?.trim() || params.config.oauth.clientSecret;
@@ -273,7 +276,7 @@ export function registerGoogleMeetCli(params: {
         state,
         manual: Boolean(options.manual),
         interactive: process.stdin.isTTY,
-        timeoutMs: resolveGoogleMeetOAuthCallbackTimeoutMs(options.timeoutSec),
+        timeoutMs: resolveGoogleMeetOAuthCallbackTimeoutMs(options.timeoutSec, params.fullConfig),
         authUrl,
         promptInput,
         writeLine: (message) => writeStdoutLine("%s", message),
@@ -283,6 +286,7 @@ export function registerGoogleMeetCli(params: {
         clientSecret,
         code,
         verifier,
+        fullConfig: params.fullConfig,
       });
       if (!tokens.refreshToken) {
         throw new Error(
@@ -309,6 +313,7 @@ export function registerGoogleMeetCli(params: {
     root,
     config: params.config,
     ensureRuntime: params.ensureRuntime,
+    fullConfig: params.fullConfig,
     operationTimeoutMs,
     oauthRuntime: params.oauthRuntime,
   };
@@ -334,7 +339,7 @@ export function registerGoogleMeetCli(params: {
         "googlemeet.join",
         payload,
         (rt) => rt.join(payload),
-        operationTimeoutMs,
+        operationTimeoutMs(),
       );
       writeStdoutJson(result.session ?? result);
     });
@@ -362,7 +367,7 @@ export function registerGoogleMeetCli(params: {
           "googlemeet.testSpeech",
           payload,
           (rt) => rt.testSpeech(payload),
-          operationTimeoutMs,
+          operationTimeoutMs(),
         ),
       );
     });
@@ -384,7 +389,7 @@ export function registerGoogleMeetCli(params: {
           "googlemeet.testListen",
           payload,
           (rt) => rt.testListen(payload),
-          operationTimeoutMs,
+          operationTimeoutMs(),
         ),
       );
     });

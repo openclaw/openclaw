@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.wear.shared.OperationTimeout
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -96,7 +97,7 @@ private fun Socket.receiveRedirect(
   closeAuthTab: Boolean,
 ): String? {
   val source = source()
-  source.timeout().deadline(10, TimeUnit.SECONDS)
+  source.timeout().deadline(OperationTimeout.ProviderRedirectRead.millis, TimeUnit.MILLISECONDS)
   val fields = source.buffer().readUtf8LineStrict(16 * 1024L).split(' ')
   val target = fields.takeIf { it.size == 3 && it[0] == "GET" }?.get(1)
   val address = target?.takeIf { it.substringBefore('?') == expected.path }?.let { "http://127.0.0.1:$localPort$it" }

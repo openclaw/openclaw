@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../shared/async-work-scope.js";
@@ -111,8 +112,14 @@ export async function startOneShotDiagnosticsExporters(params: {
         registry: { ...acquired.registry, services },
         config,
         oneShotStopTimeouts: {
-          eventDrainMs: ONE_SHOT_DIAGNOSTICS_DRAIN_TIMEOUT_MS,
-          serviceStopMs: ONE_SHOT_DIAGNOSTICS_FLUSH_TIMEOUT_MS,
+          eventDrainMs: resolveTimeoutMs(
+            "plugins.one-shot-diagnostics-drain",
+            ONE_SHOT_DIAGNOSTICS_DRAIN_TIMEOUT_MS,
+          ),
+          serviceStopMs: resolveTimeoutMs(
+            "plugins.one-shot-diagnostics-flush",
+            ONE_SHOT_DIAGNOSTICS_FLUSH_TIMEOUT_MS,
+          ),
         },
         onHandle: (handle) => {
           servicesHandle = handle;

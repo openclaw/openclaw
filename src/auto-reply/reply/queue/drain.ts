@@ -2,6 +2,7 @@ import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runn
 import { NO_REQUESTER_SENDER } from "../../../agents/requester-origin.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
 import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
@@ -261,7 +262,7 @@ async function executeClaim(
     const preparationRefused = claim.retryBeforeExecution === true;
     if (preparationRefused && !pluginUnavailable && !waitForFreshKick) {
       await new Promise<void>((resolve) => {
-        setTimeout(resolve, 250).unref?.();
+        setTimeout(resolve, resolveTimeoutMs("auto-reply.drain", 250)).unref?.();
       });
     }
     const retrySources =

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
@@ -473,7 +474,9 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       task = shared.startTask(
         { ...command, nativeLoads: [...pendingNativeLoads] },
         {
-          ...(command.operation === "capture" || sourceCapture ? {} : { timeoutMs: 120_000 }),
+          ...(command.operation === "capture" || sourceCapture
+            ? {}
+            : { timeoutMs: resolveTimeoutMs("plugins.generation-prepare", 120_000) }),
           progressSignal: waitSignal,
           transferList: (value) =>
             value.operation === "capture" && value.callbackPort ? [value.callbackPort] : [],
@@ -534,7 +537,12 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     try {
       task = shared.startTask(
         { ...command, nativeLoads: [...pendingNativeLoads] },
-        { progressSignal: waitSignal, ...(sourceCapture ? {} : { timeoutMs: 30_000 }) },
+        {
+          progressSignal: waitSignal,
+          ...(sourceCapture
+            ? {}
+            : { timeoutMs: resolveTimeoutMs("plugins.generation-stop", 30_000) }),
+        },
       );
       pendingNativeLoads.clear();
       return accept(join(task), metrics);

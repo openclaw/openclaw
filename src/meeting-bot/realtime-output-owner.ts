@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { rememberBoundedKey } from "../infra/dedupe.js";
 import type { RealtimeVoiceBridgeEvent } from "../talk/provider-types.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
@@ -11,7 +12,7 @@ const AUDIO_DELTA_EVENTS = new Set([
 const OUTPUT_MAX_PENDING_MS = 120_000;
 const OUTPUT_MAX_PENDING_FRAMES = 6_000;
 const OUTPUT_MAX_WRITE_MS = 500;
-const OUTPUT_STALL_MS = 5_000;
+const getOutputStallMs = () => resolveTimeoutMs("meeting-bot.output-stall", 5_000);
 const OUTPUT_STALL_PENDING_MS = 2_000;
 
 export function createMeetingRealtimeOutputQueue(params: {
@@ -42,12 +43,14 @@ export function createMeetingRealtimeOutputQueue(params: {
     generation: number;
   }> = [];
   const maxPendingBytes = params.bytesPerMs * OUTPUT_MAX_PENDING_MS;
-  const stallPendingBytes = params.bytesPerMs * OUTPUT_STALL_PENDING_MS;
+  const stallPendingBytes =
+    params.bytesPerMs *
+    resolveTimeoutMs("meeting-bot.output-stall-pending", OUTPUT_STALL_PENDING_MS);
   const maxWriteBytes = params.bytesPerMs * OUTPUT_MAX_WRITE_MS;
 
   const isStalled = (incomingBytes = 0) =>
     writePhase === "writing" &&
-    performance.now() - writeStartedAt >= OUTPUT_STALL_MS &&
+    performance.now() - writeStartedAt >= getOutputStallMs() &&
     pendingBytes + incomingBytes > stallPendingBytes;
   const reset = () => {
     clearTimeout(stallTimer);
@@ -124,7 +127,7 @@ export function createMeetingRealtimeOutputQueue(params: {
           if (isStalled()) {
             params.onStall();
           }
-        }, OUTPUT_STALL_MS);
+        }, getOutputStallMs());
         await params.transport.writeOutput(audio);
         if (!stopped && next.generation === generation) {
           playableUntilMs = Math.max(performance.now(), playableUntilMs);

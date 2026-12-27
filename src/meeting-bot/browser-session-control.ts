@@ -1,4 +1,5 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { sleep } from "../utils/sleep.js";
 import { evaluateMeetingBrowser, runMeetingBrowserAct } from "./browser-act-lock.js";
 import { asMeetingBrowserTabs } from "./browser-request.js";
@@ -116,7 +117,10 @@ export async function leaveMeetingWithBrowser<
       note: "Browser leave skipped because chrome.launch is disabled.",
     };
   }
-  const timeoutMs = Math.min(Math.max(1_000, params.timeoutMs), 5_000);
+  const timeoutMs = Math.min(
+    Math.max(1_000, params.timeoutMs),
+    resolveTimeoutMs("meeting-bot.browser.leave", 5_000),
+  );
   const { targetId, openedByPlugin } = params.tab;
   try {
     const tabs = asMeetingBrowserTabs(

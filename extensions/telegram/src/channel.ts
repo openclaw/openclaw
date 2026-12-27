@@ -542,6 +542,7 @@ export const telegramPlugin = createChatChannelPlugin({
             const normalized = trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
             try {
               const id = await lookupTelegramChatId({
+                cfg: params.cfg,
                 token,
                 chatId: normalized,
                 proxyUrl: account.config.proxy,
@@ -607,8 +608,9 @@ export const telegramPlugin = createChatChannelPlugin({
       defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
       collectStatusIssues: collectTelegramStatusIssues,
       buildChannelSummary: ({ snapshot }) => buildTokenChannelStatusSummary(snapshot),
-      probeAccount: async ({ account, timeoutMs }) =>
+      probeAccount: async ({ account, timeoutMs, cfg }) =>
         probeModule.probeTelegram(account.token, timeoutMs, {
+          cfg,
           accountId: account.accountId,
           proxyUrl: account.config.proxy,
           network: account.config.network,
@@ -655,6 +657,7 @@ export const telegramPlugin = createChatChannelPlugin({
           };
         }
         const audit = await auditModule.auditTelegramGroupMembership({
+          cfg,
           token: account.token,
           botId,
           groupIds,
@@ -739,14 +742,19 @@ export const telegramPlugin = createChatChannelPlugin({
         };
         try {
           const probe = await withTelegramStartupProbeSlot(ctx.abortSignal, () =>
-            probeModule.probeTelegram(token, resolveTelegramStartupProbeTimeoutMs(undefined), {
-              accountId: account.accountId,
-              proxyUrl: account.config.proxy,
-              network: account.config.network,
-              apiRoot: account.config.apiRoot,
-              includeWebhookInfo: false,
-              abortSignal: ctx.abortSignal,
-            }),
+            probeModule.probeTelegram(
+              token,
+              resolveTelegramStartupProbeTimeoutMs(undefined, ctx.cfg),
+              {
+                cfg: ctx.cfg,
+                accountId: account.accountId,
+                proxyUrl: account.config.proxy,
+                network: account.config.network,
+                apiRoot: account.config.apiRoot,
+                includeWebhookInfo: false,
+                abortSignal: ctx.abortSignal,
+              },
+            ),
           );
           const username = probe.ok ? probe.bot?.username?.trim() : null;
           if (username) {

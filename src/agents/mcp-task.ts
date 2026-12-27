@@ -7,6 +7,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
@@ -78,7 +79,11 @@ export function createFollowedMcpTask(params: {
 }): McpFollowedTask<CallToolResult> {
   let task: McpTask = { ...params.handle, status: "working" };
   const stop = async () => {
-    const signal = AbortSignal.timeout(CANCEL_CONFIRMATION_MS);
+    const confirmationMs = resolveTimeoutMs(
+      "agents.mcp-task.cancel-confirmation",
+      CANCEL_CONFIRMATION_MS,
+    );
+    const signal = AbortSignal.timeout(confirmationMs);
     try {
       await params.cancel(signal).catch(() => undefined);
       for (;;) {
@@ -87,7 +92,7 @@ export function createFollowedMcpTask(params: {
           return;
         }
         const pace = Math.max(task.pollIntervalMs ?? 0, MIN_POLL_INTERVAL_MS);
-        await sleepWithAbort(Math.min(pace, CANCEL_CONFIRMATION_MS - 1_000), signal);
+        await sleepWithAbort(Math.min(pace, Math.max(1, confirmationMs - 1_000)), signal);
       }
     } catch {
       throw new Error("the server did not report in time that the job ended");
@@ -162,7 +167,8 @@ export function createFollowedMcpTask(params: {
           if (
             params.retired.aborted ||
             isRefusal(error) ||
-            monotonicNow() - unreachableSince >= UNREACHABLE_SERVER_GRACE_MS
+            monotonicNow() - unreachableSince >=
+              resolveTimeoutMs("agents.unreachable-server-grace", UNREACHABLE_SERVER_GRACE_MS)
           ) {
             throw new McpTaskLostError(
               `OpenClaw lost track of this MCP job, which may still be running on the server: ${redactMcpDiagnosticError(error)}`,

@@ -9,7 +9,7 @@ import {
   estimateBase64DecodedBytes,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-runtime";
-import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import {
@@ -280,10 +280,11 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
   const waitForTransportReadyFn = opts.waitForTransportReady ?? waitForTransportReady;
 
   const autoStart = Boolean(managedTransport) && (opts.autoStart ?? true);
-  const startupTimeoutMs = Math.min(
-    120_000,
-    Math.max(1_000, opts.startupTimeoutMs ?? managedTransport?.startupTimeoutMs ?? 30_000),
-  );
+  const startupTimeoutMs =
+    opts.startupTimeoutMs === undefined
+      ? (managedTransport?.startupTimeoutMs ??
+        resolveTimeoutMs("plugin.signal.daemon-startup", 30_000, cfg))
+      : Math.min(120_000, Math.max(1_000, opts.startupTimeoutMs));
   const readReceiptsViaDaemon = autoStart && sendReadReceipts;
   const callerAbortSignal = opts.abortSignal;
   let daemonExitError: Error | undefined;
@@ -315,6 +316,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       : startupTimeoutSignal;
     try {
       await assertSignalDaemonEndpointAvailable({
+        cfg,
         httpHost,
         httpPort,
         ...(socketPath ? { socketPath } : {}),
@@ -341,6 +343,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       );
     }
     daemonHandle = spawnSignalDaemon({
+      cfg,
       cliPath,
       ...(configPath ? { configPath } : {}),
       account,
@@ -368,6 +371,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
   try {
     if (daemonHandle) {
       await waitForSignalDaemonReady({
+        cfg,
         baseUrl,
         abortSignal,
         startupDeadlineMs: startupDeadline,
@@ -450,6 +454,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
         }
 
         const result = await signalRpcRequest<{ data?: string }>("getAttachment", rpcParams, {
+          cfg,
           baseUrl: params.baseUrl,
           maxResponseBytes: deriveSignalAttachmentRpcMaxResponseBytes(params.maxBytes),
           transportKind: params.transportKind,
@@ -490,6 +495,7 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     });
 
     await runSignalSseLoop({
+      cfg,
       baseUrl,
       account,
       abortSignal,

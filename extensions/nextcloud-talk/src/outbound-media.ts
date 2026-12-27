@@ -7,7 +7,9 @@ import {
   recordOutboundMessageIdentity,
   type ChannelMessageSendMediaContext,
 } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import {
   readProviderJsonResponse,
@@ -32,7 +34,10 @@ const OUTBOUND_FILE_PREFIX = /^openclaw-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]
 const FILE_ID_REQUEST =
   '<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><oc:fileid/></d:prop></d:propfind>';
 
-function createFileClient(account: ResolvedNextcloudTalkAccount) {
+function createFileClient(
+  account: ResolvedNextcloudTalkAccount,
+  cfg?: Pick<OpenClawConfig, "timeouts">,
+) {
   const credentials = resolveNextcloudTalkApiCredentialsResult(account.config);
   if (credentials.status !== "available") {
     throw new Error(
@@ -78,7 +83,7 @@ function createFileClient(account: ResolvedNextcloudTalkAccount) {
         ),
         hostnameAllowlist: [base.hostname],
       },
-      timeoutMs: 120_000,
+      timeoutMs: resolveTimeoutMs("plugin.nextcloud-talk.outbound-file", 120_000, cfg),
       signal: options.signal,
       beforeRequest: options.beforeRequest,
       auditContext: "nextcloud-talk-outbound-file",
@@ -181,6 +186,7 @@ function echoIdentity(accountId: string, roomToken: string, actor: string, fileI
 }
 
 export async function isNextcloudTalkOutboundFileEcho(params: {
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   account: ResolvedNextcloudTalkAccount;
   message: NextcloudTalkInboundMessage;
   signal?: AbortSignal;
@@ -209,7 +215,7 @@ export async function isNextcloudTalkOutboundFileEcho(params: {
     return false;
   }
   try {
-    const client = createFileClient(account);
+    const client = createFileClient(account, params.cfg);
     const uid = await client.user({ signal: params.signal });
     if (message.senderId !== `users/${uid}`) {
       return false;
@@ -254,7 +260,7 @@ export async function sendMediaNextcloudTalk(
   if (ctx.replyToId && !/^[1-9]\d*$/u.test(ctx.replyToId)) {
     throw new Error("Nextcloud Talk attachment replyTo must be a positive message ID.");
   }
-  const client = createFileClient(account);
+  const client = createFileClient(account, ctx.cfg);
   const assertCurrent = () => {
     ctx.signal?.throwIfAborted();
     ctx.assertDirectAdapterHandoff?.();

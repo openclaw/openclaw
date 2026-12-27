@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { receiveMessageOnPort, threadId } from "node:worker_threads";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-scope.js";
 import { observeDatabaseOperation } from "../database-engine/observation.js";
 import {
@@ -215,8 +216,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
     const deadlineMs =
       (this.maintenance
-        ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
-        : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) + 30_000;
+        ? resolveTimeoutMs(
+            "infra.postgres-maintenance-statement",
+            POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
+          )
+        : (this.bridgeParameters.statementTimeoutMs ??
+          resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS))) + 30_000;
     const deadline = performance.now() + deadlineMs;
     const retainedIdle = bridge.inTransaction === false;
     const reconnectIfIdle =
@@ -225,7 +230,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const validateIfIdle =
       reconnectIfIdle &&
       (this.idleCheckout === "validate" ||
-        (retainedIdle && Date.now() - this.lastResponseAt >= POSTGRES_IDLE_VALIDATION_MS));
+        (retainedIdle &&
+          Date.now() - this.lastResponseAt >=
+            resolveTimeoutMs("infra.postgres-idle-validation", POSTGRES_IDLE_VALIDATION_MS)));
     bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
     if (postgres && request.operation === "query") {

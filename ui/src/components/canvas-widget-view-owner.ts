@@ -13,6 +13,7 @@ import { getCanvasWidgetFrameConnectionGeneration } from "../lib/chat/canvas-wid
 import { formatUiError } from "../lib/format-error.ts";
 import { isAwaitingGatewayFailure, isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { OperationRetryWindow } from "../lib/operation-retry-window.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeWindowMessage } from "../lib/reactive/window-message.ts";
@@ -138,6 +139,7 @@ export function createCanvasWidget(
   let ownerBinding: ViewBinding | undefined;
   let retryTimer: number | undefined;
   let slowTimer: number | undefined;
+  const retries = new OperationRetryWindow("ui.canvas.document-retry-window");
   let retryDelayMs = 1_000;
   const input = createCanvasWidgetInput({
     currentFrame: () => (props.inputPreview && isCurrent(activeBinding) ? frameElement : undefined),
@@ -201,23 +203,20 @@ export function createCanvasWidget(
     });
   }
 
-  function scheduleRetry(binding: ViewBinding, retryAfterMs = 0): void {
+  function scheduleRetry(binding: ViewBinding, delayMs: number): void {
     if (retryTimer !== undefined) {
       return;
     }
     state.pending = true;
-    retryTimer = window.setTimeout(
-      () => {
-        retryTimer = undefined;
-        if (isCurrent(binding)) {
-          releaseRetryEvents();
-          activeBinding = undefined;
-          reconcile();
-          notify();
-        }
-      },
-      resolveSafeTimeoutDelayMs(Math.max(retryDelayMs, retryAfterMs)),
-    );
+    retryTimer = window.setTimeout(() => {
+      retryTimer = undefined;
+      if (isCurrent(binding)) {
+        releaseRetryEvents();
+        activeBinding = undefined;
+        reconcile();
+        notify();
+      }
+    }, delayMs);
     retryDelayMs *= 2;
   }
 
@@ -234,6 +233,7 @@ export function createCanvasWidget(
     forgetPendingCanvasView(activeBinding);
     releaseCanvasViewInterest();
     clearRetry();
+    retries.reset();
     retryDelayMs = 1_000;
     state.awaitingResult = false;
     validatedBinding = undefined;
@@ -326,6 +326,7 @@ export function createCanvasWidget(
       activeBinding = undefined;
       releaseCanvasViewInterest();
       clearRetry();
+      retries.reset();
       retryDelayMs = 1_000;
       validatedBinding = undefined;
       inspect.stop();
@@ -413,6 +414,7 @@ export function createCanvasWidget(
         validatedBinding = binding;
         state.pending = false;
         state.awaitingResult = false;
+        retries.reset();
         retryDelayMs = 1_000;
         sandboxHost?.setActive(props.presentationActive);
       })
@@ -424,21 +426,24 @@ export function createCanvasWidget(
         state.awaitingResult =
           error instanceof GatewayProtocolRequestError &&
           asOptionalRecord(error.details)?.type === "canvas_widget_pending";
+        const delayMs = resolveSafeTimeoutDelayMs(
+          Math.max(
+            retryDelayMs,
+            error instanceof GatewayProtocolRequestError ? (error.retryAfterMs ?? 0) : 0,
+          ),
+        );
         if (
-          retryDelayMs <= 16_000 &&
           (isAwaitingGatewayFailure(error, gateway.snapshot) ||
             error instanceof GatewayProtocolRequestTimeoutError ||
             (error instanceof GatewayProtocolRequestError &&
               error.gatewayCode === "UNAVAILABLE" &&
-              error.retryable))
+              error.retryable)) &&
+          retries.admits(delayMs, retryDelayMs <= 16_000)
         ) {
           if (!state.awaitingResult) {
             releaseRetryEvents();
           }
-          scheduleRetry(
-            binding,
-            error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined,
-          );
+          scheduleRetry(binding, delayMs);
           return;
         }
         props.onHeightChange?.(null, true);

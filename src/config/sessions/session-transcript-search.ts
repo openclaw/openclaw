@@ -6,6 +6,7 @@ import {
   captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import {
   captureLifecycleDatabaseScope,
   prepareSqliteScope,
@@ -101,7 +102,9 @@ export async function searchSessionTranscripts(
       return true;
     }
     const finish = startSessionSearchPhase("indexStatusMs");
-    const deadline = AbortSignal.timeout(INDEX_STATUS_BUDGET_MS);
+    const deadline = AbortSignal.timeout(
+      resolveTimeoutMs("config.index-status-budget", INDEX_STATUS_BUDGET_MS),
+    );
     const statusSignal = AbortSignal.any([signal, deadline]);
     let indexing = true;
     let traversalLimited = false;

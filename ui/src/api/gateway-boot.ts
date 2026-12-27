@@ -4,6 +4,7 @@ import type {
 } from "@openclaw/gateway-client/browser";
 import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import {
   GatewayBrowserClient,
   type GatewayBrowserClientOptions,
@@ -100,7 +101,7 @@ export class EarlyGateway {
     });
     this.timeout = setTimeout(
       () => (this.owner && !this.client.hello ? this.drain() : this.fallback()),
-      MAX_BOOT_WAIT_MS,
+      resolveUiTimeoutMs("ui.gateway.boot-handoff", MAX_BOOT_WAIT_MS),
     );
     boots.set(this.client, this);
     this.client.start();

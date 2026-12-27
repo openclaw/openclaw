@@ -25,6 +25,7 @@ import { createCpuTrackedWorker, receiveWorkerMemoryPort } from "../../infra/wor
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveQuarantineStorePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import { runExclusiveSqliteTranscriptArchiveWorker } from "./session-accessor.sqlite-archive-queue.js";
 import {
   runScopedSqliteArchiveOperation,
@@ -157,19 +158,22 @@ function spawnSqliteTranscriptArchiveWorkerOperation<Result>(
   return new Promise((resolve, reject) => {
     let results: Result[] | undefined;
     let workerError: Error | undefined;
-    const deadline = setTimeout(() => {
-      workerError ??= new WorkerTaskError(
-        "Session archiving took longer than 3 minutes. Wait for it to stop, then retry; if it remains stuck, restart the Gateway.",
-        "timeout",
-      );
-      createSubsystemLogger("session-sqlite").warn(workerError.message);
-      watchSqliteWorkerSettlement(
-        new Promise<void>((done) => {
-          worker.once("exit", () => done());
-        }),
-      );
-      void worker.terminate().catch(() => {});
-    }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
+    const deadline = setTimeout(
+      () => {
+        workerError ??= new WorkerTaskError(
+          "Session archiving took longer than 3 minutes. Wait for it to stop, then retry; if it remains stuck, restart the Gateway.",
+          "timeout",
+        );
+        createSubsystemLogger("session-sqlite").warn(workerError.message);
+        watchSqliteWorkerSettlement(
+          new Promise<void>((done) => {
+            worker.once("exit", () => done());
+          }),
+        );
+        void worker.terminate().catch(() => {});
+      },
+      resolveTimeoutMs("config.sqlite-archive-task", SQLITE_ARCHIVE_TASK_TIMEOUT_MS),
+    );
     worker.on("message", (message: { results: Result[]; type: string }) => {
       if (message.type === params.expectedMessageType) {
         (results ??= []).push(...message.results);

@@ -1,9 +1,10 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-types";
 import { discoverHuggingfaceModels, HUGGINGFACE_BASE_URL } from "./models.js";
 
 export async function buildHuggingfaceProvider(
   discoveryApiKey = "",
-  options: { discoveryMode?: "strict" } = {},
+  options: { config?: OpenClawConfig; discoveryMode?: "strict" } = {},
 ): Promise<ModelProviderConfig> {
   return {
     baseUrl: HUGGINGFACE_BASE_URL,

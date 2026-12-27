@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
@@ -61,7 +62,10 @@ export function createSubagentKillAcceptance(params: {
     try {
       released = await waitForSessionControllerSettlement(
         release,
-        SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        resolveTimeoutMs(
+          "sessions.session-controller-contracts.session-controller-drain",
+          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        ),
       );
     } catch (error) {
       throw acceptanceFailure

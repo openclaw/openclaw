@@ -2,6 +2,7 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
 import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
@@ -362,7 +363,12 @@ export async function projectUsageCostQuartersInWorker(params: {
   if (operation.kind === "summary") {
     const replayBudget = {
       remainingBytes: USAGE_REPLAY_BYTES,
-      deadline: performance.now() + 5_000,
+      deadline:
+        performance.now() +
+        resolveTimeoutMs(
+          "infra.session-cost-usage-worker-overview.project-usage-cost-quarters-in-worker",
+          5_000,
+        ),
     };
     const replay = async (entry: UsageCostQuarterSnapshotEntry, file: InstanceSource) => {
       const checkpoint = entry.envelope?.checkpoint ?? entry.facts?.checkpoint;

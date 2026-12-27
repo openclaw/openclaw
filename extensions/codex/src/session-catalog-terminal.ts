@@ -245,6 +245,7 @@ export async function openCodexCatalogTerminal(
     throw new CatalogParamsError("paired-node Codex terminal is unavailable");
   }
   const lookup = await lookupNodeCodexCatalogRecord({
+    config: params.getRuntimeConfig(),
     agentId: params.agentId,
     runtime: params.api.runtime,
     nodeId,

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { PostgresBridge } from "./protocol.js";
 
 const idleBridges = new Map<
@@ -55,7 +56,9 @@ export function takeIdlePostgresBridge(key: string) {
   }
   return {
     bridge: idle.bridge,
-    validate: Date.now() - idle.releasedAt >= POSTGRES_IDLE_VALIDATION_MS,
+    validate:
+      Date.now() - idle.releasedAt >=
+      resolveTimeoutMs("infra.postgres-idle-validation", POSTGRES_IDLE_VALIDATION_MS),
   };
 }
 
@@ -72,12 +75,15 @@ export function retainIdlePostgresBridge(key: string, bridge: PostgresBridge): v
     process.once("beforeExit", closeIdleBridges);
     process.once("exit", closeIdleBridges);
   }
-  const timeout = setTimeout(() => {
-    const expired = removeIdleBridge(key);
-    if (expired) {
-      closeBridge(expired.bridge);
-    }
-  }, idleBridgeTimeoutMs);
+  const timeout = setTimeout(
+    () => {
+      const expired = removeIdleBridge(key);
+      if (expired) {
+        closeBridge(expired.bridge);
+      }
+    },
+    resolveTimeoutMs("infra.idle-bridge", idleBridgeTimeoutMs),
+  );
   timeout.unref();
   idleBridges.set(key, { bridge, timeout, releasedAt: Date.now() });
 }

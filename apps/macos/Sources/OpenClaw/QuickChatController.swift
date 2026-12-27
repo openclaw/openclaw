@@ -497,7 +497,7 @@ final class QuickChatController: NSObject {
         }
         guard AppActivation.shared.activate(application: targetApp) else { return false }
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(1))
+        let deadline = clock.now.advanced(by: .seconds(AppTimeouts.seconds("macos.quickChat.activate", default: 1)))
         while clock.now < deadline {
             guard !Task.isCancelled else { return false }
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID {

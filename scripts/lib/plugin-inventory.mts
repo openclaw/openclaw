@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { stableStringify } from "../../packages/normalization-core/src/stable-stringify.ts";
 import type { PluginManifest as RuntimePluginManifest } from "../../src/plugins/manifest-types.js";
@@ -86,7 +87,7 @@ function readCommittedMetadata(root: string, requestedCommit?: string) {
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_OPTIONAL_LOCKS: "0",
   });
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + resolveTimeoutMs("package.plugin.source-inventory", 30_000);
   const git = (args: string[], input?: string) => {
     const timeout = deadline - Date.now();
     if (timeout <= 0) {

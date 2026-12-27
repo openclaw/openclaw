@@ -1,9 +1,13 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 const OUTPUT_DRAIN_TIMEOUT_MS = 5_000;
 
 export function drainProcessOutput(exit: () => void): void {
   let pendingStreams = 2;
 
-  const fallback = setTimeout(exit, OUTPUT_DRAIN_TIMEOUT_MS);
+  const fallback = setTimeout(
+    exit,
+    resolveTimeoutMs("process.output-drain", OUTPUT_DRAIN_TIMEOUT_MS),
+  );
   fallback.unref();
 
   const drain = (stream: NodeJS.WriteStream) => {

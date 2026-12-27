@@ -8,6 +8,7 @@ import {
   type DevicePairSetupStatusResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { quoteCliArg } from "../../cli/quote-cli-arg.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { readDevicePairSetupCompletion } from "../../infra/device-bootstrap.js";
 import { registerDevicePairingJoinCode } from "../../infra/device-pairing-join-code.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
@@ -41,13 +42,16 @@ async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?
   const status = currentUpdateCheckLifecycle().installStatus?.status ?? {
     installKind: await resolveUpdateInstallKind(
       await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, argv1: process.argv[1] }),
-      { timeoutMs: 1_000 },
+      { timeoutMs: resolveTimeoutMs("gateway.device-pair-setup", 1_000) },
     ).catch(() => "unknown" as const),
   };
   const versionNote =
     "The machine needs a matching Gateway build; the exact npm release could not be confirmed.";
   if (status.installKind === "package" || status.installKind === "host") {
-    const exact = await fetchNpmPackageTargetStatus({ target: VERSION, timeoutMs: 1_000 });
+    const exact = await fetchNpmPackageTargetStatus({
+      target: VERSION,
+      timeoutMs: resolveTimeoutMs("gateway.device-pair-setup.join-package", 1_000),
+    });
     if (exact.version === VERSION) {
       return { packageSpec: `openclaw@${VERSION}` };
     }
@@ -57,7 +61,10 @@ async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?
     ...status,
   }).channel;
   const tag = channelToNpmTag(channel);
-  const fallback = await fetchNpmPackageTargetStatus({ target: tag, timeoutMs: 1_000 });
+  const fallback = await fetchNpmPackageTargetStatus({
+    target: tag,
+    timeoutMs: resolveTimeoutMs("gateway.device-pair-setup.join-package", 1_000),
+  });
   return {
     packageSpec: fallback.version ? `openclaw@${tag}` : "openclaw",
     versionNote,

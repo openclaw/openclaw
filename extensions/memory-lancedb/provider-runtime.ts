@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { MemoryConfig } from "./config.js";
@@ -17,7 +18,6 @@ type MemoryCallerAuthority = MemoryProviderOpenParams["context"]["authority"];
 type MemoryHealth = Awaited<ReturnType<MemoryProviderHandle["health"]>>;
 type MemorySearchHit = Awaited<ReturnType<MemoryProviderHandle["search"]>>["hits"][number];
 
-const PROVIDER_SEARCH_TIMEOUT_MS = 15_000;
 const DEFAULT_PROVIDER_SEARCH_RESULTS = 5;
 const MAX_PROVIDER_SEARCH_RESULTS = 50;
 const PROVIDER_SEARCH_OVERFETCH_EXTRA = 10;
@@ -151,23 +151,28 @@ export function createLanceDbMemoryProviderRuntime(
             Math.max(1, Math.floor(request.maxResults ?? DEFAULT_PROVIDER_SEARCH_RESULTS)),
           );
           const minScore = request.minScore ?? DEFAULT_PROVIDER_MIN_SCORE;
+          const timeoutMs = resolveTimeoutMs(
+            "plugin.memory-lancedb.provider-search",
+            15_000,
+            params.cfg,
+          );
           const recallOperation = startMemoryRecall({
-            timeoutMs: PROVIDER_SEARCH_TIMEOUT_MS,
-            embed: (timeoutMs) =>
+            timeoutMs,
+            embed: (remainingMs) =>
               deps.embeddings.embed(
                 agentId,
                 normalizeRecallQuery(query, recallMaxChars),
                 currentCfg.embedding,
-                timeoutMs(),
+                remainingMs(),
               ),
             beforeSearch: assertReadAllowed,
-            search: (vector, timeoutMs) =>
+            search: (vector, remainingMs) =>
               deps.db.search(
                 agentId,
                 vector,
                 maxResults + PROVIDER_SEARCH_OVERFETCH_EXTRA,
                 minScore,
-                { timeoutMs, beforeRead: assertReadAllowed },
+                { timeoutMs: remainingMs, beforeRead: assertReadAllowed },
               ),
           });
           let recall: Awaited<typeof recallOperation.result>;
@@ -187,7 +192,7 @@ export function createLanceDbMemoryProviderRuntime(
             });
           }
           if (recall.status === "timeout") {
-            const message = `memory search timed out after ${Math.round(PROVIDER_SEARCH_TIMEOUT_MS / 1000)}s`;
+            const message = `memory search timed out after ${Math.round(timeoutMs / 1000)}s`;
             if (recallOperation.phase === "embedding") {
               deps.recordRecallCooldown(agentId, message);
             }

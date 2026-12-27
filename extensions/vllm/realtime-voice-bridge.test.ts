@@ -129,6 +129,7 @@ it.each([
   {
     name: "profile audio defaults and native no-VAD policy",
     config: {},
+    connectTimeoutMs: undefined,
     inputRate: 24000,
     outputEncoding: "pcm16",
     outputRate: 24000,
@@ -136,6 +137,7 @@ it.each([
   },
   {
     name: "explicit PCM rates and server VAD",
+    connectTimeoutMs: 42_000,
     config: {
       turnDetection: "server-vad",
       audio: {
@@ -150,6 +152,7 @@ it.each([
   },
   {
     name: "explicit mu-law output with its native 8 kHz rate",
+    connectTimeoutMs: 5_000,
     config: { audio: { output: { encoding: "g711_ulaw" } } },
     inputRate: 24000,
     outputEncoding: "g711_ulaw",
@@ -188,7 +191,11 @@ it.each([
   const onAudio = vi.fn<(audio: Buffer) => void>();
   const onError = vi.fn();
   const bridge = vllmOmniRealtimeVoiceProvider.createBridge({
-    cfg: {},
+    cfg: {
+      timeouts: fixture.connectTimeoutMs
+        ? { "plugin.vllm.realtime-connect": fixture.connectTimeoutMs }
+        : {},
+    },
     providerConfig: {
       ...config,
       baseUrl: `ws://127.0.0.1:${address.port}/v1/realtime`,
@@ -198,8 +205,10 @@ it.each([
     onError,
     onClearAudio: vi.fn(),
   });
+  const timer = vi.spyOn(globalThis, "setTimeout");
   try {
     await bridge.connect();
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), fixture.connectTimeoutMs ?? 10_000);
     bridge.sendAudio(mic);
     await vi.waitFor(() => expect(onAudio).toHaveBeenCalled());
     expect(onError).not.toHaveBeenCalled();
@@ -235,6 +244,7 @@ it.each([
     }
     expect(config).toEqual(fixture.config);
   } finally {
+    timer.mockRestore();
     await bridge.close();
     for (const peer of server.clients) {
       peer.terminate();

@@ -13,6 +13,7 @@ import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import {
   resolveNodeRuntimeExecutableAsync,
@@ -22,6 +23,7 @@ import {
 import { parse as parseSemver } from "semver";
 import type { CodexAppServerStartOptions, CodexManagedCommandOrder } from "./config.js";
 import { resolveMacOSDesktopCodexAppServerCommandCandidates } from "./desktop-app-paths.js";
+import type { CodexTimeoutConfig } from "./transport.js";
 import { CODEX_APP_SERVER_VERSION, MANAGED_CODEX_APP_SERVER_PACKAGE } from "./version.js";
 
 export const CODEX_VERSION_TIMEOUT_MS = 5_000;
@@ -48,6 +50,7 @@ type ResolveManagedCodexAppServerOptions = {
   pluginRoot?: string;
   preferInstalled?: boolean;
   selectionTimeoutMs?: number;
+  config?: CodexTimeoutConfig;
 };
 
 type InstalledCodexAppServer = {
@@ -87,7 +90,7 @@ export function setManagedCodexPluginRoot(pluginRoot: string | undefined): void 
 
 async function resolveInstalledCodexForOrder(
   order: CodexManagedCommandOrder,
-  options: Pick<ResolveManagedCodexAppServerOptions, "platform" | "selectionTimeoutMs">,
+  options: Pick<ResolveManagedCodexAppServerOptions, "platform" | "selectionTimeoutMs" | "config">,
 ): Promise<InstalledCodexAppServer | undefined> {
   const platform = options.platform ?? process.platform;
   if (order === "desktop-first") {
@@ -97,15 +100,24 @@ async function resolveInstalledCodexForOrder(
       }
     }
   }
-  return resolveInstalledCodexAppServer(options.selectionTimeoutMs);
+  const probeTimeoutMs = resolveTimeoutMs(
+    "plugin.codex.installed.probe",
+    INSTALLED_CODEX_PROBE_TIMEOUT_MS,
+    options.config,
+  );
+  return resolveInstalledCodexAppServer(
+    Math.min(options.selectionTimeoutMs ?? probeTimeoutMs, probeTimeoutMs),
+    options.config,
+  );
 }
 
 async function resolveInstalledCodexAppServer(
-  timeoutMs = INSTALLED_CODEX_PROBE_TIMEOUT_MS,
+  timeoutMs: number,
+  config?: CodexTimeoutConfig,
 ): Promise<InstalledCodexAppServer | undefined> {
   if (!installedCodex.selection) {
     installedCodex.pending = true;
-    const selection = decideInstalledCodexAppServer().then((decision) => {
+    const selection = decideInstalledCodexAppServer(timeoutMs, config).then((decision) => {
       if (installedCodex.selection !== selection) {
         return undefined;
       }
@@ -129,19 +141,16 @@ async function resolveInstalledCodexAppServer(
   }
   let timer: NodeJS.Timeout | undefined;
   const expired = new Promise<undefined>((resolve) => {
-    timer = setTimeout(
-      () => {
-        if (installedCodex.selection === selection) {
-          installedCodex.selection = Promise.resolve(undefined);
-          delete installedCodex.pending;
-          embeddedAgentLog.info(
-            `Codex app-server: using bundled ${CODEX_APP_SERVER_VERSION} (installed Codex selection exceeded its startup budget)`,
-          );
-        }
-        resolve(undefined);
-      },
-      Math.min(timeoutMs, INSTALLED_CODEX_PROBE_TIMEOUT_MS),
-    );
+    timer = setTimeout(() => {
+      if (installedCodex.selection === selection) {
+        installedCodex.selection = Promise.resolve(undefined);
+        delete installedCodex.pending;
+        embeddedAgentLog.info(
+          `Codex app-server: using bundled ${CODEX_APP_SERVER_VERSION} (installed Codex selection exceeded its startup budget)`,
+        );
+      }
+      resolve(undefined);
+    }, timeoutMs);
   });
   try {
     return await Promise.race([selection, expired]);
@@ -186,11 +195,12 @@ export function readInstalledCodexAppServerStatus(
   return installedCodex.rejected === command ? "rejected" : undefined;
 }
 
-async function decideInstalledCodexAppServer(): Promise<
-  { found: string; selected: InstalledCodexAppServer } | { reason: string }
-> {
+async function decideInstalledCodexAppServer(
+  timeoutMs: number,
+  config?: CodexTimeoutConfig,
+): Promise<{ found: string; selected: InstalledCodexAppServer } | { reason: string }> {
   const env = process.env;
-  const selectionDeadline = performance.now() + INSTALLED_CODEX_PROBE_TIMEOUT_MS;
+  const selectionDeadline = performance.now() + timeoutMs;
   const found = resolveNodeHostExecutable("codex", { env, strategy: "direct" })?.executable;
   if (!found) {
     return { reason: "no codex on PATH" };
@@ -237,7 +247,7 @@ async function decideInstalledCodexAppServer(): Promise<
   try {
     handshakeVersion = await (
       await import("./installed-probe.js")
-    ).probeCodexAppServerHandshake(launcher.command, handshakeTimeoutMs);
+    ).probeCodexAppServerHandshake(launcher.command, handshakeTimeoutMs, config);
   } catch (error) {
     return {
       reason: `installed ${found} ${version} failed the app-server handshake: ${coerceErrorMessage(error)}`,
@@ -300,7 +310,7 @@ export function parseCodexVersion(output: string): string | undefined {
 export async function runCodexVersionCommand(
   nativeCommand: string,
   env: NodeJS.ProcessEnv = process.env,
-  timeoutMs: number = CODEX_VERSION_TIMEOUT_MS,
+  timeoutMs: number = resolveTimeoutMs("plugin.codex.binary.version", CODEX_VERSION_TIMEOUT_MS),
 ): Promise<string> {
   const result = await runUtf8CommandWithTimeout([nativeCommand, "--version"], {
     baseEnv: env,
@@ -370,6 +380,7 @@ export async function resolveManagedCodexAppServerStartOptions(
       : await resolveInstalledCodexForOrder(managedCommandOrder, {
           platform,
           selectionTimeoutMs: options.selectionTimeoutMs,
+          config: options.config,
         });
   const candidateCommandPaths = resolveManagedCodexAppServerCommandCandidates(
     pluginRoot,

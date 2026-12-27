@@ -59,6 +59,7 @@ const tsxImport = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).h
 const sourceRatchets = [
   "check:env-var-count",
   "check:assertion-safety",
+  "check:configurable-timeouts",
   "check:test-timeout-race-ratchet",
   "check:test-mock-exports",
 ];

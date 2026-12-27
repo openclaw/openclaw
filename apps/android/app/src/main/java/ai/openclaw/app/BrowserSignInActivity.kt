@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.ui.OpenClawTheme
+import ai.openclaw.wear.shared.OperationTimeout
 import android.annotation.SuppressLint
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -219,7 +220,7 @@ class BrowserSignInActivity : ComponentActivity() {
     admissionWait =
       lifecycleScope.launch {
         busy = true
-        val result = kotlinx.coroutines.withTimeoutOrNull(20_000) { login.admission.await() }
+        val result = kotlinx.coroutines.withTimeoutOrNull(OperationTimeout.BrowserAdmission.millis) { login.admission.await() }
         if (result != true) {
           error = "The native Gateway has not verified this sign-in. Finish signing in or retry."
           busy = false

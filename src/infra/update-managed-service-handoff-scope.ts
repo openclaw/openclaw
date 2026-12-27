@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { HandoffNativeLifetime } from "./update-managed-service-handoff-schema.js";
 
 export function procCgroupMembershipMatches(cgroupFile: string, controlGroup: string): boolean {
@@ -13,7 +14,11 @@ export function procCgroupMembershipMatches(cgroupFile: string, controlGroup: st
 }
 
 export function createManagedHandoffScopeReader(serviceManagerEnv: NodeJS.ProcessEnv) {
-  const control = (command: string, args: string[], timeout = 5000) =>
+  const control = (
+    command: string,
+    args: string[],
+    timeout = resolveTimeoutMs("infra.update-managed-service-handoff-scope.control", 5000),
+  ) =>
     spawnSync(command, args, {
       env: serviceManagerEnv,
       encoding: "utf8",

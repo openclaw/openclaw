@@ -34,14 +34,14 @@ function requireUsableModel(facts: AppleFmFacts): void {
   }
 }
 
-function setupResult(facts: AppleFmFacts): ProviderAuthResult {
+function setupResult(facts: AppleFmFacts, config: OpenClawConfig): ProviderAuthResult {
   requireUsableModel(facts);
   return {
     profiles: [],
     defaultModel: APPLE_FM_MODEL_REF,
     notes: [SETUP_NOTE],
     configPatch: {
-      models: { providers: { [APPLE_FM_PROVIDER_ID]: buildAppleFmProviderConfig(facts) } },
+      models: { providers: { [APPLE_FM_PROVIDER_ID]: buildAppleFmProviderConfig(facts, config) } },
       agents: {
         defaults: {
           models: { [APPLE_FM_MODEL_REF]: { agentRuntime: { id: "openclaw" } } },
@@ -55,7 +55,7 @@ export async function detectAppleFmSetup(
   ctx: ProviderAppGuidedSetupContext,
   native: AppleFmNative,
 ) {
-  const facts = await native.probe({ signal: ctx.signal, env: ctx.env });
+  const facts = await native.probe({ config: ctx.config, signal: ctx.signal, env: ctx.env });
   if (!facts?.available || facts.contextWindow < APPLE_FM_MIN_CONTEXT_WINDOW) {
     return null;
   }
@@ -72,21 +72,27 @@ export async function prepareAppleFmSetup(
   if (ctx.modelRef !== APPLE_FM_MODEL_REF) {
     return null;
   }
-  return setupResult(await native.prepare({ signal: ctx.signal, env: ctx.env }));
+  return setupResult(
+    await native.prepare({ config: ctx.config, signal: ctx.signal, env: ctx.env }),
+    ctx.config,
+  );
 }
 
 export async function runAppleFmSetup(
   ctx: ProviderAuthContext,
   native: AppleFmNative,
 ): Promise<ProviderAuthResult> {
-  return setupResult(await native.prepare({ signal: ctx.signal, env: ctx.env }));
+  return setupResult(
+    await native.prepare({ config: ctx.config, signal: ctx.signal, env: ctx.env }),
+    ctx.config,
+  );
 }
 
 export async function validateAppleFmNonInteractive(
-  ctx: Pick<ProviderAuthMethodNonInteractiveContext, "runtime">,
+  ctx: Pick<ProviderAuthMethodNonInteractiveContext, "runtime" | "config">,
   native: AppleFmNative,
 ): Promise<boolean> {
-  const facts = await native.probe();
+  const facts = await native.probe({ config: ctx.config });
   if (!facts) {
     ctx.runtime.error(
       "Apple Foundation Models requires an Apple Silicon Mac running macOS 27 or later.",
@@ -106,7 +112,7 @@ export async function configureAppleFmNonInteractive(
   ctx: ProviderAuthMethodNonInteractiveContext,
   native: AppleFmNative,
 ): Promise<OpenClawConfig> {
-  const facts = await native.prepare();
+  const facts = await native.prepare({ config: ctx.config });
   requireUsableModel(facts);
   return ensureModelAllowlistEntry({
     cfg: {
@@ -115,7 +121,7 @@ export async function configureAppleFmNonInteractive(
         ...ctx.config.models,
         providers: {
           ...ctx.config.models?.providers,
-          [APPLE_FM_PROVIDER_ID]: buildAppleFmProviderConfig(facts),
+          [APPLE_FM_PROVIDER_ID]: buildAppleFmProviderConfig(facts, ctx.config),
         },
       },
       agents: {

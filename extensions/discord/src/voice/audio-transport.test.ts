@@ -37,16 +37,19 @@ afterEach(async () => {
     await stopped;
   }
 });
-function fixture(sendPayload = vi.fn(() => true)) {
+function fixture(sendPayload = vi.fn(() => true), timeouts?: Record<string, number>) {
   const worker = new ControlledWorker();
   workerFactory.mockReturnValueOnce(worker);
   const destroy = vi.fn();
-  const audio = new DiscordAudioTransport(options, () => ({ sendPayload, destroy }));
+  const audio = new DiscordAudioTransport({ ...options, timeouts }, () => ({
+    sendPayload,
+    destroy,
+  }));
   owned.push({ audio, worker });
   return { audio, worker, destroy };
 }
-async function readyFixture(sendPayload?: Parameters<typeof fixture>[0]) {
-  const result = fixture(sendPayload);
+async function readyFixture(...args: Parameters<typeof fixture>) {
+  const result = fixture(...args);
   result.worker.emit("message", { type: "ready" });
   await result.audio.ready;
   return result;
@@ -101,30 +104,40 @@ describe("Discord audio worker control boundary", () => {
     expect(worker.postMessage).toHaveBeenLastCalledWith({ type: "gateway-failed" }, undefined);
   });
 
-  it("waits for physical termination when the worker exceeds its stop grace", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { audio, worker, destroy } = await readyFixture();
-    const exited = createDeferred<number>();
-    const terminate = vi.spyOn(worker, "terminate").mockReturnValue(exited.promise);
-    let settled = false;
-    const stopping = audio.stop().then(() => {
-      settled = true;
-    });
-    try {
-      await vi.advanceTimersByTimeAsync(1_999);
-      expect(terminate).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(terminate).toHaveBeenCalledOnce();
-      expect(settled).toBe(false);
-      expect(destroy).not.toHaveBeenCalled();
-    } finally {
-      worker.emit("exit", 0);
-      exited.resolve(0);
-      await stopping;
-      vi.useRealTimers();
-    }
-    expect(destroy).toHaveBeenCalledOnce();
-  });
+  it.each([
+    [undefined, 2_000],
+    [50, 50],
+    [5_000, 5_000],
+  ] as const)(
+    "waits for physical termination when the worker exceeds its stop grace (%s)",
+    async (configured, effective) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { audio, worker, destroy } = await readyFixture(
+        undefined,
+        configured === undefined ? undefined : { "plugin.discord.voice-worker-stop": configured },
+      );
+      const exited = createDeferred<number>();
+      const terminate = vi.spyOn(worker, "terminate").mockReturnValue(exited.promise);
+      let settled = false;
+      const stopping = audio.stop().then(() => {
+        settled = true;
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(effective - 1);
+        expect(terminate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(terminate).toHaveBeenCalledOnce();
+        expect(settled).toBe(false);
+        expect(destroy).not.toHaveBeenCalled();
+      } finally {
+        worker.emit("exit", 0);
+        exited.resolve(0);
+        await stopping;
+        vi.useRealTimers();
+      }
+      expect(destroy).toHaveBeenCalledOnce();
+    },
+  );
 
   it("settles captures on worker loss and ignores late frames after terminal teardown", async () => {
     const { audio, worker } = await readyFixture();

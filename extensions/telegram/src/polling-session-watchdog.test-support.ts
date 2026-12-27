@@ -156,7 +156,12 @@ export function registerPollingStallRestartTests({
         setStatus,
         telegramTransport: transport,
         createTelegramTransport,
-        stallThresholdMs: 30_000,
+        config: {
+          timeouts: {
+            "plugin.telegram.polling-stall": replacementKind === "same" ? 30_000 : 200_000,
+          },
+        },
+        ...(replacementKind === "different" ? { stallThresholdMs: 30_000 } : {}),
         ingress: {
           createWorker,
           drainIntervalMs: 500,

@@ -81,7 +81,7 @@ public final class ShareDestinationStore: @unchecked Sendable {
             sqlite3_close(db)
             throw StoreError(description: message)
         }
-        sqlite3_busy_timeout(db, 500)
+        sqlite3_busy_timeout(db, Int32(NativeTimeouts.milliseconds("storage.shareDestinationBusy", default: 500)))
         return db
     }
 

@@ -5,6 +5,7 @@ import {
   type AgentHarnessUserInputQuestion,
   type EmbeddedRunAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   escapeChatDisplayText as escapeCopilotChatText,
   sanitizeChatDisplayText as sanitizeCopilotDisplayText,
@@ -40,7 +41,13 @@ export function createCopilotUserInputBridge(params: {
           sessionKey: params.paramsForRun.sessionKey ?? params.paramsForRun.sessionId,
           agentId: params.paramsForRun.agentId,
           runId: params.paramsForRun.runId,
-          timeoutMs: params.paramsForRun.timeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS,
+          timeoutMs:
+            params.paramsForRun.timeoutMs ??
+            resolveTimeoutMs(
+              "plugin.copilot.user-input",
+              DEFAULT_USER_INPUT_TIMEOUT_MS,
+              params.paramsForRun.config,
+            ),
           gatewayCall: params.gatewayCall,
           delivery: params.paramsForRun,
           promptOptions: {

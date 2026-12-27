@@ -13,6 +13,7 @@ import {
 } from "../agents/model-selection.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveOsHomeDir } from "../infra/home-dir.js";
@@ -51,7 +52,10 @@ async function probeCodexCommand(): Promise<LocalCommandProbe> {
   );
   for (const executable of appExecutables) {
     const appProbe = await probeLocalCommand(executable, ["--version"], {
-      timeoutMs: CODEX_MACOS_APP_PROBE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "commands.codex-macos-app-probe",
+        CODEX_MACOS_APP_PROBE_TIMEOUT_MS,
+      ),
     });
     if (appProbe.found || appProbe.failure === "error") {
       return appProbe;

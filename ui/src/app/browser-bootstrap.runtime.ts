@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { readResponseTextWithLimit } from "../lib/response-body.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
 
 const BROWSER_BOOTSTRAP_PATH = "/.well-known/openclaw/browser-bootstrap";
@@ -33,7 +34,10 @@ export function startBrowserBootstrapRecovery(
   let attempted = false;
   let initialClient = gateway.snapshot.client;
   const recover = async () => {
-    const timeout = globalThis.setTimeout(() => abort.abort(), BROWSER_BOOTSTRAP_TIMEOUT_MS);
+    const timeout = globalThis.setTimeout(
+      () => abort.abort(),
+      resolveUiTimeoutMs("ui.browser-bootstrap", BROWSER_BOOTSTRAP_TIMEOUT_MS),
+    );
     try {
       const response = await fetch(`${basePath}${BROWSER_BOOTSTRAP_PATH}`, {
         method: "GET",

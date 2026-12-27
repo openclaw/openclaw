@@ -1,5 +1,6 @@
 package ai.openclaw.app.voice
 
+import ai.openclaw.wear.shared.OperationTimeout
 import android.media.AudioFormat
 import android.media.AudioTimestamp
 import android.media.AudioTrack
@@ -277,7 +278,7 @@ internal class RealtimePlayout(
     command.session.onState(true, statusOwner)
     if (output.playState != AudioTrack.PLAYSTATE_PLAYING) output.play()
     val bufferMs = output.bufferSizeInFrames.toLong() * 1000 / sampleRate
-    withTimeout((bufferMs * 4).coerceAtLeast(400) + bytes.size.toLong() * 1000 / (sampleRate * 2)) {
+    withTimeout(OperationTimeout.VoiceAudioWrite.resolve((bufferMs * 4).coerceAtLeast(400) + bytes.size.toLong() * 1000 / (sampleRate * 2))) {
       var offset = 0
       while (offset < bytes.size && command.session.active && command.epoch == command.session.epoch) {
         val accepted = output.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
@@ -339,7 +340,7 @@ internal class RealtimePlayout(
       stalledMs = 0
       isPlaying = false
       session.onState(false, statusOwner)
-    } else if (stalledMs >= (output.bufferSizeInFrames.toLong() * 4_000 / sampleRate).coerceAtLeast(400)) {
+    } else if (stalledMs >= OperationTimeout.VoiceAudioStall.resolve((output.bufferSizeInFrames.toLong() * 4_000 / sampleRate).coerceAtLeast(400))) {
       fail(session, "audio playback stalled")
     }
   }

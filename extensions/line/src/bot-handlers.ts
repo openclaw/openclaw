@@ -528,6 +528,7 @@ export async function handleLineWebhookEvents(
                 account.channelAccessToken,
                 mediaMaxBytes,
                 {
+                  cfg,
                   originalFilename,
                   ...(abortSignal ? { signal: abortSignal } : {}),
                 },

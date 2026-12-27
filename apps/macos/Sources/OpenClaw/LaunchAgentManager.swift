@@ -217,6 +217,6 @@ final class LaunchAgentManager {
         await (try? BoundedProcess.run(
             path: "/bin/launchctl",
             arguments: args,
-            timeout: 5).terminationStatus) ?? -1
+            timeout: AppTimeouts.seconds("macos.service.launchctl", default: 5)).terminationStatus) ?? -1
     }
 }

@@ -1,6 +1,7 @@
 import { collectErrorGraphCandidates } from "@openclaw/normalization-core/error-coercion";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
 const DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS = 120_000;
@@ -15,7 +16,10 @@ export class SourceOwnerChangedError extends Error {
 
 export function resolveSubagentAnnounceTimeoutMs(cfg: OpenClawConfig): number {
   const configured = cfg.agents?.defaults?.subagents?.announceTimeoutMs;
-  return clampTimerTimeoutMs(configured) ?? DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS;
+  return (
+    clampTimerTimeoutMs(configured) ??
+    resolveTimeoutMs("agents.subagent-announce", DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS)
+  );
 }
 
 export function summarizeDeliveryError(error: unknown): string {

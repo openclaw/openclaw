@@ -7,6 +7,7 @@ import { z } from "zod";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { readConfigFileSnapshotForWrite } from "../config/io.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { resolveBackupConfigCapture } from "../infra/backup-config-capture.js";
 import { readClientCredentialFileIdentity } from "../infra/client-credential-receipt.js";
@@ -227,7 +228,7 @@ export async function createDatabaseMigrationCapture(options: {
       stopped: !options.externallyQuiesced,
       preserveSourceArtifacts: true,
       sourceEngine: "sqlite",
-      timeoutMs: 600_000,
+      timeoutMs: resolveTimeoutMs("commands.database-migration-capture", 600_000),
       signal,
       purpose: "original-state",
     });

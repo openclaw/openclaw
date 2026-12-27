@@ -15,6 +15,7 @@ import {
   withCachedMigrationConfigRuntime,
   writeMigrationReport,
 } from "openclaw/plugin-sdk/migration-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   MigrationApplyResult,
   MigrationItem,
@@ -78,7 +79,9 @@ async function archiveHermesItem(item: MigrationItem, reportDir: string): Promis
         const snapshotPath = path.join(tempDir, path.basename(sourcePath));
         const source = openNodeSqliteDatabase(sourcePath, { readOnly: true });
         try {
-          source.exec("PRAGMA busy_timeout = 30000;");
+          source.exec(
+            `PRAGMA busy_timeout = ${resolveTimeoutMs("plugin.migrate-hermes.snapshot-lock", 30_000)};`,
+          );
           source.prepare("VACUUM INTO ?").run(snapshotPath);
         } finally {
           source.close();

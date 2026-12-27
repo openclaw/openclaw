@@ -8,6 +8,7 @@ import {
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
@@ -85,7 +86,13 @@ function authorizedSystemRunEventExpiresAt(timeoutMs: number | null | undefined)
   if (typeof timeoutMs !== "number") {
     return null;
   }
-  const durationMs = addTimerTimeoutGraceMs(timeoutMs, AUTHORIZED_SYSTEM_RUN_EVENT_GRACE_MS);
+  const durationMs = addTimerTimeoutGraceMs(
+    timeoutMs,
+    resolveTimeoutMs(
+      "gateway.authorized-system-run-event-grace",
+      AUTHORIZED_SYSTEM_RUN_EVENT_GRACE_MS,
+    ),
+  );
   return resolveExpiresAtMsFromDurationMs(durationMs) ?? 0;
 }
 

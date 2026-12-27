@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { devNull } from "node:os";
 import path from "node:path";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
@@ -185,7 +186,8 @@ export async function resolveExtendedStablePackage(params: {
     return { status: "failed", reason: "unsupported_git_channel" };
   }
 
-  const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS);
   const registryTarget = resolveUpdateRegistryTarget(params);
   const selector = await fetchNpmPackageTargetStatus({
     target: "extended-stable",
@@ -275,7 +277,8 @@ async function resolveUpdateInstallOwnership(
   const gitOptions = {
     ...options,
     cwd: root,
-    timeoutMs: options.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
+    timeoutMs:
+      options.timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
   };
   const result =
     probeGit && !(await describeUnavailableMacosSystemGit(runCommandWithTimeout, gitOptions))
@@ -331,7 +334,10 @@ async function readGitUpdateIdentity(
       ["rev-parse", "--abbrev-ref", "HEAD"],
       ["describe", "--tags", "--exact-match"],
     ].map((args) =>
-      runUpdateGitCommand(root, args, { ...options, timeoutMs: options.timeoutMs ?? 6000 }),
+      runUpdateGitCommand(root, args, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? resolveTimeoutMs("infra.update-check", 6000),
+      }),
     ),
   );
   return branch?.code === 0
@@ -352,7 +358,9 @@ async function checkGitUpdateStatus(params: {
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
 }): Promise<GitUpdateStatus> {
-  const timeoutMs = params.timeoutMs ?? (params.fetch ? UPDATE_NETWORK_TIMEOUT_MS : 6000);
+  const timeoutMs =
+    params.timeoutMs ??
+    (params.fetch ? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS) : 6000);
   const root = path.resolve(params.root);
   const runGit = (...args: string[]) =>
     runUpdateGitCommand(root, args, {
@@ -592,7 +600,8 @@ async function prepareNpmTagLookup(
           },
         }),
       );
-    const timeoutMs = options.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
+    const timeoutMs =
+      options.timeoutMs ?? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS);
     const startedAt = performance.now();
     const answer = await runCommand(["npm", "config", "get", "registry", "--global"], {
       ...options,
@@ -674,7 +683,8 @@ export async function checkUpdateStatus(params: {
   resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel;
 }): Promise<UpdateCheckResult> {
   params.signal?.throwIfAborted();
-  const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS);
   const fetchRegistry = async (channel: UpdateChannel | undefined): Promise<RegistryStatus> => {
     const result = await resolveNpmChannelTag({
       channel: channel ?? "stable",
@@ -756,7 +766,11 @@ export async function checkUpdateStatus(params: {
   params.signal?.throwIfAborted();
   const identity = isGit
     ? readGitUpdateIdentity(root, {
-        timeoutMs: params.timeoutMs ?? (params.fetchGit ? UPDATE_NETWORK_TIMEOUT_MS : 6000),
+        timeoutMs:
+          params.timeoutMs ??
+          (params.fetchGit
+            ? resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS)
+            : 6000),
         signal: params.signal,
         onGitProbeTimeout: params.onGitProbeTimeout,
       })

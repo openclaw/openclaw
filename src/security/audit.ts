@@ -15,6 +15,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { SecurityAuditSuppression } from "../config/types.openclaw.js";
 import {
@@ -986,7 +987,10 @@ async function createAuditExecutionContext(
   const platform = opts.platform ?? process.platform;
   const includeFilesystem = opts.includeFilesystem !== false;
   const deep = opts.deep === true;
-  const deepTimeoutMs = Math.max(250, opts.deepTimeoutMs ?? 5000);
+  const deepTimeoutMs = Math.max(
+    250,
+    opts.deepTimeoutMs ?? resolveTimeoutMs("security.audit.deep", 5000),
+  );
   const configPath = opts.configPath ?? resolveConfigPath(env, stateDir);
   const workspaceDir = resolvePluginControlPlaneWorkspace({
     config: cfg,

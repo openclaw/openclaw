@@ -1,5 +1,6 @@
 import type { Event, Filter, Relay } from "nostr-tools";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { BUZZ_RELAY_MAX_CONCURRENT_QUERY_SUBSCRIPTIONS } from "./subscription-budget.js";
 
 const snapshotQueries = new WeakMap<Relay, ReturnType<typeof createPermitPool>>();
@@ -86,14 +87,17 @@ async function queryBuzzRelaySnapshotNow<TResult>(
     let settled = false;
     let receivedEose = false;
     let subscriptionClosed = false;
-    const timeout = setTimeout(() => {
-      const error = new Error(params.timeoutMessage);
-      finish(error);
-      params.onTimeout?.(error);
-      if (params.closeRelayOnTimeout !== false) {
-        params.relay.close();
-      }
-    }, params.timeoutMs ?? 10_000);
+    const timeout = setTimeout(
+      () => {
+        const error = new Error(params.timeoutMessage);
+        finish(error);
+        params.onTimeout?.(error);
+        if (params.closeRelayOnTimeout !== false) {
+          params.relay.close();
+        }
+      },
+      params.timeoutMs ?? resolveTimeoutMs("plugin.buzz.relay-subscription", 10_000),
+    );
     const closeAfterRealEose = () => {
       if (receivedEose && subscription && !subscriptionClosed) {
         subscriptionClosed = true;

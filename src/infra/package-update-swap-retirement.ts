@@ -1,6 +1,7 @@
 import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "./errors.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { isLegacyPackageBackupName } from "./package-update-backup-paths.js";
@@ -66,7 +67,7 @@ export async function captureLegacyPackageBackupRetirement(
     const { root, parent, entries } = captured;
     const inspectionDeadlineAtMs = Math.min(
       cleanupDeadlineAtMs,
-      performance.now() + PKG_INSPECTION_TIMEOUT_MS,
+      performance.now() + resolveTimeoutMs("infra.pkg-inspection", PKG_INSPECTION_TIMEOUT_MS),
     );
     for (const entry of entries) {
       try {
@@ -167,7 +168,8 @@ export async function retireVerifiedPackageSwap(params: {
   const messages: string[] = [];
   const assertRetirementCurrent = retainMutationAuthority(assertCurrent);
   const cleanupStartedAt = performance.now();
-  const cleanupDeadlineAtMs = cleanupStartedAt + UPDATE_CLEANUP_BUDGET_MS;
+  const cleanupDeadlineAtMs =
+    cleanupStartedAt + resolveTimeoutMs("infra.update-cleanup-budget", UPDATE_CLEANUP_BUDGET_MS);
   const pendingCleanup = (retained: string[]): UpdateStepResult => ({
     ...step(1, null, retained.join("\n")),
     name: "package-backup-retention",

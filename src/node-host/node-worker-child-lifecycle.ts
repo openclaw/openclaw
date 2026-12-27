@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -485,8 +486,14 @@ export class NodeWorkerChildLifecycle {
         if (workerState === "dead" || workerState === "reused") {
           await stopOwnedNodeWorkerTree(
             active.worker,
-            NODE_WORKER_STOP_GRACE_MS,
-            NODE_WORKER_FORCE_STOP_WAIT_MS,
+            resolveTimeoutMs(
+              "node-host.node-worker-supervisor-ownership.node-worker-stop-grace",
+              NODE_WORKER_STOP_GRACE_MS,
+            ),
+            resolveTimeoutMs(
+              "node-host.node-worker-supervisor-ownership.node-worker-force-stop-wait",
+              NODE_WORKER_FORCE_STOP_WAIT_MS,
+            ),
           );
           await active.done;
         }
@@ -652,11 +659,14 @@ export class NodeWorkerChildLifecycle {
     if (reason === "background") {
       active.retention = { reason, turnId: frame.turnId };
     } else {
-      const timer = setTimeout(() => {
-        if (active.retention?.reason === "idle" && active.retention.timer === timer) {
-          void this.stopChild(active, "interrupted").catch(warnNodeWorkerIdleCleanupFailure);
-        }
-      }, 120_000);
+      const timer = setTimeout(
+        () => {
+          if (active.retention?.reason === "idle" && active.retention.timer === timer) {
+            void this.stopChild(active, "interrupted").catch(warnNodeWorkerIdleCleanupFailure);
+          }
+        },
+        resolveTimeoutMs("node-host.worker.idle-stop", 120_000),
+      );
       timer.unref();
       active.retention = { reason, turnId: frame.turnId, since: Date.now(), timer };
       if (this.options.isClosed()) {
@@ -742,7 +752,13 @@ export class NodeWorkerChildLifecycle {
         await this.cleanupChildContainer(active);
       }
       active.adapter.kill("SIGTERM");
-      const forceKill = setTimeout(() => active.adapter.kill("SIGKILL"), NODE_WORKER_STOP_GRACE_MS);
+      const forceKill = setTimeout(
+        () => active.adapter.kill("SIGKILL"),
+        resolveTimeoutMs(
+          "node-host.node-worker-supervisor-ownership.node-worker-stop-grace",
+          NODE_WORKER_STOP_GRACE_MS,
+        ),
+      );
       forceKill.unref?.();
       try {
         await active.done;
@@ -756,9 +772,12 @@ export class NodeWorkerChildLifecycle {
     await stopping.catch((error: unknown) => {
       if (active.retention?.reason === "idle" && !this.options.isClosed()) {
         clearTimeout(active.retention.timer);
-        active.retention.timer = setTimeout(() => {
-          void this.stopChild(active, state).catch(warnNodeWorkerIdleCleanupFailure);
-        }, 120_000).unref();
+        active.retention.timer = setTimeout(
+          () => {
+            void this.stopChild(active, state).catch(warnNodeWorkerIdleCleanupFailure);
+          },
+          resolveTimeoutMs("node-host.worker.idle-stop", 120_000),
+        ).unref();
       }
       throw error;
     });

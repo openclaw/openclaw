@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sendUpdateResultTelemetry } from "../../infra/update-result-telemetry.js";
 import {
   finishInterruptedUpdateBeforeActivation,
@@ -283,7 +284,9 @@ export async function withMutableUpdateSignals<T>(
       );
       const deadline =
         performance.now() +
-        (run.activationTimeoutMs ?? run.defaultStepTimeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS);
+        (run.activationTimeoutMs ??
+          run.defaultStepTimeoutMs ??
+          resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS));
       const settled = awaitWithinDeadline(
         () => admission.terminal!,
         deadline,

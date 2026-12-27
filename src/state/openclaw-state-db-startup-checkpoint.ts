@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
@@ -152,7 +153,7 @@ function ensureStartupMigrationCheckpointSchema(
       ensureColumn(db, "schema_meta", "app_version TEXT");
     },
     {
-      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
       databaseLabel: pathname,
       operationLabel: "state.schema.ensure-startup-checkpoint",
     },
@@ -216,7 +217,7 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
     }
     const db = openNodeSqliteDatabase(
       existing ? resolveExistingSqliteFileUri(pathname) : pathname,
-      { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+      { timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS) },
     );
     let ownershipAdmitted = false;
     let result: { value: T } | undefined;
@@ -235,7 +236,7 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
       ensureOpenClawStatePermissions(pathname, env);
       if (schemaOwned) {
         configureSqlitePreSchemaPragmas(db, {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         });
       }
       const operate = () => {
@@ -271,7 +272,10 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         result = options.atomic
           ? withSqlitePostCommitPublications(db, () =>
               runSqliteDeferredTransactionSync(db, operate, {
-                busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+                busyTimeoutMs: resolveTimeoutMs(
+                  "database.sqlite.busy",
+                  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+                ),
                 databaseLabel: pathname,
                 operationLabel: "state.startup-checkpoint.inspect-and-claim",
               }),

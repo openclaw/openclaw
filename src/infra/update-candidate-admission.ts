@@ -4,6 +4,7 @@ import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGatewayInstallEntrypoint } from "../daemon/gateway-entrypoint.js";
 import {
   redactSupportDiagnosticLine,
@@ -133,7 +134,7 @@ export async function runUpdateCandidateAdmission(params: {
         env.OPENCLAW_NO_RESPAWN = "1";
         const budget = resolveTimerTimeoutMs(
           params.timeoutMs ?? context.request.timeoutMs,
-          120_000,
+          resolveTimeoutMs("infra.update-candidate-admission", 120_000),
         );
         const deadline = Date.now() + budget;
         const cleanupBudget = Math.min(2_000, Math.floor(budget / 10));

@@ -1,4 +1,5 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import type { CodexThread } from "./app-server/protocol.js";
 import type {
@@ -20,6 +21,7 @@ import {
 } from "./session-catalog-rollouts.js";
 
 type ReconciliationOwner = {
+  config?: OpenClawConfig;
   rows: ReadonlyMap<string, CodexCatalogIndexRow>;
   observedFiles: ReadonlyMap<string, CodexCatalogRolloutFingerprint>;
   scanner: CodexCatalogRolloutScanner;
@@ -61,7 +63,7 @@ export async function reconcileCodexCatalogFiles(
     owner.requestNativeRefresh();
     let thread: CodexThread | undefined;
     try {
-      thread = await readCodexCatalogRollout(root, file);
+      thread = await readCodexCatalogRollout(root, file, owner.config);
     } catch (error) {
       owner.assertCurrent();
       if (known) {

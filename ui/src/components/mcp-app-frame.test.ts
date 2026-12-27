@@ -1,5 +1,10 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { loadMcpAppSandbox } from "./mcp-app-frame.ts";
+import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
+import {
+  loadMcpAppSandbox,
+  waitForMcpAppInitialization,
+  waitForMcpAppPaint,
+} from "./mcp-app-frame.ts";
 import { resolveSandboxHostUrl } from "./sandbox-host.ts";
 
 it("accepts the sibling sandbox and waits for its authenticated bootstrap and proxy messages", async () => {
@@ -63,3 +68,43 @@ it("accepts the sibling sandbox and waits for its authenticated bootstrap and pr
   notify("proxy-ready");
   expect(reload).toHaveBeenCalledOnce();
 });
+
+it.each([undefined, 250, 35_000])(
+  "bounds MCP initialization at its %s deadline",
+  async (configured) => {
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.mcp-app.initialize" ? configured : undefined)),
+    );
+    const settled = vi.fn();
+    const pending = waitForMcpAppInitialization(new Promise(() => {}), (cleanup) => cleanup).catch(
+      settled,
+    );
+    await vi.advanceTimersByTimeAsync((configured ?? 15_000) - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(settled).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it.each([1, 90_000])(
+  "releases the unused paint wait at the %s deadline or after two frames",
+  async (budget) => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"],
+    });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(
+      bindUiTimeouts((key) => (key === "ui.mcp-app.first-paint" ? budget : undefined)),
+    );
+    const pending = waitForMcpAppPaint();
+    await vi.advanceTimersByTimeAsync(Math.min(budget, 40));
+    await pending;
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);

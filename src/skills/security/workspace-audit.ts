@@ -8,6 +8,7 @@ import {
   listExplicitAgentWorkspaceDirs,
 } from "../../agents/workspace-dirs.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../config/legacy.roster.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { SecurityAuditFinding } from "../../security/audit.types.js";
 import { isPathInside } from "../../security/scan-paths.js";
 
@@ -15,7 +16,10 @@ const MAX_WORKSPACE_SKILL_SCAN_FILES_PER_WORKSPACE = 2_000;
 const MAX_WORKSPACE_SKILL_SCAN_ENTRIES_PER_WORKSPACE = 100_000;
 const MAX_WORKSPACE_SKILL_ESCAPE_DETAIL_ROWS = 12;
 
-function realpathWithTimeout(p: string, timeoutMs = 2000): Promise<string | null> {
+function realpathWithTimeout(
+  p: string,
+  timeoutMs = resolveTimeoutMs("skills.workspace-audit.realpath-with-timeout", 2000),
+): Promise<string | null> {
   return withTimeout(fs.realpath(p), timeoutMs).catch(() => null);
 }
 

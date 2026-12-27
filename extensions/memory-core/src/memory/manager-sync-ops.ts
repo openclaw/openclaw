@@ -9,7 +9,7 @@ import {
   type MemorySyncParams,
   type MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveActiveMemoryRecallSources } from "./active-memory-session-sources.js";
 import { createEmbeddingProvider, type EmbeddingProviderResult } from "./embeddings.js";
 import { isMemoryEmbeddingOperationError } from "./manager-embedding-errors.js";
@@ -494,13 +494,20 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
 
   protected resolveBatchConfig(): MemoryEmbeddingBatchConfig {
     const batch = this.settings.remote?.batch;
+    const cfg = this.cfg;
     const enabled = Boolean(batch?.enabled && this.provider && this.providerRuntime?.batchEmbed);
     return {
       enabled,
       wait: batch?.wait ?? true,
       concurrency: Math.max(1, batch?.concurrency ?? 2),
       pollIntervalMs: batch?.pollIntervalMs ?? 2000,
-      timeoutMs: resolveTimerTimeoutMs((batch?.timeoutMinutes ?? 60) * 60 * 1000, 60 * 60_000),
+      get timeoutMs() {
+        return resolveTimeoutMs(
+          "plugin.memory-core.embedding-batch-job",
+          resolveTimerTimeoutMs((batch?.timeoutMinutes ?? 60) * 60_000, 60 * 60_000),
+          cfg,
+        );
+      },
     };
   }
 

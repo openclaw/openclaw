@@ -7,6 +7,7 @@ import {
   STREAM_RESET,
   type WsRequestHead,
 } from "../../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { IrohSendStream } from "./addon.js";
 import { FrameReader, writeFrame } from "./frames.js";
 import { responseHeaders } from "./headers.js";
@@ -29,7 +30,7 @@ export function proxyWs(params: {
       // SAFETY: ws passes headers to http.request, which also accepts string[] values.
       headers: headers as Record<string, string>,
       perMessageDeflate: false,
-      handshakeTimeout: 10_000,
+      handshakeTimeout: resolveTimeoutMs("gateway.ws-proxy.handshake", 10_000),
       followRedirects: false,
       maxPayload: 32 * 1024 * 1024,
     });

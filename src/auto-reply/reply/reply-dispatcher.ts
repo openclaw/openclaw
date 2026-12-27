@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { HumanDelayConfig } from "../../config/types.js";
 import {
   isDeliveryRecoveryOwnedRetry,
@@ -306,7 +307,10 @@ export function createReplyDispatcher(
             await observer(current, currentInfo);
             return current;
           },
-          timeoutMs: DEFAULT_BEFORE_DELIVER_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "auto-reply.before-deliver",
+            DEFAULT_BEFORE_DELIVER_TIMEOUT_MS,
+          ),
         },
         payload,
         info,

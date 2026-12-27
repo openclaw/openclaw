@@ -156,6 +156,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
     const readBoundMessage = async () => {
       const target = readQaMessageTarget(params, action);
       const { message } = await readQaBusMessage({
+        cfg: coreCfg,
         baseUrl,
         accountId: account.accountId,
         messageId: readStringParam(params, "messageId", { required: true }),
@@ -201,6 +202,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           return jsonResult({ messageId: sent.messageId, mediaUrls });
         }
         const { message } = await sendQaBusMessage({
+          cfg: coreCfg,
           baseUrl,
           accountId: account.accountId,
           to: buildQaTarget({
@@ -223,6 +225,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           throw new Error("qa-channel thread-create requires a channel target");
         }
         const { thread } = await createQaBusThread({
+          cfg: coreCfg,
           baseUrl,
           accountId: account.accountId,
           conversationId: target.conversationId,
@@ -247,6 +250,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           );
         }
         const { message } = await sendQaBusMessage({
+          cfg: coreCfg,
           baseUrl,
           accountId: account.accountId,
           to: buildQaTarget({
@@ -275,6 +279,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         }
         await readBoundMessage();
         const { message } = await reactToQaBusMessage({
+          cfg: coreCfg,
           baseUrl,
           accountId: account.accountId,
           messageId,
@@ -300,6 +305,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         }
         await readBoundMessage();
         const { message } = await editQaBusMessage({
+          cfg: coreCfg,
           baseUrl,
           accountId: account.accountId,
           messageId,
@@ -314,6 +320,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         }
         await readBoundMessage();
         const { message } = await deleteQaBusMessage({
+          cfg: coreCfg,
           baseUrl,
           accountId: account.accountId,
           messageId,
@@ -329,6 +336,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           throw new Error("qa-channel search requires channelId when threadId is provided");
         }
         const { messages } = await searchQaBusMessages({
+          cfg: coreCfg,
           baseUrl,
           input: {
             accountId: account.accountId,

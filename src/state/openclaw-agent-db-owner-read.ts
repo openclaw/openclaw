@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
@@ -92,10 +93,13 @@ export function inspectOpenClawAgentDatabaseOwner(
     }
     db = agentEngineInput()
       ? openNodeSqliteDatabase(resolveExistingSqliteFileUri(pathname), {
-          timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         })
       : openSqliteReadOnlyDatabase(pathname, { readOnly: true });
-    setSqliteBusyTimeout(db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+    setSqliteBusyTimeout(
+      db,
+      resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+    );
     if (agentEngineInput()) {
       engine = openAgentEngineStore(db, undefined, pathname, true);
     } else if (options?.revalidateSchema) {

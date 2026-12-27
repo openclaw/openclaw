@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "../plugin-sdk/facade-loader.js";
 import type { WorkerBrowserLaunchDescriptor } from "./launch-descriptor.js";
 
@@ -35,7 +36,10 @@ function runWorkerBrowserLauncher(descriptor: WorkerBrowserLaunchDescriptor): Pr
       descriptor.launcherPath,
       descriptor.launcherArgs ?? [],
       {
-        timeout: WORKER_BROWSER_LAUNCH_TIMEOUT_MS,
+        timeout: resolveTimeoutMs(
+          "worker.browser.worker-browser-launch",
+          WORKER_BROWSER_LAUNCH_TIMEOUT_MS,
+        ),
         maxBuffer: WORKER_BROWSER_LAUNCH_OUTPUT_LIMIT_BYTES,
         windowsHide: true,
         shell: false,

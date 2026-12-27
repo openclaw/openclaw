@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { stopOpenClawChrome } from "./chrome.js";
 import type { BrowserServerState } from "./server-context.js";
@@ -10,6 +11,10 @@ export async function stopKnownBrowserProfiles(params: {
   closeSharedAdapters: boolean;
   onWarn: (message: string) => void;
 }) {
+  const shutdownGraceMs = resolveTimeoutMs(
+    "plugin.browser.profile-shutdown",
+    PROFILE_SHUTDOWN_GRACE_MS,
+  );
   const drains = [...params.current.profiles.values()].map(async (runtime) => {
     const drain = beginProfileTransition({
       state: params.current,
@@ -17,12 +22,12 @@ export async function stopKnownBrowserProfiles(params: {
       reason: "Browser runtime shutdown",
       closeSharedAdapters: params.closeSharedAdapters,
     });
-    if (await raceWithTimeout(drain, PROFILE_SHUTDOWN_GRACE_MS, () => null, { ref: false })) {
+    if (await raceWithTimeout(drain, shutdownGraceMs, () => null, { ref: false })) {
       return;
     }
     if (runtime.running) {
       await stopOpenClawChrome(runtime.running);
-      if (await raceWithTimeout(drain, PROFILE_SHUTDOWN_GRACE_MS, () => null, { ref: false })) {
+      if (await raceWithTimeout(drain, shutdownGraceMs, () => null, { ref: false })) {
         return;
       }
     }

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { canAccessSync } from "./path-existence.js";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
@@ -12,7 +13,7 @@ const DEFAULT_PROGRAM_FILES = "C:\\Program Files";
 const DEFAULT_PROGRAM_FILES_X86 = "C:\\Program Files (x86)";
 const WINDOWS_NT_CURRENT_VERSION_KEY = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
 const WINDOWS_CURRENT_VERSION_KEY = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion";
-const REG_QUERY_TIMEOUT_MS = 5_000;
+const getRegQueryTimeoutMs = () => resolveTimeoutMs("infra.windows-install-roots.reg-query", 5_000);
 
 type WindowsInstallRoots = {
   systemRoot: string;
@@ -97,8 +98,8 @@ export function queryWindowsRegistryValue(
   for (const viewArgs of [["/reg:64"], []]) {
     const timeoutMs =
       deadlineMs === undefined
-        ? REG_QUERY_TIMEOUT_MS
-        : Math.min(REG_QUERY_TIMEOUT_MS, Math.ceil(deadlineMs - performance.now()));
+        ? getRegQueryTimeoutMs()
+        : Math.min(getRegQueryTimeoutMs(), Math.ceil(deadlineMs - performance.now()));
     if (timeoutMs <= 0) {
       return null;
     }

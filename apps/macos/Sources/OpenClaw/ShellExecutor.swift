@@ -164,7 +164,8 @@ enum ShellExecutor {
 
             guard deadline == .timedOut, !exitSignal.hasExited() else { return false }
             try? execution.send(signal: .terminate, toProcessGroup: true)
-            try? await Task.sleep(for: .milliseconds(100))
+            let grace = AppTimeouts.milliseconds("macos.process.terminateGrace", default: 100)
+            try? await Task.sleep(for: .milliseconds(grace))
             // The group leader may have exited on TERM. Keep the body alive until
             // the final group kill so TERM-ignoring descendants cannot escape.
             try? execution.send(signal: .kill, toProcessGroup: true)

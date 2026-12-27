@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { SdkError } from "@modelcontextprotocol/client";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CHROME_MCP_SESSION_TARGET_PREFIX,
@@ -134,7 +135,7 @@ async function callTool(
   options: RoutedCallOptions,
   lease: ChromeMcpSessionLease,
 ): Promise<ChromeMcpToolResult> {
-  const timeoutMs = options.timeoutMs;
+  const timeoutMs = options.timeoutMs ?? resolveTimeoutMs("plugin.browser.mcp.request", 0);
   const signal = options.signal;
   if (signal?.aborted) {
     throw signal.reason ?? new Error("aborted");
@@ -245,7 +246,7 @@ export async function withChromeMcpLease<T>(
     if (signal?.aborted) {
       throw signal.reason ?? new Error("aborted");
     }
-    const timeoutMs = options.timeoutMs;
+    const timeoutMs = options.timeoutMs ?? resolveTimeoutMs("plugin.browser.mcp.request", 0);
     const release = await getChromeMcpRoutingState(lease.session).operationPermits.acquire({
       signal,
       deadlineAtMs: timeoutMs !== undefined && timeoutMs > 0 ? Date.now() + timeoutMs : undefined,

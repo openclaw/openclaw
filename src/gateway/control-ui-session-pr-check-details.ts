@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createRetainedCache } from "../infra/retained-cache.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import type {
@@ -110,7 +111,9 @@ export async function loadControlUiSessionPullRequestChecks(
     activeCheckDetails += 1;
     const load = async (): Promise<ControlUiSessionPullRequestCheckDetails> => {
       const deadline = monotonicNow() + 25_000;
-      const signal = AbortSignal.timeout(25_000);
+      const signal = AbortSignal.timeout(
+        resolveTimeoutMs("gateway.control-ui-session-pr-check-details", 25_000),
+      );
       let requests = 0;
       const request = async (url: string, maxBytes?: number) => {
         transportRead.assertCurrent();

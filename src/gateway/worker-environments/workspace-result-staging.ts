@@ -10,6 +10,7 @@ import {
   prepareSessionSourceEffect,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { runBestEffortCleanup } from "../../infra/non-fatal-cleanup.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { openCommandStdinFile } from "../../process/command-stdin-file.js";
@@ -136,7 +137,7 @@ export async function hasWorkerWorkspaceResultRef(params: {
     const bare = await runCommandWithTimeout(
       gitCommand(root, ["rev-parse", "--is-bare-repository"]),
       {
-        timeoutMs: PATCH_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("gateway.workspace-result-git", PATCH_TIMEOUT_MS),
         maxOutputBytes: 1024,
       },
     );
@@ -151,7 +152,10 @@ export async function hasWorkerWorkspaceResultRef(params: {
       "--quiet",
       requireWorkerResultStorageRef(params.stagedResultRef),
     ]),
-    { timeoutMs: PATCH_TIMEOUT_MS, maxOutputBytes: 1024 * 1024 },
+    {
+      timeoutMs: resolveTimeoutMs("gateway.workspace-result-git", PATCH_TIMEOUT_MS),
+      maxOutputBytes: 1024 * 1024,
+    },
   );
   if (result.termination === "exit" && result.code === 0) {
     return true;
@@ -186,7 +190,7 @@ async function stageWorkerWorkspaceResult(
   const root = await fs.realpath(params.root);
   const baseEnv = { ...process.env };
   const probe = await runCommandWithTimeout(gitCommand(root, ["rev-parse", "--git-common-dir"]), {
-    timeoutMs: PATCH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("gateway.workspace-result-git", PATCH_TIMEOUT_MS),
     maxOutputBytes: 1024 * 1024,
     baseEnv,
   });
@@ -230,7 +234,7 @@ async function stageWorkerWorkspaceResult(
         return await runExec("git", gitCommand(root, ["fast-import", "--quiet"]).slice(1), {
           baseEnv: queuedEnv,
           stdinFile: input.stdinFile,
-          timeoutMs: PATCH_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("gateway.workspace-result-git", PATCH_TIMEOUT_MS),
           maxBuffer: 1024 * 1024,
         });
       },

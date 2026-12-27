@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { mimeTypeFromFilePath, normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
-import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  resolveExpiresAtMsFromDurationMs,
+} from "openclaw/plugin-sdk/number-runtime";
 import {
   buildHostedOutboundMediaResponseHeaders,
   createHostedOutboundMediaStore,
@@ -389,6 +393,7 @@ function detectActiveContentType(params: {
 }
 
 export async function prepareSynologyHostedMedia(params: {
+  cfg?: OpenClawConfig;
   account: ResolvedSynologyChatAccount;
   mediaUrl: string;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
@@ -411,7 +416,15 @@ export async function prepareSynologyHostedMedia(params: {
         publicBaseUrl: route.publicBaseUrl,
         maxBytes: SYNOLOGY_OUTBOUND_MEDIA_MAX_BYTES,
         mediaAccess: resolveOutboundMediaAccess(params),
-        requestInit: { signal: AbortSignal.timeout(SYNOLOGY_OUTBOUND_MEDIA_PREPARE_TIMEOUT_MS) },
+        requestInit: {
+          signal: AbortSignal.timeout(
+            resolveTimeoutMs(
+              "plugin.synology-chat.prepare-media",
+              SYNOLOGY_OUTBOUND_MEDIA_PREPARE_TIMEOUT_MS,
+              params.cfg,
+            ),
+          ),
+        },
         validateBeforePersist: (media) => {
           const activeContentType = detectActiveContentType(media);
           if (activeContentType) {

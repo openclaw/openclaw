@@ -14,6 +14,7 @@ import type {
   SessionGitHubPublicationResult,
   SessionGitHubPublishParams,
 } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
@@ -47,8 +48,9 @@ import {
 import { callAgentToolGatewayRequest, callInProcessGatewayTool } from "./in-process-gateway.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
-const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
-const GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS = 180_000;
+const getGithubPublishToolTimeoutMs = () => resolveTimeoutMs("agents.github-publish-tool", 600_000);
+const getGithubUploadEvidenceTimeoutMs = () =>
+  resolveTimeoutMs("agents.github-upload-evidence", 180_000);
 
 export function describeGitHubPublishToolPreview(parameters: unknown): string {
   const properties = isRecord(parameters) ? parameters.properties : undefined;
@@ -99,8 +101,8 @@ export function createGitHubPublishTool(
     name: githubPublishToolDefinition.name,
     getExecutionTimeoutMs: (args) =>
       isRecord(args) && args.action === "upload_evidence"
-        ? GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS
-        : GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
+        ? getGithubUploadEvidenceTimeoutMs()
+        : getGithubPublishToolTimeoutMs(),
     ...((prepareSupported && options.sandbox?.workspaceSource !== "managed-worktree") ||
     publicationSupported
       ? { async: false as const }
@@ -186,7 +188,7 @@ export function createGitHubPublishTool(
         waitForGatewayDispatch(
           args[0],
           callInProcessGatewayTool(...args),
-          args[2]?.timeoutMs ?? GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
+          args[2]?.timeoutMs ?? getGithubPublishToolTimeoutMs(),
           signal,
         );
       if (action === "readiness") {
@@ -228,7 +230,7 @@ export function createGitHubPublishTool(
         return handoffSessionTool({
           name,
           cronInlineTimeoutMs:
-            method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
+            method === "sessions.github.publish" ? getGithubPublishToolTimeoutMs() : undefined,
           sessionId: options.sessionId,
           runId: options.runId,
           operation,
@@ -333,7 +335,7 @@ export function createGitHubPublishTool(
             { ...caller, workspaceBaseRefreshSandbox: options.sandbox ?? undefined },
             () =>
               callGateway<SessionGitHubPullRequestPrepareResult>("sessions.github.action", params, {
-                timeoutMs: GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
+                timeoutMs: getGithubPublishToolTimeoutMs(),
               }),
           ),
         );
@@ -489,7 +491,7 @@ export function createGitHubPublishTool(
                   expectedHeadCommit: input.expectedHeadCommit,
                   evidence: input.evidence,
                 },
-                { timeoutMs: GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS },
+                { timeoutMs: getGithubUploadEvidenceTimeoutMs() },
               ),
           ),
         );

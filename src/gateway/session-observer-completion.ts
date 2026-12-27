@@ -1,4 +1,5 @@
 import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -14,7 +15,8 @@ import {
   type SessionObserverState,
 } from "./session-observer-model.js";
 
-const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
+const getSessionObserverModelTimeoutMs = () =>
+  resolveTimeoutMs("gateway.session-observer-completion.session-observer-model", 30_000);
 const REJECTED_OUTPUT_MAX_CHARS = 160;
 
 export class SessionObserverOwnerRefusal extends Error {
@@ -76,7 +78,7 @@ export function createSessionObserverCompletion(params: {
   return async (state: SessionObserverState, notes: readonly string[]) => {
     const controller = new AbortController();
     state.activeController = controller;
-    const timeout = setTimeout(() => controller.abort(), SESSION_OBSERVER_MODEL_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), getSessionObserverModelTimeoutMs());
     const ownedWork = new AsyncWorkScope();
     try {
       const execute = async () => {
@@ -103,7 +105,7 @@ export function createSessionObserverCompletion(params: {
             config: params.getConfig(),
             systemPrompt: SESSION_OBSERVER_SYSTEM_PROMPT,
             prompt: buildSessionObserverPrompt(state, notes),
-            timeoutMs: SESSION_OBSERVER_MODEL_TIMEOUT_MS,
+            timeoutMs: getSessionObserverModelTimeoutMs(),
             abortSignal: controller.signal,
             answerTokenBudget: 300,
             streamParams: { temperature: 0.2 },

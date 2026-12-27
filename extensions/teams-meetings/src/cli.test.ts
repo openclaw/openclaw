@@ -27,25 +27,37 @@ const MEETING_URL =
 afterEach(() => {
   callGatewayFromCliMock.mockReset();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("Microsoft Teams meetings CLI", () => {
-  it("forwards the listening probe timeout to the gateway operation", async () => {
-    callGatewayFromCliMock.mockResolvedValue({ ok: true });
-    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  it.each([
+    [undefined, "120000"],
+    [2_000, "92000"],
+    [75_000, "165000"],
+  ] as const)(
+    "forwards the requested probe deadline with gateway grace %s",
+    async (grace, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.teams-meetings.gateway.grace": grace }),
+      );
+      callGatewayFromCliMock.mockResolvedValue({ ok: true });
+      vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
-    const program = new Command();
-    (await teamsMeetingsPlugin.loadCli())({ program, config: resolveTeamsMeetingsConfig({}) });
-    await program.parseAsync(
-      ["teamsmeetings", "test-listen", MEETING_URL, "--timeout-ms", "90000"],
-      { from: "user" },
-    );
+      const program = new Command();
+      (await teamsMeetingsPlugin.loadCli())({ program, config: resolveTeamsMeetingsConfig({}) });
+      await program.parseAsync(
+        ["teamsmeetings", "test-listen", MEETING_URL, "--timeout-ms", "90000"],
+        { from: "user" },
+      );
 
-    expect(callGatewayFromCliMock).toHaveBeenCalledWith(
-      "teamsmeetings.testListen",
-      { json: true, timeout: "120000" },
-      { url: MEETING_URL, timeoutMs: 90_000 },
-      { progress: false, scopes: ["operator.admin"] },
-    );
-  });
+      expect(callGatewayFromCliMock).toHaveBeenCalledWith(
+        "teamsmeetings.testListen",
+        { json: true, timeout: expected },
+        { url: MEETING_URL, timeoutMs: 90_000 },
+        { progress: false, scopes: ["operator.admin"] },
+      );
+    },
+  );
 });

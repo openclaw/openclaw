@@ -1,6 +1,7 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
+  resolveTimeoutMs,
   isFutureDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -175,10 +176,13 @@ function inferReasoningSupport(modelId: string): boolean {
   return REASONING_PATTERNS.some((p) => lower.includes(p));
 }
 
-async function readMantleModelDiscoveryJson(response: Response): Promise<OpenAIModelsResponse> {
+async function readMantleModelDiscoveryJson(
+  response: Response,
+  timeoutMs: number,
+): Promise<OpenAIModelsResponse> {
   const body = await readProviderJsonResponse<unknown>(response, "Mantle model discovery", {
     maxBytes: MANTLE_DISCOVERY_RESPONSE_MAX_BYTES,
-    chunkTimeoutMs: MANTLE_DISCOVERY_TIMEOUT_MS,
+    chunkTimeoutMs: timeoutMs,
     onIdleTimeout: ({ chunkTimeoutMs }) =>
       new Error(
         `Mantle model discovery response stalled: no data received for ${chunkTimeoutMs}ms`,
@@ -223,9 +227,13 @@ export async function discoverMantleModels(params: {
   const endpoint = `${mantleEndpoint(region)}/v1/models`;
 
   try {
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.amazon-bedrock-mantle.model-discovery",
+      MANTLE_DISCOVERY_TIMEOUT_MS,
+    );
     const { response, release } = await fetchWithSsrFGuard({
       url: endpoint,
-      timeoutMs: MANTLE_DISCOVERY_TIMEOUT_MS,
+      timeoutMs,
       requireHttps: true,
       auditContext: "amazon-bedrock-mantle.discovery",
       init: {
@@ -241,7 +249,7 @@ export async function discoverMantleModels(params: {
         throw new LiveModelCatalogHttpError("amazon-bedrock-mantle", response.status);
       }
 
-      const body = await readMantleModelDiscoveryJson(response);
+      const body = await readMantleModelDiscoveryJson(response, timeoutMs);
       const models = body.data
         .filter((model) => model.id?.trim())
         .map((model) => {

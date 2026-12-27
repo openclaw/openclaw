@@ -11,7 +11,7 @@ import {
   toImageDataUrl,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import { resolveIntegerOption, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -19,7 +19,6 @@ import { resolveOpenRouterGenerationRequestContext } from "./generation-request-
 import { normalizeOpenRouterBaseUrl } from "./provider-catalog.js";
 
 const DEFAULT_MODEL = "google/gemini-3.1-flash-image-preview";
-const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_IMAGE_RESULTS = 4;
 const CHAT_ENCODED_PAYLOADS_PER_IMAGE = 2;
 const SUPPORTED_MODELS = [
@@ -267,7 +266,9 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             headers,
             body,
             signal: req.signal,
-            timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+            timeoutMs:
+              req.timeoutMs ??
+              resolveTimeoutMs("plugin.openrouter.image-generation", 180_000, req.cfg),
             fetchFn: fetch,
             allowPrivateNetwork,
             ssrfPolicy: req.ssrfPolicy,

@@ -9,11 +9,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPresenceStore } from "../../../test-support/presence-store.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
-import {
-  createSlackPresenceMonitor,
-  hasSlackPresenceEventsEnabled,
-  SLACK_PRESENCE_REQUEST_TIMEOUT_MS,
-} from "./presence-monitor.js";
+import { createSlackPresenceMonitor, hasSlackPresenceEventsEnabled } from "./presence-monitor.js";
 
 type PresenceSystem = Parameters<typeof createSlackPresenceMonitor>[0]["system"];
 const observedTransition = [
@@ -341,9 +337,13 @@ describe("Slack presence monitor", () => {
     expect(getPresence).toHaveBeenCalledExactlyOnceWith({ user: "UDIRECT" });
   });
 
-  it.each(["continue", "stop"] as const)(
-    "bounds a stalled request when the poll must %s",
-    async (action) => {
+  it.each([
+    ["continue", undefined, 30_000],
+    ["continue", 75, 75],
+    ["stop", 45_000, 45_000],
+  ] as const)(
+    "bounds a stalled request when the poll must %s with budget %s",
+    async (action, requestTimeoutMs, expectedMs) => {
       vi.useFakeTimers();
       const stalled = createDeferred<{ presence: string }>();
       let polling: Promise<void> | undefined;
@@ -352,7 +352,7 @@ describe("Slack presence monitor", () => {
           .fn()
           .mockReturnValueOnce(stalled.promise)
           .mockResolvedValueOnce({ presence: "away" });
-        const monitor = createPresenceFixture({ getPresence });
+        const monitor = createPresenceFixture({ getPresence, requestTimeoutMs });
         monitor.observe(createPrepared({ userId: "U1", channelId: "D1" }));
         if (action === "continue") {
           monitor.observe(createPrepared({ userId: "U2", channelId: "D2" }));
@@ -361,7 +361,9 @@ describe("Slack presence monitor", () => {
         const stopping = action === "stop" ? monitor.stop() : undefined;
         const settled = vi.fn();
         void (stopping ?? polling).then(settled);
-        await vi.advanceTimersByTimeAsync(SLACK_PRESENCE_REQUEST_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
         expect(settled).toHaveBeenCalledOnce();
         await Promise.all([polling, stopping]);
         expect(getPresence).toHaveBeenNthCalledWith(1, { user: "U1" });

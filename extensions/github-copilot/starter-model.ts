@@ -19,6 +19,7 @@ export async function resolveCopilotStarterModel(params: {
     ...(params.config ? { config: params.config } : {}),
   });
   const models = await fetchCopilotModelCatalog({
+    config: params.config,
     copilotApiToken: auth.apiKey,
     baseUrl: auth.baseUrl,
     headers: buildCopilotRuntimeHeaders({ config: params.config }),

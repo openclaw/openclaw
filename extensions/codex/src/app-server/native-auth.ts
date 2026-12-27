@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -29,7 +30,11 @@ export async function probeCodexNativeAuth(params: {
   try {
     const pluginConfig =
       params.pluginConfig ?? readCodexPluginConfig(params.config?.plugins?.entries?.codex?.config);
-    const options = resolveCodexAppServerRuntimeOptions({ pluginConfig, env: params.env });
+    const options = resolveCodexAppServerRuntimeOptions({
+      pluginConfig,
+      config: params.config,
+      env: params.env,
+    });
     if (
       options.start.transport !== "stdio" ||
       options.start.homeScope !== "user" ||
@@ -40,6 +45,7 @@ export async function probeCodexNativeAuth(params: {
     const start = await resolveManagedCodexAppServerStartOptions(options.start, {
       pluginRoot: params.pluginRoot,
       preferInstalled: false,
+      config: params.config,
     });
     const env = resolveCodexAppServerSpawnEnv(start, params.env ?? process.env);
     const invocation = materializeWindowsSpawnProgram(
@@ -52,7 +58,7 @@ export async function probeCodexNativeAuth(params: {
     );
     const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
       baseEnv: env,
-      timeoutMs: 3_000,
+      timeoutMs: resolveTimeoutMs("plugin.codex.native-auth.probe", 3_000, params.config),
       signal: params.signal,
       killProcessTree: true,
     });

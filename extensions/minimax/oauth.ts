@@ -4,6 +4,7 @@ import {
   asSafeIntegerInRange,
   resolveExpiresAtMsFromDurationOrEpoch,
   resolvePositiveTimerTimeoutMs,
+  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -45,7 +46,9 @@ async function withMiniMaxOAuthResponse<T>(
   stage: "code" | "token" | "refresh",
   body: Record<string, string>,
   read: (response: Response) => Promise<T>,
-  owner?: Pick<ProviderAuthContext, "signal" | "assertCurrent">,
+  owner?: Pick<ProviderAuthContext, "signal" | "assertCurrent"> & {
+    config?: ProviderAuthContext["config"];
+  },
 ): Promise<T> {
   const { response, release } = await fetchWithSsrFGuard({
     url: stage === "code" ? endpoints.codeEndpoint : endpoints.tokenEndpoint,
@@ -60,7 +63,11 @@ async function withMiniMaxOAuthResponse<T>(
     },
     ...(owner?.signal ? { signal: owner.signal } : {}),
     beforeRequest: owner?.assertCurrent,
-    timeoutMs: MINIMAX_OAUTH_FETCH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.minimax.oauth-request",
+      MINIMAX_OAUTH_FETCH_TIMEOUT_MS,
+      owner?.config,
+    ),
     policy: { allowedHostnames: [endpoints.hostname] },
     auditContext: `minimax.oauth.${stage}`,
   });
@@ -184,6 +191,7 @@ async function parseMiniMaxOAuthTokenResponse(
 export async function refreshMiniMaxPortalOAuthCredential(
   credential: OAuthCredential,
   providerBaseUrl: string | undefined,
+  config?: ProviderAuthContext["config"],
 ): Promise<OAuthCredential> {
   const binding = resolveMiniMaxRefreshRegion(credential.tokenEndpoint, providerBaseUrl);
   if ("error" in binding) {
@@ -205,6 +213,7 @@ export async function refreshMiniMaxPortalOAuthCredential(
       refresh_token: credential.refresh,
     },
     (response) => parseMiniMaxOAuthTokenResponse(response, credential.refresh),
+    { config },
   );
   if (result.status !== "success") {
     throw createOAuthRefreshError(
@@ -226,6 +235,7 @@ export async function loginMiniMaxPortalOAuth(params: {
   deviceCode?: ProviderAuthContext["prompter"]["deviceCode"];
   progress: { update: (message: string) => void; stop: (message?: string) => void };
   region?: MiniMaxRegion;
+  config?: ProviderAuthContext["config"];
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<MiniMaxOAuthToken> {
@@ -278,7 +288,7 @@ export async function loginMiniMaxPortalOAuth(params: {
       }
       return { ...payload, expired_in: expiredIn };
     },
-    { signal: params.signal, assertCurrent },
+    { config: params.config, signal: params.signal, assertCurrent },
   );
   assertCurrent();
   const verificationUrl = oauth.verification_uri;
@@ -319,7 +329,7 @@ export async function loginMiniMaxPortalOAuth(params: {
         code_verifier: verifier,
       },
       parseMiniMaxOAuthTokenResponse,
-      { signal: params.signal, assertCurrent },
+      { config: params.config, signal: params.signal, assertCurrent },
     );
     assertCurrent();
 

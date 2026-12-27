@@ -28,6 +28,7 @@ export async function readMemoryImportPage(params: {
       params.agentId,
       { directory, cursor: params.cursor },
       params.signal,
+      params.config,
     );
     if (result?.legacy === true) {
       return { lanceDbStatus: "migration-required" as const };

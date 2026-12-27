@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { prepareWorkspaceReconciliation } from "../gateway/worker-environments/workspace-manifest-comparison.js";
 import type {
   WorkerWorkspaceManifest,
@@ -105,6 +106,7 @@ export async function withNodeRepositoryPublication<T>(
           params.workspaceDir,
           params.baseCommit,
           publication.dir,
+          String(resolveTimeoutMs("gateway.publication.snapshot-git", 60_000)),
         ],
         signal: params.signal,
       });

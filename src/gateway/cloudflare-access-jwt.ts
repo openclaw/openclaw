@@ -1,5 +1,6 @@
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -23,7 +24,9 @@ const lastFetchAttempts = new Map<string, number>();
 async function fetchKeySet(issuer: string): Promise<KeySet> {
   const response = await fetch(`${issuer}${CERTS_PATH}`, {
     redirect: "error",
-    signal: AbortSignal.timeout(CERTS_TIMEOUT_MS),
+    signal: AbortSignal.timeout(
+      resolveTimeoutMs("gateway.cloudflare-access-jwt.certs", CERTS_TIMEOUT_MS),
+    ),
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});

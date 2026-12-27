@@ -11,6 +11,7 @@ import { closeSwarmScheduler } from "../agents/subagents/swarm/swarm-scheduler.j
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../config/sessions/session-transcript-reconcile-pool.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
@@ -55,13 +56,16 @@ import {
 const shutdownLog = createSubsystemLogger("gateway/shutdown");
 const GATEWAY_SHUTDOWN_HOOK_TIMEOUT_MS = 1_000;
 const GATEWAY_PRE_RESTART_HOOK_TIMEOUT_MS = 1_000;
-const ACTIVE_SESSIONS_SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000;
+const getActiveSessionsShutdownDrainTimeoutMs = () =>
+  resolveTimeoutMs("gateway.active-sessions-shutdown-drain", 2_000);
 const WEBSOCKET_CLOSE_FORCE_CONTINUE_MS = 250;
-const HTTP_CLOSE_GRACE_MS = 1_000;
-const HTTP_CLOSE_FORCE_WAIT_MS = 5_000;
-const RUNTIME_CLOSE_GRACE_MS = 5_000;
+const getHttpCloseGraceMs = () => resolveTimeoutMs("gateway.server-close.http-close-grace", 1_000);
+const getHttpCloseForceWaitMs = () =>
+  resolveTimeoutMs("gateway.server-close.http-close-force-wait", 5_000);
+const getRuntimeCloseGraceMs = () =>
+  resolveTimeoutMs("gateway.server-close.runtime-close-grace", 5_000);
 const PERSISTENCE_CLOSE_GRACE_MS = 3_000;
-const REGISTRY_CLOSE_GRACE_MS = 10_000;
+const getRegistryCloseGraceMs = () => resolveTimeoutMs("gateway.registry-close-grace", 10_000);
 type ShutdownResult = {
   durationMs: number;
   warnings: string[];
@@ -120,7 +124,7 @@ async function closeHttpListener(params: {
   void closePromise.catch(() => undefined);
   const closedWithinGrace = await waitForHttpClose({
     closePromise,
-    timeoutMs: HTTP_CLOSE_GRACE_MS,
+    timeoutMs: getHttpCloseGraceMs(),
     label,
     warnings,
   });
@@ -128,20 +132,20 @@ async function closeHttpListener(params: {
     return;
   }
   shutdownLog.warn(
-    `${label} close exceeded ${HTTP_CLOSE_GRACE_MS}ms; forcing connection shutdown and waiting for close`,
+    `${label} close exceeded ${getHttpCloseGraceMs()}ms; forcing connection shutdown and waiting for close`,
   );
   recordShutdownWarning(warnings, label);
   server.closeAllConnections?.();
   const closedAfterForce = await waitForHttpClose({
     closePromise,
-    timeoutMs: HTTP_CLOSE_FORCE_WAIT_MS,
+    timeoutMs: getHttpCloseForceWaitMs(),
     label,
     warnings,
   });
   if (!closedAfterForce) {
     throw new GatewayShutdownCleanupRetainedError(
       [],
-      `${label} close still pending after forced connection shutdown (${HTTP_CLOSE_FORCE_WAIT_MS}ms)`,
+      `${label} close still pending after forced connection shutdown (${getHttpCloseForceWaitMs()}ms)`,
     );
   }
 }
@@ -253,9 +257,21 @@ export async function prepareGatewayClose(
     const failure = await prepareRuns();
     await shutdownStep("update-check", () => params.updateCheckStop?.());
     await shutdownStep("config-reloader", () => params.configReloader.stop());
-    await triggerLifecycleHook("shutdown", GATEWAY_SHUTDOWN_HOOK_TIMEOUT_MS);
+    await triggerLifecycleHook(
+      "shutdown",
+      resolveTimeoutMs(
+        "gateway.server-close.gateway-shutdown-hook",
+        GATEWAY_SHUTDOWN_HOOK_TIMEOUT_MS,
+      ),
+    );
     if (restart) {
-      await triggerLifecycleHook("pre-restart", GATEWAY_PRE_RESTART_HOOK_TIMEOUT_MS);
+      await triggerLifecycleHook(
+        "pre-restart",
+        resolveTimeoutMs(
+          "gateway.server-close.gateway-pre-restart-hook",
+          GATEWAY_PRE_RESTART_HOOK_TIMEOUT_MS,
+        ),
+      );
     }
     await shutdownStep("code-mode-runs", () => params.disposeAllCodeModeRuns());
     await shutdownStep("acp-session-manager", () => disposeAcpSessionManager("gateway-shutdown"));
@@ -282,7 +298,7 @@ export async function prepareGatewayClose(
   } catch (error) {
     if (!isGatewayCleanupRetainedError(error)) {
       if (exitAfterClose) {
-        await settlesWithin(cleanupWork.drain(), RUNTIME_CLOSE_GRACE_MS);
+        await settlesWithin(cleanupWork.drain(), getRuntimeCloseGraceMs());
       } else {
         await cleanupWork.drain();
       }
@@ -306,7 +322,7 @@ export function completeGatewayClose(
     }
     if (!preparation.exitAfterClose) {
       await drain;
-    } else if (!(await settlesWithin(drain, RUNTIME_CLOSE_GRACE_MS))) {
+    } else if (!(await settlesWithin(drain, getRuntimeCloseGraceMs()))) {
       throw new GatewayShutdownCleanupRetainedError([]);
     }
     return result.value;
@@ -380,9 +396,9 @@ async function closeGatewayResources(
       });
     if (!preparation.exitAfterClose) {
       await disposePromise;
-    } else if (!(await settlesWithin(disposePromise, RUNTIME_CLOSE_GRACE_MS))) {
+    } else if (!(await settlesWithin(disposePromise, getRuntimeCloseGraceMs()))) {
       shutdownLog.warn(
-        `${label} runtime disposal exceeded ${RUNTIME_CLOSE_GRACE_MS}ms; continuing shutdown`,
+        `${label} runtime disposal exceeded ${getRuntimeCloseGraceMs()}ms; continuing shutdown`,
       );
       recordShutdownWarning(warnings, label);
     }
@@ -393,11 +409,11 @@ async function closeGatewayResources(
         const drainReason: "shutdown" | "restart" = restart ? "restart" : "shutdown";
         const result = await params.drainActiveSessionsForShutdown!({
           reason: drainReason,
-          totalTimeoutMs: ACTIVE_SESSIONS_SHUTDOWN_DRAIN_TIMEOUT_MS,
+          totalTimeoutMs: getActiveSessionsShutdownDrainTimeoutMs(),
         });
         if (result.timedOut) {
           shutdownLog.warn(
-            `session-end-drain timed out after ${ACTIVE_SESSIONS_SHUTDOWN_DRAIN_TIMEOUT_MS}ms after ${result.emittedSessionIds.length} sessions; continuing shutdown`,
+            `session-end-drain timed out after ${getActiveSessionsShutdownDrainTimeoutMs()}ms after ${result.emittedSessionIds.length} sessions; continuing shutdown`,
           );
           recordShutdownWarning(warnings, "session-end-drain");
         }
@@ -485,6 +501,14 @@ async function closeGatewayResources(
     }
     params.clients.clear();
     if (params.wss) {
+      const closeGraceMs = resolveTimeoutMs(
+        "gateway.websocket-close-grace",
+        WEBSOCKET_CLOSE_GRACE_MS,
+      );
+      const forceWindowMs = resolveTimeoutMs(
+        "gateway.websocket-close-force",
+        WEBSOCKET_CLOSE_FORCE_CONTINUE_MS,
+      );
       await measureCloseStep(
         "websocket-server",
         async () => {
@@ -492,10 +516,10 @@ async function closeGatewayResources(
           const closePromise = new Promise<void>((resolve) => {
             params.wss?.close(() => resolve());
           });
-          const closedWithinGrace = await settlesWithin(closePromise, WEBSOCKET_CLOSE_GRACE_MS);
+          const closedWithinGrace = await settlesWithin(closePromise, closeGraceMs);
           if (!closedWithinGrace) {
             shutdownLog.warn(
-              `websocket server close exceeded ${WEBSOCKET_CLOSE_GRACE_MS}ms; forcing shutdown continuation with ${wsClients.size} tracked client(s)`,
+              `websocket server close exceeded ${closeGraceMs}ms; forcing shutdown continuation with ${wsClients.size} tracked client(s)`,
             );
             recordShutdownWarning(warnings, "websocket-server");
             for (const client of wsClients) {
@@ -503,14 +527,14 @@ async function closeGatewayResources(
                 client.terminate();
               } catch {}
             }
-            if (!(await settlesWithin(closePromise, WEBSOCKET_CLOSE_FORCE_CONTINUE_MS))) {
+            if (!(await settlesWithin(closePromise, forceWindowMs))) {
               shutdownLog.warn(
-                `websocket server close still pending after ${WEBSOCKET_CLOSE_FORCE_CONTINUE_MS}ms force window; continuing shutdown`,
+                `websocket server close still pending after ${forceWindowMs}ms force window; continuing shutdown`,
               );
             }
           }
         },
-        WEBSOCKET_CLOSE_GRACE_MS + WEBSOCKET_CLOSE_FORCE_CONTINUE_MS + 250,
+        closeGraceMs + forceWindowMs + 250,
       );
     }
     await measureCloseStep("request-entries", () => params.finishRequestEntries?.());
@@ -542,7 +566,7 @@ async function closeGatewayResources(
               throw failure.reason;
             }
           },
-          HTTP_CLOSE_GRACE_MS + HTTP_CLOSE_FORCE_WAIT_MS + 250,
+          getHttpCloseGraceMs() + getHttpCloseForceWaitMs() + 250,
         );
       }
     } finally {
@@ -617,7 +641,7 @@ async function closeGatewayResources(
                 const supervisorFailure = await measureCloseStep(
                   "process-supervisor",
                   () => shutdownProcessSupervisor().catch((error: unknown) => ({ error })),
-                  GRACEFUL_CANCEL_TIMEOUT_MS + 1_000,
+                  resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS) + 1_000,
                 );
                 await measureCloseStep("agent-databases", closeOpenClawAgentDatabasesAsync);
                 if (supervisorFailure) {
@@ -635,7 +659,7 @@ async function closeGatewayResources(
                         measureReset: (name, reset) =>
                           measureGatewayCloseStep(`restart.close.global-singleton.${name}`, reset),
                       }),
-                    PERSISTENCE_CLOSE_GRACE_MS,
+                    resolveTimeoutMs("gateway.persistence-close-grace", PERSISTENCE_CLOSE_GRACE_MS),
                   );
                 } finally {
                   try {
@@ -643,10 +667,10 @@ async function closeGatewayResources(
                   } catch {}
                 }
               }, retireRegistry),
-            REGISTRY_CLOSE_GRACE_MS,
+            getRegistryCloseGraceMs(),
           );
         }),
-      REGISTRY_CLOSE_GRACE_MS,
+      getRegistryCloseGraceMs(),
     );
     for (const error of registryClose.memoryErrors) {
       shutdownLog.warn(`memory-managers: ${formatErrorMessage(error)}`);

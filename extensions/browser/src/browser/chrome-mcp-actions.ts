@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
-import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolvePreferredOpenClawTmpDir,
   withTempDownloadPath,
@@ -51,7 +51,10 @@ async function redactChromeMcpSensitiveFieldValues(
 ): Promise<void> {
   const { targetId, signal, timeoutMs } = params;
   const deadline =
-    performance.now() + (timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MSEC);
+    performance.now() +
+    (timeoutMs && timeoutMs > 0
+      ? timeoutMs
+      : resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC));
   let retries = 32;
   const anchors = new Set<ChromeMcpSnapshotNode>();
   const fieldsToMask: ChromeMcpSnapshotNode[] = [];
@@ -254,7 +257,10 @@ export async function navigateChromeMcpPageOnTarget(
 }
 
 export function resolveChromeMcpNavigateCallTimeoutMs(timeoutMs: number): number {
-  return addTimerTimeoutGraceMs(timeoutMs) ?? 1;
+  return (
+    addTimerTimeoutGraceMs(timeoutMs, resolveTimeoutMs("plugin.browser.transport-grace", 5_000)) ??
+    1
+  );
 }
 
 export async function takeChromeMcpSnapshot(
@@ -521,7 +527,7 @@ export async function uploadChromeMcpFile(
           transferTimeoutMs:
             params.timeoutMs && params.timeoutMs > 0
               ? params.timeoutMs
-              : DEFAULT_REQUEST_TIMEOUT_MSEC,
+              : resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
         });
       },
     );

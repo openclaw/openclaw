@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
 import {
@@ -238,7 +239,10 @@ export async function runRecallSubagent(params: {
       messageProvider: params.messageProvider,
       channelId: params.channelId,
     });
-    const embeddedTimeoutMs = params.config.timeoutMs + params.config.setupGraceTimeoutMs;
+    const embeddedTimeoutMs = Math.min(
+      MAX_TIMER_TIMEOUT_MS,
+      params.config.timeoutMs + params.config.setupGraceTimeoutMs,
+    );
     params.abortSignal?.throwIfAborted();
     params.assertMemoryAudienceCurrent?.();
     const result = await params.api.runtime.agent

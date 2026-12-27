@@ -26,6 +26,7 @@ import {
 } from "../agents/mcp-tool-metadata.js";
 import { resolveMcpRequestTimeoutMs } from "../agents/mcp-transport-config.js";
 import type { resolveMcpTransport } from "../agents/mcp-transport.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import {
   NODE_MCP_TOOL_CALL_TIMEOUT_MS,
@@ -360,7 +361,10 @@ export async function startNodeHostMcpManager(
           connected: false,
           toolCallTimeoutMs: resolveMcpRequestTimeoutMs(
             state.config,
-            NODE_MCP_TOOL_CALL_TIMEOUT_MS,
+            resolveTimeoutMs(
+              "infra.node-commands.node-mcp-tool-call",
+              NODE_MCP_TOOL_CALL_TIMEOUT_MS,
+            ),
           ),
           abortController: new AbortController(),
         };
@@ -520,7 +524,8 @@ export async function startNodeHostMcpManager(
         );
       }
       const requestedTimeoutMs =
-        clampPositiveTimerTimeoutMs(params.timeoutMs) ?? NODE_MCP_TOOL_CALL_TIMEOUT_MS;
+        clampPositiveTimerTimeoutMs(params.timeoutMs) ??
+        resolveTimeoutMs("infra.node-commands.node-mcp-tool-call", NODE_MCP_TOOL_CALL_TIMEOUT_MS);
       const validateResult = session.toolMetadata?.validatorForCall(params.tool);
       try {
         const timeout = Math.min(requestedTimeoutMs, session.toolCallTimeoutMs);

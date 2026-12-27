@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Parser } from "htmlparser2";
 import pLimit from "p-limit";
 import { sniffCharset } from "../agents/tools/web-shared.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withResponseBodyTimeout } from "../infra/http-response-body-timeout.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
@@ -20,7 +21,8 @@ const CHARSET_SNIFF_SCAN_BYTES = 4096;
 const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const ICON_MAX_BYTES = 64 * 1024;
 const IMAGE_OUTPUT_MAX_BYTES = 256 * 1024;
-const REQUEST_TIMEOUT_MS = 5_000;
+const getRequestTimeoutMs = () =>
+  resolveTimeoutMs("gateway.control-ui-link-preview.request", 5_000);
 const PREVIEW_TIMEOUT_MS = 15_000;
 const CACHE_MAX_ENTRIES = 64;
 const SUCCESS_TTL_MS = 60 * 60_000;
@@ -137,7 +139,7 @@ async function readPageMetadata(
     try {
       await withResponseBodyTimeout({
         signal,
-        timeoutMs: REQUEST_TIMEOUT_MS,
+        timeoutMs: getRequestTimeoutMs(),
         onTimeout: undefined,
         cancel: (error) => reader.cancel(error),
         read: async (refreshTimeout) => {
@@ -242,7 +244,7 @@ async function fetchPreviewResource<T>(
       withStrictGuardedFetchMode({
         url,
         maxRedirects: 3,
-        timeoutMs: REQUEST_TIMEOUT_MS,
+        timeoutMs: getRequestTimeoutMs(),
         signal,
         init: { headers: { Accept: accept }, credentials: "omit" },
         beforeRequest: () => {
@@ -352,7 +354,7 @@ async function loadPreview(
       pending = fetchPreviewResource(target, "image/*", signal, isEnabled, (response) =>
         readResponseWithLimit(response, target === page?.image ? IMAGE_MAX_BYTES : ICON_MAX_BYTES, {
           signal,
-          chunkTimeoutMs: REQUEST_TIMEOUT_MS,
+          chunkTimeoutMs: getRequestTimeoutMs(),
         }),
       );
       images.set(target, pending);
@@ -406,7 +408,9 @@ export async function loadControlUiLinkPreview(
   if (loads.activeCount + loads.pendingCount >= 32) {
     return {};
   }
-  const signal = AbortSignal.timeout(PREVIEW_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs("gateway.control-ui-link-preview", PREVIEW_TIMEOUT_MS),
+  );
   const entry = {
     expiresAt: Number.POSITIVE_INFINITY,
     promise: racePromiseWithAbortSignal(

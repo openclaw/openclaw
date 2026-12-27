@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import { getProcessCleanupBudget, type ProcessCleanupBudget } from "./cleanup-budget.js";
 
@@ -25,7 +26,10 @@ export function createServiceChildCleanupDeadline(params: {
       () => {
         escalationPoll = setImmediate(params.force, true);
       },
-      Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, Math.max(0, deadline - performance.now()) / 2),
+      Math.min(
+        resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+        Math.max(0, deadline - performance.now()) / 2,
+      ),
     );
   };
   const scheduleForce = (delay: number) => {
@@ -59,10 +63,19 @@ export function createServiceChildCleanupDeadline(params: {
     const now = performance.now();
     startedAt ??= now;
     budget = shutdownBudget;
-    deadline = budget?.deadline ?? startedAt + GRACEFUL_CANCEL_TIMEOUT_MS;
-    const remainingMs = budget ? Math.max(0, deadline - now) : GRACEFUL_CANCEL_TIMEOUT_MS;
+    deadline =
+      budget?.deadline ??
+      startedAt + resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS);
+    const remainingMs = budget
+      ? Math.max(0, deadline - now)
+      : resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS);
     if (budget) {
-      scheduleForce(Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, remainingMs / 2));
+      scheduleForce(
+        Math.min(
+          resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+          remainingMs / 2,
+        ),
+      );
     }
     expiryTimer = setTimeout(() => {
       expiryPoll = setImmediate(params.expire);
@@ -79,7 +92,9 @@ export function createServiceChildCleanupDeadline(params: {
       return budget;
     },
     get lineageWaitMs() {
-      return budget ? GRACEFUL_CANCEL_TIMEOUT_MS : undefined;
+      return budget
+        ? resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS)
+        : undefined;
     },
     begin,
     cancel(signal: "SIGTERM" | "SIGKILL", forceKillAfterDelay?: number) {

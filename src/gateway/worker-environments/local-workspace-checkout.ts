@@ -17,6 +17,7 @@ import {
   type PreparedSessionSourceEffect,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
@@ -262,7 +263,7 @@ export async function prepareLocalWorkspaceCheckout(
               stdinFile: input?.stdinFile,
               baseEnv: gitEnvironment(cleanEnv),
               signal,
-              timeoutMs: 300_000,
+              timeoutMs: resolveTimeoutMs("gateway.local-workspace-checkout", 300_000),
               maxOutputBytes: 4096,
               terminateOnOutputLimit: true,
               killProcessTree: true,

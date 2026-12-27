@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import pLimit from "p-limit";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { searchClawHubSkills } from "../infra/clawhub-skills.js";
 import type { InstalledApp, InstalledAppsResult } from "../infra/installed-apps.js";
 import {
@@ -189,7 +190,9 @@ async function gatherSetupAppCandidates(
         : ("official-plugin" as const),
   }));
   const searchLimit = pLimit(CLAWHUB_SEARCH_CONCURRENCY);
-  const searchDeadline = monotonicNow() + CLAWHUB_SEARCH_TOTAL_BUDGET_MS;
+  const searchDeadline =
+    monotonicNow() +
+    resolveTimeoutMs("system-agent.clawhub-search-total-budget", CLAWHUB_SEARCH_TOTAL_BUDGET_MS);
 
   return await Promise.all(
     apps.map(async (app): Promise<SetupAppCandidateGroup> => {
@@ -218,7 +221,7 @@ async function gatherSetupAppCandidates(
           const results = await searchClawHubSkills({
             query: app.label.normalize("NFKC").trim(),
             limit: CLAWHUB_SEARCH_LIMIT,
-            timeoutMs: CLAWHUB_SEARCH_TIMEOUT_MS,
+            timeoutMs: resolveTimeoutMs("system-agent.clawhub-search", CLAWHUB_SEARCH_TIMEOUT_MS),
           });
           return results.slice(0, CLAWHUB_SEARCH_LIMIT).flatMap((result): SetupAppCandidate[] => {
             const ownerHandle = normalizeOptionalString(result.ownerHandle);

@@ -1,5 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils/sleep.js";
@@ -31,7 +32,10 @@ export async function invokeNativeHookRelayBridge(
   const provider = readNativeHookRelayProvider(params.provider);
   const relayId = readNonEmptyString(params.relayId, "relayId");
   const event = readNativeHookRelayEvent(params.event);
-  const timeoutMs = normalizePositiveInteger(params.timeoutMs, DEFAULT_RELAY_TIMEOUT_MS);
+  const timeoutMs = normalizePositiveInteger(
+    params.timeoutMs,
+    resolveTimeoutMs("agents.native-hook-relay", DEFAULT_RELAY_TIMEOUT_MS),
+  );
   const registrationTimeoutMs = normalizePositiveInteger(params.registrationTimeoutMs, timeoutMs);
   const startedAt = performance.now();
   const deadline = new AbortController();

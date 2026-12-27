@@ -17,6 +17,7 @@ export type VectorKnnResponse<Row = unknown> = { rows: Row[]; fallbackScanRequir
 
 export type VectorKnnChildInput = {
   databasePath: string;
+  busyTimeoutMs?: number;
   extensionPath?: string;
   sqliteLibraryPath?: string;
   request: string;

@@ -13,6 +13,7 @@ import {
 import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createYieldFollower, printAgentReplyPayloads } from "./agent-gateway-reply.js";
 
 type EmbeddedAgentCommandOpts = Parameters<typeof import("./agent.js").agentCommand>[0];
@@ -38,7 +39,7 @@ async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: 
     } catch {}
   }
   try {
-    return await agentCommand(opts, runtime);
+    return { result: await agentCommand(opts, runtime), config };
   } catch (error) {
     if (
       !(error instanceof FailoverError) ||
@@ -86,7 +87,7 @@ export async function runLocalAgentCliTurn(
   const [
     { onAgentEvent },
     { projectAgentJobObservation, waitForAgentJob },
-    { AGENT_WAIT_DEFAULT_TIMEOUT_MS },
+    { defaultAgentWaitTimeoutMs },
     { formatAgentCommandJsonEnvelope },
   ] = await Promise.all([
     import("../infra/agent-events.js"),
@@ -167,33 +168,47 @@ export async function runLocalAgentCliTurn(
     follower.onEvent({ type: "event", event: "agent", payload: event });
   });
   try {
-    const result = await runTurn();
+    const { result, config } = await runTurn();
     const outcome = readAgentRunTerminalOutcome(result);
     markAgentRunExitCode(outcome);
     spawned = (result?.acceptedSessionSpawns?.length ?? 0) > 0;
     sessionId = result?.meta?.agentMeta?.sessionId;
     const envelope = formatAgentCommandJsonEnvelope(result);
-    const stop = timeoutMs
-      ? AbortSignal.any([opts.abortSignal, AbortSignal.timeout(timeoutMs)])
-      : opts.abortSignal;
-    const followed = await follower.follow({
-      turn: result,
-      envelope,
-      sessionKey,
-      connection: stop,
-      outstandingChildRunIds:
-        opts.json && outcome === "completed"
-          ? (await ownChildren()).map((child) => child.runId)
-          : [],
-      readRun: async ({ runId }) => {
-        const snapshot = await waitForAgentJob({
-          runId,
-          timeoutMs: AGENT_WAIT_DEFAULT_TIMEOUT_MS,
-          source: "agent",
-        });
-        return snapshot ? projectAgentJobObservation(snapshot) : undefined;
-      },
-    });
+    const signals = [opts.abortSignal];
+    const parent = getAsyncWorkSignal();
+    if (parent) {
+      signals.push(parent);
+    }
+    if (timeoutMs) {
+      signals.push(AbortSignal.timeout(timeoutMs));
+    }
+    const stop = AbortSignal.any(signals);
+    const waitScope = new AsyncWorkScope();
+    let followed;
+    try {
+      followed = await follower.follow({
+        turn: result,
+        envelope,
+        sessionKey,
+        connection: stop,
+        outstandingChildRunIds:
+          opts.json && outcome === "completed"
+            ? (await ownChildren()).map((child) => child.runId)
+            : [],
+        readRun: async ({ runId, timeoutMs: requestedWaitMs }) => {
+          const snapshot = await waitScope.track(() =>
+            waitForAgentJob({
+              runId,
+              timeoutMs: requestedWaitMs ?? defaultAgentWaitTimeoutMs(config),
+              source: "agent",
+            }),
+          );
+          return snapshot ? projectAgentJobObservation(snapshot) : undefined;
+        },
+      });
+    } finally {
+      await waitScope.drain();
+    }
     if (outcome === "completed" && !follower.stoppedEarly && spawned) {
       const { waitForGatewayRootWorkIdle } = await import("../process/gateway-work-admission.js");
       await waitForGatewayRootWorkIdle({ signal: stop });

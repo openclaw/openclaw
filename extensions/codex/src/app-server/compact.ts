@@ -7,10 +7,11 @@ import {
 import { runWithAsyncWorkResources } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
@@ -313,7 +314,7 @@ export async function maybeCompactCodexAppServerSession(
               if (
                 await unsubscribeCodexThreadBestEffort(client, {
                   threadId,
-                  timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+                  timeoutMs: resolveCodexUnsubscribeTimeoutMs(attempt.config),
                 })
               ) {
                 return;
@@ -330,7 +331,12 @@ export async function maybeCompactCodexAppServerSession(
               timeoutMs:
                 options.nativeCompletionTimeoutMs ?? resolveCompactionTimeoutMs(attempt.config),
               interruptGraceMs:
-                options.nativeInterruptGraceMs ?? CODEX_NATIVE_COMPACTION_INTERRUPT_GRACE_MS,
+                options.nativeInterruptGraceMs ??
+                resolveTimeoutMs(
+                  "plugin.codex.compaction.interrupt-grace",
+                  CODEX_NATIVE_COMPACTION_INTERRUPT_GRACE_MS,
+                  attempt.config,
+                ),
               onCompactionTurn: (turnId) => {
                 assertAdmissionCurrent();
                 const runtimeModel = attempt.runtimeModel;
@@ -353,8 +359,16 @@ export async function maybeCompactCodexAppServerSession(
               retireUnconfirmed: async () => {
                 releaseThreadSubscription = undefined;
                 const transportStopped = await client.closeAndWait({
-                  exitTimeoutMs: 5_000,
-                  forceKillDelayMs: 250,
+                  exitTimeoutMs: resolveTimeoutMs(
+                    "plugin.codex.compaction.exit-wait",
+                    5_000,
+                    attempt.config,
+                  ),
+                  forceKillDelayMs: resolveTimeoutMs(
+                    "plugin.codex.compaction.force-kill-grace",
+                    250,
+                    attempt.config,
+                  ),
                 });
                 temporaryClientExited = transportStopped.exited;
                 if (appServer.start.transport === "stdio") {

@@ -8,6 +8,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
 import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import { forkCliSessionBindings } from "./cli-session-binding.js";
 import { createSessionIdentityResultPublisher } from "./session-accessor.sqlite-identity.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
@@ -334,7 +335,9 @@ export async function forkParentEntryInWorker(
               })
             : undefined;
         if (index && "waitForIndex" in index && index.waitForIndex) {
-          const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
+          const timeout = AbortSignal.timeout(
+            resolveTimeoutMs("config.projection-wait", PROJECTION_WAIT_TIMEOUT_MS),
+          );
           await waitForPreparedSessionTranscriptProjection(
             sessionId,
             prepareReconcileParams(owner.database),

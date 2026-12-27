@@ -1,4 +1,5 @@
 import { GATEWAY_SHUTDOWN_RESERVE_MS } from "./gateway-shutdown-budget.mjs";
+import { resolveTimeoutMs } from "./node-runtime-env.mjs";
 
 const parentKey = Symbol.for("openclaw.cliRespawnParent");
 export const CLI_RESPAWN_PARENT_ENV = "OPENCLAW_CLI_RESPAWN_PARENT";
@@ -34,7 +35,10 @@ export function requestCliParentTermination(
   }
   terminating = true;
   // Doctor's signal gate cancels work and settles rollback/restoration before exit.
-  setTimeout(() => process.kill(process.pid, "SIGKILL"), GATEWAY_SHUTDOWN_RESERVE_MS).unref();
+  setTimeout(
+    () => process.kill(process.pid, "SIGKILL"),
+    resolveTimeoutMs("launcher.orphan-stop", GATEWAY_SHUTDOWN_RESERVE_MS),
+  ).unref();
   signal();
 }
 

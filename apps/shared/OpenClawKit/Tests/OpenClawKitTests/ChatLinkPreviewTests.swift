@@ -152,18 +152,33 @@ struct ChatLinkPreviewFetcherDecisionTests {
 @Suite(.serialized)
 struct ChatLinkPreviewNetworkTests {
     struct ChatLinkPreviewFetcherTests {
-        @Test func `fetches HTML only after an explicit call`() async throws {
-            ChatLinkPreviewStubURLProtocol.set(.response(
-                headers: ["Content-Type": "text/html; charset=utf-8"],
-                data: Data("<meta property='og:title' content='Fetched title'>".utf8)))
-            let fetcher = self.fetcher(timeout: 1)
+        @Test func `fetches HTML only after an explicit call using its resolved deadline`() async throws {
+            let suite = "ChatLinkPreviewTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ChatLinkPreviewStubURLProtocol.self]
             let url = try #require(URL(string: "https://preview.test/story"))
-
-            #expect(ChatLinkPreviewStubURLProtocol.requestCount == 0)
-            let metadata = try #require(await fetcher.fetch(url).metadata)
-            #expect(metadata.title == "Fetched title")
-            #expect(ChatLinkPreviewStubURLProtocol.requestCount == 1)
-            #expect(ChatLinkPreviewStubURLProtocol.lastAcceptHeader == "text/html")
+            let cases: [(Int?, TimeInterval?, TimeInterval)] = [
+                (nil, nil, 6), (2000, nil, 2), (90000, nil, 90), (90000, 5, 5), (-1, nil, 6),
+            ]
+            for (setting, explicit, expected) in cases {
+                defaults.set(setting.map { ["chat.linkPreview": $0] } ?? [:], forKey: "timeouts")
+                ChatLinkPreviewStubURLProtocol.set { request in
+                    #expect(request.timeoutInterval == expected)
+                    return .response(
+                        headers: ["Content-Type": "text/html; charset=utf-8"],
+                        data: Data("<meta property='og:title' content='Fetched title'>".utf8))
+                }
+                let fetcher = ChatLinkPreviewFetcher(
+                    configuration: configuration, timeout: explicit, defaults: defaults,
+                    hostPolicy: { _ in true }, connectionPolicy: { _ in true })
+                #expect(ChatLinkPreviewStubURLProtocol.requestCount == 0)
+                let metadata = try #require(await fetcher.fetch(url).metadata)
+                #expect(metadata.title == "Fetched title")
+                #expect(ChatLinkPreviewStubURLProtocol.requestCount == 1)
+                #expect(ChatLinkPreviewStubURLProtocol.lastAcceptHeader == "text/html")
+            }
         }
 
         @Test func `zero total deadline completes a hanging request`() async throws {

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
   DASHSCOPE_WAN_VIDEO_CAPABILITIES,
@@ -144,7 +145,10 @@ export function buildDashscopeVideoGenerationProvider(
         fetchFn: fetch,
         allowPrivateNetwork,
         dispatcherPolicy,
-        defaultTimeoutMs: DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+        defaultTimeoutMs: resolveTimeoutMs(
+          "media.video.generation",
+          DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+        ),
       });
     },
   };

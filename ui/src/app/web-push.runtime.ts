@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readErrorDisplayOverride, UserFacingError } from "../lib/connection-error.ts";
 import { t } from "../lib/local-error-catalog.ts";
 import { showToast } from "../lib/toast.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { openClawIdDocumentConfig } from "./openclaw-id-document.ts";
@@ -407,7 +408,7 @@ export async function subscribeToWebPush(
 
   const registration = await raceWithTimeout(
     () => navigator.serviceWorker.ready,
-    SW_READY_TIMEOUT,
+    resolveUiTimeoutMs("ui.web-push.worker-ready", SW_READY_TIMEOUT),
     () => {
       throw new UserFacingError(t("notificationErrors.serviceWorkerTimeout"));
     },

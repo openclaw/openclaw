@@ -44,7 +44,7 @@ extension OpenClawChatGatewayRequest {
             params["cursors"] = .init(cursors)
             params["hostIds"] = .init(cursors.keys.sorted())
         }
-        return .init(method: "sessions.catalog.list", params: params, timeoutMs: 30000)
+        return .init(method: "sessions.catalog.list", params: params, defaultTimeoutMs: 30000)
     }
 
     static func catalogArchive(agentID: String, catalogID: String, hostID: String, row: SessionCatalogSession)
@@ -55,7 +55,7 @@ extension OpenClawChatGatewayRequest {
             "threadId": .init(row.threadid), "confirmNoOtherRunner": .init(true),
         ]
         if let home = row.sourcehomeid { params["sourceHomeId"] = .init(home) }
-        return .init(method: "sessions.catalog.archive", params: params, timeoutMs: 30000)
+        return .init(method: "sessions.catalog.archive", params: params, defaultTimeoutMs: 30000)
     }
 }
 #endif

@@ -1,3 +1,9 @@
+export function resolveTimeoutMs(key: string, fallbackMs: number, env?: NodeJS.ProcessEnv): number;
+export function resolveTimeoutSeconds(
+  key: string,
+  fallbackSeconds: number,
+  env?: NodeJS.ProcessEnv,
+): number;
 export function hasNodeInspectorLoggingConflict(): boolean;
 
 export function parseNodeOptionsEnvVar(value: string | undefined): string[] | null;

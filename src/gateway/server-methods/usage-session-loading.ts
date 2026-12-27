@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { UsageOverviewLoad } from "../../infra/session-cost-usage-overview-load.js";
 import { createSessionCostSummaryAccumulator } from "../../infra/session-cost-usage-rollup.js";
@@ -149,7 +150,9 @@ export async function loadUsageSessionSummaries(params: {
     Array.from(sessionsByAgent.entries()).map(([agentId, agentSessions]) => async () => {
       let usage: ReturnType<typeof createSessionCostSummaryAccumulator> | undefined;
       let reportBudgetBytes: number | undefined;
-      const publicationDeadline = monotonicNow() + USAGE_REPORT_PUBLICATION_WAIT_MS;
+      const publicationDeadline =
+        monotonicNow() +
+        resolveTimeoutMs("gateway.usage-report-publication-wait", USAGE_REPORT_PUBLICATION_WAIT_MS);
       for (let offset = 0; offset < agentSessions.length;) {
         const batch = agentSessions.slice(offset, offset + USAGE_REPORT_BATCH_SIZE);
         const loaded = await params.read(
@@ -328,7 +331,10 @@ export async function runWithUsageRequestBudget<T>(
     caller.beginClose(parent.reason);
     data.beginClose(parent.reason);
   };
-  const timer = setTimeout(() => data.beginClose(exhausted), 15_000).unref();
+  const timer = setTimeout(
+    () => data.beginClose(exhausted),
+    resolveTimeoutMs("gateway.usage-session-loading.with-usage-request-budget", 15_000),
+  ).unref();
   parent.addEventListener("abort", cancel, { once: true });
   if (parent.aborted) {
     cancel();

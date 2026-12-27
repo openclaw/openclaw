@@ -7,6 +7,7 @@ import { resolveModelRefFromString } from "openclaw/plugin-sdk/agent-runtime";
 import { formatErrorMessage as formatQaErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { formatMemoryCalendarDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-host-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { buildAgentSessionKey, resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
@@ -186,10 +187,14 @@ export async function runQaSuiteScenarioSteps(
   return result;
 }
 
-function createQaScenarioDeadline(timeoutMs?: number, whenUnhealthy?: Promise<Error>) {
+function createQaScenarioDeadline(
+  timeoutMs?: number,
+  whenUnhealthy?: Promise<Error>,
+  cfg?: QaSuiteRuntimeEnv["cfg"],
+) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadlineTimeoutMs = resolveQaGatewayTimeoutWithGraceMs(timeoutMs);
+  const deadlineTimeoutMs = resolveQaGatewayTimeoutWithGraceMs(timeoutMs, cfg);
   let deadline: Promise<never> | undefined;
   let disposed = false;
   const transportFailure = whenUnhealthy?.then((error) => {
@@ -243,6 +248,7 @@ export async function runQaSuiteScenarioDefinition(params: {
   const deadline = createQaScenarioDeadline(
     params.scenario.execution.timeoutMs,
     params.env.transport.whenUnhealthy,
+    params.env.cfg,
   );
   try {
     const { env, scenario } = params;
@@ -259,10 +265,15 @@ export async function runQaSuiteScenarioDefinition(params: {
               {
                 name: `Prepare ${env.transport.label}`,
                 run: async () => {
-                  const fallbackTimeoutMs = resolveQaLiveTurnTimeoutMs(env, 60_000);
+                  const fallbackTimeoutMs = resolveTimeoutMs(
+                    "plugin.qa-lab.flow-prepare",
+                    resolveQaLiveTurnTimeoutMs(env, 60_000),
+                    env.cfg,
+                  );
                   const preparationDeadline = createQaScenarioDeadline(
                     Math.max(execution.timeoutMs ?? 0, fallbackTimeoutMs),
                     env.transport.whenUnhealthy,
+                    env.cfg,
                   );
                   try {
                     const prepared = await preparationDeadline.run(() =>
@@ -306,7 +317,11 @@ export async function runQaSuiteScenarioDefinition(params: {
     const createWebPageOpener = (signal?: AbortSignal) => {
       const open = webRuntime.createQaWebPageOpener(params.env.webSessionIds, signal);
       return (webParams: webRuntime.QaWebOpenPageParams) =>
-        open({ ...webParams, repoRoot: params.env.repoRoot });
+        open({
+          ...webParams,
+          repoRoot: params.env.repoRoot,
+          cfg: params.env.cfg && { timeouts: params.env.cfg.timeouts },
+        });
     };
     const webOpenPage = createWebPageOpener(deadline.signal);
     const waitForAccountOutboundMessage: typeof suiteRuntimeTransport.waitForOutboundMessage = (
@@ -315,10 +330,15 @@ export async function runQaSuiteScenarioDefinition(params: {
       timeoutMs,
       options,
     ) =>
-      suiteRuntimeTransport.waitForOutboundMessage(state, predicate, timeoutMs, {
-        ...options,
-        accountId: params.env.transport.accountId,
-      });
+      suiteRuntimeTransport.waitForOutboundMessage(
+        state,
+        predicate,
+        timeoutMs ?? suiteRuntimeTransport.resolveQaOutboundMessageTimeoutMs(env.cfg),
+        {
+          ...options,
+          accountId: params.env.transport.accountId,
+        },
+      );
     const markLogs = params.env.gateway.markLogs;
     const readLogsSince = params.env.gateway.readLogsSince;
     const monotonicGatewayLogs =
@@ -334,6 +354,8 @@ export async function runQaSuiteScenarioDefinition(params: {
     const deps = {
       ...qaSuiteScenarioIdentityDeps,
       runScenario,
+      fetchJson: <T>(url: string, timeoutMs?: number) =>
+        suiteRuntimeGateway.fetchJson<T>(url, timeoutMs, env.cfg),
       waitForOutboundMessage: waitForAccountOutboundMessage,
       browserRequest: browserRuntime.callQaBrowserRequest,
       waitForBrowserReady: browserRuntime.waitForQaBrowserReady,

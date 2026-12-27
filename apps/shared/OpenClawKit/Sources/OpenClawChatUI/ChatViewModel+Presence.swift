@@ -121,7 +121,7 @@ extension OpenClawChatViewModel {
                 try await lease.data(OpenClawChatGatewayRequest(
                     method: "system-presence",
                     params: [:],
-                    timeoutMs: 10000))
+                    defaultTimeoutMs: 10000))
             }
         }
     }

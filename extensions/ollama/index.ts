@@ -127,7 +127,7 @@ async function checkWsl2CrashLoopRiskLazily(api: OpenClawPluginApi): Promise<voi
       return;
     }
     const { checkWsl2CrashLoopRisk } = await import("./src/wsl2-crash-loop-check.js");
-    await checkWsl2CrashLoopRisk(api.logger);
+    await checkWsl2CrashLoopRisk(api.logger, api.config);
   } catch {}
 }
 
@@ -180,6 +180,7 @@ async function detectAppGuidedOllamaAvailability(
   }
   const result = await fetchOllamaModels(connection.baseUrl, {
     ...connection.discoveryAccess,
+    config: ctx.config,
     ...(ctx.signal ? { signal: ctx.signal } : {}),
   });
   return result.reachable;
@@ -205,6 +206,7 @@ async function discoverAppGuidedOllamaModel(
   const requestedConfiguredModel = requestedModelId ? configuredModel(requestedModelId) : undefined;
   const requestOptions = {
     ...connection.discoveryAccess,
+    config: ctx.config,
     ...(ctx.signal ? { signal: ctx.signal } : {}),
   };
   let availableModelNames: string[];
@@ -364,8 +366,12 @@ function resolveBundledOllamaCloudModel(provider: string, modelId: string) {
     : undefined;
 }
 
-async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderConfig> {
+async function buildOllamaCloudProvider(
+  apiKey?: string,
+  config?: OpenClawConfig,
+): Promise<ModelProviderConfig> {
   const discovered = await buildOllamaProvider(OLLAMA_CLOUD_BASE_URL, {
+    config,
     ...(apiKey ? { apiKey } : {}),
     discoveryMode: "strict",
   });
@@ -379,7 +385,7 @@ async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderC
   const showInfo = await queryOllamaModelShowInfo(
     OLLAMA_CLOUD_BASE_URL,
     OLLAMA_GLM52_CLOUD_MODEL_ID,
-    { apiKey },
+    { apiKey, config },
   );
   if (!hasOllamaChatModelShowInfo(showInfo)) {
     return discovered;
@@ -418,6 +424,7 @@ function ollamaShowAuth(provider: ModelProviderConfig, apiKey?: string) {
 }
 
 async function resolveRequestedDynamicOllamaModel(params: {
+  config?: OpenClawConfig;
   provider: string;
   providerConfig: ModelProviderConfig;
   modelId: string;
@@ -427,11 +434,10 @@ async function resolveRequestedDynamicOllamaModel(params: {
   capContextTokens?: boolean;
 }): Promise<ProviderRuntimeModel | undefined> {
   const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
-  const showInfo = await queryOllamaModelShowInfo(
-    showBaseUrl,
-    params.modelId,
-    ollamaShowAuth(params.providerConfig, params.showApiKey),
-  );
+  const showInfo = await queryOllamaModelShowInfo(showBaseUrl, params.modelId, {
+    ...ollamaShowAuth(params.providerConfig, params.showApiKey),
+    config: params.config,
+  });
   // A count alone cannot reverse a task exclusion from the same server.
   // A fresh explicit completion capability can.
   if (
@@ -596,6 +602,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
               : findAvailableOllamaModelName(model.id, listing.modelIds)
             : undefined;
         const requested = await resolveRequestedDynamicOllamaModel({
+          config: params.config,
           provider: params.provider,
           providerConfig,
           modelId: model.id,
@@ -672,6 +679,7 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
         modelId: model.id,
       });
       return createLazyConfiguredOllamaStreamFn({
+        config,
         model,
         localService: { providerId: configuredProviderId, acquire: acquireLocalService },
         providerBaseUrl,
@@ -730,7 +738,7 @@ export default definePluginEntry({
     api.registerEmbeddingProvider(lazyOllamaMemoryEmbeddingProviderAdapter);
     api.registerMediaUnderstandingProvider(ollamaMediaUnderstandingProvider);
     if (startupPluginConfig.nodeInference?.enabled !== false) {
-      for (const command of createLazyOllamaNodeHostCommands()) {
+      for (const command of createLazyOllamaNodeHostCommands(api.config)) {
         api.registerNodeHostCommand(command);
       }
     }
@@ -769,7 +777,7 @@ export default definePluginEntry({
             profileId: resolvedAuth.profileId,
             run: async () => ({
               provider: {
-                ...(await buildOllamaCloudProvider(discoveryApiKey)),
+                ...(await buildOllamaCloudProvider(discoveryApiKey, ctx.config)),
                 apiKey,
               },
             }),
@@ -790,6 +798,7 @@ export default definePluginEntry({
         }
         const configured = resolveConfiguredOllamaProviderConfig({ config, providerId: provider });
         return await resolveRequestedDynamicOllamaModel({
+          config,
           provider,
           modelId,
           providerConfig: {
@@ -909,7 +918,8 @@ export default definePluginEntry({
           await resolveOllamaDiscoveryResult({
             ctx,
             pluginConfig: resolveCurrentPluginConfig(ctx.config),
-            buildProvider: buildLocalOllamaProvider,
+            buildProvider: (baseUrl, opts) =>
+              buildLocalOllamaProvider(baseUrl, { ...opts, config: ctx.config }),
           }),
       },
       wizard: {
@@ -1017,6 +1027,7 @@ export default definePluginEntry({
         }
         let listed = false;
         const provider = await buildLocalOllamaProvider(baseUrl, {
+          config: ctx.config,
           quiet: true,
           // Select before probing and filtering. Otherwise a rejected task
           // looks unlisted and large catalogs can hide the requested model.
@@ -1064,6 +1075,7 @@ export default definePluginEntry({
                 model: discoveredModel,
               })
             : await resolveRequestedDynamicOllamaModel({
+                config: ctx.config,
                 provider: ctx.provider,
                 providerConfig: dynamicProvider,
                 modelId: ctx.modelId,

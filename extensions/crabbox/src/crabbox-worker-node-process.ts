@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import {
   CRABBOX_MACOS_APP_PATH,
@@ -18,7 +19,7 @@ const resumeDeviceId = ${JSON.stringify(resumeDeviceId)};
 ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher() : ""}
   // The watchdog only stops a hung tool; enrollment owns total time. CPU-starved macOS
   // hosts measured ps/lsof identity probes at up to 27 s, so Darwin gets the 60 s subprocess budget.
-  const probeProcess = (binary, args, timeout = process.platform === "win32" ? 10000 : 60000) => {
+  const probeProcess = (binary, args, timeout = process.platform === "win32" ? ${resolveTimeoutMs("plugin.crabbox.windows-process-probe", 10_000)} : ${resolveTimeoutMs("plugin.crabbox.posix-process-probe", 60_000)}) => {
     const result = spawnSync(binary, args, { env: nodeEnv, encoding: "utf8", windowsHide: true, timeout, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 });
     return result.status === 0 && !result.error ? result.stdout.trim() : null;
   };
@@ -199,7 +200,7 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
       // open is only a waiter; the host's inspected receipt identifies the actual processes.
       child = spawn("/bin/bash", ["-c", macosGuiLaunchScript, "openclaw-gui", "/usr/bin/open", "-n", "-g", "-W", "-a", ${JSON.stringify(CRABBOX_MACOS_APP_PATH)}, "--stdin", "/dev/null", "--stdout", logPath, "--stderr", logPath, "--args", ...macosHostArgs(mode)], { cwd: runtimeDir, env: nodeEnv, detached: true, stdio: ["ignore", log, log] });
       await once(child, "spawn");
-      const deadline = Date.now() + 90000;
+      const deadline = Date.now() + ${resolveTimeoutMs("plugin.crabbox.macos-host-enrollment", 90_000)};
       while (Date.now() < deadline) {
         if (fs.existsSync(pidFile)) {
           const launch = JSON.parse(fs.readFileSync(launchFile, "utf8"));
@@ -224,7 +225,7 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
       const launched = probeProcess("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", launcher, "-FilePath", "powershell.exe", "-ArgumentList", argumentList, "-WorkingDirectory", runtimeDir]);
       if (!/^[1-9][0-9]*$/.test(launched || "")) throw new Error("Cloud worker managed Windows launcher failed; release and reprovision the worker");
       parentPid = Number(launched);
-      const deadline = Date.now() + 30000;
+      const deadline = Date.now() + ${resolveTimeoutMs("plugin.crabbox.windows-node-discovery", 30_000)};
       while (!pid && Date.now() < deadline) {
         const entries = windowsProcesses("ParentProcessId=" + parentPid).filter(isWindowsNode);
         if (entries.length > 1) throw new Error("Cloud worker node invocation is ambiguous; release and reprovision the worker");
@@ -279,7 +280,7 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
         } catch { /* A host can fail before publishing its Node receipt. */ }
         if (launch && verifyMacosHost(launch)) {
           process.kill(launch.hostPid, "SIGTERM");
-          const deadline = Date.now() + 15000;
+          const deadline = Date.now() + ${resolveTimeoutMs("plugin.crabbox.macos-host-stop", 15_000)};
           while (Date.now() < deadline) {
             const current = inspectMacosHost(launch);
             if (current?.state === "gone" || (current?.state === "active" && current.host.pid === launch.hostPid && current.host.startTime !== launch.hostStartTime)) { confirmedStopped = true; break; }
@@ -291,8 +292,8 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
       if (!confirmedStopped) error.message += "; native desktop host shutdown could not be confirmed; lease teardown is required";
     } else if (desktopIdentity) {
       const entries = windowsProcesses("ProcessId=" + pid);
-      if (entries.length === 1 && isWindowsNode(entries[0]) && entries[0].startTime === startTime) spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: 10000 });
-    } else if (parentPid) spawnSync("taskkill.exe", ["/PID", String(parentPid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: 10000 });
+      if (entries.length === 1 && isWindowsNode(entries[0]) && entries[0].startTime === startTime) spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: ${resolveTimeoutMs("plugin.crabbox.windows-taskkill", 10_000)} });
+    } else if (parentPid) spawnSync("taskkill.exe", ["/PID", String(parentPid), "/T", "/F"], { env: nodeEnv, windowsHide: true, stdio: "ignore", timeout: ${resolveTimeoutMs("plugin.crabbox.windows-taskkill", 10_000)} });
     else if (pid) process.kill(-pid, "SIGTERM");
     throw error;
   } finally { if (log !== undefined) fs.closeSync(log); }
@@ -338,7 +339,7 @@ const { once } = require("node:events");
     phase === "inspect"
       ? `// The supported read-only identity command may wait on runtime startup.
   // Return to the host owner before admitting a separate write invocation.
-  const identity = spawnSync(process.execPath, [cli, "node", "identity", "--json"], { cwd: runtimeDir, env: nodeEnv, encoding: "utf8", timeout: 30000, maxBuffer: 65536 });
+  const identity = spawnSync(process.execPath, [cli, "node", "identity", "--json"], { cwd: runtimeDir, env: nodeEnv, encoding: "utf8", timeout: ${resolveTimeoutMs("plugin.crabbox.node-resume-identity", 30_000)}, maxBuffer: 65536 });
   if (identity.status !== 0 || JSON.parse(identity.stdout).deviceId !== ${JSON.stringify(request.deviceId)}) throw new Error("Cloud worker saved device identity changed; resume refused");`
       : `${createCrabboxNodeProcessRuntime(undefined, request.leaseId, request.deviceId)}
   // Runtime/receipt checks are repeated in this write invocation; the node runner

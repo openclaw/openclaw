@@ -16,6 +16,7 @@ import { resolveUnavailableChannelAccountSnapshot } from "../../channels/status/
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionEntrySummary } from "../../config/sessions/session-accessor.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -68,7 +69,7 @@ import type {
   PluginHealthSummary,
 } from "./types.js";
 
-const HEALTH_COLLECTION_TIMEOUT_MS = 7_000;
+const getHealthCollectionTimeoutMs = () => resolveTimeoutMs("gateway.health-collection", 7_000);
 const monotonicNow = () => performance.now();
 const HEALTH_PROBE_CONCURRENCY = 5;
 const HEALTH_RECENT_SESSION_LIMIT = 5;
@@ -278,7 +279,7 @@ type HealthChannelPlan = {
 const healthOperationPermits = createPermitPool(HEALTH_PROBE_CONCURRENCY);
 
 function buildHealthTimeoutRecord(accountId: string): ChannelAccountHealthSummary {
-  const error = `health collection timed out after ${HEALTH_COLLECTION_TIMEOUT_MS}ms`;
+  const error = `health collection timed out after ${getHealthCollectionTimeoutMs()}ms`;
   return {
     accountId,
     lastError: error,
@@ -505,7 +506,7 @@ export async function collectGatewayHealthSnapshot(params: {
 }): Promise<HealthSummary> {
   const stateContext = captureDeliveryQueueHealthContext();
   const start = performance.now();
-  const deadlineAtMs = start + HEALTH_COLLECTION_TIMEOUT_MS;
+  const deadlineAtMs = start + getHealthCollectionTimeoutMs();
   const cfg = await readRuntimeHealthConfig();
   const { defaultAgentId, ordered } = resolveHealthAgentOrder(cfg);
   const channelBindings = buildChannelAccountBindings(cfg);

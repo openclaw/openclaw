@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
@@ -820,7 +821,7 @@ function runPackagePack(directory, destination, releaseRef, prepareRoot) {
         : {}),
     },
     stdio: "inherit",
-    timeout: 30 * 60 * 1000,
+    timeout: resolveTimeoutMs("release.npm.package-pack", 30 * 60 * 1000),
   };
   if (prepareRoot) {
     execFileSync("pnpm", ["run", "prepack"], options);

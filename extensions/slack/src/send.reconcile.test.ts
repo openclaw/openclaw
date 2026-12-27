@@ -19,7 +19,10 @@ type Post = (request: SlackPostMessagePayload) => Promise<Record<string, unknown
 type Lookup = (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
 type SendOptions = Partial<Parameters<typeof sendMessageSlack>[2]> & { to?: string; text?: string };
 const cfg = { channels: { slack: { botToken: "xoxb-test" } } };
-const tokenCfg = { channels: { slack: { botToken: "xoxb-write", userToken: "xoxp-read" } } };
+const tokenCfg = {
+  timeouts: { "plugin.slack.web-api.read": 600 },
+  channels: { slack: { botToken: "xoxb-write", userToken: "xoxp-read" } },
+};
 const ts = "1782584647.000002";
 const postResult = (id = ts, channel = "C123") => ({ ok: true, channel, ts: id });
 const partIds = (count: number) =>
@@ -89,7 +92,10 @@ describe("Slack durable reconciliation", () => {
     await expect(reconcile({ cfg: tokenCfg, to: "team:T123:channel:C123" })).resolves.toMatchObject(
       { status: "sent", messageId: ts },
     );
-    expect(clients.createSlackReadClient).toHaveBeenCalledWith("xoxp-read", { teamId: "T123" });
+    expect(clients.createSlackReadClient).toHaveBeenCalledWith("xoxp-read", {
+      cfg: tokenCfg,
+      teamId: "T123",
+    });
     expect(clients.getSlackWriteClient).toHaveBeenCalledWith("xoxb-write", { teamId: "T123" });
     expect(client.conversations.history).toHaveBeenCalledWith(
       expect.objectContaining({ channel: "C123" }),

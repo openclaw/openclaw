@@ -1,6 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -12,6 +13,7 @@ import {
   prepareOwnedServiceParent,
   readRealDirectoryIdentity,
 } from "./computer-use-service-path.js";
+import type { ProviderAuthAliasConfig } from "./config-contracts.js";
 import { resolveMacOSDesktopCodexComputerUseServiceAppCandidates } from "./desktop-app-paths.js";
 
 const SERVICE_APP_NAME = "Codex Computer Use.app";
@@ -46,6 +48,7 @@ type CodexComputerUseServiceIdentity = {
 export async function resolveCodexComputerUseServiceAppSourcePath(params: {
   platform?: NodeJS.Platform;
   sourceAppCandidates?: readonly string[];
+  config?: ProviderAuthAliasConfig;
   inspectServiceApp?: InspectServiceApp;
 }): Promise<string | undefined> {
   const platform = params.platform ?? process.platform;
@@ -55,7 +58,11 @@ export async function resolveCodexComputerUseServiceAppSourcePath(params: {
   const candidates =
     params.sourceAppCandidates ?? resolveMacOSDesktopCodexComputerUseServiceAppCandidates(platform);
   return (
-    await findUsableServiceApp(candidates, params.inspectServiceApp ?? inspectTrustedServiceApp)
+    await findUsableServiceApp(
+      candidates,
+      params.inspectServiceApp ??
+        ((appPath: string) => inspectTrustedServiceApp(appPath, params.config)),
+    )
   )?.path;
 }
 
@@ -65,6 +72,7 @@ export async function ensureCodexComputerUseServiceApp(params: {
   platform?: NodeJS.Platform;
   appServerCommand?: string;
   sourceAppCandidates?: readonly string[];
+  config?: ProviderAuthAliasConfig;
   inspectServiceApp?: InspectServiceApp;
   assertCurrent?: () => void;
 }): Promise<"source_missing" | void> {
@@ -105,10 +113,13 @@ async function ensureCodexComputerUseServiceAppOnce(params: {
   ownershipRoot: string;
   targetParent: string;
   sourceAppCandidates: readonly string[];
+  config?: ProviderAuthAliasConfig;
   inspectServiceApp?: InspectServiceApp;
   assertCurrent?: () => void;
 }): Promise<"source_missing" | void> {
-  const inspectServiceApp = params.inspectServiceApp ?? inspectTrustedServiceApp;
+  const inspectServiceApp =
+    params.inspectServiceApp ??
+    ((appPath: string) => inspectTrustedServiceApp(appPath, params.config));
   const source = await findUsableServiceApp(params.sourceAppCandidates, inspectServiceApp);
   if (!source) {
     return "source_missing";
@@ -141,7 +152,11 @@ async function ensureCodexComputerUseServiceAppOnce(params: {
   try {
     await runExec("/usr/bin/ditto", ["--noqtn", sourcePath, stagedPath], {
       logOutput: false,
-      timeoutMs: COPY_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.codex.computer-use.service-copy",
+        COPY_TIMEOUT_MS,
+        params.config,
+      ),
     });
     assertDirectoryIdentityStable(ownedParent, SERVICE_PARENT_LABEL);
     assertDirectoryIdentityStable(stagingRootIdentity, "Computer Use service staging directory");
@@ -234,16 +249,22 @@ function identitiesMatch(
 
 async function inspectTrustedServiceApp(
   appPath: string,
+  config?: ProviderAuthAliasConfig,
 ): Promise<CodexComputerUseServiceIdentity | undefined> {
   const clientAppPath = path.join(appPath, CLIENT_APP_RELATIVE_PATH);
   try {
     await fs.access(path.join(appPath, CLIENT_RELATIVE_PATH), fsConstants.X_OK);
-    await verifyTrustedBundle(appPath, SERVICE_BUNDLE_ID, true);
-    await verifyTrustedBundle(clientAppPath, CLIENT_BUNDLE_ID, false);
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.codex.computer-use.service-inspect",
+      INSPECT_TIMEOUT_MS,
+      config,
+    );
+    await verifyTrustedBundle(appPath, SERVICE_BUNDLE_ID, true, timeoutMs);
+    await verifyTrustedBundle(clientAppPath, CLIENT_BUNDLE_ID, false, timeoutMs);
     const [info, serviceSignature, clientSignature] = await Promise.all([
-      readBundleInfo(appPath),
-      readCodeSignature(appPath),
-      readCodeSignature(clientAppPath),
+      readBundleInfo(appPath, timeoutMs),
+      readCodeSignature(appPath, timeoutMs),
+      readCodeSignature(clientAppPath, timeoutMs),
     ]);
     if (
       !info ||
@@ -273,6 +294,7 @@ async function verifyTrustedBundle(
   appPath: string,
   bundleId: string,
   deep: boolean,
+  timeoutMs: number,
 ): Promise<void> {
   const requirement =
     `anchor apple generic and certificate leaf[subject.OU] = "${OPENAI_TEAM_ID}" ` +
@@ -280,17 +302,18 @@ async function verifyTrustedBundle(
   await runExec(
     "/usr/bin/codesign",
     ["--verify", "--strict", ...(deep ? ["--deep"] : []), `-R=${requirement}`, appPath],
-    { logOutput: false, timeoutMs: INSPECT_TIMEOUT_MS },
+    { logOutput: false, timeoutMs },
   );
 }
 
 async function readBundleInfo(
   appPath: string,
+  timeoutMs: number,
 ): Promise<{ version: string; build: string } | undefined> {
   const result = await runExec(
     "/usr/bin/plutil",
     ["-convert", "json", "-o", "-", "--", path.join(appPath, "Contents", "Info.plist")],
-    { logOutput: false, timeoutMs: INSPECT_TIMEOUT_MS },
+    { logOutput: false, timeoutMs },
   );
   const parsed: unknown = JSON.parse(result.stdout);
   if (!isRecord(parsed)) {
@@ -305,10 +328,11 @@ async function readBundleInfo(
 
 async function readCodeSignature(
   appPath: string,
+  timeoutMs: number,
 ): Promise<{ identifier: string; teamId: string; cdHash: string }> {
   const result = await runExec("/usr/bin/codesign", ["-d", "--verbose=4", appPath], {
     logOutput: false,
-    timeoutMs: INSPECT_TIMEOUT_MS,
+    timeoutMs,
   });
   const output = `${result.stdout}\n${result.stderr}`;
   const identifier = readCodeSignField(output, "Identifier");

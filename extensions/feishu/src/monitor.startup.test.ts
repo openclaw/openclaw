@@ -186,6 +186,23 @@ describe("Feishu monitor startup preflight", () => {
     }
   });
 
+  it("reads startup timeout settings for each probe, with the Feishu environment taking precedence", async () => {
+    probeFeishuMock.mockResolvedValue({ ok: false });
+    const account = {
+      ...alphaAccount,
+      timeoutConfig: { timeouts: { "plugin.feishu.startup-probe": 75_000 } },
+    };
+    try {
+      vi.stubEnv("OPENCLAW_FEISHU_STARTUP_PROBE_TIMEOUT_MS", undefined);
+      await fetchBotIdentityForMonitor(account);
+      expect(probeFeishuMock.mock.lastCall?.[1].timeoutMs).toBe(75_000);
+      vi.stubEnv("OPENCLAW_FEISHU_STARTUP_PROBE_TIMEOUT_MS", "84");
+      await fetchBotIdentityForMonitor(account);
+      expect(probeFeishuMock.mock.lastCall?.[1].timeoutMs).toBe(84);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("returns standard bot identity without waiting for AI-agent registration", async () => {
     probeFeishuMock.mockResolvedValue(providerIdentity);
     const registration = createDeferred<{ ok: false; reason: "api-error" }>();

@@ -4,6 +4,8 @@ import type {
   ChannelOutboundContext,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
 import { formatTargetHint, normalizeShip, parseTlonTarget } from "./targets.js";
@@ -65,6 +67,7 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
       ? await uploadImageFromUrl(
           mediaUrl,
           {
+            cfg,
             shipUrl: account.url,
             shipName: account.ship,
             getCode: async () => account.code,
@@ -83,11 +86,12 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
     dangerouslyAllowPrivateNetwork ?? undefined,
   );
   const cookie = await authenticate(url, code, {
+    cfg,
     ssrfPolicy,
     beforeRequest: assertDirectAdapterHandoff,
   });
   const shipName = ship.replace(/^~/, "");
-  const client = new UrbitSSEClient(url, cookie, { ship: shipName, ssrfPolicy });
+  const client = new UrbitSSEClient(url, cookie, { ship: shipName, ssrfPolicy, cfg });
   const api = {
     poke: async (pokeParams: { app: string; mark: string; json: unknown }) => {
       assertDirectAdapterHandoff?.();
@@ -128,14 +132,26 @@ export const tlonRuntimeOutbound: Pick<ChannelOutboundAdapter, "sendText" | "sen
   sendMedia: (params) => sendTlonOutbound(params, "media"),
 };
 
-export async function probeTlonAccount(account: ConfiguredTlonAccount, timeoutMs?: number) {
+export async function probeTlonAccount(
+  account: ConfiguredTlonAccount,
+  timeoutMs?: number,
+  cfg?: OpenClawConfig,
+) {
   return await runChannelProbe(
     timeoutMs,
     async () => {
       const ssrfPolicy = ssrfPolicyFromDangerouslyAllowPrivateNetwork(
         account.dangerouslyAllowPrivateNetwork,
       );
-      const cookie = await authenticate(account.url, account.code, { ssrfPolicy });
+      const requestTimeoutMs =
+        timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : undefined;
+      const cookie = await authenticate(account.url, account.code, {
+        ssrfPolicy,
+        cfg,
+        timeoutMs: requestTimeoutMs,
+      });
       const { response, release } = await urbitFetch({
         baseUrl: account.url,
         path: "/~/name",
@@ -144,7 +160,7 @@ export async function probeTlonAccount(account: ConfiguredTlonAccount, timeoutMs
           headers: { Cookie: cookie },
         },
         ssrfPolicy,
-        timeoutMs: 30_000,
+        timeoutMs: requestTimeoutMs ?? resolveTimeoutMs("plugin.tlon.probe-name", 30_000, cfg),
         auditContext: "tlon-probe-account",
       });
       try {

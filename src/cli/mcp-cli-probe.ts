@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
@@ -136,7 +137,13 @@ export async function probeMcpServersOrFail(params: {
       name,
       asPositiveFiniteNumber(server.connectionTimeoutMs) !== undefined
         ? server
-        : { ...server, connectionTimeoutMs: DEFAULT_MCP_PROBE_INITIALIZE_TIMEOUT_MS },
+        : {
+            ...server,
+            connectionTimeoutMs: resolveTimeoutMs(
+              "cli.mcp-probe-initialize",
+              DEFAULT_MCP_PROBE_INITIALIZE_TIMEOUT_MS,
+            ),
+          },
     ]),
   );
   const result = await probeMcpServers("openclaw-cli-mcp-probe", params.config, probeServers);

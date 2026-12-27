@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   retrySqliteWorkerAdmission,
   SQLITE_WORKER_ADMISSION_DEADLINE_MS,
@@ -76,7 +77,10 @@ export function executeUserChannelIdentityChange(
       requestSqliteWorkerOperationAdmission({
         stage: "transaction",
         facts,
-        deadlineMs: SQLITE_WORKER_ADMISSION_DEADLINE_MS,
+        deadlineMs: resolveTimeoutMs(
+          "infra.sqlite-worker-admission-deadline",
+          SQLITE_WORKER_ADMISSION_DEADLINE_MS,
+        ),
       });
       return readUserChannelIdentityResult(() =>
         runOpenClawStateWriteTransaction(
@@ -119,7 +123,10 @@ export function executeUserChannelIdentityChange(
               requestSqliteWorkerOperationAdmission({
                 stage: "commit",
                 facts,
-                deadlineMs: SQLITE_WORKER_ADMISSION_DEADLINE_MS,
+                deadlineMs: resolveTimeoutMs(
+                  "infra.sqlite-worker-admission-deadline",
+                  SQLITE_WORKER_ADMISSION_DEADLINE_MS,
+                ),
               });
               deferSqliteWorkerCommitReceipt(db, facts);
             }

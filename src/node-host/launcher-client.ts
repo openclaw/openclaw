@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 const CHANNEL_MARKER = Symbol.for("openclaw.node-host.launcher-channel");
 const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
@@ -164,7 +165,7 @@ function requestLauncherReply(request: object, responseType: string): Promise<vo
     };
     const timer = setTimeout(
       () => fail(new Error("The node update supervisor did not acknowledge the restart.")),
-      30_000,
+      resolveTimeoutMs("node-host.launcher-client", 30_000),
     );
     target.on("message", onMessage);
     target.once("disconnect", onDisconnect);

@@ -1226,10 +1226,11 @@ describe("qa-lab server", () => {
   });
 
   it("serves the built QA UI bundle when available", async () => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.qa-lab.dashboard-http": 87_654 }));
     const uiDistDir = await makeTempDir("qa-lab-ui-dist-");
     await writeFile(
       path.join(uiDistDir, "index.html"),
-      "<!doctype html><html><head><title>QA Lab</title></head><body><div id='app'></div></body></html>",
+      "<!doctype html><html><head><meta name='qa-lab-http-timeout-ms' content='__QA_LAB_HTTP_TIMEOUT_MS__'><title>QA Lab</title></head><body><div id='app'></div></body></html>",
       "utf8",
     );
 
@@ -1243,6 +1244,7 @@ describe("qa-lab server", () => {
     const html = await rootResponse.text();
     expect(html).not.toContain("QA Lab UI not built");
     expect(html).toContain("<title>");
+    expect(html).toContain("content='87654'");
   });
 
   it("uses the explicit repo root for ui assets and runner model discovery", async () => {

@@ -6,6 +6,7 @@ import type {
   QuestionWaitAnswerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { isReplyDispatchDeliveryError } from "../../auto-reply/reply/reply-dispatch-outcome.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
@@ -202,7 +203,11 @@ async function readAskUserQuestionStatus(
   questionId: string,
   gatewayCall: GatewayQuestionCall,
 ): Promise<string | undefined> {
-  const result = await gatewayCall("question.list", { timeoutMs: QUESTION_RPC_GRACE_MS }, {});
+  const result = await gatewayCall(
+    "question.list",
+    { timeoutMs: resolveTimeoutMs("agents.question-rpc-grace", QUESTION_RPC_GRACE_MS) },
+    {},
+  );
   const questions = asNullableRecord(result)?.questions;
   const question = Array.isArray(questions)
     ? questions.find((candidate) => asNullableRecord(candidate)?.id === questionId)
@@ -630,7 +635,10 @@ export function createAskUserTool(params: {
         }
         const answerPromise = gatewayCall(
           "question.waitAnswer",
-          { timeoutMs: timeoutMs + QUESTION_RPC_GRACE_MS },
+          {
+            timeoutMs:
+              timeoutMs + resolveTimeoutMs("agents.question-rpc-grace", QUESTION_RPC_GRACE_MS),
+          },
           { id: questionId, timeoutMs, includeResolutionId: true },
           signal ? { signal } : undefined,
         ).finally(prompt.close) as Promise<QuestionWaitAnswerResult>;

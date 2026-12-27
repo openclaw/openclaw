@@ -554,7 +554,7 @@ final class NodePairingApprovalPrompter {
             return try await BoundedProcess.run(
                 path: "/usr/bin/ssh",
                 arguments: args,
-                timeout: 8).terminationStatus == 0
+                timeout: AppTimeouts.seconds("macos.node.pairing-command", default: 8)).terminationStatus == 0
         } catch {
             return false
         }

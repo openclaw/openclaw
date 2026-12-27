@@ -5,6 +5,7 @@ import type {
   ResolvedChannelMessageIngress,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { writeJsonWithoutCharset as respondJson } from "openclaw/plugin-sdk/http-response-runtime";
 import {
   asOptionalRecord,
@@ -191,6 +192,7 @@ export interface WebhookHandlerDeps {
 }
 
 export async function processSynologyWebhookIngressEvent(params: {
+  cfg?: OpenClawConfig;
   account: ResolvedSynologyChatAccount;
   deliver: (msg: SynologyInboundMessage, lifecycle: SynologyIngressLifecycle) => Promise<unknown>;
   log?: WebhookHandlerDeps["log"];
@@ -238,6 +240,7 @@ export async function processSynologyWebhookIngressEvent(params: {
     }
 
     const resolvedChatApiUserId = await synologyClient.resolveLegacyWebhookNameToChatUserId({
+      cfg: params.cfg,
       incomingUrl: account.incomingUrl,
       mutableWebhookUsername: payload.username,
       allowInsecureSsl: account.allowInsecureSsl,

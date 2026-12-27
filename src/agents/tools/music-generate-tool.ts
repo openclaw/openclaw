@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseMusicGenerationModelRef } from "../../media-generation/model-ref.js";
@@ -53,7 +54,8 @@ const log = createSubsystemLogger("agents/tools/music-generate");
 const MAX_INPUT_IMAGES = 10;
 const GENERATED_MUSIC_MEDIA_SUBDIR = "tool-music-generation";
 const DEFAULT_MUSIC_GENERATION_TIMEOUT_MS = 300_000;
-const MIN_MUSIC_GENERATION_TIMEOUT_MS = 120_000;
+const getMinMusicGenerationTimeoutMs = () =>
+  resolveTimeoutMs("agents.min-music-generation", 120_000);
 const GENERATED_MUSIC_PROBE_BUDGET_MS = 3000;
 const GENERATED_MUSIC_PROBE_CONCURRENCY = 2;
 const MAX_GENERATED_MUSIC_PROBES = 8;
@@ -176,25 +178,25 @@ export function createMusicGenerateTool(
             const requestedTimeoutMs = musicGenerationModelConfig.timeoutMs;
             const timeoutNormalization =
               requestedTimeoutMs === undefined ||
-              requestedTimeoutMs >= MIN_MUSIC_GENERATION_TIMEOUT_MS
+              requestedTimeoutMs >= getMinMusicGenerationTimeoutMs()
                 ? undefined
                 : {
                     requested: requestedTimeoutMs,
-                    applied: MIN_MUSIC_GENERATION_TIMEOUT_MS,
-                    minimum: MIN_MUSIC_GENERATION_TIMEOUT_MS,
+                    applied: getMinMusicGenerationTimeoutMs(),
+                    minimum: getMinMusicGenerationTimeoutMs(),
                   };
             const timeoutMs =
               timeoutNormalization?.applied ??
               requestedTimeoutMs ??
-              DEFAULT_MUSIC_GENERATION_TIMEOUT_MS;
+              resolveTimeoutMs("agents.music-generation", DEFAULT_MUSIC_GENERATION_TIMEOUT_MS);
             const timeoutMessage = timeoutNormalization
-              ? `Timeout normalized: requested ${requestedTimeoutMs}ms; used ${MIN_MUSIC_GENERATION_TIMEOUT_MS}ms.`
+              ? `Timeout normalized: requested ${requestedTimeoutMs}ms; used ${getMinMusicGenerationTimeoutMs()}ms.`
               : undefined;
             if (timeoutNormalization) {
               log.warn("music_generate timeoutMs is below provider minimum; using minimum", {
                 requestedTimeoutMs,
-                appliedTimeoutMs: MIN_MUSIC_GENERATION_TIMEOUT_MS,
-                minimumTimeoutMs: MIN_MUSIC_GENERATION_TIMEOUT_MS,
+                appliedTimeoutMs: getMinMusicGenerationTimeoutMs(),
+                minimumTimeoutMs: getMinMusicGenerationTimeoutMs(),
               });
             }
             const imageInputs = normalizeMediaReferenceInputs({
@@ -345,7 +347,10 @@ export function createMusicGenerateTool(
                   const savedTrackMetadata = await probeMediaFilesWithinBudget(
                     savedTracks.map((track) => ({ filePath: track.path, kind: "audio" })),
                     {
-                      budgetMs: GENERATED_MUSIC_PROBE_BUDGET_MS,
+                      budgetMs: resolveTimeoutMs(
+                        "agents.generated-music-probe-budget",
+                        GENERATED_MUSIC_PROBE_BUDGET_MS,
+                      ),
                       concurrency: GENERATED_MUSIC_PROBE_CONCURRENCY,
                       maxProbes: MAX_GENERATED_MUSIC_PROBES,
                     },

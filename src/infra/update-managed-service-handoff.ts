@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatInstallationTargetCommand } from "../cli/installation-target-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { SCHTASKS_TIMEOUT_MS } from "../daemon/schtasks-budget.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { forceKillChildProcessTree } from "../process/child-process-tree.js";
 import {
@@ -419,9 +421,9 @@ async function prepareTransferredGateway() {
     const notice = await new Promise((resolve) => {
       const finish = (outcome) => { clearTimeout(timer); finishBeforeParkNotice = undefined; resolve(outcome); };
       const timer = setTimeout(() => {
-        appendLog("pre-park notice timed out after 10 seconds");
+        appendLog("pre-park notice timed out after " + params.beforeParkNoticeTimeoutMs / 1000 + " seconds");
         finish("timeout");
-      }, 10_000);
+      }, params.beforeParkNoticeTimeoutMs);
       finishBeforeParkNotice = finish;
       fs.writeSync(1, ${JSON.stringify(HANDOFF_NOTICE_MARKER)});
     });
@@ -446,7 +448,7 @@ ${MANAGED_HANDOFF_PARENT_SOURCE}
 function killOwnedCommand(child) {
   if (process.platform === "win32") {
     spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-      env: params.serviceManagerEnv, stdio: "ignore", windowsHide: true, timeout: 5000,
+      env: params.serviceManagerEnv, stdio: "ignore", windowsHide: true, timeout: params.taskkillTimeoutMs,
     });
   } else {
     try { process.kill(-child.pid, "SIGKILL"); } catch {}
@@ -488,7 +490,7 @@ async function collectUpdateFailureTriage() {
     const exit = await runOwnedUpdateCommand(
       "diagnostic",
       [...params.triageCommandArgv, "--update-result", params.triageInputPath],
-      Math.min(params.recoveryTimeoutMs, 60_000),
+      Math.min(params.recoveryTimeoutMs, params.diagnosticTimeoutMs),
     );
     appendLog(!exit.signal && exit.code === 0
       ? "update triage completed; diagnostic report is above"
@@ -987,6 +989,14 @@ async function spawnManagedServiceUpdateHandoff(
     operatorRestartWarning: owner.operatorRestartWarning,
     runId: metaFile.meta.runId,
     beforePark: Boolean(params.beforePark),
+    beforeParkNoticeTimeoutMs: resolveTimeoutMs("update.handoff.pre-park-notice", 10_000),
+    recoveryHealthTimeoutMs: resolveTimeoutMs("update.handoff.recovery-health", 3_000),
+    sentinelResponseTimeoutMs: resolveTimeoutMs("update.handoff.sentinel-response", 10_000),
+    diagnosticStartTimeoutMs: resolveTimeoutMs("update.handoff.diagnostic-start", 30_000),
+    taskkillTimeoutMs: resolveTimeoutMs("process.windows-taskkill", 5_000),
+    diagnosticTimeoutMs: resolveTimeoutMs("update.handoff.diagnostic", 60_000),
+    sentinelBusyTimeoutMs: resolveTimeoutMs("update.handoff.sentinel-busy", 5_000),
+    schtasksTimeoutMs: resolveTimeoutMs("daemon.schtasks-budget.schtasks", SCHTASKS_TIMEOUT_MS),
     requester: resolveManagedUpdateRequester(params.requester),
     serviceManagerEnv: resolveServiceManagerEnv(serviceEnv),
     nodeExecArgv,
@@ -1393,10 +1403,14 @@ export async function startManagedServiceUpdateHandoff(
     handoffId: params.handoffId ?? randomUUID(),
     ...(params.runId ? { updateRunId: params.runId } : {}),
     operatorRestartWarning,
-    recoveryTimeoutMs: params.recoveryTimeoutMs ?? params.timeoutMs ?? 30 * 60_000,
+    recoveryTimeoutMs:
+      params.recoveryTimeoutMs ??
+      params.timeoutMs ??
+      resolveTimeoutMs("update.handoff.recovery", 30 * 60_000),
     parentExitTimeoutMs: Math.min(
       2_147_483_647,
-      Math.max(0, params.restartDrainTimeoutMs) + PARENT_EXIT_SHUTDOWN_RESERVE_MS,
+      Math.max(0, params.restartDrainTimeoutMs) +
+        resolveTimeoutMs("update.handoff.parent-exit-reserve", PARENT_EXIT_SHUTDOWN_RESERVE_MS),
     ),
     ...(params.beforePark ? { beforePark: params.beforePark } : {}),
     ...(params.requesterAuthority ? { requesterAuthority: params.requesterAuthority } : {}),
@@ -1544,7 +1558,9 @@ async function exchangeForegroundUpdateHandoff(
     };
     const timer = setTimeout(
       () => finish(false),
-      operation === "foreground-park" ? 30 * 60_000 : 30_000,
+      operation === "foreground-park"
+        ? resolveTimeoutMs("update.handoff.foreground-park", 30 * 60_000)
+        : resolveTimeoutMs("update.handoff.foreground-inspect", 30_000),
     );
     process.on("message", onMessage).once("disconnect", onDisconnect);
     process.send!({ type: operation, version: 2, requestId }, (error: Error | null) => {

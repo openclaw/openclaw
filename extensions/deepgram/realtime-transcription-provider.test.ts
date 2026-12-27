@@ -44,7 +44,11 @@ it("uses the current endpoint for each new stream without pinning an environment
   expect(retained.baseUrl).toBeUndefined();
 });
 
-async function createScenario(onConnection: (ws: WebSocket) => void, endpointingMs?: number) {
+async function createScenario(
+  onConnection: (ws: WebSocket) => void,
+  endpointingMs?: number,
+  cfg?: OpenClawConfig,
+) {
   const { baseUrl, requests } = await createSocketServer(onConnection, "/deepgram/v1");
   const callbacks = {
     onPartial: vi.fn(),
@@ -54,6 +58,7 @@ async function createScenario(onConnection: (ws: WebSocket) => void, endpointing
     onError: vi.fn<(error: Error) => void>(),
   };
   const session = provider.createSession({
+    cfg,
     providerConfig: { apiKey: "dummy", baseUrl, endpointingMs },
     ...callbacks,
   });
@@ -208,41 +213,58 @@ it.each(turns)("%s", async (_name, frames, partials, transcripts, starts) => {
   expect(scenario.requests[0]?.url.searchParams.get("model")).toBe("nova-3");
 });
 
-it.each(["bye", "", undefined])("finalizes once with provider reply=%j", async (reply) => {
-  const onFinalize = vi.fn();
-  using scenario = await createScenario((ws) => {
-    sendResult(ws, ["good", true]);
-    sendResult(ws, ["bye"]);
-    ws.on("message", (data) => {
-      const message: { type?: string } = JSON.parse(rawDataToString(data, "utf8"));
-      if (message.type !== "Finalize") {
-        return;
+it.each([
+  { reply: "bye" },
+  { reply: "" },
+  { reply: undefined },
+  { reply: undefined, closeMs: 300 },
+  { reply: undefined, closeMs: 8_000 },
+])(
+  "finalizes once with provider reply=$reply and close budget=$closeMs",
+  async ({ reply, closeMs }) => {
+    const onFinalize = vi.fn();
+    using scenario = await createScenario(
+      (ws) => {
+        sendResult(ws, ["good", true]);
+        sendResult(ws, ["bye"]);
+        ws.on("message", (data) => {
+          const message: { type?: string } = JSON.parse(rawDataToString(data, "utf8"));
+          if (message.type !== "Finalize") {
+            return;
+          }
+          onFinalize();
+          if (reply !== undefined) {
+            sendResult(ws, [reply, true, false, true]);
+          }
+        });
+      },
+      10_000,
+      closeMs === undefined
+        ? undefined
+        : { timeouts: { "plugin.deepgram.realtime-close": closeMs } },
+    );
+    try {
+      await vi.waitFor(() => expect(scenario.onPartial).toHaveBeenCalledWith("good bye"));
+      vi.useFakeTimers();
+      scenario.session.close();
+      scenario.session.close();
+      if (reply === undefined) {
+        await vi.advanceTimersByTimeAsync((closeMs ?? 5_000) - 101);
+        expect(scenario.onClose).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.waitFor(() => expect(scenario.onClose).toHaveBeenCalledOnce());
       }
-      onFinalize();
-      if (reply !== undefined) {
-        sendResult(ws, [reply, true, false, true]);
-      }
-    });
-  }, 10_000);
-  try {
-    await vi.waitFor(() => expect(scenario.onPartial).toHaveBeenCalledWith("good bye"));
-    vi.useFakeTimers();
-    scenario.session.close();
-    scenario.session.close();
-    if (reply === undefined) {
-      await vi.advanceTimersByTimeAsync(4_900);
-    } else {
-      await vi.waitFor(() => expect(scenario.onClose).toHaveBeenCalledOnce());
+      expect(scenario.onClose).toHaveBeenCalledOnce();
+      expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith(reply ? "good bye" : "good");
+      expect(onFinalize).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useFakeTimers();
+      scenario.session.close();
+      await vi.advanceTimersByTimeAsync(5_000);
     }
-    expect(scenario.onClose).toHaveBeenCalledOnce();
-    expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith(reply ? "good bye" : "good");
-    expect(onFinalize).toHaveBeenCalledTimes(1);
-  } finally {
-    vi.useFakeTimers();
-    scenario.session.close();
-    await vi.advanceTimersByTimeAsync(5_000);
-  }
-});
+  },
+);
 
 it("does not infer silence from a gap between provisional results", async () => {
   vi.useFakeTimers();

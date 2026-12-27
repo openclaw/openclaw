@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "../node-runtime-env.mjs";
 import { validateClawHubTransactions } from "./clawhub-parent-authorization.mjs";
 import { stripLeadingPackageManagerSeparator } from "./lib/arg-utils.runtime.mjs";
 import { readBoundedResponseText } from "./lib/bounded-response.mjs";
@@ -29,7 +30,7 @@ export function formatClawHubRecoveryCommand({ attemptId, clawhubSource, reason,
     quote(attemptId),
     "--manual-override-reason",
     quote(reason),
-    "--wait --wait-timeout 1800 --json",
+    `--wait --wait-timeout ${resolveTimeoutSeconds("release.clawhub.recovery-wait", 1800)} --json`,
   ].join(" ");
 }
 
@@ -163,8 +164,23 @@ export function validateClawHubRecoveryRun(manifestInput, run) {
 
 async function requestRecovery(
   path,
-  { registry, token, fetchImpl, body, allowConflict = false, allowNotFound = false },
+  {
+    registry,
+    token,
+    fetchImpl,
+    body,
+    allowConflict = false,
+    allowNotFound = false,
+    deadline = Infinity,
+  },
 ) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    throw new Error("ClawHub recovery timed out.");
+  }
+  const signal = AbortSignal.timeout(
+    Math.min(remaining, resolveTimeoutMs("release.clawhub.recovery-request", 60_000)),
+  );
   const response = await fetchImpl(`${registry}${path}`, {
     method: body ? "POST" : "GET",
     headers: {
@@ -174,9 +190,9 @@ async function requestRecovery(
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
     redirect: "error",
-    signal: AbortSignal.timeout(60_000),
+    signal,
   });
-  const text = await readBoundedResponseText(response, "ClawHub recovery", 256 * 1024);
+  const text = await readBoundedResponseText(response, "ClawHub recovery", 256 * 1024, { signal });
   if (allowConflict && response.status === 409) {
     const retryAfter = response.headers.get("retry-after")?.trim();
     const retryAfterSeconds = retryAfter && /^\d+$/u.test(retryAfter) ? Number(retryAfter) : 0;
@@ -320,7 +336,7 @@ async function waitForPublicationState(
     if (Date.now() >= deadline) {
       throw new Error(`ClawHub recovery timed out: ${expected.name}.`);
     }
-    await context.wait(10_000);
+    await context.wait(Math.min(10_000, Math.max(0, deadline - Date.now())));
   }
 }
 
@@ -352,7 +368,7 @@ export async function executeClawHubRecoveryManifest({
     new Promise((resolveWait) => {
       setTimeout(resolveWait, milliseconds);
     }),
-  timeoutMilliseconds = 30 * 60 * 1000,
+  timeoutMilliseconds = resolveTimeoutMs("release.clawhub.recovery-wait", 30 * 60_000),
   report = console.error,
   revalidateAuthority,
   onProgress,
@@ -371,6 +387,7 @@ export async function executeClawHubRecoveryManifest({
     const deadline = Date.now() + timeoutMilliseconds;
     let lastMessage;
     const context = {
+      deadline,
       registry,
       token,
       fetchImpl,
@@ -414,9 +431,7 @@ export async function executeClawHubRecoveryManifest({
       started = await requestRecovery(
         `/api/v1/publish/attempts/${encodeURIComponent(entry.attemptId)}/recover`,
         {
-          registry,
-          token,
-          fetchImpl,
+          ...context,
           body: { manualOverrideReason: trimmedReason },
           allowConflict: publication.state === "unpublished",
         },

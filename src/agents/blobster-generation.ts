@@ -1,5 +1,6 @@
 import { html, parseFragment, type DefaultTreeAdapterMap } from "parse5";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createLlmOperatorAuthorizationError } from "../plugins/runtime/runtime-llm-error.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
@@ -274,7 +275,7 @@ export async function generateBlobsterForAgent(params: {
           ? systemPrompt
           : `${systemPrompt}\nYour previous design could not be rendered. Return a smaller valid JSON object. Keep back empty and all shapes inside the canvas.`,
       prompt: params.prompt,
-      timeoutMs: 90_000,
+      timeoutMs: resolveTimeoutMs("agents.blobster-generation.generate-blobster-for-agent", 90_000),
       answerTokenBudget: 6_000,
       assertCurrent: params.assertCurrent,
       operatorAuthority: params.operatorAuthority,

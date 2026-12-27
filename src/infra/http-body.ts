@@ -4,6 +4,7 @@ import {
   parseStrictNonNegativeInteger,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   isHttpConnectionClosing,
@@ -89,7 +90,10 @@ function resolveRequestBodyLimitValues(options: { maxBytes: number; timeoutMs?: 
   const maxBytes = Number.isFinite(options.maxBytes)
     ? Math.max(1, Math.floor(options.maxBytes))
     : 1;
-  const timeoutMs = resolveTimerTimeoutMs(options.timeoutMs, DEFAULT_WEBHOOK_BODY_TIMEOUT_MS);
+  const timeoutMs = resolveTimerTimeoutMs(
+    options.timeoutMs,
+    resolveTimeoutMs("infra.webhook-body", DEFAULT_WEBHOOK_BODY_TIMEOUT_MS),
+  );
   return { maxBytes, timeoutMs };
 }
 

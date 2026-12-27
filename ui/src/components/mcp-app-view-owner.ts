@@ -13,6 +13,7 @@ import { parseMcpAppLink } from "../lib/mcp-app-route.ts";
 import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeResize } from "../lib/reactive/observers.ts";
+import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
 import { OpenClawAppBridge, bindMcpAppResourceHandlers } from "./mcp-app-bridge.ts";
 import { createMcpAppConfirm } from "./mcp-app-confirm.ts";
 import {
@@ -339,9 +340,10 @@ export function createMcpAppView(
     }
     const teardownWork = (async () => {
       if (resources.bridge) {
+        const timeoutMs = resolveUiTimeoutMs("ui.mcp-app.teardown", MCP_APP_TEARDOWN_TIMEOUT_MS);
         await raceWithTimeout(
-          resources.bridge.teardownResource({}).catch(() => undefined),
-          MCP_APP_TEARDOWN_TIMEOUT_MS,
+          resources.bridge.teardownResource({}, { timeout: timeoutMs }).catch(() => undefined),
+          timeoutMs,
           () => undefined,
         );
       }

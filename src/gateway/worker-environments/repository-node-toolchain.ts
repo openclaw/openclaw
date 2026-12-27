@@ -1,7 +1,9 @@
-import { NODE_TOOLCHAIN_INSTALL_SH } from "./node-toolchain.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
+import { nodeToolchainInstallScript } from "./node-toolchain.js";
 import { REPOSITORY_NODE_REQUIREMENT_SOURCE } from "./repository-node-requirement.generated.js";
 
-export const PREPARE_REPOSITORY_NODE_JS = `async (workspaceDir, homeDir, machineHome, reusePrepared = false) => {
+export function createPrepareRepositoryNodeScript(): string {
+  return `async (workspaceDir, homeDir, machineHome, reusePrepared = false) => {
   if (process.platform !== "linux" || !["x64", "arm64"].includes(process.arch)) return;
   const fs = require("node:fs");
   const path = require("node:path");
@@ -34,7 +36,7 @@ export const PREPARE_REPOSITORY_NODE_JS = `async (workspaceDir, homeDir, machine
   let semver, version;
   const fetchText = async (url) => {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(120000), redirect: "error" });
+      const response = await fetch(url, { signal: AbortSignal.timeout(${resolveTimeoutMs("gateway.repository-node-toolchain.release-metadata", 120_000)}), redirect: "error" });
       if (!response.ok) throw new Error("HTTP " + response.status);
       return await response.text();
     } catch (error) { throw new Error("Repository Node release download failed; allow HTTPS access to nodejs.org and retry preparation (" + error.message + ")"); }
@@ -62,8 +64,8 @@ export const PREPARE_REPOSITORY_NODE_JS = `async (workspaceDir, homeDir, machine
     const digest = sums.split("\\n").map((line) => line.trim().split(/\\s+/)).find((entry) => entry[1] === filename)?.[0];
     if (!digest || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Node.js release SHA-256 is missing; check nodejs.org connectivity and retry preparation");
     const installed = spawnSync("sh", ["-s", "--", version, digest], {
-      input: ${JSON.stringify(`${NODE_TOOLCHAIN_INSTALL_SH}\nopenclaw_install_node "$1" "$2"\n`)},
-      env: { PATH: process.env.PATH, HOME: machineHome }, encoding: "utf8", timeout: 660000,
+      input: ${JSON.stringify(`${nodeToolchainInstallScript()}\nopenclaw_install_node "$1" "$2"\n`)},
+      env: { PATH: process.env.PATH, HOME: machineHome }, encoding: "utf8", timeout: ${resolveTimeoutMs("gateway.repository-node-toolchain.install", 660_000)},
     });
     if (installed.status !== 0) throw new Error("Repository Node installation failed; check nodejs.org access, disk space and image prerequisites, then retry: " + (installed.stderr || installed.error?.message || installed.status));
     nodeBin = installed.stdout.trim();
@@ -122,7 +124,7 @@ export const PREPARE_REPOSITORY_NODE_JS = `async (workspaceDir, homeDir, machine
   const setupPath = bin + path.delimiter + process.env.PATH;
   if (typeof manifest.packageManager === "string" && manifest.packageManager.trim()) {
     const enabled = spawnSync(path.join(bin, "corepack"), ["enable", "--install-directory", bin], {
-      env: { PATH: setupPath, HOME: homeDir }, encoding: "utf8", timeout: 60000,
+      env: { PATH: setupPath, HOME: homeDir }, encoding: "utf8", timeout: ${resolveTimeoutMs("gateway.repository-node-toolchain.corepack-enable", 60_000)},
     });
     if (enabled.status !== 0) throw new Error("Corepack enable failed; supply Corepack in the image or profile setup and retry preparation: " + (enabled.stderr || enabled.error?.message || enabled.status));
   }
@@ -130,3 +132,4 @@ export const PREPARE_REPOSITORY_NODE_JS = `async (workspaceDir, homeDir, machine
   fs.writeFileSync(recordFile, JSON.stringify({ identity, setupPath, links }), { mode: 0o600 });
   return setupPath;
 }`;
+}

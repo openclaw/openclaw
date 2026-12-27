@@ -2,25 +2,30 @@ import fs from "node:fs/promises";
 import type { Worker } from "node:worker_threads";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 
 export const SQLITE_ARCHIVE_TASK_TIMEOUT_MS = 180_000;
 export const SQLITE_WORKER_RETIREMENT_GRACE_MS = 5_000;
 
 export function watchSqliteWorkerSettlement(settlement: Promise<unknown>, taskTimeoutMs = 0): void {
   let pending = true;
-  const deadline = setTimeout(() => {
-    void import("../../infra/gateway-native-worker-recovery.js")
-      .then(({ requestGatewayNativeWorkerRecovery }) =>
-        requestGatewayNativeWorkerRecovery({ isCurrent: () => pending }),
-      )
-      .then(
-        (result) => createSubsystemLogger("session-sqlite").warn(result.reason),
-        (error: unknown) =>
-          createSubsystemLogger("session-sqlite").error(
-            `Native SQLite worker recovery failed: ${toStringifiedError(error).message}. Restart the Gateway before retrying.`,
-          ),
-      );
-  }, taskTimeoutMs + SQLITE_WORKER_RETIREMENT_GRACE_MS);
+  const deadline = setTimeout(
+    () => {
+      void import("../../infra/gateway-native-worker-recovery.js")
+        .then(({ requestGatewayNativeWorkerRecovery }) =>
+          requestGatewayNativeWorkerRecovery({ isCurrent: () => pending }),
+        )
+        .then(
+          (result) => createSubsystemLogger("session-sqlite").warn(result.reason),
+          (error: unknown) =>
+            createSubsystemLogger("session-sqlite").error(
+              `Native SQLite worker recovery failed: ${toStringifiedError(error).message}. Restart the Gateway before retrying.`,
+            ),
+        );
+    },
+    taskTimeoutMs +
+      resolveTimeoutMs("config.sqlite-worker-retirement-grace", SQLITE_WORKER_RETIREMENT_GRACE_MS),
+  );
   deadline.unref();
   const settled = () => {
     pending = false;

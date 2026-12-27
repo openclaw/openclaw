@@ -1,3 +1,7 @@
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import type { CanvasDocumentViewResult } from "../../packages/gateway-protocol/src/schema/canvas.js";
 import type { PluginControlUiModule } from "../../packages/gateway-protocol/src/schema/plugins.js";
 
@@ -59,7 +63,25 @@ export type ControlUiPluginFrameGrantAck = {
   match: "exact" | "prefix";
 };
 
+export function projectControlUiTimeouts(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const entries: Array<[string, number]> = [];
+  for (const [key, raw] of Object.entries(value)) {
+    if (key !== "session-title" && !/^ui(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/u.test(key)) {
+      continue;
+    }
+    const timeout = asSafeIntegerInRange(raw, { min: 1, max: MAX_TIMER_TIMEOUT_MS });
+    if (timeout !== undefined) {
+      entries.push([key, timeout]);
+    }
+  }
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 export type ControlUiBootstrapConfig = {
+  timeouts?: Record<string, number>;
   preferences?: {
     profileId?: string;
     config?: Record<string, unknown>;

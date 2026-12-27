@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -38,7 +39,7 @@ async function complete(
       body: JSON.stringify(body),
     },
     policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
-    timeoutMs: 500_000,
+    timeoutMs: resolveTimeoutMs("plugin.qa-lab.knowledge-completion", 500_000),
     auditContext: "qa-lab-knowledge-completion",
   });
   const result = await readQaJsonResponse<unknown>(response, release, "Chat completion failed");

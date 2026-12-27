@@ -21,6 +21,7 @@ import {
   type EmbeddedRunAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAgentsApiAttemptHooks } from "./agentsapi-attempt-hooks.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
@@ -108,11 +109,16 @@ export async function runAgentsApiAttempt(
   let firstProgressError: Error | undefined;
   let settling = false;
   let settlementDeadlineAtMs: number | undefined;
+  const settlementTimeoutMs = resolveTimeoutMs(
+    "plugin.agentsapi.settlement",
+    30_000,
+    params.config,
+  );
   const deadlines = createAgentHarnessAttemptDeadlineController({
     startedAtMs,
     startedAtMonotonicMs,
     timeoutMs: params.timeoutMs,
-    settlementTimeoutMs: 30_000,
+    settlementTimeoutMs,
     signal: controller.signal,
     onDeadlineChanged: (deadline) => {
       if (settling && deadline.kind === "bounded") {
@@ -271,7 +277,7 @@ export async function runAgentsApiAttempt(
             controller.signal,
           )
         : await files.prepareSelfHostedInputs(params, assertCurrent, controller.signal);
-    const client = new AgentsApiClient(params.resolvedApiKey!, assertOwnerCurrent);
+    const client = new AgentsApiClient(params.resolvedApiKey!, assertOwnerCurrent, params.config);
     const reasoningEffort = resolveAgentsApiReasoningEffort(params);
     const creatingSession = !remoteSessionId;
     const instructions = creatingSession
@@ -335,15 +341,15 @@ export async function runAgentsApiAttempt(
       admittedMessage,
     );
     assertCurrent();
+    const startupTimeoutMs = resolveTimeoutMs("plugin.agentsapi.startup", 120_000, params.config);
     firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
       startedAtMs: Date.now(),
       startedAtMonotonicMs: performance.now(),
-      timeoutMs: 120_000,
-      settlementTimeoutMs: 30_000,
+      timeoutMs: startupTimeoutMs,
+      settlementTimeoutMs,
       signal: controller.signal,
       onTimeout: () => {
-        const message =
-          "Agents API startup stalled for 120 seconds without a native event. Inspect the native session or use /reset to settle it before starting fresh; if reset fails, resolve the native service failure and retry reset. OpenClaw will not replace the native session automatically.";
+        const message = `Agents API startup stalled for ${startupTimeoutMs / 1_000} seconds without a native event. Inspect the native session or use /reset to settle it before starting fresh; if reset fails, resolve the native service failure and retry reset. OpenClaw will not replace the native session automatically.`;
         firstProgressError = new AgentHarnessPreflightError(message, { userMessage: message });
         controller.abort(firstProgressError);
       },
@@ -410,8 +416,13 @@ export async function runAgentsApiAttempt(
     );
     reply = projection.reply;
     native = createAgentsApiSession({
+      config: params.config,
       client,
-      cleanupClient: new AgentsApiClient(params.resolvedApiKey!, assertHarnessCurrent),
+      cleanupClient: new AgentsApiClient(
+        params.resolvedApiKey!,
+        assertHarnessCurrent,
+        params.config,
+      ),
       sessionId: remoteSessionId,
       signal: controller.signal,
       assertCurrent,
@@ -540,7 +551,10 @@ export async function runAgentsApiAttempt(
     beginSettlement();
     const cleanupMs = Math.max(
       0,
-      Math.min(30_000, (settlementDeadlineAtMs ?? Date.now() + 30_000) - Date.now()),
+      Math.min(
+        settlementTimeoutMs,
+        (settlementDeadlineAtMs ?? Date.now() + settlementTimeoutMs) - Date.now(),
+      ),
     );
     const cleanupSignal =
       cleanupMs > 0

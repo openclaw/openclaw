@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { withSqliteIntegrityWorkerScope } from "../infra/sqlite-integrity-worker.js";
@@ -151,7 +152,7 @@ export function withAgentDatabaseMaintenanceLease<T>(
       ...AGENT_DATABASE_MAINTENANCE_LEASE,
       database: { scope: "shared", options, schemaPolicy: options.schemaPolicy },
       leaseMs: options.leaseMs ?? 60_000,
-      waitMs: 5_000,
+      waitMs: resolveTimeoutMs("state.openclaw-agent-db-maintenance-lease.wait", 5_000),
       prepareDatabase: true,
       heartbeat: "worker",
       processBound: options.processBound,

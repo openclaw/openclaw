@@ -2,9 +2,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse } from "yaml";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { resolveGitHubRepoFromOrigin } from "./lib/github-repo.ts";
-
-const SYNC_LABELS_TIMEOUT_MS = 120_000;
 
 const COLOR_BY_PREFIX = new Map<string, string>([
   ["channel", "0969DA"],
@@ -58,7 +57,7 @@ for (const label of missing) {
   }
   execFileSync("gh", args, {
     stdio: "inherit",
-    timeout: SYNC_LABELS_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("maintenance.labels.gh", 120_000),
     killSignal: "SIGKILL",
   });
   console.log(`Created label: ${label}`);
@@ -78,7 +77,7 @@ function resolveLabelMetadata(label: string): { color: string; description?: str
 function fetchExistingLabels(repoLocal: string): Set<string> {
   const raw = execFileSync("gh", ["api", `repos/${repoLocal}/labels?per_page=100`, "--paginate"], {
     encoding: "utf8",
-    timeout: SYNC_LABELS_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("maintenance.labels.gh", 120_000),
     killSignal: "SIGKILL",
   });
   const labels = JSON.parse(raw) as { name: string }[];

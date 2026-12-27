@@ -216,6 +216,49 @@ describe("Feishu custom HTTPS API domains", () => {
 });
 
 describe("createFeishuClient HTTP timeout", () => {
+  it("resolves timeout changes on a cached transport without replacing request overrides", async () => {
+    const http = createHttpInstance("configured-timeout");
+    const url = sdkOrigin + "/open-apis/bot/v3/info";
+    for (const timeout of [80, 400_000]) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.feishu.http": timeout }));
+      await http.get(url);
+      expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, { timeout });
+    }
+    vi.stubEnv(FEISHU_HTTP_TIMEOUT_ENV_VAR, "12345");
+    await http.get(url);
+    expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, { timeout: 12_345 });
+    await http.get(url, { timeout: 0 });
+    expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, { timeout: 0 });
+  });
+  it.each([
+    [{}, 15_000, 3],
+    [
+      { "plugin.feishu.websocket.discovery": 67_000, "plugin.feishu.websocket.pong": 4_500 },
+      67_000,
+      4.5,
+    ],
+  ] as const)(
+    "passes discovery and ping budgets to the WS SDK",
+    async (timeouts, expected, pongSeconds) => {
+      await createFeishuWSClient({ ...baseAccount, timeoutConfig: { timeouts } });
+      const options = wsClientCtorMock.mock.lastCall![0];
+      expect(options).toMatchObject({ wsConfig: { pingTimeout: pongSeconds } });
+      const url = sdkOrigin + "/callback/ws/endpoint";
+      await options.httpInstance.request({ url, method: "post", timeout: 15_000 });
+      expect(mockBaseHttpInstance.request).toHaveBeenLastCalledWith({
+        url,
+        method: "post",
+        timeout: expected,
+      });
+      const otherUrl = sdkOrigin + "/open-apis/bot/v3/info";
+      await options.httpInstance.request({ url: otherUrl, method: "post", timeout: 15_000 });
+      expect(mockBaseHttpInstance.request).toHaveBeenLastCalledWith({
+        url: otherUrl,
+        method: "post",
+        timeout: 15_000,
+      });
+    },
+  );
   it.each([false, true])(
     "rechecks the caller at the SDK handoff after effect preparation (retired=%s)",
     async (retired) => {

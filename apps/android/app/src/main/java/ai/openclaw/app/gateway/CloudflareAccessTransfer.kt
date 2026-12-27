@@ -1,5 +1,6 @@
 package ai.openclaw.app.gateway
 
+import ai.openclaw.wear.shared.OperationTimeout
 import com.sun.jna.Library
 import com.sun.jna.Native
 import kotlinx.coroutines.delay
@@ -107,7 +108,7 @@ internal class CloudflareAccessTransfer(
     application: CloudflareAccessApplication,
     openBrowser: suspend (String) -> Unit,
   ): CloudflareAccessSession =
-    withTimeoutOrNull(300_000) {
+    withTimeoutOrNull(OperationTimeout.AccessTransfer.millis) {
       CloudflareAccessBox.withEphemeralKey { publicKey, secretKey ->
         openBrowser(browserUrl(application, publicKey))
         val url = "https://login.cloudflareaccess.org/transfer/".toHttpUrl().newBuilder().addPathSegment(publicKey).build()
@@ -118,10 +119,11 @@ internal class CloudflareAccessTransfer(
               Request
                 .Builder()
                 .url(url)
+                .tag(OperationTimeout::class.java, OperationTimeout.AccessTransferPoll)
                 .header("User-Agent", CloudflareAccessClient.userAgent)
                 .build(),
               CloudflareAccessClient.maximumResponseBytes,
-              60,
+              OperationTimeout.AccessTransferPoll.millis,
             )
           if (response.code in 300..399 || response.code >= 500) throw CloudflareAccessException(CloudflareAccessException.Kind.LoginFailed)
           if (response.code == 200 && response.body.isNotEmpty()) {

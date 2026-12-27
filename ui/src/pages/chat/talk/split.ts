@@ -3,6 +3,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback, SpeechSegment } from "../../../lib/speech-playback.ts";
+import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { isTerminalFailureChatSendAck, type ChatSendAck } from "../chat-send-ack.ts";
 import { ComposerDictationSession } from "../composer-dictation-session.ts";
 import {
@@ -213,7 +214,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       client: this.client,
       runId,
       sessionKey: this.sessionKey,
-      timeoutMs: 120_000,
+      timeoutMs: resolveUiTimeoutMs("ui.talk.chat-reply", 120_000),
       timeoutMessage: t("chat.voice.replyTimedOut"),
       signal: controller.signal,
       onDelta,

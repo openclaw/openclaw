@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { createCommandError } from "../../process/command-error.js";
@@ -91,7 +92,7 @@ async function runSetupScript(
   if (!stat?.isFile() || (stat.mode & 0o111) === 0) {
     return;
   }
-  const timeoutMs = 120_000;
+  const timeoutMs = resolveTimeoutMs("agents.repository-setup.setup-script", 120_000);
   if (!params.canStartSetup) {
     params.onProgress?.("setup");
   }

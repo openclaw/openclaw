@@ -188,7 +188,7 @@ final class ShareViewController: UIViewController {
     /// One light request for the page's preview image. The card is already complete without it.
     private func loadLinkImage(for url: URL) async {
         let provider = LPMetadataProvider()
-        provider.timeout = 8
+        provider.timeout = NativeTimeouts.seconds("ios.share.linkPreview", default: 8)
         self.linkMetadataProvider = provider
         defer { self.linkMetadataProvider = nil }
         guard let metadata = try? await provider.startFetchingMetadata(for: url),
@@ -330,9 +330,10 @@ final class ShareViewController: UIViewController {
             key: UUID().uuidString)
         let data = try JSONEncoder().encode(params)
         let json = String(bytes: data, encoding: .utf8)!
-        let eventData = try JSONEncoder().encode(NodeEventParams(event: "agent.request", payloadjson: json))
-        let nodeEventParams = String(bytes: eventData, encoding: .utf8)!
-        let result = try await gateway.request(method: "node.event", paramsJSON: nodeEventParams, timeoutSeconds: 25)
+        let result = try await gateway.request(
+            method: "node.event",
+            params: ["event": .init("agent.request"), "payloadJSON": .init(json)],
+            timeoutMs: Double(NativeTimeouts.milliseconds("ios.share.send", default: 25000)))
         try ShareSendAdmissionError.requireAccepted(result)
         // Share suggestions point to the main chat, so only sends to that chat are donated to iOS.
         if let addressed {

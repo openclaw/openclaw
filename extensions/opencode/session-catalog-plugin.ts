@@ -4,6 +4,7 @@ import { resolveAcpSessionAvailability } from "openclaw/plugin-sdk/acp-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createSessionCatalogFamily,
@@ -164,7 +165,13 @@ export function registerOpenCodeSessionCatalog(api: OpenClawPluginApi): void {
         listCommand: OPENCODE_SESSIONS_LIST_COMMAND,
         readCommand: OPENCODE_SESSION_READ_COMMAND,
         terminalCommand: OPENCODE_TERMINAL_RESUME_COMMAND,
-        timeoutMs: NODE_TIMEOUT_MS,
+        get timeoutMs() {
+          return resolveTimeoutMs(
+            "plugin.opencode.session-catalog-node",
+            NODE_TIMEOUT_MS,
+            api.config,
+          );
+        },
         maxHosts: MAX_HOSTS,
         maxPageLimit: MAX_PAGE_LIMIT,
         sessionIdPattern: SESSION_ID_PATTERN,

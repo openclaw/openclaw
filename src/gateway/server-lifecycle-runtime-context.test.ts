@@ -15,6 +15,7 @@ it.each(["before", "during"] as const)(
     };
     let context: GatewayRequestContext | undefined = {
       lifecycleRuntime: runtime,
+      getRuntimeConfig: () => ({ gateway: { callTimeoutMs: 45_000 } }),
     } as GatewayRequestContext;
     const wait = createDeferred();
     vi.mocked(runtime.waitForAgent).mockReturnValue(wait.promise);
@@ -28,7 +29,11 @@ it.each(["before", "during"] as const)(
       retryable: true,
     });
     if (when === "during") {
-      expect(runtime.waitForAgent).toHaveBeenCalledOnce();
+      expect(runtime.waitForAgent).toHaveBeenCalledExactlyOnceWith(
+        { runId: "child", timeoutMs: 100 },
+        45_000,
+        undefined,
+      );
       context = undefined;
       wait.resolve();
     }

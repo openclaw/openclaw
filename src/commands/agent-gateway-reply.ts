@@ -10,6 +10,7 @@ import {
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
 import { formatCliJsonFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 
@@ -118,7 +119,7 @@ type YieldFollowUp =
   | { kind: "timeout" }
   | { kind: "disconnected" };
 
-const RESUME_WAIT_SLICE_MS = 10 * 60_000;
+const getResumeWaitSliceMs = () => resolveTimeoutMs("commands.resume-wait-slice", 10 * 60_000);
 
 function resumedRunPayloads(run: Record<string, unknown>): AgentReplyPayloads | undefined {
   if (Array.isArray(run.payloads) && run.payloads.length > 0) {
@@ -295,7 +296,7 @@ export function createYieldFollower(params: {
                 resumeRunId = runId;
                 resumedOnce = true;
               }
-              run = await readResumed(RESUME_WAIT_SLICE_MS);
+              run = await readResumed(getResumeWaitSliceMs());
             } else if (
               run.status === "ok" &&
               !asked.has(runId) &&
@@ -303,7 +304,7 @@ export function createYieldFollower(params: {
             ) {
               resumeRunId = runId;
               resumedOnce = true;
-              run = await readResumed(RESUME_WAIT_SLICE_MS);
+              run = await readResumed(getResumeWaitSliceMs());
             } else if (run.status === "error" && run.stopReason === "rpc") {
               done.resolve({ kind: "stopped" });
               return;

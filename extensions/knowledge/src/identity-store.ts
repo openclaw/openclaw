@@ -1,6 +1,7 @@
 import { constants, closeSync, lstatSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -252,7 +253,9 @@ export class SqliteIdentityStore implements IdentityStore {
       throw unavailable();
     }
     const db = observeSqliteConnection(
-      openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS }),
+      openNodeSqliteDatabase(this.filename, {
+        timeout: resolveTimeoutMs("database.sqlite.busy", BUSY_TIMEOUT_MS),
+      }),
     );
     let verifiedIdentity: { dev: number; ino: number } | undefined;
     this.activeDepth += 1;

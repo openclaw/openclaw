@@ -55,6 +55,7 @@ export function createGithubCopilotDynamicModelHooks() {
   ) {
     const { resolveCopilotRuntimeAuth } = await import("./register.runtime.js");
     const { apiKey: copilotApiToken, baseUrl } = await resolveCopilotRuntimeAuth({
+      config: ctx.config,
       githubToken: auth.githubToken,
       env: ctx.env,
       githubDomain: resolveGithubCopilotDomain({
@@ -76,7 +77,8 @@ export function createGithubCopilotDynamicModelHooks() {
         copilotApiToken,
         headers["Copilot-Integration-Id"],
       ],
-      load: async () => await fetchCopilotModelCatalog({ copilotApiToken, baseUrl, headers }),
+      load: async () =>
+        await fetchCopilotModelCatalog({ copilotApiToken, baseUrl, headers, config: ctx.config }),
     });
     return { baseUrl, models };
   }

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assertManagedGatewayArtifactPublication } from "../cli/update-cli/update-command-service-revalidation.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   findPinnedGatewayReleaseEntry,
   gatewayServiceCommandOverlapsPhysicalInstallation,
@@ -112,7 +113,7 @@ export async function assertNoLiveSlotSibling(slot: string, env: NodeJS.ProcessE
   await assertManagedGatewayArtifactPublication({
     roots: [slot],
     env,
-    timeoutMs: 10_000,
+    timeoutMs: resolveTimeoutMs("update.serving-release.assert-no-live-slot-sibling", 10_000),
     assertCurrent: () => {},
     updateInstallKind: "unknown",
     shouldRestart: false,

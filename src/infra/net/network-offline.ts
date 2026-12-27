@@ -1,11 +1,12 @@
 import type { LookupAddress } from "node:dns";
 import { Resolver, lookup as systemLookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { fetchWithSsrFGuard, withTrustedEnvProxyGuardedFetchMode } from "./fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "./proxy-env.js";
 import { isBlockedHostnameOrIp, isPrivateIpAddress } from "./ssrf.js";
 
-const ANSWER_TIMEOUT_MS = 3_000;
+const getAnswerTimeoutMs = () => resolveTimeoutMs("infra.network-offline.answer", 3_000);
 const VPN_ADDRESSES = { allowRfc2544BenchmarkRange: true, allowIpv6UniqueLocalRange: true };
 const VPN_PLACEHOLDERS = { allowRfc2544BenchmarkRange: true };
 const INDEPENDENT_SITES = ["https://docs.openclaw.ai", "https://github.com"];
@@ -13,8 +14,8 @@ const INDEPENDENT_SITES = ["https://docs.openclaw.ai", "https://github.com"];
 const pendingSystemLookups = new Map<string, Promise<LookupAddress[]>>();
 
 async function lookupWithoutWorkerThread(host: string): Promise<LookupAddress[]> {
-  const resolver = new Resolver({ timeout: ANSWER_TIMEOUT_MS, tries: 1 });
-  const deadline = setTimeout(() => resolver.cancel(), ANSWER_TIMEOUT_MS);
+  const resolver = new Resolver({ timeout: getAnswerTimeoutMs(), tries: 1 });
+  const deadline = setTimeout(() => resolver.cancel(), getAnswerTimeoutMs());
   try {
     const [v4, v6] = await Promise.all([
       resolver.resolve4(host).catch(() => []),
@@ -39,7 +40,7 @@ async function lookupModelHost(host: string): Promise<LookupAddress[]> {
   }
   let deadline: NodeJS.Timeout | undefined;
   const unanswered = new Promise<LookupAddress[]>((resolve) => {
-    deadline = setTimeout(resolve, ANSWER_TIMEOUT_MS, []);
+    deadline = setTimeout(resolve, getAnswerTimeoutMs(), []);
   });
   return await Promise.race([system, unanswered]).finally(() => clearTimeout(deadline));
 }
@@ -56,7 +57,7 @@ async function answers(
   const request = {
     url,
     init: { method: "HEAD" },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(getAnswerTimeoutMs())]),
     maxRedirects: 0,
     policy: VPN_ADDRESSES,
     lookupFn,

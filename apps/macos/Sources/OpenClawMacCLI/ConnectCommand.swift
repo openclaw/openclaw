@@ -20,8 +20,8 @@ struct ConnectOptions {
     var scopesAreExplicit: Bool = false
     var help: Bool = false
 
-    static func parse(_ args: [String]) -> ConnectOptions {
-        var opts = ConnectOptions()
+    static func parse(_ args: [String], defaultTimeoutMs: Int = 15000) -> ConnectOptions {
+        var opts = ConnectOptions(timeoutMs: defaultTimeoutMs)
         let flagHandlers: [String: (inout ConnectOptions) -> Void] = [
             "-h": { $0.help = true },
             "--help": { $0.help = true },
@@ -98,8 +98,8 @@ actor SnapshotStore {
     }
 }
 
-func runConnect(_ args: [String], configURL: URL) async {
-    let opts = ConnectOptions.parse(args)
+func runConnect(_ args: [String], configURL: URL, defaultTimeoutMs: Int) async {
+    let opts = ConnectOptions.parse(args, defaultTimeoutMs: defaultTimeoutMs)
     if opts.help {
         print("""
         openclaw-mac connect

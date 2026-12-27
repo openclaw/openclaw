@@ -54,10 +54,11 @@ async function configure(
   prompts: Parameters<typeof createTestWizardPrompter>[0],
   feishu?: Record<string, unknown>,
   options?: Parameters<typeof feishuConfigure>[0]["options"],
+  timeouts?: Record<string, number>,
 ) {
   const result = await runSetupWizardConfigure({
     configure: feishuConfigure,
-    cfg: feishu ? withFeishu(feishu) : {},
+    cfg: { ...(feishu ? withFeishu(feishu) : {}), ...(timeouts ? { timeouts } : {}) },
     prompter: createTestWizardPrompter(prompts),
     runtime: createNonExitingRuntimeEnv(),
     options,
@@ -122,7 +123,7 @@ describe("feishu setup wizard", () => {
       expect(result).toEqual({ ...expected, enabled: true, groupPolicy: "allowlist" });
     } else {
       if (scan) {
-        expect(init).toHaveBeenCalledWith("feishu");
+        expect(init).toHaveBeenCalledWith("feishu", {});
       } else {
         expect(init).not.toHaveBeenCalled();
       }
@@ -144,16 +145,23 @@ describe("feishu setup wizard", () => {
       result: { ...credentials("cli_lark", "secret_lark"), domain: "lark", openId: "ou_owner" },
     });
     const beforePersistentEffect = vi.fn(async () => {});
-    const result = await configure(scanPrompts("lark", "open"), undefined, {
-      beforePersistentEffect,
-    });
-    expect(init).toHaveBeenCalledWith("lark");
-    expect(begin).toHaveBeenCalledWith("lark");
+    const timeouts = { "plugin.feishu.app-registration": 600 };
+    const result = await configure(
+      scanPrompts("lark", "open"),
+      undefined,
+      {
+        beforePersistentEffect,
+      },
+      timeouts,
+    );
+    expect(init).toHaveBeenCalledWith("lark", { timeouts });
+    expect(begin).toHaveBeenCalledWith("lark", { timeouts });
     expect(beforePersistentEffect).toHaveBeenCalledTimes(1);
     expect(beforePersistentEffect.mock.invocationCallOrder[0]).toBeLessThan(
       begin.mock.invocationCallOrder[0]!,
     );
     expect(poll.mock.calls.at(0)?.[0]).toMatchObject({
+      cfg: { timeouts },
       deviceCode: "device-code",
       initialDomain: "lark",
       tp: "ob_cli_app",
@@ -175,7 +183,7 @@ describe("feishu setup wizard", () => {
     await expect(configure(scanPrompts(), undefined, { beforePersistentEffect })).rejects.toBe(
       guardError,
     );
-    expect(init).toHaveBeenCalledWith("feishu");
+    expect(init).toHaveBeenCalledWith("feishu", {});
     expect(beforePersistentEffect).toHaveBeenCalledTimes(1);
     expect(begin).not.toHaveBeenCalled();
     expect(poll).not.toHaveBeenCalled();

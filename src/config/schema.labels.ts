@@ -20,6 +20,8 @@ import { STORAGE_FIELD_LABELS } from "./zod-schema.storage.js";
 import { TELEMETRY_FIELD_LABELS } from "./zod-schema.telemetry.js";
 
 export const FIELD_LABELS: Record<string, string> = {
+  timeouts: "Operation Timeouts",
+  "timeouts.*": "Timeout (ms)",
   repositoryBranchPrefix: "Repository Branch Prefix",
   ...META_FIELD_LABELS,
   ...BROWSER_FIELD_LABELS,
@@ -511,6 +513,8 @@ export const FIELD_LABELS: Record<string, string> = {
   ...SESSION_FIELD_LABELS,
   cron: "Automations",
   "cron.enabled": "Automations Enabled",
+  "cron.jobTimeoutMs": "Default Job Timeout (ms)",
+  "cron.agentTurnTimeoutMs": "Default Agent Turn Timeout (ms)",
   "cron.defaultTools": "Automation Default Tools",
   "cron.skipMissedJobs": "Skip Missed Recurring Automations",
   "cron.labelResults": "Label Announced Automation Results",

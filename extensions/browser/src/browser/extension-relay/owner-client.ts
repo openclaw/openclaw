@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { extractErrorCode } from "openclaw/plugin-sdk/security-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
@@ -125,11 +126,14 @@ export class RelayOwnerClient {
     try {
       return await new Promise<unknown>((resolve, reject) => {
         this.pending.set(id, { resolve, reject });
-        timer = setTimeout(() => {
-          this.pending.delete(id);
-          reject(new Error("Relay owner response timed out"));
-          this.ws.terminate();
-        }, 15_000).unref();
+        timer = setTimeout(
+          () => {
+            this.pending.delete(id);
+            reject(new Error("Relay owner response timed out"));
+            this.ws.terminate();
+          },
+          resolveTimeoutMs("plugin.browser.relay.owner-response", 15_000),
+        ).unref();
         this.ws.send(JSON.stringify({ id, op, ...fields }));
       });
     } finally {
@@ -290,14 +294,19 @@ export class RelayOwnerClient {
   }
 }
 
-export async function readServingRelayStatus(port: number, profile: string, token: string) {
+export async function readServingRelayStatus(
+  port: number,
+  profile: string,
+  token: string,
+  cfg?: Parameters<typeof resolveTimeoutMs>[2],
+) {
   let client: RelayOwnerClient | undefined;
   try {
     client = await RelayOwnerClient.connect({
       port,
       profile,
       token,
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(resolveTimeoutMs("plugin.browser.relay.owner-status", 5000, cfg)),
     });
     return await client.status();
   } catch (error) {

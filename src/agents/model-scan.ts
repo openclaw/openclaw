@@ -17,6 +17,7 @@ import {
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import pMap from "p-map";
 import { Type } from "typebox";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import "../llm/ai-transport-host.js";
@@ -282,7 +283,10 @@ export async function scanOpenRouterModels(
     );
   }
 
-  const timeoutMs = resolveTimerTimeoutMs(options.timeoutMs, DEFAULT_TIMEOUT_MS);
+  const timeoutMs = resolveTimerTimeoutMs(
+    options.timeoutMs,
+    resolveTimeoutMs("agents.model-scan", DEFAULT_TIMEOUT_MS),
+  );
   const concurrency = Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY));
   const minParamB = Math.max(0, Math.floor(options.minParamB ?? 0));
   const maxAgeDays = Math.max(0, Math.floor(options.maxAgeDays ?? 0));

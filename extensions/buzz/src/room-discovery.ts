@@ -1,4 +1,5 @@
 import type { Event, Filter, Relay } from "nostr-tools";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isNewerBuzzRevision } from "./event-order.js";
 import { connectAuthenticatedBuzzRelaySession, parseBuzzAuthTag } from "./relay-auth.js";
 import { queryBuzzRelaySnapshot } from "./relay-subscription.js";
@@ -6,7 +7,6 @@ import { BUZZ_ROOM_MEMBERSHIP_KIND, parseBuzzRoomMembershipEvent } from "./room-
 import { decodeBuzzPrivateKey, resolveBuzzPublicKey } from "./types.js";
 
 const METADATA_KIND = 39000;
-const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
 
 export type BuzzDiscoveredRoom = {
   id: string;
@@ -48,7 +48,7 @@ export async function discoverBuzzRoomsOnRelay(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<BuzzDiscoveredRoom[]> {
-  const timeoutMs = params.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+  const timeoutMs = params.timeoutMs ?? resolveTimeoutMs("plugin.buzz.room-discovery", 10_000);
   const membershipEvents = await queryRelay({
     relay: params.relay,
     filter: {
@@ -130,7 +130,7 @@ export async function discoverBuzzRooms(params: {
 }): Promise<BuzzDiscoveredRoom[]> {
   const secretKey = decodeBuzzPrivateKey(params.privateKey);
   const publicKey = resolveBuzzPublicKey(params.privateKey);
-  const timeoutMs = params.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+  const timeoutMs = params.timeoutMs ?? resolveTimeoutMs("plugin.buzz.room-discovery", 10_000);
   const discoveryTimeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = params.signal
     ? AbortSignal.any([params.signal, discoveryTimeoutSignal])

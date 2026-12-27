@@ -8,8 +8,10 @@ vi.mock("./client.js", async (importOriginal) => ({
   createSlackLookupClient: createClient,
 }));
 
+const cfg = { timeouts: { "plugin.slack.web-api.read": 17_500 } };
+
 function resolve(entries: string[]) {
-  return resolveSlackUserAllowlist({ token: "lookup-fixture", entries });
+  return resolveSlackUserAllowlist({ token: "lookup-fixture", entries, cfg });
 }
 
 function member(
@@ -57,7 +59,7 @@ it.each([
           }
         : { input, resolved: false },
     ]);
-    expect(createClient).toHaveBeenCalledExactlyOnceWith("lookup-fixture");
+    expect(createClient).toHaveBeenCalledExactlyOnceWith("lookup-fixture", { cfg });
   },
 );
 

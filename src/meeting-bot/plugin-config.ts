@@ -3,6 +3,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   buildMeetingConfigAudioCommands,
   resolveMeetingChromeConfig,
@@ -82,7 +83,7 @@ export function createMeetingPluginConfigSchema(options: {
       defaultMode: resolveMode(raw.defaultMode),
       chrome: resolveMeetingChromeConfig(chrome, {
         resolveAudioFormat: () => resolveAudioFormat(chrome.audioFormat),
-        waitForInCallMs: 60_000,
+        waitForInCallMs: resolveTimeoutMs("meeting-bot.plugin-config.wait-for-in-call", 60_000),
       }),
       chromeNode: { node: normalizeOptionalString(chromeNode.node) },
       realtime: resolveMeetingRealtimeConfig(realtime, {

@@ -28,6 +28,7 @@ import {
   readGatewayDispatchConfigWithShellEnvFallback,
 } from "../config/gateway-dispatch-config.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   callGateway,
@@ -551,7 +552,12 @@ async function agentViaGatewayCommand(
               runId: abortRunId,
               ...(abortAgentId ? { agentId: abortAgentId } : {}),
             },
-            { timeoutMs: GATEWAY_ABORT_REQUEST_TIMEOUT_MS },
+            {
+              timeoutMs: resolveTimeoutMs(
+                "commands.agent-via-gateway.gateway-abort-request",
+                GATEWAY_ABORT_REQUEST_TIMEOUT_MS,
+              ),
+            },
           );
           if (isConfirmedChatAbortResponseForRun(abortResponse, abortRunId)) {
             return true;

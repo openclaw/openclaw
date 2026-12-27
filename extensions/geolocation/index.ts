@@ -53,6 +53,7 @@ export default definePluginEntry({
     const store = createGeolocationDatabaseStore({
       stateDir: resolveStateDir(),
       settings,
+      config: api.config,
       fetchImpl: fetch,
       logger: api.logger,
     });

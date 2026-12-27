@@ -11,7 +11,7 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
-import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictFiniteNumber, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
@@ -299,6 +299,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
+      cfg: options.cfg,
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
       revoke: inbound.revision?.message === null,
@@ -624,14 +625,17 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     await durableInboundMonitor.stop();
   };
   const drainInboundBeforeSocketCloseWithTimeout = async () => {
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.whatsapp.inbound-close-drain",
+      INBOUND_CLOSE_DRAIN_TIMEOUT_MS,
+      options.cfg,
+    );
     try {
       await raceWithTimeout(
         drainInboundBeforeSocketClose(),
-        INBOUND_CLOSE_DRAIN_TIMEOUT_MS,
+        timeoutMs,
         () => {
-          throw new Error(
-            `Timed out draining WhatsApp inbound debounce after ${INBOUND_CLOSE_DRAIN_TIMEOUT_MS}ms`,
-          );
+          throw new Error(`Timed out draining WhatsApp inbound debounce after ${timeoutMs}ms`);
         },
         { ref: false },
       );

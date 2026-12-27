@@ -4,11 +4,12 @@ import {
   embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
-  CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexInterruptTimeoutMs,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
@@ -98,6 +99,7 @@ type CodexWarmThreadReuseResult =
   | { kind: "resume"; prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult };
 
 type CodexLiveThreadReleaseParams = {
+  config?: CodexStartOrResumeThreadParams["params"]["config"];
   client: CodexAppServerClient;
   abandonClient?: () => Promise<void>;
   lifecycleTiming: CodexThreadLifecycleTimingTracker;
@@ -133,7 +135,7 @@ export async function releaseCodexConsumedLiveThread(
   const released = await options.lifecycleTiming.measure("retained-thread-unsubscribe", () =>
     unsubscribeCodexThreadBestEffort(options.client, {
       threadId: options.threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+      timeoutMs: resolveCodexUnsubscribeTimeoutMs(options.config),
       assertCurrent: options.assertCurrent,
       withCurrent: options.withCurrent,
     }),
@@ -255,7 +257,11 @@ export async function releaseCodexBoundLiveThread(
     options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
       raceWithTimeout(
         shutdown,
-        CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
+        resolveTimeoutMs(
+          "plugin.codex.thread.unload-confirmation",
+          CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
+          options.config,
+        ),
         () => {
           embeddedAgentLog.debug("codex app-server retired writer shutdown timed out", {
             lastObservation: retired.getCloseError()
@@ -321,7 +327,7 @@ export async function releaseCodexBoundLiveThread(
       !isCodexAppServerLiveThreadClaimed(client, options.threadId) &&
       isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId)
     ) {
-      const deadline = AbortSignal.timeout(CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS);
+      const deadline = AbortSignal.timeout(resolveCodexInterruptTimeoutMs(options.config));
       const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
       try {
         await options.lifecycleTiming.measure("background-thread-cleanup", () =>
@@ -416,7 +422,7 @@ export async function releaseCodexBoundLiveThread(
           Promise.race([
             threadClosed,
             new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS);
+              timer = setTimeout(resolve, resolveCodexUnsubscribeTimeoutMs(options.config));
             }),
           ]),
           options.signal,

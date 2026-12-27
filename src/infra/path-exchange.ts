@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "./errors.js";
 
 export type PathExchangeResult =
@@ -73,7 +74,11 @@ function runExchangeTool(route: ExchangeRoute): Promise<string | undefined> {
       execFile(
         route.file,
         route.args,
-        { timeout: EXCHANGE_TOOL_TIMEOUT_MS, killSignal: "SIGKILL", env: {} },
+        {
+          timeout: resolveTimeoutMs("infra.exchange-tool", EXCHANGE_TOOL_TIMEOUT_MS),
+          killSignal: "SIGKILL",
+          env: {},
+        },
         (error, _stdout, stderr) => {
           const said = stderr.trim().split("\n").at(-1)?.slice(0, 200);
           const code = typeof error?.code === "number" ? `exit ${error.code}` : error?.code;

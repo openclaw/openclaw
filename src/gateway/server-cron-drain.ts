@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { waitForActiveCronJobs } from "../cron/active-jobs.js";
 import {
   CronJobConfigRevisionConflictError,
@@ -13,7 +14,8 @@ import type { getChildLogger } from "../logging.js";
 import { type createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
 import { measureGatewayCloseStep } from "./restart-trace.js";
 
-const CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS = 10_000;
+const getCronActiveRunShutdownDrainMs = () =>
+  resolveTimeoutMs("gateway.cron-active-run-shutdown-drain", 10_000);
 
 export async function drainGatewayCron(params: {
   settlements: readonly Promise<unknown>[];
@@ -22,10 +24,10 @@ export async function drainGatewayCron(params: {
   const abortedRuns = abortActiveCronTaskRuns();
   const [activeRunDrain, activeJobDrain, settlements] = await Promise.all([
     measureGatewayCloseStep("restart.close.cron-active-runs", () =>
-      waitForActiveCronTaskRuns(CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS),
+      waitForActiveCronTaskRuns(getCronActiveRunShutdownDrainMs()),
     ),
     measureGatewayCloseStep("restart.close.cron-active-jobs", () =>
-      waitForActiveCronJobs(CRON_ACTIVE_RUN_SHUTDOWN_DRAIN_MS),
+      waitForActiveCronJobs(getCronActiveRunShutdownDrainMs()),
     ),
     Promise.allSettled(
       params.settlements.map((settlement, index) =>

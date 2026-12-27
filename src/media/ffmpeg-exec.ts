@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { runExec, type RunExecOptions } from "../process/exec.js";
 import {
@@ -50,7 +51,10 @@ export async function runFfprobe(args: string[], options?: MediaExecOptions): Pr
   const { stdout } = await runExec(
     requireSystemBin("ffprobe"),
     args,
-    resolveExecOptions(MEDIA_FFPROBE_TIMEOUT_MS, options),
+    resolveExecOptions(
+      resolveTimeoutMs("media.ffmpeg-limits.media-ffprobe", MEDIA_FFPROBE_TIMEOUT_MS),
+      options,
+    ),
   );
   return stdout;
 }
@@ -59,7 +63,10 @@ export async function runFfmpeg(args: string[], options?: MediaExecOptions): Pro
   const { stdout } = await runExec(
     resolveFfmpegBin(),
     args,
-    resolveExecOptions(MEDIA_FFMPEG_TIMEOUT_MS, options),
+    resolveExecOptions(
+      resolveTimeoutMs("media.ffmpeg-limits.media-ffmpeg", MEDIA_FFMPEG_TIMEOUT_MS),
+      options,
+    ),
   );
   return stdout;
 }

@@ -1,4 +1,5 @@
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   beginMcpLoopbackToolCallCapture,
   clearMcpLoopbackToolCallCapture,
@@ -590,7 +591,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         return;
       }
       const captureBecameIdle = await waitForMcpLoopbackToolCallCaptureIdle(gatewayCaptureKey, {
-        timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
+        timeoutMs: resolveTimeoutMs(
+          "agents.cli-mcp-delivery-drain-grace",
+          CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
+        ),
       });
       if (captureBecameIdle) {
         return;

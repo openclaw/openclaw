@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import { writeStableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isApprovalNotFoundError } from "../../infra/approval-errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -539,7 +540,10 @@ async function requestNativeHookRelayPermissionApproval(
   request: NativeHookRelayPermissionApprovalRequest,
   approvalHost?: NativeHookRelayRegistration["approvalHost"],
 ): Promise<NativeHookRelayPermissionApprovalResult> {
-  const timeoutMs = DEFAULT_PERMISSION_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutMs(
+    "agents.native-hook-relay-permissions.permission",
+    DEFAULT_PERMISSION_TIMEOUT_MS,
+  );
   const approvalRequest = {
     ...formatNativeHookRelayApprovalPresentation(request),
     severity: "warning" as const,

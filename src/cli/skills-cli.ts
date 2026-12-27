@@ -4,6 +4,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { listAgentIds } from "../agents/agent-scope.js";
 import { captureRuntimeConfigAsyncReader, readBestEffortConfig } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { CLAWHUB_TRUST_ERROR_CODE } from "../infra/clawhub-install-trust.js";
 import {
   CLAWHUB_SKILLS_SH_REF_PREFIX,
@@ -80,7 +81,7 @@ async function refreshLocalGatewaySkills(
       config: target.config,
       method: "skills.status",
       params: { agentId, refresh: true },
-      timeoutMs: GATEWAY_SKILLS_REFRESH_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("cli.skills.refresh", GATEWAY_SKILLS_REFRESH_TIMEOUT_MS),
     });
   } catch (error) {
     skillInstallLogger.warn(

@@ -149,6 +149,7 @@ async function downloadMSTeamsBotFrameworkAttachment(
     info = await readProviderJsonResponse<BotFrameworkAttachmentInfo>(
       infoResponse,
       "msteams botFramework attachmentInfo",
+      { chunkTimeoutMs: params.deadline?.chunkTimeoutMs },
     );
   } catch (err) {
     request.logger?.warn?.("msteams botFramework attachmentInfo parse failed", {

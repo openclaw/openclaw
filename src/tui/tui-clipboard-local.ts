@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   detectImageMimeFromMagicBytes,
   normalizeTuiImageMimeType,
@@ -319,7 +320,9 @@ export async function readLocalClipboardImage(options?: {
   const platform = options?.platform ?? process.platform;
   const env = options?.env ?? process.env;
   const maxBytes = options?.maxBytes ?? TUI_IMAGE_ATTACH_MAX_BYTES;
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_CLIPBOARD_TIMEOUT_MS;
+  const timeoutMs =
+    options?.timeoutMs ??
+    resolveTimeoutMs("tui.tui-clipboard-local.clipboard", DEFAULT_CLIPBOARD_TIMEOUT_MS);
   const execFile = options?.execFile ?? defaultExecClipboardFile;
 
   if (platform === "darwin") {

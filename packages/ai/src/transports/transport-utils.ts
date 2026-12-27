@@ -1,5 +1,6 @@
 import type { Model, ModelRequestHeaders } from "@openclaw/llm-core";
 import { consumeResponseBytes } from "@openclaw/normalization-core";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { raceWithTimeout } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
 export { redactIdentifier, sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -53,7 +54,6 @@ export function isCodeModeModelVisibleToolName(
 }
 
 const PROVIDER_ERROR_BODY_MAX_BYTES = 8 * 1024;
-const PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS = 10_000;
 
 export async function readProviderErrorSnippet(
   response: Response,
@@ -63,6 +63,7 @@ export async function readProviderErrorSnippet(
   if (!reader) {
     return undefined;
   }
+  const idleTimeoutMs = resolvePackageTimeoutMs("ai.provider-error-body-idle", 10_000);
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   let truncated = false;
@@ -71,9 +72,9 @@ export async function readProviderErrorSnippet(
       maxBytes: PROVIDER_ERROR_BODY_MAX_BYTES,
       stopAtLimit: true,
       read: () =>
-        raceWithTimeout(reader.read(), PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS, () => {
+        raceWithTimeout(reader.read(), idleTimeoutMs, () => {
           throw new Error(
-            `${provider} error response stalled: no data received for ${PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS}ms`,
+            `${provider} error response stalled: no data received for ${idleTimeoutMs}ms`,
           );
         }),
       onChunk: (chunk) => chunks.push(chunk),

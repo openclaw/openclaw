@@ -7,6 +7,7 @@ import {
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
 import {
   collectCodexSafeDenyRequiredDisabledFeatures,
@@ -194,7 +195,14 @@ export async function prepareCodexThreadRequestContext(
               ? "openai"
               : params.params.provider),
         client: params.client,
-        timeoutMs: Math.min(params.appServer.requestTimeoutMs, 2500),
+        timeoutMs: Math.min(
+          params.appServer.requestTimeoutMs,
+          resolveTimeoutMs(
+            "plugin.codex.ultrafast.service-tier-probe",
+            2_500,
+            params.params.config,
+          ),
+        ),
         signal: params.signal ?? new AbortController().signal,
         assertCurrent: options.assertCurrent,
         config: params.params.config,

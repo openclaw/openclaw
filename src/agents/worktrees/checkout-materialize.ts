@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
 import {
   GIT_TIMEOUT_MS,
@@ -182,7 +183,7 @@ export async function materializeManagedWorktree(
     const workers = await git.run(params.destination, ["config", "--get", "checkout.workers"], {
       ...lookupOptions,
       input: undefined,
-      timeoutMs: GIT_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("infra.git-exec.git", GIT_TIMEOUT_MS),
       noOutputTimeoutMs: undefined,
     });
     if (workers.code !== 0 && (workers.code !== 1 || workers.termination !== "exit")) {
@@ -205,7 +206,9 @@ export async function materializeManagedWorktree(
         waitForExit: params.executionTimeoutMs === undefined,
         timeoutMs: params.executionTimeoutMs ?? options.timeoutMs,
         noOutputTimeoutMs:
-          params.executionTimeoutMs === undefined ? WORKTREE_CHECKOUT_TIMEOUT_MS : undefined,
+          params.executionTimeoutMs === undefined
+            ? resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS)
+            : undefined,
       },
     );
     if (result.code === 0 && params.resetIndexTo) {
@@ -294,7 +297,7 @@ export async function prepareClonedWorktreeIndex(
     withWorktreeGitConfig(params.destination, params.sourceOnly === true, gitOptions, (git) =>
       git.require(params.destination, ["update-index", "--refresh"], {
         ...gitOptions,
-        timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
         ...params.checkoutBudget,
       }),
     ),

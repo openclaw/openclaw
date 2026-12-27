@@ -16,6 +16,7 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
@@ -48,7 +49,14 @@ async function answersStarted(host: string, port: number): Promise<boolean> {
   for (const request of [httpRequest, httpsRequest]) {
     const started = await new Promise<boolean | undefined>((resolve) => {
       const req = request(
-        { host, port, path: "/startupz", agent: false, rejectUnauthorized: false, timeout: 2_000 },
+        {
+          host,
+          port,
+          path: "/startupz",
+          agent: false,
+          rejectUnauthorized: false,
+          timeout: resolveTimeoutMs("update.cli-system-service", 2_000),
+        },
         (res) =>
           void text(res)
             .then((body) => res.statusCode === 200 && JSON.parse(body).status === "started")
@@ -153,7 +161,10 @@ export async function updateSystemServicePackage(
   root: string,
   unit: SystemdServiceAccountMismatch,
 ): Promise<void> {
-  const deadline = Date.now() + (parseUpdateTimeoutMs(opts.timeout) ?? PREPARE_DEADLINE_MS);
+  const deadline =
+    Date.now() +
+    (parseUpdateTimeoutMs(opts.timeout) ??
+      resolveTimeoutMs("update.prepare-deadline", PREPARE_DEADLINE_MS));
   const remaining = () => {
     const timeoutMs = deadline - Date.now();
     if (timeoutMs <= 0) {

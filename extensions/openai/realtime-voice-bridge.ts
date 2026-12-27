@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceSessionConnection,
@@ -108,7 +109,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       },
       maxReconnectAttempts: 5,
       reconnectDelayMs: 1000,
-      connectTimeoutMs: 10_000,
+      connectTimeoutMs: resolveTimeoutMs("plugin.openai.voice-connect", 10_000),
     });
   }
 

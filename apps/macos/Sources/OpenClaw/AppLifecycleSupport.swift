@@ -136,7 +136,7 @@ final class SparkleUpdaterController: NSObject, UpdaterProviding {
             guard let data = try? await GatewayConnection.shared.request(
                 method: "update.status",
                 params: nil,
-                timeoutMs: 5000),
+                timeoutMs: AppTimeouts.rpc("macos.update.status", default: 5000)),
                 let response = try? JSONDecoder().decode(UpdateStatusResponse.self, from: data)
             else { return nil }
             return OpenClawConfigFile.normalizedGatewayUpdateChannel(response.effectiveChannel)

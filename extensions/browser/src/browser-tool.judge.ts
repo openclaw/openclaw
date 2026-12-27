@@ -1,4 +1,5 @@
 import type { DecisionQuestionV2, DecisionRuntimeV2 } from "openclaw/plugin-sdk/decisions";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { wrapBrowserExternalText } from "./browser-tool.snapshot.js";
 import { browserPageText } from "./browser/client-actions.js";
 
@@ -55,6 +56,8 @@ export async function judgeBrowserPage(params: {
   profile?: string;
   agentId: string;
   decisions: DecisionRuntimeV2;
+  cfg?: Parameters<typeof resolveTimeoutMs>[2];
+  timeoutMs?: number;
   signal?: AbortSignal;
 }) {
   const signal = params.signal ?? new AbortController().signal;
@@ -81,7 +84,8 @@ export async function judgeBrowserPage(params: {
           agentId: params.agentId,
           purpose: "browser.judge",
           rubricVersion: "browser-page-blockers-v1",
-          timeoutMs: 30_000,
+          timeoutMs:
+            params.timeoutMs ?? resolveTimeoutMs("plugin.browser.judge", 30_000, params.cfg),
           signal,
         },
       )

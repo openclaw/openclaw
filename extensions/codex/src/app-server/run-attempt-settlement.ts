@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { TURN_FINALIZE_DRAIN_ABORT_GRACE_MS } from "./attempt-timeouts.js";
 import { readCodexNativeModelContext } from "./native-model-context.js";
 import { readCodexRetainedBackgroundCommands } from "./native-process-authority.js";
@@ -37,12 +38,19 @@ export async function beginCodexAttemptSettlement(
     if (settlementPhase !== "active" || drainGraceTimer) {
       return;
     }
-    drainGraceTimer = setTimeout(() => {
-      settlementPhase = "expired";
-      resourceState.nativeSettlementExpired = true;
-      nativeModelContextRead.abort();
-      drainGraceElapsed.resolve();
-    }, TURN_FINALIZE_DRAIN_ABORT_GRACE_MS);
+    drainGraceTimer = setTimeout(
+      () => {
+        settlementPhase = "expired";
+        resourceState.nativeSettlementExpired = true;
+        nativeModelContextRead.abort();
+        drainGraceElapsed.resolve();
+      },
+      resolveTimeoutMs(
+        "plugin.codex.turn.settlement-abort-grace",
+        TURN_FINALIZE_DRAIN_ABORT_GRACE_MS,
+        params.config,
+      ),
+    );
     drainGraceTimer.unref?.();
   };
   const abortListener = addAbortListener(runAbortController.signal, () => {
