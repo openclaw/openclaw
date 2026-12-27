@@ -408,6 +408,37 @@ it.each([
   },
 );
 
+it.each([
+  ["zai", "glm-5.2"],
+  ["xiaomi", "mimo-v2.5"],
+] as const)(
+  "keeps configured keys on a partial thinking copy for %s/%s",
+  async (providerId, id) => {
+    const configured = { type: "enabled", clear_thinking: false };
+    const { send } = captureConfiguredClear(providerId, id, "high", configured);
+    const original = await send();
+    expect(original).toMatchObject({ reasoning_effort: null, thinking: configured });
+    for (const deep of [false, true]) {
+      const partial = await send((body) => {
+        assert(body && typeof body === "object");
+        const copy = { ...body, thinking: { type: "enabled" } };
+        return deep ? Promise.resolve(structuredClone(copy)) : copy;
+      });
+      expect(partial).toEqual(original);
+      const full = await send((body) => {
+        assert(body && typeof body === "object");
+        return { ...body, thinking: { ...configured, clear_thinking: true } };
+      });
+      expect(full).toMatchObject({
+        reasoning_effort: null,
+        thinking: { ...configured, clear_thinking: true },
+      });
+      expect(configured.clear_thinking).toBe(false);
+      expect(await send()).toEqual(original);
+    }
+  },
+);
+
 it("validates edits to a shared thinking object like edits to a deep copy", async () => {
   const { send, configured } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const separate = await send((body) => {

@@ -59,6 +59,12 @@ export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
+function retainsConfiguredKeys(configured: object, copy: Record<string, unknown>) {
+  // Only a full copy can carry edits. A partial replacement must not drop
+  // configured settings by inheriting the original object's identity.
+  return Object.keys(configured).every((key) => Object.hasOwn(copy, key));
+}
+
 function prepareCopiedClear(
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
@@ -97,7 +103,8 @@ function prepareCopiedClear(
       merged.thinking === issued &&
       returnedThinking &&
       returnedThinking !== issued &&
-      returnedThinking.type === issued.type
+      returnedThinking.type === issued.type &&
+      retainsConfiguredKeys(saved, returnedThinking)
     ) {
       // Register only a request-local copy. Reconciliation can reapply the
       // provider patch without mistaking it for a new thinking mode.
@@ -118,7 +125,7 @@ function prepareCopiedClear(
           option &&
           returned &&
           prior[key] === mergedTemplate[key] &&
-          Object.keys(option).every((name) => Object.hasOwn(returned, name))
+          retainsConfiguredKeys(option, returned)
         ) {
           edited[key] = returned;
         }
