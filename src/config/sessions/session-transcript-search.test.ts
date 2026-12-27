@@ -838,9 +838,7 @@ describe("searchSessionTranscripts", () => {
       ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
         messageEvent(`m${index}`, index === 0 ? "best" : `m${index - 1}`, {
           role: "user",
-          content: [
-            { type: "text", text: index === 0 ? "京都駅で予約しました" : `update ${index}` },
-          ],
+          content: [{ type: "text", text: index === 0 ? "京都駅で切符を 予約" : `予約 ${index}` }],
         }),
       ),
     ] as unknown as TranscriptEvent[]);

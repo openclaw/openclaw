@@ -357,7 +357,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       match: "prefix",
       sessionKeys: [travel.sessionKey],
       recentWindow: true,
-    } as const;
+    } satisfies Partial<SessionTranscriptSearchParams>;
 
     expect(await search("予約", options)).toMatchObject({ hits: [], truncated: true });
     expect(await hitIds("京都駅 予約", options)).toEqual(["travel-hit"]);
