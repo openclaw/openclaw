@@ -249,6 +249,7 @@ export function ProviderCatalog(props: {
         ? ranked()
         : popular(),
   );
+  const counted = () => (needle() ? shown() : providers());
   // First-run discovery keeps Connect as its add-another-account entry point.
   const manageId = (provider: LoginProvider) => props.renderLocal && connectedId(provider);
   const [localSettled, setLocalSettled] = createSignal(false);
@@ -325,8 +326,8 @@ export function ProviderCatalog(props: {
           visible={shown().length > 0}
           fallback={props.loading ? <SettingsLoadingSkeleton rows={2} /> : undefined}
           title={t("modelProviders.catalog.remote")}
-          count={needle() ? shown().length : providers().length}
-          connected={providers().filter(connectedId).length}
+          count={counted().length}
+          connected={counted().filter(connectedId).length}
           query={needle()}
         >
           <PluginCatalogGrid items={shown()}>

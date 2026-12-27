@@ -453,9 +453,27 @@ it("keeps connected providers first in the default and expanded Remote lists", a
     container.querySelector<HTMLButtonElement>(".model-providers__catalog-more")!.click();
     flush();
   };
+  const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+  const filter = (value: string) => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+  };
+  const connectedCount = () =>
+    text(container.querySelector(".model-providers__catalog-heading .settings-status--ok"));
   const connected = ["google", "meta", "openai", "xai", "nonpopular"];
   const popular = [...connected, "anthropic", "openrouter"];
   expect(rows()).toEqual(popular);
+  expect(connectedCount()).toBe("5 connected");
+  filter("anthropic");
+  expect(rows()).toEqual(["anthropic"]);
+  expect(connectedCount()).toBe("");
+  filter("openai");
+  expect(rows()).toEqual(["openai"]);
+  expect(connectedCount()).toBe("1 connected");
+  filter("");
+  expect(rows()).toEqual(popular);
+  expect(connectedCount()).toBe("5 connected");
   toggle();
   expect(rows()).toEqual([...popular, "other", ...ids.slice(8)]);
   toggle();
