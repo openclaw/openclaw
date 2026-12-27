@@ -1,9 +1,6 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
@@ -22,7 +19,6 @@ import {
   type SidebarLayout,
 } from "./sidebar-layout.ts";
 
-const DETAIL_FULL_MESSAGE_MAX_CHARS = 500_000;
 export function renderSidebarRegion(params: SidebarRegionParams) {
   const panelIdPrefix = `chat-panel-${encodeURIComponent(params.presentationId)}`;
   return Object.assign(params, {
@@ -95,7 +91,7 @@ function readSidebarFullMessageScope(state: ChatPageHost, gateway: ApplicationGa
   };
 }
 
-type FullMessageCache = FullMessageScope & {
+export type FullMessageCache = FullMessageScope & {
   load?: SidebarFullMessageLoader;
   messages: Map<string, Awaited<ReturnType<SidebarFullMessageLoader>>>;
 };
@@ -132,65 +128,15 @@ export function createSidebarFullMessageLoader(
     return null;
   }
   const cache = currentFullMessageCache(state, gateway);
-  return (cache.load ??= async ({
-    sessionKey,
-    agentId,
-    messageId,
-    sessionId: requestedSessionId,
-    maxChars: requestedMaxChars,
-  }) => {
-    const client = state.client;
-    if (!client || !state.connected) {
-      return null;
-    }
+  return (cache.load ??= async (request) => {
     const scope = currentFullMessageCache(state, gateway);
-    const maxChars = requestedMaxChars ?? DETAIL_FULL_MESSAGE_MAX_CHARS;
-    const owned =
-      !messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) &&
-      uiConversationMatches(state, scope.sessionKey, sessionKey, agentId, scope.agentId);
-    const sameTranscript = scope.sessionId === scope.displayedSessionId;
-    const sessionId =
-      requestedSessionId ?? (owned && !sameTranscript ? scope.displayedSessionId : undefined);
-    const key =
-      owned &&
-      sameTranscript &&
-      scope.sessionId !== undefined &&
-      (sessionId === undefined || sessionId === scope.sessionId) &&
-      scope.lifecycleRevision !== undefined
-        ? JSON.stringify([messageId, maxChars])
-        : null;
-    const cached = key && scope.messages.get(key);
-    if (cached) {
-      return cached;
-    }
     const ownsConnection = captureChatConnectionOwner(state);
-    const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
-      "chat.message.get",
-      {
-        sessionKey,
-        ...(agentId ? { agentId } : {}),
-        ...(sessionId ? { sessionId } : {}),
-        messageId,
-        maxChars,
-      },
+    const { loadFullMessage } = await import("./chat-full-message.ts");
+    return loadFullMessage(
+      state,
+      scope,
+      () => ownsConnection() && currentFullMessageCache(state, gateway) === scope,
+      request,
     );
-    if (!ownsConnection() || currentFullMessageCache(state, gateway) !== scope) {
-      return null;
-    }
-    const message = asOptionalRecord(result?.message);
-    if (
-      key &&
-      result?.ok &&
-      message &&
-      !asOptionalRecord(message["__openclaw"])?.importedFrom &&
-      asOptionalRecord(message["__openclaw"])?.truncated !== true &&
-      !(message.role === "assistant" && message.stopReason === "error")
-    ) {
-      if (scope.messages.size >= 16) {
-        scope.messages.delete(scope.messages.keys().next().value!);
-      }
-      scope.messages.set(key, result);
-    }
-    return result;
   });
 }

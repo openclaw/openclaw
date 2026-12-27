@@ -3,6 +3,20 @@ import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import type { ChatDisplayFacts } from "../../lib/chat/row-display-facts.ts";
+import { nativeHistoryMessagePosition } from "./chat-history-pagination.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+
+export function savedReplyIdentity(message: unknown) {
+  const row = asNullableRecord(message);
+  const meta = asNullableRecord(row?.["__openclaw"]);
+  const position = nativeHistoryMessagePosition(message);
+  return row?.role === "assistant" &&
+    position &&
+    typeof meta?.id === "string" &&
+    typeof meta.seq === "number"
+    ? JSON.stringify([meta.id, meta.seq, position.source, position.rawSeq])
+    : undefined;
+}
 
 export type AssistantMessageExpansionState =
   | { status: "loading"; revision: number }
@@ -42,9 +56,18 @@ export function resolveFullMessageRecovery(
         }
       : undefined;
   const live = messageId ? options.getAssistantMessageExpansion?.(messageId) : undefined;
-  return messageId && (options.canFetchFullMessage || retained)
-    ? { messageId, state: live?.status === "loaded" ? live : (retained ?? live) }
-    : undefined;
+  const state = live?.status === "loaded" ? live : (retained ?? live);
+  if (state?.status === "loaded" && Array.isArray(state.message)) {
+    const identity = savedReplyIdentity(message);
+    if (
+      !identity ||
+      state.message.length < 2 ||
+      !state.message.every((row) => savedReplyIdentity(row) === identity)
+    ) {
+      return messageId && options.canFetchFullMessage ? { messageId, state: undefined } : undefined;
+    }
+  }
+  return messageId && (options.canFetchFullMessage || retained) ? { messageId, state } : undefined;
 }
 
 export function messageRecoveryKey(agentId: string | undefined, messageId: string): string {
@@ -66,6 +89,11 @@ export function resolveCappedMessageId(message: unknown, role: string): string |
   const metadata = asNullableRecord(record?.["__openclaw"]);
   const messageId = resolveSourceMessageId(message);
   return (normalizeRoleForGrouping(role) === "assistant" ||
+    (metadata?.boundedTail === true &&
+      metadata.reason === "oversized" &&
+      role === "user" &&
+      metadata.id === messageId &&
+      persistedMessageEntryId(message) === messageId) ||
     messageId?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) &&
     !record?.openclawMessageToolMirror &&
     metadata?.truncated === true

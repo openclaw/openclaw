@@ -137,6 +137,7 @@ type SidebarFullMessageRequest = {
   sessionId?: string;
   messageId: string;
   maxChars?: number;
+  source?: unknown;
 };
 
 export type SidebarFullMessageLoader = (
