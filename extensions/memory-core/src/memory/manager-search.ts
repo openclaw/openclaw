@@ -513,7 +513,7 @@ export async function searchKeyword(
       ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
     const sql = mixedOr
       ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
-           ${substrings} LIMIT ${prioritizeCoverage ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
+           ${substrings} LIMIT ?
          )
          SELECT * FROM matches UNION ALL SELECT * FROM substrings
          ORDER BY rank ${rankOrder} NULLS LAST`

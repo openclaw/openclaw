@@ -92,6 +92,15 @@ itWithTrigramFts("counts every query word before promoting mixed-script matches"
   expect(hits.map((hit) => hit.id)).not.toContain("fewer");
 });
 
+itWithTrigramFts("finds a note with two short words behind partial matches", async () => {
+  const search = insertTrigramNotes(createKeywordSearch("trigram").db, [
+    ["private-a", "Private appointment"],
+    ["private-b", "Private appointment"],
+    ["decision", "EU and UK customs paperwork goes to Morgan."],
+  ]);
+  expect(await search("EU UK VAT", 2)).toEqual(["decision", "private-a"]);
+});
+
 itWithTrigramFts("keeps the mixed-script candidate limit when adding a found note", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const notes = [
