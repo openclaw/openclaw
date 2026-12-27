@@ -426,20 +426,19 @@ export function createSessionTranscriptActiveContextReader(
                     .whereRef("event.seq", "=", "active.event_seq")} END`.as("navigation_json"),
                 ])
                 .where("active.session_id", "=", projection.resolved.sessionId)
-                .where((eb) =>
-                  eb.or([
+                .where((eb) => {
+                  const indexed = eb
+                    .selectFrom("transcript_event_identities as indexed")
+                    .select("indexed.seq")
+                    .where("indexed.session_id", "=", projection.resolved.sessionId)
+                    .where("indexed.event_type", "not in", ["custom", "reset", "branch_summary"]);
+                  return eb.or([
                     eb("active.context_eligible", "=", 0),
-                    eb(
-                      "active.event_seq",
-                      "not in",
-                      db
-                        .selectFrom("transcript_event_identities")
-                        .select("seq")
-                        .where("session_id", "=", projection.resolved.sessionId)
-                        .where("event_type", "not in", ["custom", "reset", "branch_summary"]),
-                    ),
-                  ]),
-                )
+                    postgres
+                      ? eb.not(eb.exists(indexed.whereRef("indexed.seq", "=", "active.event_seq")))
+                      : eb("active.event_seq", "not in", indexed),
+                  ]);
+                })
                 .$if(fence !== undefined, (query) =>
                   query.where("active.event_seq", "<", fence!.beforeRawSeq),
                 ),
