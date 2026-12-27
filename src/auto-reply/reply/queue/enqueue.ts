@@ -21,6 +21,7 @@ import {
   retireSessionControllerInput,
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
+import { notifyListeners } from "../../../shared/listeners.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
   capturePendingGroupHistory,
@@ -392,6 +393,13 @@ function applyFollowupQueueOverflow(
       for (const item of dropped) {
         if (item.controllerInput) {
           item.controllerInput.payload = "unbound";
+          const listeners = item.controllerInput.mailbox.replyTakeovers;
+          if (listeners?.size && run.controllerInput) {
+            notifyListeners(listeners, {
+              replaced: item.controllerInput,
+              replacement: run.controllerInput,
+            });
+          }
         }
         item.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
         item.onQueueDisposition?.("queue-cap-old");

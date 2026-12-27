@@ -611,12 +611,17 @@ export type SessionControllerMailboxClaim = {
   personStreakBefore?: number;
 };
 
+export type ReplyTakeover =
+  | { replaced: SessionControllerInput; replacement: SessionControllerInput }
+  | readonly SessionControllerInput[]
+  | undefined;
+
 export type SessionControllerMailbox = {
   readonly key: string;
   readonly owner: SessionControllerEntry;
   clearing?: boolean;
   nextSequence: number;
-  replyTakeovers?: Set<(direct: readonly SessionControllerInput[] | undefined) => void>;
+  replyTakeovers?: Set<(event: ReplyTakeover) => void>;
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;

@@ -29,6 +29,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/goals.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getReplyFromConfig as getSdkReply } from "../plugin-sdk/reply-runtime.js";
@@ -69,12 +70,16 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
-  it.each(["before", "after"] as const)(
-    "continues a Goal when the deleted message was queued %s successor selection",
+  it.each(["before", "after", "replacement"] as const)(
+    "continues a Goal after queued message deletion (%s)",
     async (when) => {
       const runId = randomUUID();
       const { sessionKey } = scope();
-      const queueMessage = async () => {
+      const priorId = randomUUID();
+      if (when === "replacement") {
+        await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
+      }
+      const queueMessage = async (id = runId) => {
         const queued = createDeferred();
         const unsubscribe = onSessionLifecycleEvent((event) => {
           if (event.sessionKey === sessionKey && event.reason === "agent.input.queued") {
@@ -86,16 +91,16 @@ export function registerGoalAutomaticContinuationCases(
         await runInDetachedAsyncContext(() =>
           rpc("chat.send", {
             sessionKey,
-            idempotencyKey: runId,
+            idempotencyKey: id,
             queueMode: "followup",
-            message: "Label the results too",
+            message: id === runId ? "Label the results too" : "Sort the results",
           }),
         );
         await queued.promise;
       };
       runEmbeddedAgent.mockImplementationOnce(async (params) => {
-        if (when === "before") {
-          await queueMessage();
+        if (when !== "after") {
+          await queueMessage(when === "replacement" ? priorId : runId);
         }
         return result(params.sessionId);
       });
@@ -107,8 +112,16 @@ export function registerGoalAutomaticContinuationCases(
         .mockImplementationOnce(async (params) => {
           const enqueued = await select(params);
           hadSuccessor = enqueued;
-          if (when === "after") {
+          if (when !== "before") {
             await queueMessage();
+          }
+          if (when === "replacement") {
+            await vi.waitFor(async () => {
+              expect((await listSessionPendingInputs(scope())).items).toMatchObject([
+                { runId: priorId, state: "cancelled", endCause: "overflow" },
+                { runId, state: "queued" },
+              ]);
+            });
           }
           const response = await runInDetachedAsyncContext(() =>
             rpc("chat.abort", {

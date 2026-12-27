@@ -19,7 +19,10 @@ import {
 } from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
+import type {
+  ReplyTakeover,
+  SessionControllerInput,
+} from "../../sessions/session-controller.contracts.js";
 import {
   runAfterReplyOperationClear,
   type ReplyOperation,
@@ -63,7 +66,7 @@ type ParkedGoal = {
   goalId: string;
   holds: DisposableStack;
   drop: () => void;
-  onTakeover: (inputs: readonly SessionControllerInput[] | undefined) => void;
+  onTakeover: (event: ReplyTakeover) => void;
   settled: Map<string, SettledCommand>;
 };
 
@@ -399,6 +402,12 @@ function parkGoal(
     holds: holds.move(),
     drop: () => dropIfCurrent(parked),
     onTakeover: (direct) => {
+      if (direct && "replaced" in direct) {
+        if (parked.queuedInputs?.has(direct.replaced)) {
+          watchQueuedInputs(parked, [direct.replacement]);
+        }
+        return;
+      }
       if (
         !direct ||
         direct.some(
