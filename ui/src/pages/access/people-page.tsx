@@ -104,6 +104,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let pendingFailure = 0;
   let checksDevices = false;
   let page: HTMLElement | undefined;
+  let pendingRow: HTMLElement | undefined;
   const [pendingFailed, setPendingFailed] = createSignal(false);
   const [viewer, setViewer] = createSignal<"owner" | "member" | null>(null);
   const actionsInFlight = new Set<"invite" | "update">();
@@ -116,6 +117,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       const device = await readPendingDevice(host().bindRequest());
       if (!disposed && lookup > pendingShown) {
         pendingShown = lookup;
+        // The row goes with its button, so a keyboard user moves to the page first.
+        if (!device && pendingRow?.contains(document.activeElement)) {
+          page?.focus({ preventScroll: true });
+        }
         setPendingDevice(device);
         if (lookup > pendingFailure) {
           setPendingFailed(false);
@@ -399,11 +404,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       : undefined;
 
   return (
-    <section class="ocid-access">
+    <section class="ocid-access" tabindex={-1} ref={(element) => (page = element)}>
       <header class="ocid-access__header">
-        <h1 class="plugin-page-title" tabindex={-1} ref={(element) => (page = element)}>
-          Remote access
-        </h1>
+        <h1 class="plugin-page-title">Remote access</h1>
         <p class="ocid-access__hint">
           Who can reach this claw from other devices through OpenClaw ID. Devices paired with this
           Gateway are in Settings → Devices.
@@ -588,6 +591,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
             review={host().reviewDevice}
             refresh={() => void refreshMembership()}
             home={() => page}
+            mounted={(row) => (pendingRow = row)}
           />
         )}
       </Show>

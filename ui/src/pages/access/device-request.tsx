@@ -1,4 +1,4 @@
-import { createSignal, latest, onCleanup, Show } from "solid-js";
+import { createSignal, latest, Show } from "solid-js";
 import type { Membership } from "../../lib/openclaw-id/membership.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
 import type { AccessRequest } from "./access-host.ts";
@@ -30,21 +30,11 @@ export function DeviceRequest(props: {
   refresh: () => void;
   /** Takes the keyboard focus when the request is gone once its code check closes. */
   home: () => HTMLElement | undefined;
+  mounted: (row: HTMLElement) => void;
 }) {
   // The button stays focusable while the code check is open, so focus can return to it.
   const [opening, setOpening] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  let button: HTMLButtonElement | undefined;
-  const { home } = props;
-  onCleanup(() => {
-    if (button && document.activeElement === button) {
-      queueMicrotask(() => {
-        if (document.activeElement === document.body) {
-          home()?.focus();
-        }
-      });
-    }
-  });
   const title = () => {
     if (props.device.role === "owner" || props.member) {
       return roleText("deviceRequestOwn");
@@ -58,7 +48,7 @@ export function DeviceRequest(props: {
     if (latest(opening)) {
       return;
     }
-    const { refresh } = props;
+    const { home, refresh } = props;
     setFailed(false);
     setOpening(true);
     try {
@@ -68,12 +58,16 @@ export function DeviceRequest(props: {
     }
     setOpening(false);
     if (document.activeElement === document.body) {
-      home()?.focus();
+      home()?.focus({ preventScroll: true });
     }
     refresh();
   };
   return (
-    <section class="ocid-access__section" aria-label={roleText("deviceRequests")}>
+    <section
+      ref={(element) => props.mounted(element)}
+      class="ocid-access__section"
+      aria-label={roleText("deviceRequests")}
+    >
       <h3>{roleText("deviceRequests")}</h3>
       <ul class="ocid-access__list">
         <li class="ocid-access__row">
@@ -90,7 +84,6 @@ export function DeviceRequest(props: {
           </div>
           <div class="ocid-access__actions">
             <button
-              ref={(element) => (button = element)}
               type="button"
               class="btn btn--sm primary"
               aria-disabled={opening() ? "true" : undefined}

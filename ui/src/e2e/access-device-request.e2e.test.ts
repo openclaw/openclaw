@@ -162,11 +162,22 @@ suite.define(() => {
           expect(await dialog.getByText("WXYZ-6789").count()).toBe(0);
           await dialog.getByRole("button", { name: "Close", exact: true }).click();
           await dialog.waitFor({ state: "hidden" });
+          // The native apps hide the page heading, so focus needs a place that every layout shows.
+          await page.evaluate(() =>
+            document.documentElement.classList.add("openclaw-native-ios", "openclaw-native-embed"),
+          );
+          await surface.getByRole("button", { name: "Review request" }).focus();
           pending = null;
           if (!member) {
             await gateway.emitGatewayEvent("openclawId.people.changed", {});
           }
           await section.waitFor({ state: "detached", timeout: 20_000 });
+          expect(
+            await page.evaluate(() => {
+              const active = document.activeElement;
+              return active !== document.body && active?.checkVisibility();
+            }),
+          ).toBe(true);
           expect(await surface.getByText("Chrome on Linux", { exact: true }).isVisible()).toBe(
             true,
           );

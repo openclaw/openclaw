@@ -275,7 +275,7 @@ it.each(["owner", "member"] as const)(
   },
 );
 
-it("moves focus to the page heading when the request is gone once its check closes", async () => {
+it("moves focus to the page when the request is gone once its check closes", async () => {
   const view = await setup("owner", waiting("owner"));
   document.body.append(view.container);
   const closed = Promise.withResolvers<void>();
@@ -288,7 +288,7 @@ it("moves focus to the page heading when the request is gone once its check clos
   expect(view.container.textContent).not.toContain(title);
   closed.resolve();
   await view.settle();
-  expect(document.activeElement).toBe(view.container.querySelector("h1"));
+  expect(document.activeElement).toBe(view.container.querySelector(".ocid-access"));
 });
 
 it("stops looking again after a failed check while the page is hidden", async () => {
@@ -339,7 +339,9 @@ it.each([true, false])(
     view.set(null);
     await view.changed();
     expect(view.container.textContent).not.toContain(title);
-    expect(document.activeElement).toBe(focused ? view.container.querySelector("h1") : elsewhere);
+    expect(document.activeElement).toBe(
+      focused ? view.container.querySelector(".ocid-access") : elsewhere,
+    );
     elsewhere.remove();
   },
 );
