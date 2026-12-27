@@ -1,5 +1,8 @@
+import { containsEnvVarReference } from "../config/env-substitution.js";
+import { hasUnresolvedConfigPath, getAuthoredConfigSecretRef } from "../config/resolution-facts.js";
 import { SSH_MACHINE_CREDENTIALS } from "../config/ssh-machine-credentials.js";
 import type { GatewayNodesConfig } from "../config/types.gateway.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
@@ -9,8 +12,24 @@ const OPENSSH_KEY_MAGIC = "openssh-key-v1\0";
 
 export type ExecMachine = {
   name: string;
+  unresolvedCredentials?: readonly (typeof SSH_MACHINE_CREDENTIALS)[number][];
   settings: NonNullable<GatewayNodesConfig["ssh"]>[string];
 };
+
+export function sshMachineFromConfig(
+  config: OpenClawConfig,
+  name: string,
+  settings: ExecMachine["settings"],
+): ExecMachine {
+  const path = appendConfigPathSegment("gateway.nodes.ssh", name);
+  const unresolvedCredentials = SSH_MACHINE_CREDENTIALS.filter((key) => {
+    const field = path + "." + key;
+    return (
+      hasUnresolvedConfigPath(config, field) || getAuthoredConfigSecretRef(config, field) !== null
+    );
+  });
+  return { name, settings, unresolvedCredentials };
+}
 
 export type SshMachineCredentials = Partial<
   Record<(typeof SSH_MACHINE_CREDENTIALS)[number], string>
@@ -47,7 +66,12 @@ export function resolveSshMachineCredentials(
       continue;
     }
     const configPath = `${appendConfigPathSegment("gateway.nodes.ssh", machine.name)}.${key}`;
-    if (typeof value !== "string" || !value.trim() || coerceSecretRef(value)) {
+    if (
+      typeof value !== "string" ||
+      !value.trim() ||
+      (machine.unresolvedCredentials?.includes(key) ??
+        (containsEnvVarReference(value) || coerceSecretRef(value)))
+    ) {
       throw new SshMachineCredentialError(
         machine.name,
         `${configPath} is unavailable. Check the saved value or SecretRef, then run "openclaw secrets reload".`,

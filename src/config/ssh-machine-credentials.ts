@@ -1,7 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsEnvVarReference } from "./env-substitution.js";
 import { REDACTED_SENTINEL } from "./redact-sentinel.js";
-import type { ConfigFileSnapshot } from "./types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
 import { coerceSecretRef, type SecretInput } from "./types.secrets.js";
 
 export const SSH_MACHINE_CREDENTIALS = ["identityData", "identityPassphrase", "password"] as const;
@@ -35,22 +35,25 @@ function retainsCredential(saved: SecretInput, next: unknown, partial: boolean):
 
 export function findSshMachineWithMovedCredential(params: {
   submitted: unknown;
+  effective?: OpenClawConfig;
   snapshot: Pick<ConfigFileSnapshot, "config" | "authoredConfig" | "sourceConfig">;
   partial?: boolean;
 }): string | undefined {
   const gateway = asNullableRecord(asNullableRecord(params.submitted)?.gateway);
   const machines = asNullableRecord(asNullableRecord(gateway?.nodes)?.ssh);
-  if (!machines) {
+  const effective = params.effective?.gateway?.nodes?.ssh;
+  if (!machines && !effective) {
     return undefined;
   }
   const { config, authoredConfig, sourceConfig } = params.snapshot;
   const authored = (authoredConfig ?? sourceConfig).gateway?.nodes?.ssh;
   for (const [name, saved] of Object.entries(config.gateway?.nodes?.ssh ?? {})) {
-    const next = asNullableRecord(machines[name]);
+    const next = asNullableRecord(machines?.[name]);
+    const destination = params.effective ? effective?.[name] : next;
     if (
-      !next ||
+      !destination ||
       !(["host", "user", "port"] as const).some(
-        (key) => next[key] !== undefined && next[key] !== saved[key],
+        (key) => destination[key] !== undefined && destination[key] !== saved[key],
       )
     ) {
       continue;
@@ -59,7 +62,7 @@ export function findSshMachineWithMovedCredential(params: {
       const credential = authored?.[name]?.[field] ?? saved[field];
       if (
         credential !== undefined &&
-        retainsCredential(credential, next[field], params.partial === true)
+        retainsCredential(credential, next?.[field], params.partial === true)
       ) {
         return name;
       }

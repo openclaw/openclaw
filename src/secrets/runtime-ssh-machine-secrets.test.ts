@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../test/helpers/temp-dir.js";
+import { resolveCurrentSshMachine } from "../agents/bash-tools.exec-host-node-policy.js";
+import { resolveSshMachineCredentials } from "../agents/ssh-machine-credentials.js";
+import { resolveConfigForRead } from "../config/io.read-helpers.js";
+import { setConfigResolutionFacts } from "../config/resolution-facts.js";
+import * as runtime from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 
@@ -12,6 +17,41 @@ afterEach(async () => {
 });
 
 describe("SSH machine secrets", () => {
+  it.each(["missing", "resolved"])(
+    "uses resolution facts for a %s password at dispatch",
+    async (state) => {
+      const settings = { host: "lab.example", user: "dev", port: 22 };
+      const password =
+        state === "missing"
+          ? "${_LAB_MISSING}"
+          : { source: "env", provider: "default", id: "LAB_VALUE" };
+      const { resolvedConfigRaw, resolutionFacts } = resolveConfigForRead(
+        {
+          tools: { exec: { allowMachines: ["Lab"] } },
+          gateway: { nodes: { ssh: { Lab: { ...settings, password } } } },
+        },
+        {},
+      );
+      setConfigResolutionFacts(resolvedConfigRaw, resolutionFacts);
+      const snapshot = await prepareSecretsRuntimeSnapshot({
+        config: resolvedConfigRaw as OpenClawConfig,
+        env: { LAB_VALUE: "$VALUE" },
+        includeAuthStoreRefs: false,
+        allowUnavailableSecretOwners: true,
+        loadablePluginOrigins: new Map(),
+      });
+      using read = vi.spyOn(runtime, "readRuntimeConfig");
+      read.mockReturnValue(snapshot.config);
+      const machine = resolveCurrentSshMachine({ machine: { name: "Lab", settings } });
+      const resolve = () => resolveSshMachineCredentials(machine);
+      if (state === "missing") {
+        expect(resolve).toThrow("gateway.nodes.ssh.Lab.password is unavailable");
+      } else {
+        expect(resolve()?.password).toBe("$VALUE");
+      }
+    },
+  );
+
   it.each([
     ["a number", { bad: 12345678 }, "file"],
     ["empty", { bad: "" }, "file"],

@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { prepareConfigWriteValues } from "../../config/io.write-prepare.js";
 import { redactConfigSnapshot, REDACTED_SENTINEL } from "../../config/redact-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -211,6 +212,46 @@ describe.each(["config.patch", "config.set", "config.apply"])(
     const config = <T extends object>(settings: T) => ({
       gateway: { nodes: { ssh: { Lab: settings } } },
     });
+    it("checks the host that config I/O will publish after an environment edit", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      const withHost = (host: string, password: string, value: string) => ({
+        ...config({ ...machine, host, password }),
+        env: { vars: { LAB_MACHINE_HOST: value } },
+      });
+      const previous = createConfigWriteSnapshot(
+        withHost(machine.host, "saved-placeholder", machine.host),
+      );
+      const authoredConfig = withHost("${LAB_MACHINE_HOST}", "saved-placeholder", machine.host);
+      const snapshot = {
+        ...previous.snapshot,
+        authoredConfig,
+        parsed: authoredConfig,
+        raw: JSON.stringify(authoredConfig),
+      };
+      readConfigFileSnapshotForWriteMock.mockResolvedValue({ ...previous, snapshot });
+      const nextHost = "other.example";
+      const candidate = withHost(machine.host, "saved-placeholder", nextHost);
+      const projected = prepareConfigWriteValues({ snapshot, nextConfig: candidate, env: {} });
+      expect(projected.resolvedConfig.gateway?.nodes?.ssh?.Lab?.host).toBe(nextHost);
+      const { respond } = await runWrite(
+        method,
+        method === "config.patch"
+          ? { env: candidate.env }
+          : withHost(machine.host, REDACTED_SENTINEL, nextHost),
+      );
+      expectRpcError(respond, { message: expect.stringContaining("SSH machine") });
+      expect(verify).not.toHaveBeenCalled();
+      expect(writeConfigFileMock).not.toHaveBeenCalled();
+      await runWrite(method, withHost(machine.host, "replacement", nextHost));
+      expect(verify.mock.calls[0]?.[0].machine.settings).toMatchObject({
+        host: nextHost,
+        password: "replacement",
+      });
+    });
+
     it.each(["password", "identityData"] as const)(
       "rejects an address-only edit retaining %s",
       async (field) => {

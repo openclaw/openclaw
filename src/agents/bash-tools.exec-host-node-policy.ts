@@ -3,7 +3,11 @@ import { resolveSshNodeCommands } from "../gateway/node-command-policy.js";
 import type { ExecAsk, ExecSecurity } from "../infra/exec-approvals.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import * as execHostShared from "./bash-tools.exec-host-shared.js";
-import { resolveSshMachineCredentials, type ExecMachine } from "./ssh-machine-credentials.js";
+import {
+  resolveSshMachineCredentials,
+  sshMachineFromConfig,
+  type ExecMachine,
+} from "./ssh-machine-credentials.js";
 import { describeMissingSshAccess, resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 export type NodeGatewayDispatchAuthority =
@@ -42,7 +46,7 @@ export function resolveCurrentSshMachine(params: {
       { deniedReason: "ssh-access-changed" },
     );
   }
-  return { name, settings: current };
+  return sshMachineFromConfig(config, name, current);
 }
 
 export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {

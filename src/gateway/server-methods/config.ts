@@ -17,6 +17,7 @@ import {
   readConfigFileSnapshotForWrite,
 } from "../../config/io.js";
 import { ConfigWritePostCommitError } from "../../config/io.write-errors.js";
+import { prepareConfigWriteValues } from "../../config/io.write-prepare.js";
 import { applyMergePatch, createMergePatch } from "../../config/merge-patch.js";
 import { normalizeSubmittedConfigModelRefs } from "../../config/model-input-normalization.js";
 import { isBuiltInModelProviderOverlayId } from "../../config/model-provider-overlay-ids.js";
@@ -32,7 +33,7 @@ import {
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import { findSshMachineWithMovedCredential } from "../../config/ssh-machine-credentials.js";
-import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -197,9 +198,6 @@ async function prepareConfigReplacementOrRespond(
     respondError(respond, ErrorCodes.INVALID_REQUEST, parsedRes.error);
     return null;
   }
-  if (respondIfSshCredentialMoves({ submitted: parsedRes.parsed, snapshot, respond })) {
-    return null;
-  }
   const uiHints = loadGatewayConfigRedactionHints();
   const restored = restoreRedactedValues(parsedRes.parsed, snapshot.config, uiHints);
   if (!restored.ok) {
@@ -226,28 +224,11 @@ async function prepareConfigReplacementOrRespond(
   }
   return {
     writeSnapshot,
+    submitted: parsedRes.parsed,
     config: validatedSubmission.config,
     writeConfig: validatedSubmission.validationCandidate,
     uiHints,
   };
-}
-
-function respondIfSshCredentialMoves(params: {
-  submitted: unknown;
-  snapshot: ConfigFileSnapshot;
-  partial?: boolean;
-  respond: RespondFn;
-}): boolean {
-  const name = findSshMachineWithMovedCredential(params);
-  if (name === undefined) {
-    return false;
-  }
-  respondError(
-    params.respond,
-    ErrorCodes.INVALID_REQUEST,
-    `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`,
-  );
-  return true;
 }
 
 function listExplicitAgentRosterIds(config: OpenClawConfig): string[] {
@@ -288,11 +269,40 @@ function rejectDroppedAgentRosterEntries(params: {
 
 async function ensureResolvableSecretRefsOrRespond(params: {
   config: OpenClawConfig;
+  writeSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshotForWrite>>;
+  submitted: unknown;
+  partial?: boolean;
   respond: RespondFn;
 }): Promise<PreparedSecretsRuntimeSnapshot | null> {
   try {
+    const { snapshot: saved, writeOptions } = params.writeSnapshot;
+    const projected = params.config.gateway?.nodes?.ssh
+      ? prepareConfigWriteValues({
+          snapshot: saved,
+          nextConfig: params.config,
+          env: process.env,
+          writeOptions,
+        })
+      : undefined;
+    if (projected) {
+      const name = findSshMachineWithMovedCredential({
+        snapshot: saved,
+        submitted: params.submitted,
+        partial: params.partial,
+        effective: projected.resolvedConfig,
+      });
+      if (name !== undefined) {
+        respondError(
+          params.respond,
+          ErrorCodes.INVALID_REQUEST,
+          `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`,
+        );
+        return null;
+      }
+    }
     const snapshot = await prepareSecretsRuntimeSnapshot({
-      config: params.config,
+      config: projected?.resolvedConfig ?? params.config,
+      env: projected?.resolutionEnv,
       includeAuthStoreRefs: false,
       allowUnavailableSecretOwners: true,
     });
@@ -470,10 +480,15 @@ async function commitGatewayConfigWriteOrRespond(
       continue;
     }
     const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
-    const { SshMachineCredentialError } = await import("../../agents/ssh-machine-credentials.js");
+    const { SshMachineCredentialError, sshMachineFromConfig } =
+      await import("../../agents/ssh-machine-credentials.js");
     params.writer.assertCurrent();
     const checked = await runSshMachineCommand({
-      machine: { name, settings: params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings },
+      machine: sshMachineFromConfig(
+        params.resolvedConfig,
+        name,
+        params.resolvedConfig.gateway?.nodes?.ssh?.[name] ?? settings,
+      ),
       argv: ["/bin/sh", "-c", ":"],
       timeoutMs: 10_000,
       signal: params.writer.signal,
@@ -629,6 +644,8 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
+      writeSnapshot: parsed.writeSnapshot,
+      submitted: parsed.submitted,
       config: parsed.config,
       respond,
     });
@@ -707,16 +724,6 @@ export const configHandlers: GatewayRequestHandlers = {
         ErrorCodes.INVALID_REQUEST,
         "config base hash required; re-run config.get and retry",
       );
-      return;
-    }
-    if (
-      respondIfSshCredentialMoves({
-        submitted: normalizedPatch,
-        snapshot,
-        partial: true,
-        respond,
-      })
-    ) {
       return;
     }
     const replacePaths = normalizeConfigPatchReplacePaths(params.replacePaths);
@@ -806,6 +813,9 @@ export const configHandlers: GatewayRequestHandlers = {
       copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
     }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
+      writeSnapshot,
+      submitted: normalizedPatch,
+      partial: true,
       config: validatedConfig,
       respond,
     });
@@ -862,6 +872,8 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
+      writeSnapshot: parsed.writeSnapshot,
+      submitted: parsed.submitted,
       config: parsed.config,
       respond,
     });
