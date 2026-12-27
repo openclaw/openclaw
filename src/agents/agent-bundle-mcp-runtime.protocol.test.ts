@@ -8,10 +8,15 @@ import {
 } from "@modelcontextprotocol/client";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, inputRequired, McpServer } from "@modelcontextprotocol/server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import {
+  captureMcpTrace,
+  registerDiagnosticTracePropagationBridge,
+} from "../infra/diagnostic-trace-propagation.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
@@ -320,11 +325,51 @@ async function connectTaskServer(seen: string[]) {
   return await connect((request, response) => void serve(request, response));
 }
 
-it("follows a job that leaves out its dates and lifetime", async () => {
-  const runtime = await connectTaskServer([]);
-  await expect(runtime.callTool("fixture", "finishes", {})).resolves.toMatchObject({
-    content: [{ type: "text", text: "done" }],
-  });
+it("keeps the tool parent for detached polls of a job without dates or lifetime", async () => {
+  const seen: string[] = [];
+  const runtime = await connectTaskServer(seen);
+  await runtime.getCatalog();
+  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  const spans: [string, string | undefined][] = [];
+  const legacy: boolean[] = [];
+  const owners: object[] = [];
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
+      startMcpRequest: (child, request, owner) => {
+        owners.push(owner);
+        legacy.push(Boolean(captureMcpTrace(false)));
+        spans.push([request.method, child.parentSpanId]);
+        return () => {};
+      },
+    }),
+  );
+  await expect(
+    runWithDiagnosticTraceContext(trace, () =>
+      runtime.callTool(
+        "fixture",
+        "finishes",
+        {},
+        {
+          followTask: (task) =>
+            followMcpTask({ sessionKey: "agent:main:chat", agentId: "main" }, task, {
+              serverName: "fixture",
+              toolName: "finishes",
+              label: "fixture: finishes",
+              waits: false,
+              acquireLease: () => () => {},
+            }),
+        },
+      ),
+    ),
+  ).resolves.toMatchObject({ content: [{ type: "text", text: "done" }] });
+  expect(seen).toEqual(["tools/call finishes", "tasks/get finishes"]);
+  expect(legacy).toEqual([true, false]);
+  expect(owners[1]).toBe(owners[0]);
+  expect(spans).toEqual([
+    ["tools/call", trace.spanId],
+    ["tasks/get", trace.spanId],
+  ]);
 });
 
 it("follows a call the server turns into a task and cancels it when the caller stops", async () => {

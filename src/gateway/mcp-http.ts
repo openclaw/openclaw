@@ -26,6 +26,7 @@ import {
 } from "../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { readResolvedSessionEntryInWorker } from "../config/sessions/session-accessor.entry.js";
+import { runWithRestoredMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
 import { writeJsonWithoutCharset } from "../infra/http-json.js";
@@ -633,7 +634,13 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                       work.signal,
                       ...(boundClientGrant?.abortSignal ? [boundClientGrant.abortSignal] : []),
                     ]),
-                    handleRequest,
+                    (signal) =>
+                      runWithRestoredMcpTrace(
+                        message.method === "tools/call"
+                          ? boundClientGrant?.activeCaptureTrace
+                          : undefined,
+                        () => handleRequest(signal),
+                      ),
                   ),
                 );
               const handleInGroupThread = () =>

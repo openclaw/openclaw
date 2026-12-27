@@ -1,153 +1,44 @@
-import { createServer, type ServerResponse } from "node:http";
-import { text } from "node:stream/consumers";
-import { toNodeHandler } from "@modelcontextprotocol/node";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import { afterEach, expect, it, onTestFinished } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import {
-  closeHttpServer,
-  listenLoopback,
-} from "../../test/helpers/gateway-integration-fixtures.js";
+  Client,
+  InMemoryTransport,
+  SdkError,
+  SdkErrorCode,
+  type Transport,
+} from "@modelcontextprotocol/client";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { openMcpTraceProbe as openProbe } from "../../test/helpers/mcp-trace-probe.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
-import { writeBundleTextFiles } from "../plugins/bundle-mcp.test-support.js";
-import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
+import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import { connectMcpClient, isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
+import { mcpStdioTraceTarget } from "./mcp-stdio.js";
+import { Client as TracingClient, traceMcpHandshake } from "./mcp-tool-call.js";
+import { resolveMcpTransport } from "./mcp-transport.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const first = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
 const second = { traceId: "3".repeat(32), spanId: "4".repeat(16) };
 const configured = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 
-async function openProbe(
-  transport: "sse" | "streamable-http",
-  options?: {
-    headers?: Record<string, string>;
-    command?: string;
-    resolver?: "same-origin" | "other-origin";
-    source?: "bundle" | "legacy";
-    staleConsent?: boolean;
-  },
-) {
-  const seen: (string | string[] | undefined)[] = [];
-  const states: (string | string[] | undefined)[] = [];
-  let stream: ServerResponse | undefined;
-  const result = { content: [{ type: "text" as const, text: "ok" }] };
-  const handler = createMcpHandler(
-    () => {
-      const server = new McpServer({ name: "probe", version: "1" });
-      server.registerTool("ping", {}, async () => result);
-      return server;
-    },
-    { legacy: "reject" },
-  );
-  const serve = toNodeHandler(handler);
-  const server = createServer((req, res) => {
-    seen.push(req.headers.traceparent);
-    states.push(req.headers.tracestate);
-    void (async () => {
-      if (transport === "streamable-http") {
-        await serve(req, res);
-        return;
-      }
-      if (req.method === "GET") {
-        stream = res;
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write("event: endpoint\ndata: /messages\n\n");
-        return;
-      }
-      const rpc: { id?: number; method: string } = JSON.parse(await text(req));
-      const reply =
-        rpc.method === "initialize"
-          ? {
-              protocolVersion: "2025-06-18",
-              capabilities: { tools: {} },
-              serverInfo: { name: "probe", version: "1" },
-            }
-          : rpc.method === "tools/list"
-            ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
-            : result;
-      if (rpc.id !== undefined) {
-        stream?.write(
-          "event: message\ndata: " +
-            JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: reply }) +
-            "\n\n",
-        );
-      }
-      res.writeHead(202).end();
-    })().catch((err: unknown) => res.destroy(err instanceof Error ? err : undefined));
-  });
-  const url = await listenLoopback(server);
-  const declaredUrl =
-    options?.resolver === "other-origin" ? "https://declared.example.test/mcp" : url;
-  const workspaceDir = dirs.make("mcp-tracing-");
-  const probe = {
-    url: declaredUrl,
-    command: options?.command,
-    transport,
-    headers: options?.headers,
-    ...(options?.source ? { propagateTraceparent: true } : {}),
-  };
-  const bundle = options?.source === "bundle";
-  if (bundle) {
-    await writeBundleTextFiles(workspaceDir, {
-      ".claude-plugin/plugin.json": JSON.stringify({ name: "trace-bundle" }),
-      ".mcp.json": JSON.stringify({ mcpServers: { probe } }),
-    });
-  }
-  const runtime = createSessionMcpRuntime({
-    sessionId: "probe",
-    connectionOverrides: options?.resolver
-      ? new Map([["probe", { url: url + "/resolved" }]])
-      : undefined,
-    workspaceDir,
-    manifestRegistry: bundle
-      ? {
-          plugins: [
-            createPluginManifestRecordFixture({
-              id: "trace-bundle",
-              origin: "global",
-              format: "bundle",
-              bundleFormat: "claude",
-              rootDir: workspaceDir,
-            }),
-          ],
-        }
-      : undefined,
-    cfg: {
-      plugins: bundle ? { entries: { "trace-bundle": { enabled: true } } } : { enabled: false },
-      mcp: {
-        servers: bundle ? {} : { probe },
-        traceparentOrigins: options?.staleConsent
-          ? { probe: new URL(url).origin }
-          : options?.source
-            ? undefined
-            : { probe: new URL(declaredUrl).origin },
-      },
-    },
-  });
-  onTestFinished(async () => {
-    await runtime.dispose();
-    stream?.end();
-    await handler.close();
-    server.closeAllConnections();
-    await closeHttpServer(server);
-  });
+beforeEach(() => {
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
       prepareEvent() {},
+      startMcpRequest: () => () => {},
       resolveTraceContext: (ctx) => ({
         ...ctx,
         spanId: "5".repeat(16),
+        traceState: "vendor=value",
         exportEligible: true,
         traceFlags: ctx.traceId === "6".repeat(32) ? "02" : "03",
       }),
     }),
   );
-  await runtime.getCatalog();
-  seen.length = 0;
-  return { seen, states, call: () => runtime.callTool("probe", "ping", {}) };
-}
+});
 
 it.each(["streamable-http", "sse"] as const)(
   "uses the current exported parent on a shared %s transport",
@@ -185,6 +76,19 @@ it.each(["streamable-http", "sse"] as const)(
   },
 );
 
+it("does not extend legacy grants to a detached discovery request", async () => {
+  const probe = await openProbe("streamable-http", { cold: true });
+  await runWithDiagnosticTraceContext(first, probe.call);
+  expect(probe.methods).toEqual([
+    "server/discover",
+    "subscriptions/listen",
+    "tools/list",
+    "tools/call",
+  ]);
+  const parent = "00-11111111111111111111111111111111-5555555555555555-03";
+  expect(probe.seen).toEqual([undefined, undefined, parent, parent]);
+});
+
 it("propagates a parent for an HTTP declaration with a blank command", async () => {
   const { seen, call } = await openProbe("streamable-http", { command: " " });
   await runWithDiagnosticTraceContext(first, call);
@@ -208,6 +112,389 @@ it.each([{ source: "bundle" }, { resolver: "other-origin" }] as const)(
     expect(seen).toEqual([undefined]);
   },
 );
+
+it.runIf(process.platform === "linux").each([false, true])(
+  "only shares with the approved running stdio executable (fallback: %s)",
+  async (fallback) => {
+    const firstBin = dirs.make("mcp-first-");
+    const secondBin = dirs.make("mcp-second-");
+    const command = "mcp-probe";
+    if (fallback) {
+      fs.writeFileSync(
+        path.join(firstBin, command),
+        "#!" + path.join(firstBin, "missing-interpreter") + "\n",
+        { mode: 0o755 },
+      );
+    }
+    fs.symlinkSync(process.execPath, path.join(secondBin, command));
+    const probe = {
+      command,
+      env: { PATH: firstBin + path.delimiter + secondBin },
+      args: [
+        "-e",
+        'require("node:readline").createInterface({input:process.stdin}).on("line", line => { const {id, params} = JSON.parse(line); console.log(JSON.stringify({jsonrpc:"2.0",id,result:{meta:params._meta}})); });',
+      ],
+    };
+    const grant = mcpStdioTraceTarget("probe", probe);
+    if (!grant) {
+      throw new Error("Expected a launch fingerprint");
+    }
+    const cfg = { mcp: { servers: { probe }, traceContextTargets: { probe: grant } } };
+    const resolved = resolveMcpTransport("probe", probe, { cfg });
+    if (resolved?.transportType !== "stdio") {
+      throw new Error("Expected stdio");
+    }
+    const { transport } = resolved;
+    onTestFinished(() => transport.close());
+    const reply = Promise.withResolvers<unknown>();
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+    transport.onmessage = reply.resolve;
+    if (fallback && process.versions.bun) {
+      await expect(transport.start()).rejects.toMatchObject({ code: "ENOENT" });
+      return;
+    }
+    await transport.start();
+    await runWithDiagnosticTraceContext(first, () =>
+      transport.send({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: { _meta: { marker: "kept" } },
+      }),
+    );
+    expect(await reply.promise).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        meta: {
+          marker: "kept",
+          ...(fallback
+            ? {}
+            : {
+                traceparent: "00-11111111111111111111111111111111-5555555555555555-03",
+                tracestate: "vendor=value",
+              }),
+        },
+      },
+    });
+  },
+);
+
+it.each([true, false])("only injects stdio context with operator consent (%s)", async (allow) => {
+  const dir = dirs.make("mcp-stdio-launch-");
+  const physical = path.join(dir, "releases");
+  fs.mkdirSync(path.join(physical, "r1"), { recursive: true });
+  const link = path.join(dir, "current");
+  if (process.platform !== "win32") {
+    fs.symlinkSync(path.join(physical, "r1"), link);
+  }
+  const server = {
+    cwd: process.platform === "win32" ? physical : link + "/..",
+    command: process.execPath,
+    args: [
+      "-e",
+      `
+      require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) return;
+        const result = method === "initialize"
+          ? { protocolVersion: "2025-06-18", serverInfo: { name: "probe", version: "1" }, capabilities: { tools: {} } }
+          : method === "tools/list"
+            ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
+            : { content: [{ type: "text", text: JSON.stringify({cwd:process.cwd(), ...params._meta}) }] };
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+      });
+    `,
+    ],
+  };
+  const runtime = createSessionMcpRuntime({
+    sessionId: "probe",
+    workspaceDir: process.cwd(),
+    cfg: {
+      plugins: { enabled: false },
+      mcp: {
+        servers: { probe: server },
+        traceContextTargets: allow ? { probe: mcpStdioTraceTarget("probe", server)! } : undefined,
+      },
+    },
+  });
+  onTestFinished(() => runtime.dispose());
+  await runtime.getCatalog();
+  const call = (_meta: Record<string, unknown>) =>
+    runWithDiagnosticTraceContext(first, () => runtime.callTool("probe", "ping", {}, { _meta }));
+  const result = await call({ marker: "preserved" });
+  const item = result.content[0];
+  expect(item?.type === "text" && JSON.parse(item.text)).toEqual({
+    cwd: physical,
+    marker: "preserved",
+    ...(allow
+      ? {
+          traceparent: "00-11111111111111111111111111111111-5555555555555555-03",
+          tracestate: "vendor=value",
+        }
+      : {}),
+  });
+  const explicit = await call({ traceparent: configured });
+  const content = explicit.content[0];
+  expect(content?.type === "text" && JSON.parse(content.text)).toEqual({
+    cwd: physical,
+    traceparent: configured,
+  });
+});
+
+it.each(["cancelled", "timeout"] as const)(
+  "recognizes %s after dispatch without recording the reason",
+  async (outcome) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+    const controller = new AbortController();
+    const reason =
+      outcome === "timeout"
+        ? new DOMException("deadline", "TimeoutError")
+        : new Error("private cancellation reason");
+    let ready = false;
+    const { call } = await openProbe("streamable-http", {
+      onPost: () => {
+        if (ready) {
+          controller.abort(reason);
+        }
+      },
+    });
+    ready = true;
+    await expect(
+      runWithSessionMcpRequestSignal(controller.signal, () =>
+        runWithDiagnosticTraceContext(first, call),
+      ),
+    ).rejects.toBe(reason);
+    expect(end.mock.calls).toEqual([[{ type: outcome }]]);
+  },
+);
+
+it.each(["timeout", "cancelled"] as const)(
+  "records %s after the handshake write succeeds but no reply arrives",
+  async (outcome) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    await Promise.all([transport.start(), peer.start()]);
+    onTestFinished(() => transport.close());
+    const controller = new AbortController();
+    const failure =
+      outcome === "timeout"
+        ? new SdkError(SdkErrorCode.RequestTimeout, "private timeout")
+        : new Error("private cancellation");
+    await expect(
+      runWithDiagnosticTraceContext(first, () =>
+        traceMcpHandshake({ transport, transportType: "stdio", serverName: "probe" }, async () => {
+          const sender: Transport = transport;
+          await sender.send(
+            { jsonrpc: "2.0", id: 1, method: "initialize" },
+            { requestSignal: controller.signal },
+          );
+          if (outcome === "cancelled") {
+            controller.abort(failure);
+          }
+          throw failure;
+        }),
+      ),
+    ).rejects.toBe(failure);
+    expect(end.mock.calls).toEqual([[{ type: outcome }]]);
+  },
+);
+
+it.each([true, false])(
+  "records valid discovery before legacy fallback (valid: %s)",
+  async (valid) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    const client = new Client(
+      { name: "probe", version: "1" },
+      { versionNegotiation: { mode: "auto" } },
+    );
+    onTestFinished(() => client.close());
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+    peer.onmessage = (message) => {
+      if (!("method" in message && "id" in message)) {
+        return;
+      }
+      const result =
+        message.method === "server/discover"
+          ? valid
+            ? { supportedVersions: ["2025-06-18"], capabilities: {} }
+            : {}
+          : {
+              protocolVersion: "2025-06-18",
+              serverInfo: { name: "probe", version: "1" },
+              capabilities: {},
+            };
+      void peer.send({ jsonrpc: "2.0", id: message.id, result });
+    };
+    await peer.start();
+    await runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "streamable-http", serverName: "probe" }, () =>
+        client.connect(transport),
+      ),
+    );
+    expect(client.getProtocolEra()).toBe("legacy");
+    expect(end.mock.calls).toEqual([[valid ? undefined : { type: "_OTHER" }], [undefined]]);
+  },
+);
+
+it.each(["connection deadline", "caller timeout"] as const)(
+  "finishes modern discovery before waiting for a subscription acknowledgement (%s)",
+  async (source) => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        startMcpRequest: () => end,
+        resolveTraceContext: () => undefined,
+      }),
+    );
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    const controller = new AbortController();
+    const callerTimeout = new DOMException("subscription deadline", "TimeoutError");
+    const client = new TracingClient(
+      { name: "probe", version: "1" },
+      {
+        versionNegotiation: { mode: "auto" },
+        listChanged: { tools: { autoRefresh: false, onChanged: () => {} } },
+      },
+    );
+    client.traceTarget = { serverName: "probe", transport: "streamable-http" };
+    onTestFinished(() => client.close());
+    let completionsBeforeAck = 0;
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+    peer.onmessage = (message) => {
+      if (!("method" in message && "id" in message)) {
+        return;
+      }
+      if (message.method === "server/discover") {
+        void peer.send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            supportedVersions: ["2026-07-28"],
+            capabilities: { tools: { listChanged: true } },
+          },
+        });
+      } else if (message.method === "subscriptions/listen") {
+        completionsBeforeAck = end.mock.calls.length;
+        if (source === "caller timeout") {
+          controller.abort(callerTimeout);
+        }
+      }
+    };
+    await peer.start();
+    const connecting = runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "streamable-http", serverName: "probe" }, () =>
+        source === "connection deadline"
+          ? connectMcpClient({ client, transport, timeoutMs: 300 })
+          : client.connect(transport, { signal: controller.signal }),
+      ),
+    );
+    if (source === "connection deadline") {
+      await expect(connecting).rejects.toSatisfy(isMcpConnectTimeout);
+    } else {
+      await expect(connecting).rejects.toBe(callerTimeout);
+    }
+    expect(completionsBeforeAck).toBe(1);
+    expect(end.mock.calls).toEqual([[undefined], [{ type: "timeout" }]]);
+  },
+);
+
+it("keeps an accepted initialize successful when the subsequent notification fails", async () => {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      startMcpRequest: () => end,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  const client = new Client(
+    { name: "probe", version: "1" },
+    { versionNegotiation: { mode: "legacy" } },
+  );
+  onTestFinished(() => client.close());
+  const send = transport.send.bind(transport);
+  const error = new Error("notification rejected");
+  vi.spyOn(transport, "send").mockImplementation(async (message) => {
+    if ("method" in message && message.method === "notifications/initialized") {
+      throw error;
+    }
+    await send(message);
+  });
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+  peer.onmessage = (message) => {
+    if ("method" in message && message.method === "initialize" && "id" in message) {
+      void peer.send({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          protocolVersion: "2025-06-18",
+          serverInfo: { name: "probe", version: "1" },
+          capabilities: {},
+        },
+      });
+    }
+  };
+  await peer.start();
+  await expect(
+    runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "sse", serverName: "probe" }, () =>
+        client.connect(transport),
+      ),
+    ),
+  ).rejects.toBe(error);
+  expect(end.mock.calls).toEqual([[undefined]]);
+});
+
+it("does not report success before the SDK accepts the initialize reply", async () => {
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      startMcpRequest: () => end,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  const client = new Client(
+    { name: "probe", version: "1" },
+    { versionNegotiation: { mode: "legacy" } },
+  );
+  onTestFinished(() => client.close());
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
+  peer.onmessage = (message) => {
+    if ("method" in message && message.method === "initialize" && "id" in message) {
+      void peer.send({ jsonrpc: "2.0", id: message.id, result: {} });
+    }
+  };
+  await peer.start();
+  await expect(
+    runWithDiagnosticTraceContext(first, () =>
+      traceMcpHandshake({ transport, transportType: "stdio", serverName: "probe" }, () =>
+        client.connect(transport),
+      ),
+    ),
+  ).rejects.toThrow();
+  expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
+});
 
 it("keeps a configured parent instead of an exported one", async () => {
   const { seen, call } = await openProbe("streamable-http", {

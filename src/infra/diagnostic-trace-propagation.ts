@@ -1,21 +1,41 @@
+import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
+  createChildDiagnosticTraceContext,
   formatDiagnosticTraceparent,
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
   isValidDiagnosticTraceFlags,
+  runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
-type PropagatedTraceContext = DiagnosticTraceContext & { readonly exportEligible?: boolean };
+type McpRequest = {
+  serverName: string;
+  transport: "stdio" | "sse" | "streamable-http";
+  method: string;
+  toolName?: string;
+};
+
+type EndMcpRequest = (failure?: { type: string; rpcCode?: string }) => void;
+
+type PropagatedTraceContext = DiagnosticTraceContext & {
+  readonly exportEligible?: boolean;
+  readonly traceState?: string;
+};
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
+  startMcpRequest?: (
+    trace: DiagnosticTraceContext,
+    request: McpRequest,
+    owner: DiagnosticTraceContext,
+  ) => EndMcpRequest | undefined;
   postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
   resolveTraceContext: (
     traceContext: DiagnosticTraceContext,
-    purpose?: "postgres",
+    purpose?: "postgres" | "mcp",
   ) => PropagatedTraceContext | undefined;
 }>;
 
@@ -103,7 +123,7 @@ export function prepareDiagnosticTracePropagation(
 function resolveExportedTraceContext(
   bridge: RegisteredDiagnosticTracePropagationBridge,
   traceContext: DiagnosticTraceContext,
-  purpose?: "postgres",
+  purpose?: "postgres" | "mcp",
 ): PropagatedTraceContext | undefined {
   try {
     return bridge.resolveTraceContext(traceContext, purpose);
@@ -123,29 +143,100 @@ export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceCont
   return exported && freezeDiagnosticTraceContext(exported);
 }
 
+const restoredMcpTrace = new AsyncContext<DiagnosticTraceContext | true>(
+  Symbol.for("openclaw.restoredMcpTrace"),
+);
+
+export function runWithRestoredMcpTrace<T>(
+  trace: DiagnosticTraceContext | undefined,
+  run: () => T,
+): T {
+  return restoredMcpTrace.run(trace ?? true, () => runWithDiagnosticTraceContext(trace, run));
+}
+
+export function startDiagnosticMcpRequest(
+  request: McpRequest,
+  parent = getActiveDiagnosticTraceContext(),
+) {
+  const start = tracePropagationState.activeBridge?.startMcpRequest;
+  if (!start || !parent?.spanId) {
+    return undefined;
+  }
+  const trace = createChildDiagnosticTraceContext(parent);
+  try {
+    const restored = restoredMcpTrace.getStore();
+    const owner =
+      restored &&
+      restored !== true &&
+      restored.traceId === parent.traceId &&
+      restored.spanId === parent.spanId
+        ? restored
+        : parent;
+    const end = start(trace, request, owner);
+    if (end) {
+      return {
+        trace,
+        end(failure?: Parameters<EndMcpRequest>[0]) {
+          try {
+            end(failure);
+          } catch {
+            console.error("[diagnostic-trace-propagation] MCP span completion failed");
+          }
+        },
+      };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveSampledExport(trace: DiagnosticTraceContext | undefined, purpose?: "mcp") {
+  const bridge = tracePropagationState.activeBridge;
+  if (!bridge || !trace) {
+    return undefined;
+  }
+  const exported = resolveExportedTraceContext(bridge, trace, purpose);
+  if (
+    exported?.exportEligible !== true ||
+    !isValidDiagnosticTraceFlags(exported.traceFlags) ||
+    (Number.parseInt(exported.traceFlags, 16) & 1) === 0
+  ) {
+    return undefined;
+  }
+  return exported;
+}
+
+export function captureMcpTrace(includeState: boolean) {
+  if (!includeState && restoredMcpTrace.getStore()) {
+    return undefined;
+  }
+  const exported = resolveSampledExport(
+    getActiveDiagnosticTraceContext(),
+    includeState ? "mcp" : undefined,
+  );
+  if (!exported) {
+    return undefined;
+  }
+  const traceparent = formatDiagnosticTraceparent(exported);
+  if (!traceparent) {
+    return undefined;
+  }
+  const tracestate = includeState && exported.traceState;
+  return { traceparent, ...(tracestate ? { tracestate } : {}) };
+}
+
 export function formatPropagatedDiagnosticTraceparent(
   traceContext: DiagnosticTraceContext | undefined,
   options?: { requireSampledExport: boolean },
 ): string | undefined {
-  if (!traceContext) {
-    return undefined;
+  if (options?.requireSampledExport) {
+    return formatDiagnosticTraceparent(resolveSampledExport(traceContext));
   }
   const bridge = tracePropagationState.activeBridge;
-  if (!bridge) {
-    return options?.requireSampledExport ? undefined : formatDiagnosticTraceparent(traceContext);
-  }
-  const propagated = resolveExportedTraceContext(bridge, traceContext);
-  if (options?.requireSampledExport) {
-    const flags = propagated?.traceFlags;
-    if (
-      propagated?.exportEligible !== true ||
-      !isValidDiagnosticTraceFlags(flags) ||
-      (Number.parseInt(flags, 16) & 1) === 0
-    ) {
-      return undefined;
-    }
-  }
-  return formatDiagnosticTraceparent(propagated);
+  return formatDiagnosticTraceparent(
+    bridge && traceContext ? resolveExportedTraceContext(bridge, traceContext) : traceContext,
+  );
 }
 
 export type PostgresTrace = { traceparent: string; comment: boolean };

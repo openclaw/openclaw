@@ -2,11 +2,13 @@ import fs from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import {
   STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  isJSONRPCRequest,
   serializeMessage,
   type Transport,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
+import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { materializeErrorStack, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
@@ -37,7 +39,22 @@ type OpenClawStdioServerParameters = {
   decoder?: McpStdioDecoder;
   cwd?: string;
   prepareDataDir?: string;
+  allowsTraceContext?: (env: NodeJS.ProcessEnv, started: Pick<OwnedStdioProcess, "pid">) => boolean;
 };
+
+function withMcpTrace(message: JSONRPCMessage): JSONRPCMessage {
+  if (!isJSONRPCRequest(message) || message.params?._meta?.traceparent !== undefined) {
+    return message;
+  }
+  const trace = captureMcpTrace(true);
+  if (!trace) {
+    return message;
+  }
+  return {
+    ...message,
+    params: { ...message.params, _meta: { ...trace, ...message.params?._meta } },
+  };
+}
 
 export class OpenClawStdioClientTransport extends EventTarget implements Transport {
   onclose?: () => void;
@@ -48,6 +65,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
   private readonly readBuffer: McpStdioDecoder;
   private readonly stderrStream = new PassThrough();
   private process?: OwnedStdioProcess;
+  private propagateTraceContext = false;
   private starting?: Promise<void>;
   private closing?: Promise<void>;
   private forceRequested = false;
@@ -127,6 +145,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
         }),
       );
       this.process = child;
+      this.propagateTraceContext = this.serverParams.allowsTraceContext?.(env, child) === true;
       child.onError((error) => this.notifyError(error));
       const receive = (chunk: Buffer) => {
         if (this.closing) {
@@ -301,7 +320,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       if (!stdin) {
         throw new Error("Not connected");
       }
-      const json = serializeMessage(message);
+      const json = serializeMessage(this.propagateTraceContext ? withMcpTrace(message) : message);
       stdin.write(json, (err) => {
         if (err) {
           reject(err);

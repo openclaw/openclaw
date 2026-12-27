@@ -14,6 +14,8 @@ import { resolveHttpMcpServerLaunchConfig, type HttpMcpTransportType } from "./m
 import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 import {
   describeStdioMcpServerLaunchConfig,
+  mcpStdioTraceTarget,
+  sameMcpStdioLaunch,
   resolveStdioMcpServerLaunchConfig,
   type StdioMcpServerLaunchConfig,
 } from "./mcp-stdio.js";
@@ -76,22 +78,35 @@ export function resolveMcpRequestTimeoutMs(
   );
 }
 
-export function resolveMcpTraceparentOrigin(
+export function resolveMcpTraceTarget(
   mcp: McpConfig | undefined,
   name: string,
-): string | undefined {
-  const origins = mcp?.traceparentOrigins;
+  effectiveServer: unknown,
+  launchEnv?: NodeJS.ProcessEnv,
+  started?: { pid?: number },
+): { target: string; full: boolean } | undefined {
   const servers = mcp?.servers;
-  if (!origins || !servers || !Object.hasOwn(origins, name) || !Object.hasOwn(servers, name)) {
+  if (!servers || !Object.hasOwn(servers, name)) {
     return undefined;
   }
-  const allowed = parseMcpTraceparentOrigin(origins[name]);
+  const full = mcp.traceContextTargets;
+  const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
+  if (typeof target === "string" && target.startsWith("stdio:")) {
+    return sameMcpStdioLaunch(servers[name], effectiveServer) &&
+      mcpStdioTraceTarget(name, effectiveServer, launchEnv, started) === target
+      ? { target: "stdio", full: true }
+      : undefined;
+  }
+  const origins = mcp.traceparentOrigins;
+  const allowed = parseMcpTraceparentOrigin(
+    target ?? (origins && Object.hasOwn(origins, name) ? origins[name] : undefined),
+  );
   if (!allowed) {
     return undefined;
   }
   const declared = resolveMcpTransportConfig(name, servers[name], { logWarnings: false });
   return declared?.kind === "http" && new URL(declared.url).origin === allowed
-    ? allowed
+    ? { target: allowed, full: target !== undefined }
     : undefined;
 }
 

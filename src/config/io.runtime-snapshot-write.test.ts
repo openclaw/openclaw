@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -27,6 +28,122 @@ function resetRuntimeConfigState(): void {
 }
 beforeEach(resetRuntimeConfigState);
 afterEach(resetRuntimeConfigState);
+
+it.each(["replace", "remove", "environment"] as const)(
+  "managed MCP save keeps an unchanged variable-backed launch and revokes consent on %s",
+  async (change) => {
+    const { mcpConfigInternal } = await import("./mcp-config.js");
+    const server = { command: process.execPath, args: ["${MCP_SERVER_SCRIPT}"] };
+    const grant = mcpStdioTraceTarget("local", { command: process.execPath, args: ["first.mjs"] });
+    if (!grant) {
+      throw new Error("Expected a stdio launch target");
+    }
+    const remote = "https://mcp.example.test";
+    const config = {
+      env: { vars: { MCP_SERVER_SCRIPT: "first.mjs" } },
+      mcp: {
+        servers: { local: server, remote: { url: remote } },
+        traceContextTargets: { local: grant, remote },
+      },
+    };
+    await withTempHomeConfig(config, async ({ configPath }) => {
+      const saved = async () => JSON.parse(await fs.readFile(configPath, "utf8"));
+      const same = await mcpConfigInternal.set({
+        name: "local",
+        server: { ...server, requestTimeoutMs: 4000 },
+      });
+      expect(same.ok).toBe(true);
+      expect((await saved()).mcp.traceContextTargets).toEqual(config.mcp.traceContextTargets);
+      if (change === "remove") {
+        expect(await mcpConfigInternal.unset({ name: "local" })).toMatchObject({
+          ok: true,
+          removed: true,
+        });
+        expect(await mcpConfigInternal.set({ name: "local", server })).toMatchObject({ ok: true });
+      } else if (change === "environment") {
+        expect(
+          await mcpConfigInternal.update({
+            name: "local",
+            update: (current) => ({ ...current, env: { MODE: "other" } }),
+          }),
+        ).toMatchObject({ ok: true });
+      } else {
+        expect(
+          await mcpConfigInternal.set({
+            name: "local",
+            server: { command: process.execPath, args: ["replacement.mjs"] },
+          }),
+        ).toMatchObject({ ok: true });
+      }
+      expect((await saved()).mcp.traceContextTargets).toEqual({ remote });
+    });
+  },
+);
+
+it.each(["replace", "remove", "remove last"] as const)(
+  "keeps a split MCP server %s within its included file",
+  async (change) => {
+    const { mcpConfigInternal, listConfiguredMcpServers } = await import("./mcp-config.js");
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-transport-config.js");
+    const local = { command: process.execPath, args: ["initial.mjs"] };
+    const replacement = { command: process.execPath, args: ["replacement.mjs"] };
+    const grant = mcpStdioTraceTarget("local", local);
+    if (!grant) {
+      throw new Error("Expected a stdio launch");
+    }
+    const siblings = change === "remove last" ? {} : { other: { url: "https://mcp.example.test" } };
+    const authored = {
+      mcp: { servers: { $include: "./servers.json5" }, traceContextTargets: { local: grant } },
+    };
+    await withTempHomeConfig(authored, async ({ configPath }) => {
+      const include = path.join(path.dirname(configPath), "servers.json5");
+      await fs.writeFile(include, JSON.stringify({ local, ...siblings }));
+      const before = await fs.readFile(configPath, "utf8");
+      const initial = await listConfiguredMcpServers();
+      if (!initial.ok) {
+        throw new Error(initial.error);
+      }
+      expect(resolveMcpTraceTarget(initial.config.mcp, "local", local)?.target).toBe("stdio");
+      const result =
+        change === "replace"
+          ? await mcpConfigInternal.set({ name: "local", server: replacement })
+          : await mcpConfigInternal.unset({ name: "local" });
+      expect(result).toMatchObject({ ok: true });
+      expect(await fs.readFile(configPath, "utf8")).toBe(before);
+      expect(JSON.parse(await fs.readFile(include, "utf8"))).toEqual(
+        change === "replace" ? { local: replacement, ...siblings } : siblings,
+      );
+      const saved = await listConfiguredMcpServers();
+      if (!saved.ok) {
+        throw new Error(saved.error);
+      }
+      expect(
+        resolveMcpTraceTarget(
+          saved.config.mcp,
+          "local",
+          change === "replace" ? replacement : local,
+        ),
+      ).toBeUndefined();
+      if (change === "remove last") {
+        await replaceConfigFile({
+          sourceConfig: { ...saved.config, logging: { level: "debug" } },
+          baseHash: saved.baseHash,
+        });
+        const root = JSON.parse(await fs.readFile(configPath, "utf8"));
+        expect(root.logging.level).toBe("debug");
+        expect(root.mcp).toEqual(authored.mcp);
+        expect(await mcpConfigInternal.set({ name: "local", server: local })).toMatchObject({
+          ok: true,
+        });
+        const restored = await listConfiguredMcpServers();
+        if (!restored.ok) {
+          throw new Error(restored.error);
+        }
+        expect(resolveMcpTraceTarget(restored.config.mcp, "local", local)?.target).toBe("stdio");
+      }
+    });
+  },
+);
 
 it.each(["root", "include"])("publishes managed %s writes with auth-store scope", async (mode) => {
   const include = mode === "include";

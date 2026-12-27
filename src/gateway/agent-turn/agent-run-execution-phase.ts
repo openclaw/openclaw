@@ -26,6 +26,7 @@ import {
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import { runWithSubagentDiagnostics } from "../../infra/diagnostic-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
 import { runWithMainThreadTaskStep } from "../../infra/main-thread-stall.js";
 import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
@@ -252,7 +253,11 @@ async function executeAgentRun(
                 replyDispatchRuntime.pluginGeneration,
                 () => {
                   dispatched = true;
-                  return dispatchAgentRunWithMedia(dispatch, params);
+                  const owner = params.client?.internal?.agentRunTracking;
+                  const run = () => dispatchAgentRunWithMedia(dispatch, params);
+                  return owner === "native_subagent" || owner === "plugin_subagent"
+                    ? runWithSubagentDiagnostics(params.runId, run)
+                    : run();
                 },
                 borrow.read,
               ),

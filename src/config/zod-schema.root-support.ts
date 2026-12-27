@@ -284,20 +284,23 @@ export function validateHttpOrigin(value: string): boolean {
   );
 }
 
+const McpTraceOriginSchema = z
+  .string()
+  .url()
+  .refine(
+    (value) => parseMcpTraceparentOrigin(value) !== undefined,
+    "Expected an HTTP(S) origin without a path, query, fragment, or credentials",
+  );
+
 export const McpConfigSchema = z
   .strictObject({
     sessionIdleTtlMs: z.number().finite().min(0).optional(),
     servers: createMcpServersSchema(McpServerNameSchema).optional(),
-    traceparentOrigins: z
+    traceparentOrigins: z.record(McpServerNameSchema, McpTraceOriginSchema).optional(),
+    traceContextTargets: z
       .record(
         McpServerNameSchema,
-        z
-          .string()
-          .url()
-          .refine(
-            (value) => parseMcpTraceparentOrigin(value) !== undefined,
-            "Expected an HTTP(S) origin without a path, query, fragment, or credentials",
-          ),
+        z.union([z.string().regex(/^stdio:[a-f0-9]{64}$/), McpTraceOriginSchema]),
       )
       .optional(),
     apps: z

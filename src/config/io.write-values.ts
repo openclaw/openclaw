@@ -1,9 +1,11 @@
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
+import { resolveStdioMcpServerLaunchConfig, sameMcpStdioLaunch } from "../agents/mcp-stdio.js";
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
 import { resolveWriteEnvSnapshotForPath, restoreEnvVarRefsFromResolved } from "./env-preserve.js";
 import { resolveConfigEnvVars } from "./env-substitution.js";
+import { collectChangedConfigPaths } from "./include-write-boundary.js";
 import { coerceConfig, resolveConfigForRead } from "./io.read-helpers.js";
 import type { ConfigWriteInputBasis, ConfigWriteOptions } from "./io.types.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
@@ -72,22 +74,71 @@ export function prepareProjectedConfigWriteValues(
     isOpenClawIdEnabled(params.nextConfig.gateway?.openclawId)
       ? withMissingMemberRolePresets(params.nextConfig)
       : params.nextConfig;
-  const authoredConfig = restore(nextConfig, params.explicitSetPaths, inputSource);
+  const restored = restore(nextConfig, params.explicitSetPaths, inputSource);
   const resolution = resolveConfigForRead(
-    authoredConfig,
+    restored,
     createConfigRuntimeEnvBase(source, params.env),
     params.lowerPrecedenceEnv,
   );
-  const resolvedConfig = coerceConfig(resolution.resolvedConfigRaw);
+  const candidate = coerceConfig(resolution.resolvedConfigRaw);
+  const authoredSourceConfig = restore(snapshot.sourceConfig);
+  const previous = snapshot.sourceConfig.mcp;
+  let changedPaths: ReturnType<typeof collectChangedConfigPaths> | undefined;
+  const canClearTarget = (name: string) => {
+    if (!snapshot.includeProvenance?.length) {
+      return true;
+    }
+    const { paths } = (changedPaths ??= collectChangedConfigPaths(authoredSourceConfig, restored));
+    const targetPath = ["mcp", "traceContextTargets", name];
+    return snapshot.includeProvenance.every(({ path }) => {
+      const owns = (key: readonly string[]) => path.every((part, i) => key[i] === part);
+      const ownsTarget = owns(targetPath);
+      return paths.every((key) => owns(key) === ownsTarget);
+    });
+  };
+  const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {
+    if (
+      typeof target !== "string" ||
+      !target.startsWith("stdio:") ||
+      candidate.mcp?.traceContextTargets?.[name] !== target ||
+      !resolveStdioMcpServerLaunchConfig(previous?.servers?.[name]).ok
+    ) {
+      return [];
+    }
+    return sameMcpStdioLaunch(previous?.servers?.[name], candidate.mcp.servers?.[name]) ||
+      !canClearTarget(name)
+      ? []
+      : [name];
+  });
+  const keepCurrentGrants = (config: OpenClawConfig) => {
+    if (!revoked.length || !config.mcp?.traceContextTargets) {
+      return config;
+    }
+    const targets = { ...config.mcp.traceContextTargets };
+    for (const name of revoked) {
+      delete targets[name];
+    }
+    const mcp = { ...config.mcp };
+    if (Object.keys(targets).length) {
+      mcp.traceContextTargets = targets;
+    } else {
+      delete mcp.traceContextTargets;
+    }
+    return { ...config, mcp };
+  };
+  const authoredConfig = keepCurrentGrants(restored);
+  const resolvedConfig = keepCurrentGrants(candidate);
   setConfigResolutionFacts(resolvedConfig, resolution.resolutionFacts);
   return {
     authoredConfig,
     resolutionEnv: resolution.envSnapshotForRestore,
     explicitSetValueSource: params.explicitSetValueSource
-      ? restore(params.explicitSetValueSource, params.explicitSetPaths, inputSource)
+      ? keepCurrentGrants(
+          restore(params.explicitSetValueSource, params.explicitSetPaths, inputSource),
+        )
       : authoredConfig,
     resolvedConfig,
-    authoredSourceConfig: restore(snapshot.sourceConfig),
+    authoredSourceConfig,
     authoredRuntimeConfig: restore(snapshot.runtimeConfig),
   };
 }

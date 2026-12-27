@@ -22,20 +22,21 @@ openclaw mcp probe memory
 
 ### Commands
 
-| Command                                                      | What it does                                                                                     |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| `mcp list [--json]`                                          | List saved servers.                                                                              |
-| `mcp show [name] [--json]`                                   | Show the saved config. Secrets are replaced with `__OPENCLAW_REDACTED__`.                        |
-| `mcp status [--verbose] [--json]`                            | Show transport and sign-in state without connecting.                                             |
-| `mcp doctor [name] [--probe] [--json]`                       | Look for setup problems, such as a missing command or a literal secret. `--probe` also connects. |
-| `mcp probe [name] [--json]`                                  | Connect and list the available tools.                                                            |
-| `mcp add <name> [flags]`                                     | Check and save a server.                                                                         |
-| `mcp set <name> <json>`                                      | Save a server from a JSON object. Values shown as redacted keep their existing secrets.          |
-| `mcp configure <name> [flags]`                               | Change some settings of a server.                                                                |
-| `mcp tools <name> [--include csv] [--exclude csv] [--clear]` | Choose which tools agents can see.                                                               |
-| `mcp login <name>`, `mcp logout <name>`                      | Sign in or out with [OAuth](/cli/mcp/transports#oauth-workflow). Logout keeps the server.        |
-| `mcp reload`                                                 | Reset MCP connections in the current CLI process only. It does not affect the Gateway.           |
-| `mcp unset <name> [--json]`                                  | Remove a server. `--json` prints the removed name and config path.                               |
+| Command                                                      | What it does                                                                                                                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mcp list [--json]`                                          | List saved servers.                                                                                                                                          |
+| `mcp show [name] [--json]`                                   | Show the saved config. Secrets are replaced with `__OPENCLAW_REDACTED__`.                                                                                    |
+| `mcp show <name> --trace-target [--json]`                    | Print the HTTP origin or stdio fingerprint for [trace sharing](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls) without starting the server. |
+| `mcp status [--verbose] [--json]`                            | Show transport and sign-in state without connecting.                                                                                                         |
+| `mcp doctor [name] [--probe] [--json]`                       | Look for setup problems, such as a missing command or a literal secret. `--probe` also connects.                                                             |
+| `mcp probe [name] [--json]`                                  | Connect and list the available tools.                                                                                                                        |
+| `mcp add <name> [flags]`                                     | Check and save a server.                                                                                                                                     |
+| `mcp set <name> <json>`                                      | Save a server from a JSON object. Values shown as redacted keep their existing secrets.                                                                      |
+| `mcp configure <name> [flags]`                               | Change some settings of a server.                                                                                                                            |
+| `mcp tools <name> [--include csv] [--exclude csv] [--clear]` | Choose which tools agents can see.                                                                                                                           |
+| `mcp login <name>`, `mcp logout <name>`                      | Sign in or out with [OAuth](/cli/mcp/transports#oauth-workflow). Logout keeps the server.                                                                    |
+| `mcp reload`                                                 | Reset MCP connections in the current CLI process only. It does not affect the Gateway.                                                                       |
+| `mcp unset <name> [--json]`                                  | Remove a server. `--json` prints the removed name and config path.                                                                                           |
 
 **While the Gateway runs,** `probe`, `doctor --probe`, and `configure --probe` do not
 work, and `add` needs `--no-probe`. Stop the Gateway to test a server. The other

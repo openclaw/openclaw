@@ -2,6 +2,8 @@ import type { Tool } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { runWithRestoredMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
@@ -53,11 +55,7 @@ import {
   toLegacyMcpListResourceTemplatesResult,
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
-import {
-  createMcpStartupBackoff,
-  McpStartupBackoffError,
-  runInDetachedMcpStartupContext,
-} from "./mcp-startup-backoff.js";
+import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
 import { resolveStdioMcpServerLaunchConfig } from "./mcp-stdio.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
@@ -347,7 +345,7 @@ function createServerMcpRuntime(
     }
     const inFlight = (async (): Promise<McpToolCatalog> => {
       const {
-        client: { Client, SessionMcpClient },
+        client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
         lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
@@ -436,6 +434,7 @@ function createServerMcpRuntime(
                 }),
           },
         );
+        client.traceTarget = { serverName: safeServerName, transport: transport.transportType };
         const createdSession: BundleMcpSession = {
           serverName,
           client,
@@ -522,10 +521,18 @@ function createServerMcpRuntime(
           // The connection outlives the requesting run, and its open transport streams keep the
           // async context they started in, so connect outside the run's work and plugin scopes.
           const connect = (connectingSession: BundleMcpSession) =>
-            runInDetachedMcpStartupContext(() =>
-              initializeWithDiscoveryContext(connectingSession, () =>
-                ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
-              ),
+            traceMcpHandshake(
+              {
+                serverName: safeServerName,
+                transportType: connectingSession.transportType,
+                transport: connectingSession.transport,
+              },
+              () =>
+                runDetachedMcpCatalogSetup(connectingSession.client, () =>
+                  initializeWithDiscoveryContext(connectingSession, () =>
+                    ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+                  ),
+                ),
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {
@@ -566,7 +573,7 @@ function createServerMcpRuntime(
         if (session.client.getProtocolEra() === "modern" && !session.catalogSubscription) {
           const subscribedSession = session;
           // The change stream is session-owned like the connection, so it starts detached too.
-          await runInDetachedMcpStartupContext(async () => {
+          await runDetachedMcpCatalogSetup(subscribedSession.client, async () => {
             const subscription = subscribedSession.nativeBridge
               ? await subscribedSession.nativeBridge.listenForCatalogChanges(
                   subscribedSession.requestTimeoutMs,
@@ -850,16 +857,22 @@ function createServerMcpRuntime(
         validateResult?.(result);
         return toLegacyMcpCallToolResult(result);
       }
+      const taskTrace = getActiveDiagnosticTraceContext();
       const requestTask = async <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
         const current = await getActiveSession(requestedServer);
         return runGuardedMcpRequest(
           current,
-          (signal) =>
-            current.client.request(
-              { method, params: { taskId: handle.taskId } },
-              tasks.mcpTaskRequestSchemas[method],
-              { timeout: current.requestTimeoutMs, signal },
-            ),
+          (signal) => {
+            const send = () =>
+              current.client.request(
+                { method, params: { taskId: handle.taskId } },
+                tasks.mcpTaskRequestSchemas[method],
+                { timeout: current.requestTimeoutMs, signal },
+              );
+            return getActiveDiagnosticTraceContext() === taskTrace
+              ? send()
+              : runWithRestoredMcpTrace(taskTrace, send);
+          },
           { failureBackoff: "ignore" },
         );
       };

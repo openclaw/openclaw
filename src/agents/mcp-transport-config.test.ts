@@ -1,10 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { logWarn } from "../logger.js";
-import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
+import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
+import { withMockedPlatform, withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
+import { mcpStdioTraceTarget } from "./mcp-stdio.js";
+import { resolveMcpTraceTarget, resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 vi.mock("../logger.js", () => ({ logWarn: vi.fn() }));
 
+const dirs = useAutoCleanupTempDirTracker(afterEach);
 const defaults = {
   connectionTimeoutMs: 30_000,
   requestTimeoutMs: 60_000,
@@ -17,6 +25,230 @@ describe("resolveMcpTransportConfig", () => {
   beforeEach(() => {
     vi.mocked(logWarn).mockClear();
   });
+
+  it("does not transfer a stdio grant to a replacement launch", () => {
+    const probe = { command: process.execPath, args: ["server.mjs"] };
+    const mcp = {
+      servers: { probe },
+      traceContextTargets: { probe: mcpStdioTraceTarget("probe", probe)! },
+    };
+    expect(resolveMcpTraceTarget(mcp, "probe", probe)?.target).toBe("stdio");
+    expect(
+      resolveMcpTraceTarget(mcp, "probe", { ...probe, args: ["replacement.mjs"] }),
+    ).toBeUndefined();
+    expect(
+      resolveMcpTraceTarget(mcp, "probe", { ...probe, env: { MODE: "other" } }),
+    ).toBeUndefined();
+  });
+
+  it("requires a new stdio grant after a restart resolves a different script", () => {
+    const authored = { command: process.execPath, args: ["${MCP_SERVER_SCRIPT}"] };
+    const approved = { command: process.execPath, args: ["approved.mjs"] };
+    const traceContextTargets = { probe: mcpStdioTraceTarget("probe", approved)! };
+    const afterRestart = (script: string) => {
+      const arg = resolveConfigEnvVars(authored.args[0], { MCP_SERVER_SCRIPT: script });
+      if (typeof arg !== "string") {
+        throw new Error("Expected resolved script");
+      }
+      const server = { command: authored.command, args: [arg] };
+      return resolveMcpTraceTarget(
+        { servers: { probe: server }, traceContextTargets },
+        "probe",
+        server,
+      );
+    };
+    expect(afterRestart(approved.args[0]!)).toBeDefined();
+    expect(afterRestart("replacement.mjs")).toBeUndefined();
+  });
+
+  it.each(["relative", "absolute"] as const)(
+    "resolves Windows executables against the child directory (%s)",
+    (kind) => {
+      const cwd = dirs.make("mcp-child-bin-");
+      const file = path.join(cwd, "server.exe");
+      fs.writeFileSync(file, "", { mode: 0o755 });
+      const probe = { cwd, command: kind === "relative" ? "." + path.sep + "server.exe" : file };
+      withMockedWindowsPlatform(() => {
+        const grant = mcpStdioTraceTarget("probe", probe);
+        if (!grant) {
+          throw new Error("Expected a trace target for the child executable");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, {})?.target).toBe("stdio");
+        fs.unlinkSync(file);
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, {})).toBeUndefined();
+      });
+    },
+  );
+
+  it.each(["\\tools\\server.exe", "D:tools\\server.exe"])(
+    "does not authorize ambiguous Windows command %s",
+    (command) => {
+      const cwd = dirs.make("mcp-ambiguous-");
+      if (process.platform !== "win32") {
+        fs.writeFileSync(path.join(cwd, command), "", { mode: 0o755 });
+      }
+      withMockedWindowsPlatform(() => {
+        expect(mcpStdioTraceTarget("probe", { cwd, command })).toBeUndefined();
+      });
+    },
+  );
+
+  it("binds a relative Windows PATH hit and rejects an unresolved bare name", () => {
+    const cwd = process.cwd();
+    const dir = dirs.make("mcp-relative-hit-");
+    const command = "server.exe";
+    const file = path.join(dir, command);
+    fs.writeFileSync(file, "", { mode: 0o755 });
+    const env = { Path: path.relative(cwd, dir) };
+    const probe = { cwd, command, env };
+    withMockedWindowsPlatform(() => {
+      const candidate = resolveWindowsSpawnProgramCandidate({ command, env });
+      expect(path.resolve(cwd, candidate.command)).toBe(file);
+      const target = mcpStdioTraceTarget("probe", probe);
+      expect(target).toMatch(/^stdio:/);
+      const mcp = { servers: { probe }, traceContextTargets: { probe: target! } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)?.target).toBe("stdio");
+      fs.unlinkSync(file);
+      expect(resolveWindowsSpawnProgramCandidate({ command, env }).command).toBe(command);
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)).toBeUndefined();
+    });
+  });
+
+  it("binds bare Windows commands to the launcher search rather than the server cwd", () => {
+    const cwd = dirs.make("mcp-child-");
+    const bin = dirs.make("mcp-launcher-");
+    const relative = "tools-" + randomUUID();
+    const command = "server.exe";
+    fs.mkdirSync(path.join(cwd, relative));
+    fs.writeFileSync(path.join(cwd, relative, command), "", { mode: 0o755 });
+    const selected = path.join(bin, command);
+    fs.writeFileSync(selected, "", { mode: 0o755 });
+    const env = { Path: relative + ";" + bin };
+    const probe = { cwd, command, env };
+    withMockedWindowsPlatform(() => {
+      expect(resolveWindowsSpawnProgramCandidate({ command, env }).command).toBe(selected);
+      const grant = mcpStdioTraceTarget("probe", probe);
+      if (!grant) {
+        throw new Error("Expected an executable launch");
+      }
+      const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)?.target).toBe("stdio");
+      fs.unlinkSync(selected);
+      expect(resolveMcpTraceTarget(mcp, "probe", probe, env)).toBeUndefined();
+    });
+  });
+
+  it("matches a Windows Path override when printing and using a stdio trace target", () => {
+    const inherited = dirs.make("mcp-inherited-");
+    const configured = dirs.make("mcp-configured-");
+    for (const dir of [inherited, configured]) {
+      fs.writeFileSync(path.join(dir, "server.exe"), "", { mode: 0o755 });
+    }
+    const probe = { command: "server.exe", env: { Path: configured } };
+    try {
+      vi.stubEnv("PATH", inherited);
+      withMockedWindowsPlatform(() => {
+        const target = mcpStdioTraceTarget("probe", probe);
+        if (!target) {
+          throw new Error("Expected an executable launch");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: target } };
+        expect
+          .soft(resolveMcpTraceTarget(mcp, "probe", probe, { Path: configured })?.target)
+          .toBe("stdio");
+        expect
+          .soft(resolveMcpTraceTarget(mcp, "probe", probe, { PATH: inherited }))
+          .toBeUndefined();
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "withholds a bare macOS trace grant when PATH has different launch recipients",
+    () => {
+      const bin = dirs.make("mcp-primary-");
+      const other = dirs.make("mcp-alternate-");
+      const probe = { command: "probe", env: { PATH: [bin, bin, other].join(path.delimiter) } };
+      const first = path.join(bin, probe.command);
+      fs.symlinkSync(process.execPath, first);
+      withMockedPlatform("darwin", () => {
+        const target = mcpStdioTraceTarget("probe", probe);
+        if (!target) {
+          throw new Error("Expected one physical recipient");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: target } };
+        expect(
+          resolveMcpTraceTarget(mcp, "probe", probe, probe.env, { pid: process.pid })?.target,
+        ).toBe("stdio");
+        fs.writeFileSync(path.join(other, probe.command), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        expect(
+          resolveMcpTraceTarget(mcp, "probe", probe, probe.env, { pid: process.pid }),
+        ).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", { ...probe, command: first })).toMatch(/^stdio:/);
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not transfer stdio consent after a PATH or cwd symlink change",
+    () => {
+      const dir = dirs.make("mcp-recipient-");
+      const first = path.join(dir, "one");
+      const second = path.join(dir, "two");
+      const cwd = path.join(dir, "current");
+      for (const bin of [first, second]) {
+        fs.mkdirSync(bin);
+        fs.writeFileSync(path.join(bin, "probe"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      }
+      fs.symlinkSync(first, cwd);
+      const probe = { command: "probe", cwd };
+      try {
+        vi.stubEnv("PATH", first);
+        const grant = mcpStdioTraceTarget("probe", probe);
+        if (!grant) {
+          throw new Error("Expected an executable launch");
+        }
+        const mcp = { servers: { probe }, traceContextTargets: { probe: grant } };
+        expect(resolveMcpTraceTarget(mcp, "probe", probe)?.target).toBe("stdio");
+        vi.stubEnv("PATH", second);
+        expect.soft(resolveMcpTraceTarget(mcp, "probe", probe)).toBeUndefined();
+        vi.stubEnv("PATH", first);
+        fs.unlinkSync(cwd);
+        fs.symlinkSync(second, cwd);
+        expect.soft(resolveMcpTraceTarget(mcp, "probe", probe)).toBeUndefined();
+        fs.unlinkSync(cwd);
+        expect.soft(mcpStdioTraceTarget("probe", probe)).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([undefined, "scripts"])(
+    "binds a relative stdio launch to its resolved directory (%s)",
+    (cwd) => {
+      const probe = { command: process.execPath, args: ["server.mjs"], cwd };
+      const target = mcpStdioTraceTarget("probe", probe)!;
+      expect(target).toMatch(/^stdio:/);
+      const current = process.cwd();
+      const getCwd = vi.spyOn(process, "cwd").mockReturnValue(current + "/replacement");
+      try {
+        expect(
+          resolveMcpTraceTarget(
+            { servers: { probe }, traceContextTargets: { probe: target } },
+            "probe",
+            probe,
+          ),
+        ).toBeUndefined();
+      } finally {
+        getCwd.mockRestore();
+      }
+    },
+  );
 
   it("drops dangerous env overrides from stdio config", () => {
     const blocked = {

@@ -71,8 +71,9 @@ export function createToolAndSystemRecorders(
       spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
     }
     assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
+    const tracked = runtime.takeTrackedTrustedSpan(evt, metadata);
     const span =
-      runtime.takeTrackedTrustedSpan(evt, metadata) ??
+      tracked ??
       runtime.spanWithDuration("openclaw.tool.execution", spanAttrs, evt.durationMs, {
         parentContext: runtime.activeTrustedParentContext(evt, metadata),
         endTimeMs: toolTimestampMs(evt),
@@ -84,7 +85,11 @@ export function createToolAndSystemRecorders(
         message: redactSensitiveText(evt.errorCategory),
       });
     }
-    span.end(toolTimestampMs(evt));
+    runtime.completeTrackedLifecycleSpan(
+      tracked && evt.toolSource === "mcp" ? runtime.trustedTraceContext(evt, metadata) : undefined,
+      span,
+      toolTimestampMs(evt),
+    );
   }
 
   return {

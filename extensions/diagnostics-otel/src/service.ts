@@ -1,4 +1,13 @@
-import { createNoopMeter, diag, metrics, trace } from "@opentelemetry/api";
+import {
+  createNoopMeter,
+  diag,
+  metrics,
+  ROOT_CONTEXT,
+  type SpanContext,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import * as otelCore from "@opentelemetry/core";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
@@ -51,6 +60,32 @@ import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { resolveTraceOptions } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
+
+const mcpMethods = new Set([
+  "initialize",
+  "server/discover",
+  "subscriptions/listen",
+  "ping",
+  "tools/list",
+  "tools/call",
+  "tasks/list",
+  "tasks/get",
+  "tasks/result",
+  "tasks/cancel",
+  "resources/list",
+  "resources/read",
+  "resources/templates/list",
+  "resources/subscribe",
+  "resources/unsubscribe",
+  "prompts/list",
+  "prompts/get",
+  "completion/complete",
+  "logging/setLevel",
+]);
+
+function mcpName(value: string) {
+  return /^[a-zA-Z0-9_.-]{1,128}$/.test(value) ? value : "_OTHER";
+}
 
 const OTLP_HTTP_PROTOBUF_PROTOCOL = "http/protobuf";
 const DEFAULT_SERVICE_NAME = "openclaw";
@@ -551,6 +586,7 @@ export function createDiagnosticsOtelService(
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
+      const mcpTaskParents = new WeakMap<object, SpanContext>();
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
@@ -654,6 +690,57 @@ export function createDiagnosticsOtelService(
                 recorders["tool.execution.started"](event, metadata);
               }
             },
+            startMcpRequest(child, request, owner) {
+              const id = child.spanId;
+              const parent =
+                mcpTaskParents.get(owner) ??
+                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(owner);
+              if (!id || !parent) {
+                return undefined;
+              }
+              if (request.method === "tools/call") {
+                mcpTaskParents.set(owner, parent);
+              }
+              const method = mcpMethods.has(request.method) ? request.method : "_OTHER";
+              const span = diagnosticsTrace.spanWithDuration(
+                method,
+                {
+                  "mcp.method.name": method,
+                  "openclaw.mcp.server": /^[\p{L}\p{N} _.-]{1,128}$/u.test(request.serverName)
+                    ? request.serverName
+                    : "_OTHER",
+                  "openclaw.mcp.transport": request.transport,
+                  "network.transport": request.transport === "stdio" ? "pipe" : "tcp",
+                  ...(request.toolName
+                    ? {
+                        "gen_ai.operation.name": "execute_tool",
+                        "gen_ai.tool.name": mcpName(request.toolName),
+                      }
+                    : {}),
+                },
+                undefined,
+                {
+                  kind: SpanKind.CLIENT,
+                  parentContext: trace.setSpanContext(ROOT_CONTEXT, parent),
+                },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(id, span);
+              return (failure) => {
+                if (!diagnosticsTrace.activeTrustedSpans.delete(id)) {
+                  return;
+                }
+                span.setAttributes({
+                  "openclaw.outcome":
+                    failure?.type === "cancelled" ? "cancelled" : failure ? "error" : "success",
+                  ...(failure ? { "error.type": failure.type } : {}),
+                  ...(failure?.rpcCode ? { "rpc.status_code": failure.rpcCode } : {}),
+                });
+                if (failure) {
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                span.end();
+              };
+            },
             resolveTraceContext(traceContext, purpose) {
               const dispatch =
                 purpose === "postgres" ? dispatchSpans.liveContext(traceContext) : undefined;
@@ -676,6 +763,9 @@ export function createDiagnosticsOtelService(
                     traceId: spanContext.traceId,
                     spanId: spanContext.spanId,
                     traceFlags: spanContext.traceFlags.toString(16).padStart(2, "0"),
+                    ...(purpose === "mcp"
+                      ? { traceState: spanContext.traceState?.serialize() }
+                      : {}),
                     exportEligible:
                       spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&
