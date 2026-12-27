@@ -696,15 +696,16 @@ it("keeps the working indicator steady while a tool row appears above it", async
   expect(distance()).toBe(0);
 });
 
+const followOffset = (element: Element) =>
+  Number.parseFloat(getComputedStyle(element).getPropertyValue("--chat-follow-offset"));
+
 it("moves only the column and its working indicators while a reply grows", async () => {
   const { row, text, indicator, register, resized } = await mountWorkingRun();
-  const offset = (element: Element) =>
-    Number.parseFloat(getComputedStyle(element).getPropertyValue("--chat-follow-offset"));
   const column = row.closest(".chat-virtual-sizer")!;
   const measured = resized(() => ({
-    column: offset(column),
-    indicator: offset(indicator),
-    text: offset(text),
+    column: followOffset(column),
+    indicator: followOffset(indicator),
+    text: followOffset(text),
   }));
   text.style.height = "120px";
   const started = await measured;
@@ -718,10 +719,29 @@ it("moves only the column and its working indicators while a reply grows", async
   const replacement = indicator.cloneNode(true) as HTMLElement;
   indicator.replaceWith(replacement);
   register(replacement);
-  const moving = { column: offset(column), replacement: offset(replacement) };
+  const moving = { column: followOffset(column), replacement: followOffset(replacement) };
   expect(moving.column).toBeGreaterThan(0);
   expect(moving.column).toBeLessThan(started.column);
   expect(moving.replacement).toBe(moving.column);
+});
+
+it("settles a working indicator that mounts before the column starts moving", async () => {
+  const { row, text, indicator, register, resized } = await mountWorkingRun();
+  const column = row.closest(".chat-virtual-sizer")!;
+  const replacement = indicator.cloneNode(true) as HTMLElement;
+  const mounted = resized(() => {
+    const [growth] = column.getAnimations();
+    const pending = growth!.pending;
+    indicator.replaceWith(replacement);
+    register(replacement);
+    return { growth: growth!, pending, offset: followOffset(replacement) };
+  });
+  text.style.height = "120px";
+  const { growth, pending, offset } = await mounted;
+  expect(pending).toBe(true);
+  expect(offset).toBeGreaterThan(0);
+  await growth.finished;
+  expect(followOffset(replacement)).toBe(0);
 });
 
 it("keeps the working row intact while another active row grows", async () => {

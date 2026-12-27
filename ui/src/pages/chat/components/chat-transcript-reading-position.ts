@@ -350,7 +350,9 @@ export class TranscriptReadingPosition {
       return;
     }
     const hold = this.follow(indicator);
-    hold.startTime = this.growth.startTime ?? hold.startTime;
+    if (this.growth.startTime !== null) {
+      hold.startTime = this.growth.startTime;
+    }
     this.growthCompanions.push(hold);
   }
 
