@@ -444,19 +444,48 @@ describe("runNodeDaemonInstall", () => {
   it.each([
     [
       "a wrapper that may set the config path",
-      { OPENCLAW_WRAPPER: "/opt/wrap/openclaw-node" },
-      ["/opt/wrap/openclaw-node", "node", "run"],
+      () => ({
+        programArguments: ["/opt/wrap/openclaw-node", "node", "run"],
+        environment: { OPENCLAW_WRAPPER: "/opt/wrap/openclaw-node" },
+      }),
+    ],
+    [
+      "a wrapper named only in its launch arguments",
+      () => ({
+        programArguments: [
+          path.join(launcherDirs.make("openclaw-node-launcher-"), "openclaw"),
+          "node",
+          "run",
+        ],
+        environment: {},
+      }),
     ],
     [
       "a relative config path without a working directory",
-      { OPENCLAW_CONFIG_PATH: "./node.json" },
-      [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+      () => ({
+        programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+        environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+      }),
     ],
-  ])("reinstalls as before when the service has %s", async (_case, environment, args) => {
+    [
+      "a relative config path in a directory a drop-in overrides",
+      () => {
+        const definition = {
+          programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
+          environment: { OPENCLAW_CONFIG_PATH: "./node.json" },
+        };
+        return {
+          ...definition,
+          workingDirectory: path.resolve("/srv/live"),
+          managedDefinition: { ...definition, workingDirectory: path.resolve("/srv/base") },
+        };
+      },
+    ],
+  ])("reinstalls as before when the service has %s", async (_case, command) => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
     pinSnapshotMock.mockReturnValue(runtimePin(NODE_RUNTIME_PATH));
     mocks.service.isLoaded.mockResolvedValue(true);
-    mocks.service.readCommand.mockResolvedValue({ programArguments: args, environment });
+    mocks.service.readCommand.mockResolvedValue(command());
     await runNodeDaemonInstall({ force: true });
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
   });

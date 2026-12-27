@@ -159,15 +159,25 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
-  managed: Pick<GatewayServiceCommandSnapshot, "environment" | "workingDirectory">,
+  managed: GatewayServiceCommandSnapshot,
+  effectiveWorkingDirectory: string | undefined,
 ): { message: string; hints: string[] } | undefined {
-  if (!serviceEnv.OPENCLAW_CONFIG_PATH?.trim() && managed.environment?.OPENCLAW_WRAPPER?.trim()) {
+  const launcher = classifyNodeRunLauncher(managed.programArguments)?.kind;
+  if (
+    !serviceEnv.OPENCLAW_CONFIG_PATH?.trim() &&
+    (managed.environment?.OPENCLAW_WRAPPER?.trim() || (launcher && launcher !== "standalone"))
+  ) {
     return undefined;
   }
   const startupEnv = resolveStartupEnv(serviceEnv);
   const selector = startupEnv.OPENCLAW_CONFIG_PATH?.trim();
   const relative = selector && !path.isAbsolute(selector) && !selector.startsWith("~");
-  if (relative && !managed.workingDirectory) {
+  if (
+    relative &&
+    (!managed.workingDirectory ||
+      (effectiveWorkingDirectory !== undefined &&
+        effectiveWorkingDirectory !== managed.workingDirectory))
+  ) {
     return undefined;
   }
   const serviceConfig =
@@ -196,6 +206,7 @@ export async function findNodeServiceConfigMismatch(): Promise<string | undefine
   const mismatch = formatNodeServiceConfigMismatch(
     mergeGatewayServiceEnv(process.env, command),
     managed,
+    command?.workingDirectory,
   );
   return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
 }
@@ -418,7 +429,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const configMismatch = existingManagedCommand
-    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand)
+    ? formatNodeServiceConfigMismatch(
+        serviceEnv,
+        existingManagedCommand,
+        existingServiceCommand?.workingDirectory,
+      )
     : undefined;
   if (configMismatch) {
     fail(configMismatch.message, configMismatch.hints);
