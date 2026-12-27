@@ -48,19 +48,14 @@ export function hasOrphanReasoningCloseBoundary(params: {
 }
 
 export function stripReasoningTagsFromText(
-  input: string,
+  text: string,
   options?: {
     mode?: ReasoningTagMode;
     trim?: ReasoningTagTrim;
     scope?: ReasoningTagScope;
     recoverUnclosed?: boolean;
-    holdPartialTags?: boolean;
   },
 ): string {
-  const pending = options?.holdPartialTags
-    ? scanReasoningTags(input, false).pendingStart
-    : undefined;
-  const text = pending === undefined ? input : input.slice(0, pending);
   if (!text || !REASONING_OR_FINAL_TAG_RE.test(text)) {
     return text;
   }

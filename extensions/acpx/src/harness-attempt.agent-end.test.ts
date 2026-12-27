@@ -3850,8 +3850,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     "Example: RESOURCE_EXHAUSTED (code 429): quota",
   );
 
-  it("keeps the rest of a multiword diagnostic out of the reply", async () => {
-    const { result, onPartialReply } = await streamNotice([quotedQuota, " exceeded."]);
+  it.each([
+    { chunks: [" exceeded."] },
+    { chunks: [" exceeded for today."] },
+    { chunks: [" excee", "ded for ", "today."] },
+  ])("keeps the rest of a multiword diagnostic out of the reply %#", async ({ chunks }) => {
+    const { result, onPartialReply } = await streamNotice([quotedQuota, ...chunks]);
     expect(result.terminal).toMatchObject({
       kind: "failed",
       error: { code: "INVALID_ARGUMENT", status: 400 },
@@ -3967,6 +3971,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     "",
     "<final>NO_REPLY</final>",
     "<think>Done.</think><final>NO_REPLY</final>",
+    "<think>Checking.</think>",
   ])("preserves a wrapped 503 when continue returns %j", async (reply) => {
     startUnavailableTurn();
     const { result, onPartialReply } = await streamNotice(reply);
@@ -4292,7 +4297,17 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     10_000,
   );
 
-  it("reports a failed approval instead of retrying a later backend error", async () => {
+  it.each([
+    {
+      warning: "⚠ UNAVAILABLE (code 503): The service is currently unavailable.",
+      replaySafe: true,
+    },
+    {
+      warning:
+        executor + "transport error (Unavailable, HTTP 503): Busy.: UNAVAILABLE (code 503): Busy.",
+      replaySafe: false,
+    },
+  ])("preserves approval failure before warning %#", async ({ warning, replaySafe }) => {
     const input = makeInput();
     input.hostCapabilities = {
       ...input.hostCapabilities,
@@ -4325,7 +4340,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
-          text: "Checking.\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+          text: `Checking.\n${warning}\n`,
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -4336,7 +4351,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
     expect(result.terminal).toMatchObject({ kind: "failed" });
     expect((result.terminal as { error: Error }).error.message).toContain("approval service down");
-    expect(result.replayMetadata?.replaySafe).toBe(false);
+    expect(result.replayMetadata?.replaySafe).toBe(replaySafe);
   });
 
   it("stops during the retry backoff without sending the continue prompt", async () => {

@@ -66,7 +66,10 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
+import {
+  sanitizeAssistantVisibleTextWithProfile,
+  stripReasoningTagsFromText,
+} from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -127,10 +130,7 @@ function mayBecomeTaggedSilence(text: string) {
   if (!text.trimStart().startsWith("<")) {
     return false;
   }
-  const visible = stripReasoningTagsFromText(text, {
-    holdPartialTags: true,
-    recoverUnclosed: false,
-  });
+  const visible = sanitizeAssistantVisibleTextWithProfile(text, "final-answer-delivery", true);
   const start = visible.lastIndexOf("<");
   if (start >= 0) {
     const tag = visible.slice(start).toLowerCase();
@@ -676,13 +676,23 @@ export async function runAcpHarnessAttempt(params: {
   };
   let terminalNotice: RegExpExecArray | null = null;
   let heldNotice: { match: RegExpExecArray; messageId?: string; openWord?: boolean } | null = null;
-  const tentativeWord = () => heldNotice?.openWord && /^[ \t]*[a-z]+[.!?]?\s*$/u.test(segmentText);
+  const continuesDiagnostic = () => {
+    if (!heldNotice?.openWord) {
+      return false;
+    }
+    if (/^[ \t]*[a-z]+[.!?]?\s*$/u.test(segmentText)) {
+      return true;
+    }
+    const quota = /\bquota[ \t]+([^\n]*)$/iu.exec(heldNotice.match[0] + segmentText);
+    const suffix = quota?.[1]?.toLowerCase();
+    return suffix !== undefined && ("exceeded".startsWith(suffix) || /^exceeded\b/u.test(suffix));
+  };
   const trailingNotice = (joined: string) => {
     const direct = AGY_NOTICE.exec(joined);
     if (
       !heldNotice ||
       (direct && segmentText.trim()) ||
-      (heldNotice.openWord && !tentativeWord())
+      (heldNotice.openWord && !continuesDiagnostic())
     ) {
       return direct;
     }
@@ -725,7 +735,12 @@ export async function runAcpHarnessAttempt(params: {
       prepareAgentRunTerminalReply({ rawText: segmentText }).terminalReply.disposition ===
         "silent");
   const finishSegment = () => {
-    if (isSilentSegment()) {
+    if (
+      isSilentSegment() ||
+      (hasPendingFailure() &&
+        segmentText.trimStart().startsWith("<") &&
+        !stripReasoningTagsFromText(segmentText).trim())
+    ) {
       sawSilentSegment = true;
       heldNotice = null;
     } else if (segmentText.trim() || (segmentText && heldNotice && !heldNotice.openWord)) {
@@ -1965,7 +1980,7 @@ export async function runAcpHarnessAttempt(params: {
                 heldNotice = null;
               } else if (
                 fallbackBoundary === "usage" &&
-                !tentativeWord() &&
+                (!continuesDiagnostic() || /[.!?]\s*$/u.test(segmentText)) &&
                 !(hasPendingFailure() && segmentMayBeSilent && !isSilentSegment())
               ) {
                 finishSegment();
@@ -2366,9 +2381,12 @@ export async function runAcpHarnessAttempt(params: {
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
   const hadPotentialSideEffects = toolMetas.length > 0 || toolCallCount > 0;
-  backendReplayBlocked ||= Boolean(executorFailure && hasPublishedAssistantText);
-  const canReplay =
-    !hadPotentialSideEffects && (replaySafe || (backendFailed && !backendReplayBlocked));
+  const canReplay = executorFailure
+    ? !hadPotentialSideEffects &&
+      !backendReplayBlocked &&
+      !hasPublishedAssistantText &&
+      (replaySafe || backendFailed)
+    : replaySafe || (backendFailed && toolUpdates.size === 0);
   if (!canReplay && executorFailure && failure === executorFailure) {
     const { message, status, code } = executorFailure;
     const userMessage = status
