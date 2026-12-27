@@ -1096,7 +1096,7 @@ function maybeEmitFailureAlert(
     if (!notification) {
       return;
     }
-    transportOnly ||= notification === "retry" && !(ownerConversation && missingCreatorChannel);
+    transportOnly ||= notification === "retry" && !missingCreatorChannel;
   }
   const job = cronNotificationJob(params.job);
   const sessionNotice: CronSessionNotice = missingCreatorChannel
@@ -1137,7 +1137,7 @@ function maybeEmitFailureAlert(
     ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
     payload,
-    ...(missingCreatorChannel && !transportOnly && alertConfig.mode === "webhook"
+    ...(missingCreatorChannel && alertConfig.mode === "webhook"
       ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
     runAtMs: params.runAtMs,

@@ -122,62 +122,66 @@ export async function postSessionNotice(
       throw revoked.error;
     }
   };
-  const { agentId, sessionKey } = generation;
-  const route = params.deliver ? await extractDeliveryInfo(sessionKey, { cfg: config }) : undefined;
-  const current = await readCurrentEntry(generation, (entry) => {
-    if (
-      entry?.sessionId !== generation.sessionId ||
-      (entry.lifecycleRevision ?? null) !== generation.lifecycleRevision
-    ) {
-      return undefined;
-    }
-    assertCurrent();
-    if (params.systemEvent) {
-      enqueueSystemEvent(params.systemEvent, {
-        sessionKey: resolveSystemEventQueueKey(sessionKey, agentId),
-      });
-    }
-    return entry;
-  });
-  if (!current) {
-    return { status: "skipped", reason: "session-changed" };
-  }
-  const target = route?.deliveryContext;
-  const channel = target?.channel ? normalizeMessageChannel(target.channel) : undefined;
-  const planned =
-    channel &&
-    target?.to &&
-    isDeliverableMessageChannel(channel) &&
-    !params.deliver?.skipChannels?.includes(channel) &&
-    (!params.onlyTo ||
-      (normalizeMessageChannel(params.onlyTo.channel) === channel &&
-        params.onlyTo.to === target.to &&
-        normalizeAccountId(params.onlyTo.accountId) === normalizeAccountId(target.accountId) &&
-        String(params.onlyTo.threadId ?? "") === String(route?.threadId ?? target.threadId ?? "")))
-      ? {
-          channel,
-          to: target.to,
-          accountId: target.accountId,
-          threadId: route?.threadId ?? target.threadId,
-        }
+  let retryableNoSend = true;
+  try {
+    const { agentId, sessionKey } = generation;
+    const route = params.deliver
+      ? await extractDeliveryInfo(sessionKey, { cfg: config })
       : undefined;
-  const delivery =
-    planned &&
-    (await import("./send-policy.js")).resolveSendPolicy({
-      cfg: config,
-      entry: current,
-      sessionKey,
-      channel: planned.channel,
-    }) !== "deny"
-      ? planned
-      : undefined;
-  if (delivery) {
-    assertCurrent();
-    try {
-      const { sendDurableMessageBatchCore, durableMessageBatchMayHaveReachedRecipient } =
-        await import("../channels/message/runtime.js");
-      const send = await sendDurableMessageBatchCore(
-        {
+    const current = await readCurrentEntry(generation, (entry) => {
+      if (
+        entry?.sessionId !== generation.sessionId ||
+        (entry.lifecycleRevision ?? null) !== generation.lifecycleRevision
+      ) {
+        return undefined;
+      }
+      assertCurrent();
+      if (params.systemEvent) {
+        const key = resolveSystemEventQueueKey(sessionKey, agentId);
+        retryableNoSend = false;
+        enqueueSystemEvent(params.systemEvent, { sessionKey: key });
+      }
+      return entry;
+    });
+    if (!current) {
+      return { status: "skipped", reason: "session-changed" };
+    }
+    const target = route?.deliveryContext;
+    const channel = target?.channel ? normalizeMessageChannel(target.channel) : undefined;
+    const planned =
+      channel &&
+      target?.to &&
+      isDeliverableMessageChannel(channel) &&
+      !params.deliver?.skipChannels?.includes(channel) &&
+      (!params.onlyTo ||
+        (normalizeMessageChannel(params.onlyTo.channel) === channel &&
+          params.onlyTo.to === target.to &&
+          normalizeAccountId(params.onlyTo.accountId) === normalizeAccountId(target.accountId) &&
+          String(params.onlyTo.threadId ?? "") ===
+            String(route?.threadId ?? target.threadId ?? "")))
+        ? {
+            channel,
+            to: target.to,
+            accountId: target.accountId,
+            threadId: route?.threadId ?? target.threadId,
+          }
+        : undefined;
+    const delivery =
+      planned &&
+      (await import("./send-policy.js")).resolveSendPolicy({
+        cfg: config,
+        entry: current,
+        sessionKey,
+        channel: planned.channel,
+      }) !== "deny"
+        ? planned
+        : undefined;
+    if (delivery) {
+      assertCurrent();
+      try {
+        const { sendDurableMessageBatchCore, durableMessageBatchMayHaveReachedRecipient } =
+          await import("../channels/message/runtime.js");
+        const request = {
           cfg: config,
           ...delivery,
           payloads: [
@@ -195,57 +199,68 @@ export async function postSessionNotice(
             : {}),
           bestEffort: true,
           assertDirectAdapterHandoff: assertCurrent,
-        },
-        undefined,
-        undefined,
-        chatRef(generation),
-      );
-      if (send.status === "failed" || send.status === "partial_failed") {
-        if (
-          params.onRetryableNoSend &&
-          !durableMessageBatchMayHaveReachedRecipient(send) &&
-          isRetryableDeliveryNotSentError(send.error) &&
-          !isDeliveryRecoveryOwnedRetry(send.error)
-        ) {
-          params.onRetryableNoSend();
+        } satisfies Parameters<typeof sendDurableMessageBatchCore>[0];
+        const sessionGeneration = chatRef(generation);
+        retryableNoSend = false;
+        const send = await sendDurableMessageBatchCore(
+          request,
+          undefined,
+          undefined,
+          sessionGeneration,
+        );
+        if (send.status === "failed" || send.status === "partial_failed") {
+          if (
+            params.onRetryableNoSend &&
+            !params.systemEvent &&
+            !durableMessageBatchMayHaveReachedRecipient(send) &&
+            isRetryableDeliveryNotSentError(send.error) &&
+            !isDeliveryRecoveryOwnedRetry(send.error)
+          ) {
+            retryableNoSend = true;
+          }
+          throw send.error;
         }
-        throw send.error;
+      } catch (error) {
+        rethrowRevocation();
+        return { status: "failed", stage: "delivery", error: String(error) };
+      }
+    }
+    const marker: PluginNotice = {
+      kind: PLUGIN_NOTICE_KIND,
+      pluginId: params.pluginId,
+      type: notice.type,
+      data: notice.data,
+      ...(notice.viewVersion === undefined ? {} : { viewVersion: notice.viewVersion }),
+    };
+    assertCurrent();
+    try {
+      const { appendAssistantMessageToSessionTranscript } =
+        await import("../config/sessions/transcript.runtime.js");
+      retryableNoSend = false;
+      const appended = await appendAssistantMessageToSessionTranscript({
+        agentId,
+        sessionKey,
+        storePath: generation.storePath,
+        expectedSessionId: generation.sessionId,
+        expectedLifecycleRevision: generation.lifecycleRevision,
+        text: notice.text,
+        idempotencyKey,
+        deliveryMirror: marker,
+        config,
+        assertCurrent,
+      });
+      rethrowRevocation();
+      if (!appended.ok) {
+        return { status: "failed", stage: "transcript", error: appended.reason };
       }
     } catch (error) {
       rethrowRevocation();
-      return { status: "failed", stage: "delivery", error: String(error) };
+      return { status: "failed", stage: "transcript", error: String(error) };
+    }
+    return { status: "posted", delivered: Boolean(delivery) };
+  } finally {
+    if (retryableNoSend) {
+      params.onRetryableNoSend?.();
     }
   }
-  const marker: PluginNotice = {
-    kind: PLUGIN_NOTICE_KIND,
-    pluginId: params.pluginId,
-    type: notice.type,
-    data: notice.data,
-    ...(notice.viewVersion === undefined ? {} : { viewVersion: notice.viewVersion }),
-  };
-  assertCurrent();
-  try {
-    const { appendAssistantMessageToSessionTranscript } =
-      await import("../config/sessions/transcript.runtime.js");
-    const appended = await appendAssistantMessageToSessionTranscript({
-      agentId,
-      sessionKey,
-      storePath: generation.storePath,
-      expectedSessionId: generation.sessionId,
-      expectedLifecycleRevision: generation.lifecycleRevision,
-      text: notice.text,
-      idempotencyKey,
-      deliveryMirror: marker,
-      config,
-      assertCurrent,
-    });
-    rethrowRevocation();
-    if (!appended.ok) {
-      return { status: "failed", stage: "transcript", error: appended.reason };
-    }
-  } catch (error) {
-    rethrowRevocation();
-    return { status: "failed", stage: "transcript", error: String(error) };
-  }
-  return { status: "posted", delivered: Boolean(delivery) };
 }

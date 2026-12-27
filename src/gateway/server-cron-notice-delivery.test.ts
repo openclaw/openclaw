@@ -9,6 +9,8 @@ import * as messageRuntime from "../channels/message/runtime.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as deliveryInfo from "../config/sessions/delivery-info.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
+import * as transcript from "../config/sessions/transcript.runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readCronRunHistoryPageForTests } from "../cron/run-history.test-support.js";
 import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
@@ -523,6 +525,7 @@ it.each([
   "job target unavailable",
   "host target unavailable",
   "target invalidated",
+  "final session read failed",
   "rejected",
   "uncertain",
   "not dispatched",
@@ -554,6 +557,8 @@ it.each([
       ? createGatewayCronTargetResolver(process.env, { warn: vi.fn() })
       : resolver;
   enqueue.mockImplementation(targetResolver.enqueueSessionEvent);
+  const write = sessionNotice.postSessionNotice;
+  const orderedRead = vi.fn();
   using post = vi.spyOn(sessionNotice, "postSessionNotice");
   using route = vi.spyOn(deliveryInfo, "extractDeliveryInfo");
   using batch = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
@@ -582,6 +587,15 @@ it.each([
       throw new Error("target invalidated");
     };
     capture.mockResolvedValueOnce(target);
+  } else if (first === "final session read failed") {
+    post.mockImplementationOnce(async (params) => {
+      using read = vi.spyOn(sessionReads, "withSessionEntriesFromStoresInWorker");
+      read.mockImplementationOnce(async (_inputs, _consume, options) => {
+        orderedRead(options?.ordered);
+        throw new Error("session read failed after target capture");
+      });
+      return await write(params);
+    });
   } else if (first === "rejected") {
     post.mockResolvedValueOnce({ status: "skipped", reason: "session-changed" });
   } else {
@@ -627,9 +641,13 @@ it.each([
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
     await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: false });
   }
-  expect(batch).toHaveBeenCalledTimes(beforePost || first === "rejected" ? 0 : 1);
-  if (beforePost) {
-    expect(post).not.toHaveBeenCalled();
+  const readFailed = first === "final session read failed";
+  expect(batch).toHaveBeenCalledTimes(beforePost || readFailed || first === "rejected" ? 0 : 1);
+  if (readFailed) {
+    expect(orderedRead).toHaveBeenCalledWith(true);
+  }
+  if (beforePost || readFailed) {
+    expect(post).toHaveBeenCalledTimes(readFailed ? 1 : 0);
     expect(await readProjectedMessages(SESSION)).toEqual([]);
   }
   route.mockRestore();
@@ -701,8 +719,13 @@ it.each(["delivered", "unknown", "not-delivered"] as const)(
       return pending;
     });
     using post = vi.spyOn(sessionNotice, "postSessionNotice");
+    const append = transcript.appendAssistantMessageToSessionTranscript;
+    using receipt = vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript");
     if (outcome === "unknown") {
-      post.mockResolvedValueOnce({ status: "failed", stage: "transcript", error: "lost response" });
+      receipt.mockImplementationOnce(async (params) => {
+        await append(params);
+        throw new Error("lost acknowledgement after commit");
+      });
     }
     if (outcome === "not-delivered") {
       post.mockResolvedValueOnce({ status: "skipped", reason: "session-changed" });
@@ -746,13 +769,40 @@ it.each(["delivered", "unknown", "not-delivered"] as const)(
     await run();
     await waitForGatewayRootWorkIdle({});
     const retry = outcome === "not-delivered";
-    expect(webhook).toHaveBeenCalledTimes(retry ? 2 : 1);
-    expect(enqueue).toHaveBeenCalledOnce();
-    expect(post).toHaveBeenCalledOnce();
+    const attempts = retry ? 2 : 1;
+    if (retry) {
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(attempts));
+      await expect(enqueue.mock.results.at(-1)?.value).resolves.toEqual({ ok: true });
+      await vi.waitFor(() =>
+        expect(state().lastFailureNotificationDeliveryStatus).toBe("delivered"),
+      );
+    }
+    expect(webhook).toHaveBeenCalledTimes(attempts);
+    expect(enqueue).toHaveBeenCalledTimes(attempts);
+    expect(post).toHaveBeenCalledTimes(attempts);
     expect(state().lastFailureNotificationId === id).toBe(!retry);
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(
-      outcome === "delivered" ? ["assistant"] : [],
-    );
+    expect(enqueue.mock.calls.at(-1)?.[1]).toMatchObject({
+      sessionKey: SESSION,
+      requireExactSessionKey: true,
+      noticeMode: "owner-post",
+      deliver: false,
+    });
+    if (retry) {
+      expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
+      await run();
+      await waitForGatewayRootWorkIdle({});
+      expect(webhook).toHaveBeenCalledTimes(attempts);
+      expect(enqueue).toHaveBeenCalledTimes(attempts);
+    }
+    if (outcome === "unknown") {
+      expect(state().lastFailureNotificationDeliveryStatus).toBe("unknown");
+      expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
+    } else {
+      expect(state().lastFailureNotificationDeliveryStatus).toBe("not-requested");
+      expect(state().lastFailureNotificationDeliveryError).toBeUndefined();
+    }
+    expect(receipt).toHaveBeenCalledOnce();
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
   },
 );
 
