@@ -169,7 +169,7 @@ export function ProviderCatalog(props: {
   /** A provider link from another page starts the search on it. */
   providerQuery?: string;
   providerFilter?: string;
-  pendingConfigActions?: () => JSX.Element;
+  pendingConfigActions?: "loading" | (() => JSX.Element);
   /** The page focuses the search when a link asks to connect a provider. */
   searchRef: (element: HTMLInputElement) => void;
   onConnect: (providerId: string, trigger: HTMLButtonElement, owner?: string) => void;
@@ -297,6 +297,17 @@ export function ProviderCatalog(props: {
     return props.providers.length > 0 ? false : undefined;
   });
   const laterResults = () => (localFirst() ? undefined : local);
+  const loadingSettings = () => <SettingsLoadingSkeleton rows={2} />;
+  const sections = () => {
+    const actions = props.pendingConfigActions;
+    if (!actions) {
+      return [laterResults];
+    }
+    if (actions === "loading") {
+      return [loadingSettings];
+    }
+    return needle() || !props.renderLocal ? [laterResults, actions] : [actions, laterResults];
+  };
   const content = () => (
     <section class="settings-section model-providers__catalog" data-models-catalog>
       <SettingsSectionHeader
@@ -408,17 +419,7 @@ export function ProviderCatalog(props: {
             )}
           />
         </Show>
-        <For
-          each={
-            props.pendingConfigActions
-              ? needle() || !props.renderLocal
-                ? [laterResults, props.pendingConfigActions]
-                : [props.pendingConfigActions, laterResults]
-              : [laterResults]
-          }
-        >
-          {(renderSection) => renderSection()}
-        </For>
+        <For each={sections()}>{(renderSection) => renderSection()}</For>
       </div>
     </section>
   );

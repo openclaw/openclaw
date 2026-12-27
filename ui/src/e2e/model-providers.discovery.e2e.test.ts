@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
+import { waitForControlUiFrameLayout } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -225,11 +227,15 @@ suite.define(() => {
         await search.waitFor();
         await gateway.waitForRequest("config.get");
         expect(await connect.isDisabled()).toBe(true);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const shifts = await observeLayoutShifts(page);
         await gateway.resolveDeferred("config.get");
         await pull.waitFor();
         await remove.waitFor();
         await expect.poll(() => chunk.requests()).toBeGreaterThan(0);
-        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await waitForControlUiFrameLayout([search, connect, pull, remove]);
+        expect(await shifts.evaluate((observer) => observer.read().entries)).toEqual([]);
+        await shifts.evaluate((observer) => observer.stop());
         await pull.focus();
         const positions = () =>
           Promise.all([search, connect, pull, remove].map((control) => control.boundingBox()));

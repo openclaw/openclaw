@@ -297,6 +297,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
+  const hasProviderDetails = () =>
+    props.cards.length > 0 ||
+    props.error ||
+    props.providerUsageFailed ||
+    props.providerUsageStalled;
   const makeCatalog = (Catalog: NonNullable<ModelProvidersViewProps["renderCatalog"]>) => {
     return (
       <Catalog
@@ -313,7 +318,13 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         loading={props.loading}
         providerQuery={props.providerQuery}
         providerFilter={accessQuery()}
-        pendingConfigActions={placement() === "search" ? providerDetails : undefined}
+        pendingConfigActions={
+          placement() === "search"
+            ? props.initialConfigPending && !hasProviderDetails()
+              ? "loading"
+              : providerDetails
+            : undefined
+        }
         searchRef={props.catalogSearchRef}
         onManage={(providerId) => {
           const provider = normalizeProviderId(providerId);
@@ -351,15 +362,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         <Show when={props.loading && placement() === "connected"}>
           <SettingsLoadingSkeleton rows={2} />
         </Show>
-        <Show
-          when={
-            !props.loading &&
-            (props.cards.length > 0 ||
-              props.error ||
-              props.providerUsageFailed ||
-              props.providerUsageStalled)
-          }
-        >
+        <Show when={!props.loading && hasProviderDetails()}>
           <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
             <ProviderAccess {...props} filter={accessQuery()} manageRequest={manageRequest()} />
           </div>
