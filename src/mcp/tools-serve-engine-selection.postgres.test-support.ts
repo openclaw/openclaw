@@ -1,4 +1,3 @@
-// Child process: create the configured PostgreSQL shared state the way a one-shot CLI would.
 import fs from "node:fs";
 import {
   installDatabaseProcessRole,

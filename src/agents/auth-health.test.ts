@@ -30,6 +30,7 @@ vi.mock("./provider-auth-aliases.js", () => ({
 
 import {
   buildAuthHealthSummary,
+  captureOAuthRefreshConfigured,
   DEFAULT_OAUTH_WARN_MS,
   formatRemainingShort,
 } from "./auth-health.js";
@@ -61,17 +62,13 @@ describe("buildAuthHealthSummary", () => {
   });
 
   it.each([
-    { name: "default warning window", warnAfterMs: undefined, shortLivedStatus: "ok" },
-    {
-      name: "explicit warning window",
-      warnAfterMs: DEFAULT_OAUTH_WARN_MS,
-      shortLivedStatus: "expiring",
-    },
-  ])("classifies OAuth and API key profiles with $name", ({ warnAfterMs, shortLivedStatus }) => {
+    { name: "default warning window", warnAfterMs: undefined },
+    { name: "explicit warning window", warnAfterMs: DEFAULT_OAUTH_WARN_MS },
+  ])("classifies OAuth and API key profiles with $name", ({ warnAfterMs }) => {
     const summary = health(
       {
         "anthropic:ok": oauth(now + DEFAULT_OAUTH_WARN_MS + 60_000, "anthropic"),
-        "anthropic:expiring": oauth(now + 10_000, "anthropic"),
+        "anthropic:expiring": oauth(now + 10_000, "anthropic", ""),
         "anthropic:short-lived": oauth(now + 60 * 60_000, "anthropic"),
         "anthropic:manual-renewal": parseLegacyCredentialEntry({
           type: "oauth",
@@ -80,7 +77,7 @@ describe("buildAuthHealthSummary", () => {
           refresh: "",
           expires: now + 60 * 60_000,
         })!,
-        "anthropic:expired": oauth(now - 10_000, "anthropic"),
+        "anthropic:expired": oauth(now - 10_000, "anthropic", ""),
         "anthropic:api": createApiKeyCredential("anthropic", "sk-ant-api"),
       },
       { warnAfterMs },
@@ -89,7 +86,7 @@ describe("buildAuthHealthSummary", () => {
     expect(profileStatuses(summary)).toEqual({
       "anthropic:ok": "ok",
       "anthropic:expiring": "expiring",
-      "anthropic:short-lived": shortLivedStatus,
+      "anthropic:short-lived": "ok",
       "anthropic:manual-renewal": "expiring",
       "anthropic:expired": "expired",
       "anthropic:api": "static",
@@ -97,13 +94,33 @@ describe("buildAuthHealthSummary", () => {
 
     const provider = summary.providers.find((entry) => entry.provider === "anthropic");
     expect(provider?.status).toBe("expired");
-    expect(summary.profiles.find(({ profileId }) => profileId === "anthropic:ok")?.expiresAt).toBe(
-      now + DEFAULT_OAUTH_WARN_MS + 60_000,
-    );
+    expect(
+      summary.profiles.find(({ profileId }) => profileId === "anthropic:ok")?.expiresAt,
+    ).toBeUndefined();
     expect(
       provider?.profiles.find((profile) => profile.profileId === "anthropic:expired")?.status,
     ).toBe("expired");
   });
+
+  it.each([
+    { offset: 60_000, configured: false, status: "expiring" },
+    { offset: -60_000, configured: false, status: "expired" },
+    { offset: -60_000, configured: true, status: "ok" },
+  ])(
+    "uses provider renewal prerequisites ($configured, $offset)",
+    ({ offset, configured, status }) => {
+      const profileId = "minimax-portal:default";
+      const credential = oauth(now + offset, "minimax-portal");
+      const prerequisites = captureOAuthRefreshConfigured(
+        [[profileId, credential]],
+        undefined,
+        () => () => configured,
+      );
+      expect(
+        health({ [profileId]: credential }, { oauthRefreshConfigured: prerequisites }).profiles[0],
+      ).toMatchObject({ status });
+    },
+  );
 
   it.each<[string, AuthProfileCredential, string, string?]>([
     [
@@ -140,8 +157,29 @@ describe("buildAuthHealthSummary", () => {
       "missing",
       "invalid_expires",
     ],
-    ["out-of-range OAuth expiry", oauth(MAX_DATE_TIMESTAMP_MS + 1), "missing"],
+    ["out-of-range OAuth expiry", oauth(MAX_DATE_TIMESTAMP_MS + 1, "openai", ""), "missing"],
     ["expired OAuth without refresh", oauth(now - 10_000, "google-antigravity", ""), "expired"],
+    [
+      "expiring static token",
+      { type: "token", provider: "xai", token: "manual-token", expires: now + 3_600_000 },
+      "expiring",
+    ],
+    [
+      "expired static token",
+      { type: "token", provider: "xai", token: "manual-token", expires: now - 1 },
+      "expired",
+      "expired",
+    ],
+    [
+      "manual OAuth with grant metadata",
+      { ...oauth(now + 3_600_000, "google", ""), refreshExpiresAt: now + 2 * 86_400_000 },
+      "expiring",
+    ],
+    [
+      "renewable grant after access expiry",
+      { ...oauth(now - 60_000), refreshExpiresAt: now + 2 * 86_400_000 },
+      "ok",
+    ],
     [
       "pending OAuth refresh fence",
       createOAuthRefreshFence({ profileId: "openai:default", credential: oauth(now - 10_000) }),
@@ -172,8 +210,11 @@ describe("buildAuthHealthSummary", () => {
   it("uses ordered usable profiles for provider health while keeping stale inventory visible", () => {
     const summary = health(
       {
-        "openai:default": oauth(now - 10_000),
-        "openai:named": oauth(now + DEFAULT_OAUTH_WARN_MS + 60_000),
+        "openai:default": oauth(now - 10_000, "openai", ""),
+        "openai:named": {
+          ...oauth(now + 60_000),
+          refreshExpiresAt: now + DEFAULT_OAUTH_WARN_MS + 60_000,
+        },
       },
       {},
       { openai: ["openai:named"] },
@@ -264,9 +305,33 @@ describe("buildAuthHealthSummary", () => {
     expect(profile?.expiresAt).toBe(now + DEFAULT_OAUTH_WARN_MS + 60_000);
   });
 
-  it("keeps the OAuth refresh margin above a shorter explicit warning window", () => {
-    const summary = health({ "openai:default": oauth(now + 2 * 60_000) }, { warnAfterMs: 60_000 });
-    expect(summary.profiles[0]).toMatchObject({ status: "expiring", expiresAt: now + 2 * 60_000 });
+  it.each([
+    { remainingMs: DEFAULT_OAUTH_WARN_MS + 1, status: "ok" },
+    { remainingMs: DEFAULT_OAUTH_WARN_MS, status: "expiring" },
+    { remainingMs: 3_600_000, status: "expiring" },
+    { remainingMs: 0, status: "expired" },
+    { remainingMs: -1, status: "expired" },
+  ])(
+    "classifies the refresh grant with $remainingMs ms remaining as $status",
+    ({ remainingMs, status }) => {
+      const refreshExpiresAt = now + remainingMs;
+      const summary = health({
+        "google:plan": { ...oauth(now + 3_600_000, "google"), refreshExpiresAt },
+      });
+      expect(summary.profiles[0]?.status).toBe(status);
+      expect(summary.providers[0]?.status).toBe(status);
+      if (remainingMs > 0) {
+        expect(summary.profiles[0]).toMatchObject({ expiresAt: refreshExpiresAt, remainingMs });
+      } else {
+        expect(summary.profiles[0]?.reasonCode).toBe("expired");
+      }
+    },
+  );
+
+  it("keeps automatic renewal healthy after access expiry without a grant deadline", () => {
+    const summary = health({ "openai:default": oauth(now - 60_000) });
+    expect(summary.profiles[0]).toMatchObject({ status: "ok" });
+    expect(summary.profiles[0]?.expiresAt).toBeUndefined();
   });
 
   it("does not normalize provider aliases when filtering and grouping profile health", () => {

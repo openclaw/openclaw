@@ -58,8 +58,6 @@ it.each([0, 1])(
   (newestContiguousEventCount) => {
     const result = readRecentTranscriptConversationText(
       () => ({
-        // The bounded reader omitted an oversized unrelated user between these
-        // rows; older sparse payloads are not contiguous completion evidence.
         events: [
           {
             event: {
@@ -103,8 +101,6 @@ it("shares the 64 MiB candidate budget across contiguous pages", () => {
   const result = readRecentTranscriptConversationText(
     ({ maxBytes, offset }) => {
       requestedBytes.push(maxBytes);
-      // Fixed source-page byte reports exercise budget accounting, not SQLite
-      // allocation or decoding. The missing candidate would otherwise keep paging.
       expect(requestedBytes.length).toBeLessThanOrEqual(2);
       const events = Array.from({ length: 250 }, (_, index) => ({
         event: { message: { role: "toolResult", content: "activity" } },
@@ -127,7 +123,6 @@ it("shares the 64 MiB candidate budget across contiguous pages", () => {
 });
 
 it("stops a missing-candidate lookup at the first message older than the window", () => {
-  // 1,000 rows, one per second; only the newest 100 are inside the window.
   const source = Array.from({ length: 1_000 }, (_, index) => ({
     type: "message",
     id: `row-${index}`,

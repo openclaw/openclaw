@@ -6,64 +6,37 @@ read_when:
 title: "OpenResponses API"
 ---
 
-The Gateway can serve an OpenResponses-compatible `POST /v1/responses` endpoint. It is **disabled by default** and shares its port with the Gateway (WS + HTTP multiplex): `http://<gateway-host>:<port>/v1/responses`.
+The Gateway can serve an OpenResponses-compatible `POST /v1/responses` endpoint. It is **disabled by default** and shares the Gateway port: `http://<gateway-host>:<port>/v1/responses`.
 
-Requests run as a normal Gateway agent run (same codepath as `openclaw agent`), so routing, permissions, and config match your Gateway.
+Requests run as normal agent runs, with the same routing, permissions and config as `openclaw agent`.
 
-Enable or disable with `gateway.http.endpoints.responses.enabled`. When enabled, the same compatibility surface also serves `GET /v1/models`, `GET /v1/models/{id}`, and `POST /v1/embeddings`.
-
-`POST /v1/chat/completions` is enabled separately with `gateway.http.endpoints.chatCompletions.enabled`. See [OpenAI Chat Completions](/gateway/openai-http-api).
+Set `gateway.http.endpoints.responses.enabled: true` to turn it on. This also serves `GET /v1/models`, `GET /v1/models/{id}` and `POST /v1/embeddings`. `POST /v1/chat/completions` is enabled separately. See [OpenAI Chat Completions](/gateway/openai-http-api).
 
 ## Authentication, security, and routing
 
-Operational behavior matches [OpenAI Chat Completions](/gateway/openai-http-api):
+Treat the endpoint as full operator access to the Gateway. Token and password callers act as the Gateway owner.
 
-- Auth path matches `gateway.auth.mode`: shared-secret (`token`/`password`) uses `Authorization: Bearer <token-or-password>`; trusted-proxy uses identity-aware proxy headers (same-host loopback proxies need `gateway.auth.trustedProxy.allowLoopback = true`, with a same-host direct fallback via `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD` when no `Forwarded`/`X-Forwarded-*`/`X-Real-IP` header is present); `none` on private ingress needs no auth header. See [Trusted proxy auth](/gateway/trusted-proxy-auth).
-- Treat the endpoint as full operator access to the gateway instance.
-- Shared-secret auth modes ignore a narrower bearer-declared `x-openclaw-scopes` and restore the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.read`, `operator.talk.secrets`, `operator.write`. Each turn on this endpoint is admitted as the Gateway owner, with the same grant as a Control UI turn signed in with that token: owner-only tools, GitHub PR actions and skill authoring.
-- Trusted identity-bearing HTTP modes (trusted-proxy, or `gateway.auth.mode="none"`) honor `x-openclaw-scopes` when present, otherwise fall back to the operator default scope set. Owner semantics are lost only when the caller explicitly narrows scopes and omits `operator.admin`.
-- Select agents with `model: "openclaw"`, `"openclaw/default"`, `"openclaw/<agentId>"`, or the `x-openclaw-agent-id` header.
-- Use `x-openclaw-model` to override the selected agent's backend model (requires `operator.admin` on identity-bearing auth paths).
-- Use `x-openclaw-session-key` for explicit session routing (rejected with `400 invalid_request_error` if it uses a reserved namespace: `subagent:`, `cron:`, `acp:`).
-- Use `x-openclaw-message-channel` for a non-default synthetic ingress channel context.
-
-For the shared explanation of agent-target models, `openclaw/default`, embeddings pass-through, and backend model overrides, see [OpenAI Chat Completions](/gateway/openai-http-api#agent-first-model-contract).
-
-See [Operator scopes](/gateway/operator-scopes) and [Security](/gateway/security).
+Authentication, scopes, agent selection and the `x-openclaw-*` headers work as they do for [OpenAI Chat Completions](/gateway/openai-http-api#authentication). See its [security boundary](/gateway/openai-http-api#security-boundary-important) and [agent targets and headers](/gateway/openai-http-api#agent-first-model-contract).
 
 ## Session behavior
 
-By default the endpoint is **stateless per request** (a new session key is generated each call).
+By default each request starts a new session. There are three ways to continue one:
 
-If a routed session is archived, non-streaming requests return HTTP `409` with
-`invalid_request_error` and guidance to restore it in the Control UI. Streaming
-requests report the same error in the stream. Unarchive the session before
-retrying; the rejected request preserves its archived state and history.
+- Send the same `user` string on each call.
+- Send `previous_response_id` with only the new input items. The request must come from the same caller, for the same agent and the same `x-openclaw-session-key`.
+- Send `x-openclaw-session-key` to choose the session yourself.
 
-If the request includes an OpenResponses `user` string, the Gateway derives a stable session key from it so repeated calls can share an agent session.
+`previous_response_id` works for up to 30 days, for the newest 5,000 responses on the Gateway. An unknown, expired or out-of-scope ID returns HTTP `400` with `invalid_request_error`. To recover, resend the full input history without `previous_response_id`.
 
-`previous_response_id` reuses the earlier response's session when the request stays within the same agent/user/requested-session scope (matched by auth subject, agent id, and `x-openclaw-session-key`).
+If the session is archived, the request fails with HTTP `409` and `invalid_request_error`. Restore the session in the Control UI, then retry.
 
-Continuation mappings survive Gateway restarts in the shared state database's core keyed store (`core:openresponses`, namespace `response-sessions`) for up to 30 days, capped at the newest 5,000 responses across the Gateway. This matches the default session maintenance age and count; it does not extend the lifetime of the underlying session or transcript. Mappings contain only response/session identifiers, the auth subject (an installation-keyed bearer HMAC or verified proxy identity), agent and requested-session scope, and store-managed timestamps. No response content is copied, and no separate table or schema migration is required. The keyed store rejects expired mappings immediately on lookup and removes expired rows in bounded batches on subsequent writes to that namespace. Idle Gateways do not run a plugin-state expiry sweep; expired mappings remain unavailable even before their rows are removed. If continuity persistence fails after an otherwise successful run, the endpoint returns HTTP `500` or a streaming `response.failed`, rather than reporting a success whose response ID cannot be continued.
-
-An unknown, expired, evicted, or out-of-scope `previous_response_id` returns the same HTTP `400` with `invalid_request_error`, including when `stream: true`. To recover, resend the full input history and omit `previous_response_id`; the Gateway never silently starts a new conversation for an unresolved continuation. Responses issued before this storage change cannot be recovered after the old Gateway exits.
-
-Incognito responses never create continuation mappings. Continue them explicitly with the same `x-openclaw-session-key` while the Incognito session is alive; using their response ID returns the same `400` as an unknown ID.
+Right after a Gateway start, a request can fail with HTTP `503`, `Retry-After: 1` and code `agent_database_starting`. Retry after the delay. Streaming requests report these errors in the stream.
 
 ### Explicit incognito session continuation
 
-Explicitly selecting or continuing an incognito conversation with `x-openclaw-session-key` (the `sessionKey` override) requires effective `operator.admin` authority. This rule follows authority, not ingress: it denies both trusted-proxy callers without owner/admin authority and private `gateway.auth.mode="none"` callers that explicitly narrow `x-openclaw-scopes` below admin (for example, to `operator.write`). Either receives HTTP `403` with a `forbidden` error. A profile-less private no-auth caller on this path gets `missing scope: operator.admin`; for a profile-backed caller, the response hides the private target with this error shape (where `<sessionKey>` is the requested override):
+Response IDs from incognito sessions do not work as `previous_response_id`. Continue the session with the same `x-openclaw-session-key` while it is alive.
 
-```json
-{
-  "error": {
-    "message": "Incognito session \"<sessionKey>\" was not found.",
-    "type": "forbidden"
-  }
-}
-```
-
-Owner/admin callers keep explicit incognito session continuation. A private no-auth request without `x-openclaw-scopes` receives the default operator scopes, including `operator.admin`, and is therefore treated as owner/admin. Reserved internal namespace overrides (`subagent:`, `cron:`, `acp:`) remain a separate validation failure and still return HTTP `400` with `invalid_request_error`.
+This requires `operator.admin`. Other callers get HTTP `403`. See [incognito sessions in Chat Completions](/gateway/openai-http-api#explicit-incognito-session-continuation).
 
 ## Request shape
 
@@ -111,13 +84,11 @@ Accepted for schema compatibility but ignored when building the prompt.
 
 Provide tools with `tools: [{ type: "function", name, description?, parameters? }]`.
 
-If the agent calls a tool, the response returns a `function_call` output item. Send a follow-up request with `function_call_output` to continue the turn.
+If the agent calls a tool, the response contains a `function_call` output item. Send a follow-up request with `function_call_output` to continue the turn. If the tool produced no text, send `output: ""` with its `call_id`.
 
-If a tool produces no text, return `output: ""` with its `call_id`. The empty result still completes that tool call and can be the only new input item in a continuation.
+If you manage history yourself, append `response.output` to `input`, then add the new items. Keep the returned assistant metadata and function-call IDs, names and arguments unchanged.
 
-Clients that manage their own history can append `response.output` to `input`, then append new user messages or `function_call_output` items. Keep returned assistant metadata and function-call IDs, names, and arguments unchanged. Alternatively, supply `previous_response_id` and only the new input items.
-
-For `tool_choice: "required"` and function-pinned `tool_choice`, the endpoint narrows the exposed client function-tool set, instructs the runtime to call a client tool before responding, and rejects the turn if it does not include a matching structured client-tool call, matching the `/v1/chat/completions` contract. Non-streaming requests return `502` with an `api_error`; streaming requests emit a `response.failed` event.
+With `tool_choice: "required"` or a pinned function, the request fails if the agent does not call a matching tool: `502` with an `api_error`, or a `response.failed` event when streaming.
 
 ## Images (`input_image`)
 
@@ -130,7 +101,7 @@ Supports base64 or URL sources:
 }
 ```
 
-Allowed MIME types (default): `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/heic`, `image/heif`. Max size (default): 10MB.
+Accepts JPEG, PNG, GIF, WebP, HEIC and HEIF up to 10MB by default. HEIC and HEIF are converted to JPEG before they reach the provider.
 
 ## Files (`input_file`)
 
@@ -148,32 +119,16 @@ Supports base64 or URL sources:
 }
 ```
 
-Allowed MIME types (default): `text/plain`, `text/markdown`, `text/html`, `text/csv`, `application/json`, `application/pdf`. Max size (default): 5MB.
+Accepts plain text, Markdown, HTML, CSV, JSON and PDF up to 5MB by default.
 
-Current behavior:
-
-- Text inferred from otherwise untyped bytes retains its detected encoding, including UTF-16 and Windows-1252. Declared text charsets remain supported.
-- File content is decoded and added to the **system prompt**, not the user message, so it stays ephemeral (not persisted in session history).
-- Decoded file text goes inside a `<file name="...">` block. Text that would close or open a `<file>` tag is escaped. Bytes sent in the request carry no trust label, the same as the message text; text downloaded from a `url` source is web content and stays inside `<<<EXTERNAL_UNTRUSTED_CONTENT id="...">>>` / `Source: Web Fetch` boundary markers.
-- PDFs are parsed for text first. If little text is found, the first pages are rasterized into images and passed to the model, and the injected file block uses the placeholder `[PDF content rendered to images]`.
-- When page, text, or image limits make extraction partial, the injected file block starts with a bounded `[Partial document: ...]` marker before the file text.
-
-PDF parsing is provided by the bundled `document-extract` plugin, which uses `clawpdf` and its packaged PDFium WebAssembly runtime for text extraction and page rendering.
-
-URL fetch defaults:
-
-- `files.allowUrl`: `true`
-- `images.allowUrl`: `true`
-- `maxUrlParts`: `8` (total URL-based `input_file` + `input_image` parts per request)
-- Requests are guarded (DNS resolution, private IP blocking, redirect caps, timeouts).
-- Optional hostname allowlists are supported per input type (`files.urlAllowlist`, `images.urlAllowlist`): exact host (`"cdn.example.com"`) or wildcard subdomains (`"*.assets.example.com"`, does not match the apex). Empty or omitted allowlists mean no hostname allowlist restriction.
-- To disable URL-based fetches entirely, set `files.allowUrl: false` and/or `images.allowUrl: false`.
+- File content goes into the **system prompt**, not the user message, and is not saved in session history.
+- Text downloaded from a URL is marked as untrusted external content. Text sent in the request is not marked.
+- PDFs are read as text first. If a PDF has little text, its first pages are sent as images. This uses the bundled `document-extract` plugin.
+- A file that exceeds the page, text or image limits is cut, and the model sees a `[Partial document: ...]` marker.
 
 ## File + image limits
 
-The endpoint uses a built-in 20 MB request-body limit and a 60-second body-read
-deadline. Uploads that exceed the deadline return HTTP `408`. File and image source
-policy remains configurable under `gateway.http.endpoints.responses`:
+The request body limit is 20 MB, with 60 seconds to upload it. Slower uploads return HTTP `408`. Configure file and image sources under `gateway.http.endpoints.responses`:
 
 ```json5
 {
@@ -226,51 +181,47 @@ policy remains configurable under `gateway.http.endpoints.responses`:
 }
 ```
 
-Defaults when omitted:
+| Key                                         | Default         | Description                                                                                         |
+| ------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------- |
+| `maxUrlParts`                               | 8               | URL-based file and image parts per request                                                          |
+| `files.allowUrl`, `images.allowUrl`         | `true`          | Accept URL sources. Set to `false` to disable URL fetches.                                          |
+| `files.urlAllowlist`, `images.urlAllowlist` | unset           | Allowed hosts: exact, or `*.` for subdomains (not the apex). Unset or empty allows any public host. |
+| `files.allowedMimes`, `images.allowedMimes` | the types above | Accepted types                                                                                      |
+| `files.maxBytes`                            | 5MB             | Size limit per file                                                                                 |
+| `files.maxChars`                            | 60k             | Text limit per file                                                                                 |
+| `files.maxRedirects`                        | 3               | Redirect limit per URL                                                                              |
+| `files.timeoutMs`                           | 10s             | Download timeout                                                                                    |
+| `files.pdf.maxPages`                        | 4               | Pages read from a PDF                                                                               |
+| `files.pdf.maxPixels`                       | 4,000,000       | Pixel limit for rendered pages                                                                      |
+| `files.pdf.minTextChars`                    | 200             | Below this much text, pages are sent as images                                                      |
+| `images.maxBytes`                           | 10MB            | Size limit per image                                                                                |
+| `images.maxRedirects`                       | 3               | Redirect limit per URL                                                                              |
+| `images.timeoutMs`                          | 10s             | Download timeout                                                                                    |
 
-| Key                      | Default   |
-| ------------------------ | --------- |
-| `maxUrlParts`            | 8         |
-| `files.maxBytes`         | 5MB       |
-| `files.maxChars`         | 60k       |
-| `files.maxRedirects`     | 3         |
-| `files.timeoutMs`        | 10s       |
-| `files.pdf.maxPages`     | 4         |
-| `files.pdf.maxPixels`    | 4,000,000 |
-| `files.pdf.minTextChars` | 200       |
-| `images.maxBytes`        | 10MB      |
-| `images.maxRedirects`    | 3         |
-| `images.timeoutMs`       | 10s       |
-
-HEIC/HEIF `input_image` sources are normalized to JPEG before provider delivery through the shared OpenClaw image processor (Rastermill), which falls back to a system converter (`sips`, ImageMagick, GraphicsMagick, or ffmpeg) for formats needing external codec support.
-
-Security note: URL allowlists are enforced before fetch and on redirect hops. Allowlisting a hostname does not bypass private/internal IP blocking. For internet-exposed gateways, apply network egress controls in addition to app-level guards. See [Security](/gateway/security).
+Allowlists are also checked on redirects. Allowlisting a hostname does not permit private or internal IP addresses. For internet-exposed gateways, also apply network egress controls. See [Security](/gateway/security).
 
 ## Streaming (SSE)
-
-Streaming preserves repeated content from separate assistant messages. If a correction cannot be represented by appending to text already sent, the stream emits `response.failed` rather than completing with inconsistent content.
 
 Set `stream: true` to receive Server-Sent Events:
 
 - `Content-Type: text/event-stream`
 - Each event line is `event: <type>` and `data: <json>`
 - Stream ends with `data: [DONE]`
+- While the agent is silent, the Gateway sends an SSE comment line (`: keepalive`) every 15 seconds so idle-timeout proxies and clients keep the connection open; clients should ignore comment lines
 
-Event types currently emitted: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta`, `response.output_text.done`, `response.content_part.done`, `response.output_item.done`, `response.completed`, `response.incomplete` (on output-budget truncation), `response.failed` (on error).
+Event types: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta`, `response.output_text.done`, `response.content_part.done`, `response.output_item.done`, `response.completed`, `response.incomplete` (output token limit reached), `response.failed` (error).
 
-Failed agent runs, including whole-agent timeouts, return a failed response. Streaming failures emit `response.failed` followed by `[DONE]`; partial content may already have reached the client. Timeout settings follow the [agent loop](/concepts/agent-loop#timeouts).
+A failed run, including a timeout, emits `response.failed` followed by `[DONE]`. The client may already have received partial content. Timeouts follow the [agent loop](/concepts/agent-loop#timeouts).
 
-A reply that ends because the agent reached its output-token budget is returned with `status: "incomplete"` and `incomplete_details: { "reason": "max_output_tokens" }`, and its final message item carries `status: "incomplete"`. Streaming emits these fields on the terminal `response.incomplete` event, so clients dispatching by event type also observe the truncation. This mirrors the `finish_reason: "length"` projection on `/v1/chat/completions`.
+A reply cut off by the output token limit has `status: "incomplete"` and `incomplete_details: { "reason": "max_output_tokens" }`.
 
-When an output-limit stop leaves no visible answer after tool work, OpenClaw may recover a summary without tools. That recovery preserves the summary and cut-off warning but records an `incomplete_turn` failure with the original `length` stop reason. Responses returns `status: "failed"` with an incomplete assistant output item (HTTP `500` for JSON, `response.failed` for SSE); Chat Completions returns an error whose message includes the recovered text. Both use the error code `incomplete_turn`. A recovered summary does not certify that the interrupted task finished. Summary recovery after a normally completed turn remains successful.
+If the limit is reached after tool work and before an answer, the response is `status: "failed"` with code `incomplete_turn` (HTTP `500` when not streaming). It may include a summary of the work so far. The task did not finish.
 
-Disconnecting the HTTP client cancels active source-URL downloads and the agent run. If cancellation happens while preparing input, the Gateway releases that download and does not start another input download or the agent run. This applies to both streaming and non-streaming requests. If the Gateway itself cancels the agent run while the client is still connected, the request returns a failed response (HTTP `500` when not streaming) with the message `agent run was cancelled`, not a provider timeout.
+Disconnecting the HTTP client cancels the agent run, streaming or not. If the Gateway cancels the run, the response fails with the message `agent run was cancelled` (HTTP `500` when not streaming).
 
 ## Usage
 
-`usage` is populated when the underlying provider reports token counts. OpenClaw normalizes common OpenAI-style aliases before those counters reach downstream status/session surfaces, including `input_tokens` / `output_tokens` and `prompt_tokens` / `completion_tokens`.
-
-If a response ends before complete usage arrives, JSON responses and terminal streaming resources omit `usage` instead of presenting zero or provisional counts as complete. Stream completion does not depend on a usage report arriving.
+`usage` holds the token counts the provider reported. It is omitted when final counts are not available.
 
 ## Errors
 

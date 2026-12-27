@@ -69,7 +69,6 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
   );
 }
 
-/** A recorded outcome can survive without its raw call in the loaded history page. */
 export function PreparedActivityRow(props: {
   activity: AgentActivityItem;
   options: Pick<ActivityOperationProps["options"], "pluginToolIcons">;
@@ -106,7 +105,7 @@ export function PreparedActivityRow(props: {
                   resolveToolDisplayIdentity(props.activity.name ?? "").label))}
           </span>
         </span>
-        <Show when={!isDeliveryReport()}>
+        <Show when={!isDeliveryReport() && props.activity.kind !== "helper-update"}>
           <span
             class={{
               "chat-tool-failure": props.activity.status === "failed",
@@ -131,7 +130,6 @@ export function PreparedActivityRow(props: {
   );
 }
 
-/** Adjacent historical events share a line; its first call retains disclosure ownership. */
 export function LifecycleOperations(props: {
   operations: ActivityOperationProps[];
   kind: "launch" | "stop";
@@ -158,7 +156,6 @@ export function LifecycleOperations(props: {
             ? launch?.label
             : addressedSession(card, subagents?.subagentSessions, subagents?.recordedStopNames)
                 ?.name,
-        // A stop receipt names the stopped child's session, so its name opens it too.
         key:
           props.kind === "launch" ? launch?.childKey : readSubagentCancellation(card)?.sessionKey,
         open: (child?.session?.listed && subagents?.onOpenSubagent) || subagents?.onOpenSession,

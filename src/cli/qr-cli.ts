@@ -51,7 +51,6 @@ function shouldResolveLocalGatewayPasswordSecret(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  // Default/implicit password auth may require resolving a local SecretRef before encoding setup.
   if (trimToUndefined(env.OPENCLAW_GATEWAY_PASSWORD)) {
     return false;
   }

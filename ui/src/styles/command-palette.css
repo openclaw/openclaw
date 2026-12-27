@@ -13,7 +13,6 @@
   min-width: 0;
 }
 
-/* The preview strip already leaves room below the files. */
 .cmd-palette__attachments + .cmd-palette__entry {
   padding-block-start: 0;
 }
@@ -32,7 +31,6 @@
   overflow: hidden;
 }
 
-/* The hairline under the search field; it collapses with the results in Compose. */
 .cmd-palette__search-content::before {
   content: "";
   flex: 0 0 1px;
@@ -44,7 +42,6 @@
   opacity: 0;
 }
 
-/* The filter tabs sit clear of the hairline, as far below it as the dock's tabs sit inside it. */
 .cmd-palette__filters {
   display: flex;
   flex: 0 0 auto;
@@ -92,7 +89,6 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 2px 8px 14px;
-  /* Rows fade out under the panel's rounded bottom; at the end only the padding fades. */
   mask-image: linear-gradient(to bottom, black calc(100% - 14px), transparent);
 }
 
@@ -121,7 +117,6 @@
   transition: background var(--duration-fast) ease;
 }
 
-.cmd-palette__item:hover,
 .cmd-palette__item--active {
   background: var(--surface-hover);
 }
@@ -227,7 +222,6 @@
   opacity: 0.55;
 }
 
-/* The time centers on the row, across the title and its metadata. */
 .cmd-palette__item-time {
   grid-column: 2;
   grid-row: 1 / span 2;
@@ -282,7 +276,6 @@
   font-size: 12px;
 }
 
-/* Stay above the clipped panel without moving the field or the dock. */
 .cmd-palette-stack .cmd-palette__creation-error {
   --cmd-palette-notice-row: calc(20px * var(--control-ui-text-scale));
   position: fixed;
@@ -294,7 +287,6 @@
   box-sizing: border-box;
   width: max-content;
   max-width: min(520px, calc(100vw - 32px));
-  /* Never past the top edge: a long message scrolls inside instead. */
   max-height: calc(var(--cmd-palette-top) - 20px - var(--safe-area-top));
   overflow-y: auto;
   padding: 8px 14px 8px 10px;

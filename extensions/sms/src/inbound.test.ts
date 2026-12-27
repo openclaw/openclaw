@@ -184,6 +184,56 @@ describe("dispatchSmsInboundEvent", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("treats a sender ID that spells a paired number as an unapproved sender", async () => {
+    sendSmsViaTwilio.mockClear();
+    const { runtime, run, readAllowFromStore, upsertPairingRequest } = createRuntime();
+    readAllowFromStore.mockResolvedValue(["+4520123456"]);
+    const warn = vi.fn();
+
+    await dispatch(
+      runtime,
+      {
+        from: "A4520123456",
+        to: SMS_TO,
+        body: "/send on",
+        messageSid: "SM-id",
+        accountSid: "AC123",
+        media: [],
+      },
+      { account: createAccount(), log: { warn } },
+    );
+
+    expect(run).not.toHaveBeenCalled();
+    expect(upsertPairingRequest).not.toHaveBeenCalled();
+    expect(sendSmsViaTwilio).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith("SMS sender A4520123456 is not authorized");
+  });
+
+  it("does not start a turn for an allowed sender ID that cannot receive replies", async () => {
+    sendSmsViaTwilio.mockClear();
+    const { runtime, run } = createRuntime();
+    const warn = vi.fn();
+
+    await dispatch(
+      runtime,
+      {
+        from: "Mallory",
+        to: SMS_TO,
+        body: "hi",
+        messageSid: "SM-open",
+        accountSid: "AC123",
+        media: [],
+      },
+      { account: createAccount({ dmPolicy: "open", allowFrom: ["*"] }), log: { warn } },
+    );
+
+    expect(run).not.toHaveBeenCalled();
+    expect(sendSmsViaTwilio).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      "SMS sender Mallory is a sender ID that cannot receive replies; skipped",
+    );
+  });
+
   it("cleans downloaded MMS files when sender access is revoked before dispatch", async () => {
     const mocks = createRuntime();
     const account = createAccount({ dmPolicy: "allowlist", allowFrom: [SMS_FROM] });

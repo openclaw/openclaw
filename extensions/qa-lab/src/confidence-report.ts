@@ -256,7 +256,6 @@ type QaConfidenceLaneEvaluation = {
   verdict?: QaConfidenceVerdict;
 };
 
-// Explicit unknown evidence bypasses failureVerdict; status-less failures are classified separately.
 function unknownLaneEvaluation(details: string): QaConfidenceLaneEvaluation {
   return { passed: false, status: "unknown", details };
 }

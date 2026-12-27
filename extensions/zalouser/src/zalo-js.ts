@@ -275,7 +275,6 @@ function stripOwnMentionsForCommandBody(
     cursor = Math.max(cursor, span.end);
   }
   output = (output + content.slice(cursor)).trim();
-  // Multiline command arguments must survive mention removal before core dispatch.
   return output.startsWith("/") && /[\r\n]/.test(output) ? output : output.replace(/\s+/g, " ");
 }
 
@@ -419,7 +418,6 @@ async function withZaloApi<T>(
   options.handoff?.signal?.throwIfAborted();
   options.handoff?.assertDirectAdapterHandoff?.();
   const api = await ensureApi(profile, options.timeoutMs, credentialPersistence);
-  // Shared profile restoration must not inherit one waiting sender's lifetime.
   const result = options.handoff
     ? await withZaloSendContext(options.handoff, () => operation(api))
     : await operation(api);
@@ -664,6 +662,7 @@ export async function listZaloGroups(
 export async function listZaloGroupsMatching(
   profileInput: string | null | undefined,
   query?: string | null,
+  options?: { includeDirectoryId?: boolean },
 ): Promise<ZaloGroup[]> {
   const groups = await listZaloGroups(profileInput);
   const q = normalizeOptionalLowercaseString(query);
@@ -673,7 +672,9 @@ export async function listZaloGroupsMatching(
   return groups.filter((group) => {
     const id = normalizeLowercaseStringOrEmpty(group.groupId);
     const name = normalizeLowercaseStringOrEmpty(group.name);
-    return id.includes(q) || name.includes(q);
+    return (
+      id.includes(q) || name.includes(q) || (options?.includeDirectoryId && q === `group:${id}`)
+    );
   });
 }
 
@@ -878,7 +879,7 @@ export async function sendZaloLink(
         messageId,
         receipt: createZalouserSendReceipt({
           messageId,
-          threadId: trimmedThreadId,
+          conversationId: trimmedThreadId,
           kind: "card",
         }),
       };
@@ -919,8 +920,6 @@ export async function startZaloQrLogin(params: {
       (params.assertCredentialPersistenceCurrent &&
         existing.assertCredentialPersistenceCurrent !== params.assertCredentialPersistenceCurrent))
   ) {
-    // A QR flow may outlive its setup turn. Never let a new setup owner adopt
-    // another owner's pending login and bypass its persistence revalidation.
     resetQrLogin(profile);
     existing = undefined;
   }
@@ -954,7 +953,6 @@ export async function startZaloQrLogin(params: {
       let capturedCredentials: ZaloCredentialPayload | null = null;
       try {
         const zalo = await createZalo();
-        // QR preparation can outlive its caller while the SDK module loads.
         if (activeQrLogins.get(profile)?.id !== login.id) {
           return;
         }
@@ -1132,16 +1130,13 @@ export async function logoutZaloProfile(
   const profile = normalizeProfile(profileInput);
   options?.assertCurrent?.();
   resetQrLogin(profile);
-  // Other profiles simply refresh these optional projections on their next lookup.
   groupContextCache.clear();
 
   const listener = activeListeners.get(profile);
   if (listener) {
     try {
       listener.stop();
-    } catch {
-      // ignore
-    }
+    } catch {}
     activeListeners.delete(profile);
   }
 
@@ -1193,8 +1188,6 @@ export async function startZaloListener(params: {
     api.listener.off("message", onMessage);
     api.listener.off("connected", onConnected);
     activeListeners.delete(profile);
-    // zca-js stop() resets before ws closes. Retire the API so a retry cannot
-    // reuse that listener while its previous socket is still closing.
     invalidateApi(profile, state);
   };
   const failListener = (error: Error) => {
@@ -1214,8 +1207,6 @@ export async function startZaloListener(params: {
     void Promise.resolve(params.onMessage(incoming)).catch(onError);
   };
   const onClosed = (code: number, reason: string) => {
-    // Closing a CONNECTING ws emits error on nextTick, then closed. Keep the
-    // guarded error handler until that terminal event to avoid an unhandled error.
     detachTerminalHandlers();
     failListener(new Error(`Zalo listener closed (${code}): ${reason || "no reason"}`));
   };
@@ -1247,7 +1238,6 @@ export async function startZaloListener(params: {
     api.listener.start({ retryOnClose: false });
   } catch (error) {
     cleanup();
-    // A synchronous zca-js start failure did not create a socket to close.
     detachTerminalHandlers();
     throw error;
   }

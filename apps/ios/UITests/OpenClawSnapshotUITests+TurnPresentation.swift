@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
@@ -49,6 +50,93 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(
             app.windows.firstMatch.frame.contains(item.frame),
             "Do not leave the reader past the shorter prompt")
+    }
+
+    func testCountedActivityKeepsTheFailedCommandOutsideLaunches() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-turn-presentation-fixture", "--openclaw-counted-activity-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["One lint check needs attention."].waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "mixed-activity-summary")
+        XCTAssertTrue(app.buttons["Read 4 files, ran 3 commands"].exists)
+        XCTAssertTrue(app.buttons["Started 3 subagents"].exists)
+        let command = app.buttons.matching(NSPredicate(format: "value CONTAINS %@", "swiftlint --strict")).firstMatch
+        XCTAssertTrue((command.value as? String)?.contains("Exit 1") == true)
+    }
+
+    func testIndividualOutcomesStayNextToTheirOperation() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
+            "--openclaw-activity-outcomes-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["I checked the release files."].waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "individual-outcomes-light")
+        for (id, outcome) in [("skipped", "Skipped"), ("timed", "Timed out"), ("failed", "Failed")] {
+            let row = app.buttons["chat-tool-activity-" + id]
+            XCTAssertTrue(row.exists)
+            XCTAssertTrue((row.value as? String)?.contains(outcome) == true, "Missing \(outcome) for \(id)")
+        }
+        let change = app.buttons["chat-tool-activity-change"]
+        XCTAssertTrue((change.value as? String)?.contains("+12 −4") == true)
+        let skipped = app.buttons["chat-tool-activity-skipped"]
+        let image = try XCTUnwrap(skipped.screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        func bounds(_ text: String) throws -> CGRect {
+            for result in request.results ?? [] {
+                guard let candidate = result.topCandidates(1).first,
+                      let range = candidate.string.range(of: text, options: .caseInsensitive),
+                      let bounds = try candidate.boundingBox(for: range) else { continue }
+                return bounds.boundingBox
+            }
+            throw NSError(domain: "Missing rendered text: " + text, code: 1)
+        }
+        let gap = try (bounds("Skipped").minX - bounds("Release.md").maxX) * skipped.frame.width
+        XCTAssertGreaterThan(gap, 0, "The outcome must not touch its target")
+        XCTAssertLessThanOrEqual(gap, 14, "The outcome belongs to its target, not the trailing edge")
+    }
+
+    func testCompletedCommandsExpandInsideTheirOwnStretch() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-command-group-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let answer = app.staticTexts["One service is ready. Two still need attention."]
+        XCTAssertTrue(answer.waitForExistence(timeout: 8))
+        let worked = app.buttons["Worked for 14s"]
+        XCTAssertTrue(worked.exists)
+        self.attachScreenshot(named: "worked-closed")
+        worked.tap()
+        let retry = app.buttons["chat-tool-activity-retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 4))
+        self.attachScreenshot(named: "worked-open")
+        let group = app.buttons["Ran 3 commands"]
+        let failure = app.buttons["chat-tool-activity-second"]
+        XCTAssertTrue(group.exists)
+        XCTAssertFalse(failure.exists)
+        group.tap()
+        XCTAssertTrue(failure.waitForExistence(timeout: 3))
+        XCTAssertTrue((failure.value as? String)?.contains("Exit 1") == true)
+        XCTAssertTrue((retry.value as? String)?.contains("Exit 1") == true)
+        XCTAssertTrue(app.staticTexts["I’ll probe the three local services first."].exists)
+        XCTAssertTrue(app.staticTexts["I’ll retry the check with a longer timeout."].exists)
+        self.attachScreenshot(named: "commands-open")
+        failure.tap()
+        XCTAssertTrue(app.staticTexts["Service unavailable"].waitForExistence(timeout: 4))
+        self.attachScreenshot(named: "command-detail")
+        let close = app.buttons["chat-tool-sheet-close"]
+        if !close.isHittable { app.navigationBars.buttons["BackButton"].tap() }
+        close.tap()
+        XCTAssertTrue(failure.waitForExistence(timeout: 3))
+        group.tap()
+        XCTAssertTrue(failure.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(retry.exists)
+        self.attachScreenshot(named: "commands-closed-again")
+        worked.tap()
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(answer.exists)
+        self.attachScreenshot(named: "worked-closed-again")
     }
 
     func testFinishedCommandsSeparatedByEmptyThinkingShareOneSheet() throws {

@@ -1,19 +1,22 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo } from "solid-js";
-import type { SessionsListResult } from "../../api/types.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { createMemberWelcomeSlot } from "../../components/openclaw-id/member-welcome-slot.tsx";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
+import { projectSessionList } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision } from "../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../lib/reactive/parked-projection.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import { resolveUiSelectedGlobalAgentId } from "../../lib/sessions/session-key.ts";
+import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
+import {
+  parseAgentSessionKey,
+  resolveUiSelectedGlobalAgentId,
+} from "../../lib/sessions/session-key.ts";
 import { prepareWelcomeRecentSessions } from "../chat/components/chat-welcome.ts";
 import { ChatWelcome, type ChatWelcomeProps } from "../chat/components/chat-welcome.tsx";
 
-type WelcomeSessions = {
-  readonly state: { readonly result: SessionsListResult | null };
-  subscribe: (notify: () => void) => () => void;
-};
+type WelcomeSessions = Pick<SessionCapability, "listSnapshot" | "subscribeList" | "refreshList">;
 
 export type DraftWelcomeOptions = Omit<ChatWelcomeProps, "composer"> & { sessionKey?: string };
 
@@ -25,13 +28,11 @@ export function DraftWelcome(props: {
   assistantAvatarControl?: JSX.Element;
 }) {
   const source = createMemo(() => props.sessions);
-  const sessions = createMemo(() => {
-    const owner = source();
-    return owner ? projectOwner(owner, (current) => current.state.result) : undefined;
-  });
   const application = useOptionalApplication();
+  const gateway = application && projectGateway(application.gateway);
+  const attention =
+    application && projectOwner(application.sidebarAttention, (owner) => owner.entries);
   const memberWelcome = createMemberWelcomeSlot(() => application);
-  // Legacy render props can publish in-place edits; only selected fields gate work.
   const options = () => memberWelcome.options(props.options);
   const scope = createMemo(
     () => ({
@@ -43,20 +44,71 @@ export function DraftWelcome(props: {
         previous.sessionKey === next.sessionKey && previous.defaultAgentId === next.defaultAgentId,
     },
   );
+  const roster = createMemo(() => {
+    const owner = source();
+    return owner && projectSessionList({ sessions: owner, scope: {} });
+  });
+  const audience = createMemo(() => {
+    const snapshot = gateway?.read().snapshot;
+    if (!application || !snapshot) {
+      return "everyone";
+    }
+    if (!snapshot.hello) {
+      return (roster()?.read().result?.owners?.length ?? 0) > 1 ? "resolving" : "everyone";
+    }
+    if (snapshot.hello.policy?.hasMultipleSessionSharingIdentities !== true) {
+      return "everyone";
+    }
+    if (gatewayPresentationScope(application.gateway).displayUser) {
+      return "viewer";
+    }
+    return snapshot.selfUser === null ? "everyone" : "resolving";
+  });
+  const agentId = createMemo(
+    () => parseAgentSessionKey(scope().sessionKey)?.agentId ?? scope().defaultAgentId,
+  );
+  const personal = createMemo(() => {
+    const owner = source();
+    if (!owner || audience() !== "viewer") {
+      return undefined;
+    }
+    return projectSessionList({
+      sessions: {
+        listSnapshot: owner.listSnapshot,
+        subscribeList: (query, notify) => {
+          const stop = owner.subscribeList(query, notify);
+          void owner.refreshList(query);
+          return stop;
+        },
+      },
+      scope: {
+        agentId: agentId(),
+        involvingMe: true,
+        excludeCron: true,
+        excludeSubagents: true,
+        excludeSystem: true,
+        includeDerivedTitles: true,
+      },
+    });
+  });
+  const personalList = createMemo(() => personal()?.read());
   const excluded = createMemo(() => options().hideSecondaryContent || options().modelSetupRequired);
   const presented = createMemo(() => !excluded() && !options().fadeSecondaryContent);
-  // Row publications and selection/locale changes own recents, never draft text.
-  // Park immutable display facts while faded, then catch up once on reveal.
   const recents = createParkedProjection(() => {
     if (excluded()) {
       return [];
     }
     i18nRevision();
+    const list = personalList();
+    if (audience() === "resolving" || (list && !list.result && !list.error)) {
+      return undefined;
+    }
     const selected = scope();
     return prepareWelcomeRecentSessions(
-      sessions()?.read(),
+      (list ?? roster()?.read())?.result,
       selected.sessionKey,
       selected.defaultAgentId,
+      attention?.read(),
     );
   }, presented);
   return (
@@ -66,6 +118,7 @@ export function DraftWelcome(props: {
       assistantAvatarControl={props.assistantAvatarControl}
       composer={memberWelcome.active() ? memberWelcome.step() : props.composer}
       preparedRecents={recents()}
+      recentsPending={recents() === undefined}
     />
   );
 }

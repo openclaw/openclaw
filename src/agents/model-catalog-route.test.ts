@@ -10,12 +10,23 @@ import {
 } from "./model-auth-availability.test-support.js";
 import { model, providerConfig } from "./model-catalog-fixtures.test-support.js";
 import {
+  isLocalBaseUrl,
   projectModelCatalogEntryForRoute,
   createConfiguredModelCatalogOverridesResolver,
 } from "./model-catalog-route.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { createModelVisibilityPolicy } from "./model-visibility-policy.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
+
+it.each([
+  ["localhost.", true],
+  ["inference.local.", true],
+  ["localhost", true],
+  ["inference.local.example.", false],
+  ["localhost..", false],
+])("classifies model endpoint %s with an optional DNS root dot", (host, local) => {
+  expect(isLocalBaseUrl(`http://${host}:8080/v1`)).toBe(local);
+});
 
 beforeEach(() => {
   vi.spyOn(openAIModelCatalogRoutePolicy, "resolveIdentity").mockImplementation((entry) => ({
@@ -197,4 +208,24 @@ it("selects logical overrides from a legacy fallback", () => {
       contextTokens: 500_000,
     });
   }
+});
+
+it("clears catalog-derived effort provenance when overrides author a thinking map", () => {
+  const cfg = providerConfig("openai", {
+    baseUrl: platformRoute.baseUrl,
+    models: [model("gpt-5.5", "GPT-5.5", { thinkingLevelMap: { off: "none", high: "high" } })],
+  });
+  const overrides = createConfiguredModelCatalogOverridesResolver({ cfg })(platformEntry);
+  const catalogDonor: ModelCatalogEntry = { ...chatGPTEntry, catalogReasoningEfforts: true };
+
+  const { entry: projected } = project({
+    catalog: [catalogDonor],
+    ...(overrides ? { overrides } : {}),
+  });
+
+  expect(projected.thinkingLevelMap).toEqual({ off: "none", high: "high" });
+  expect(projected.catalogReasoningEfforts).toBeUndefined();
+
+  const { entry: markerOnly } = project({ entry: catalogDonor, catalog: [catalogDonor] });
+  expect(markerOnly.catalogReasoningEfforts).toBe(true);
 });

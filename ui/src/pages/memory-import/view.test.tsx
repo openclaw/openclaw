@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSelectElement } from "../../components/agent-select.tsx";
 import { i18n, t } from "../../i18n/index.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
-import { flush } from "../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { MemoryImport } from "./view.tsx";
 
@@ -188,7 +188,7 @@ describe("renderMemoryImport", () => {
   it("renders the avatar agent picker and routes agent changes", async () => {
     const onSelectAgent = vi.fn();
     const container = renderView({
-      agents: [research, writer],
+      agents: [research, { ...writer, name: research.name }],
       onSelectAgent,
     });
 
@@ -199,8 +199,19 @@ describe("renderMemoryImport", () => {
     expect(picker?.options.map((option) => option.value)).toEqual(["research", "writer"]);
     expect(picker?.querySelector(".identity-avatar__text")?.getAttribute("data-avatar")).toBe("🔎");
 
-    picker?.onSelect("writer");
-    expect(onSelectAgent).toHaveBeenCalledWith("writer");
+    picker?.querySelector<HTMLButtonElement>(".agent-select__trigger")?.click();
+    const choices = () => [...picker!.querySelectorAll<HTMLElement>("[role=option]")];
+    await waitForSolid(() => expect(choices()).toHaveLength(2));
+    expect(choices().map((choice) => choice.getAttribute("aria-label"))).toEqual([
+      `${research.name}, research`,
+      `${research.name}, writer`,
+    ]);
+    const target = choices().find((choice) =>
+      choice.getAttribute("aria-label")?.endsWith(", writer"),
+    );
+    expect(target?.textContent).toContain("writer");
+    target!.click();
+    expect(onSelectAgent).toHaveBeenCalledExactlyOnceWith("writer");
   });
 
   it.each([
@@ -219,7 +230,7 @@ describe("renderMemoryImport", () => {
     },
     {
       surface: "progress",
-      expectedSummary: "Added to short-term memory: 1",
+      expectedSummary: "Imported to workspace files: 1",
       props: {
         backfillProgress: {
           days: 1,
@@ -249,7 +260,7 @@ describe("renderMemoryImport", () => {
     const onBackfillRollbackConfirm = vi.fn();
     const container = renderView({ backfillRollbackPending: true, onBackfillRollbackConfirm });
     expect(container.textContent).toContain(
-      "session or REM backfill added to DREAMS.md in this workspace",
+      "Remove only unchanged excerpts imported for this agent",
     );
     expect(container.textContent).toContain("Session backfill cursors are rewound");
     expect(findButton(container, "memory-backfill-rollback-confirm").disabled).toBe(false);

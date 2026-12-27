@@ -8,7 +8,6 @@ import { ensureOpenClawAgentSchema } from "./openclaw-agent-db-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { floorRaisingDatabases } from "./state-upgrade-databases.js";
 
-// A test-only additive step: the next version keeps today's catalog, as an added table would.
 const CURRENT = vi.hoisted(() => 45);
 const NEXT = CURRENT + 1;
 vi.mock("./openclaw-schema-versions.js", async (importOriginal) => ({

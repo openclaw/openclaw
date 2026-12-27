@@ -75,12 +75,10 @@ describe("sanitizeHostExecEnv", () => {
     try {
       setGatewayCredentialEnvKeys("test", ["openclaw_hook_token"]);
       expectEnv(baseEnv, { PATH: "/usr/bin:/bin", OK: "1" });
-      // A command's own requested value is not the Gateway credential and still applies.
       expect(
         sanitizeHostExecEnv({ baseEnv, overrides: { OPENCLAW_HOOK_TOKEN: "requested" } })
           .OPENCLAW_HOOK_TOKEN,
       ).toBe("requested");
-      // Owners publish independently; clearing one keeps the other withheld.
       setGatewayCredentialEnvKeys("other", ["OK"]);
       setGatewayCredentialEnvKeys("test", []);
       expectEnv(baseEnv, {
@@ -105,10 +103,23 @@ describe("sanitizeHostExecEnv", () => {
   });
 });
 
-it("reports blocked and invalid requested overrides", () => {
-  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "PATH"];
+it("keeps the node service Python layout and rejects host overrides", () => {
+  const baseEnv = { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" };
+  expectEnv(baseEnv, baseEnv);
+  const serviceEnv = { ...baseEnv, OPENCLAW_SERVICE_KIND: "node" };
+  expect(sanitizeHostExecEnv({ baseEnv: serviceEnv }).PYTHONPLATLIBDIR).toBe("lib64");
   const result = sanitizeHostExecEnvWithDiagnostics({
-    baseEnv: { PATH: "/usr/bin:/bin" },
+    baseEnv: serviceEnv,
+    overrides: { pythonplatlibdir: "lib" },
+  });
+  expect(result.env.PYTHONPLATLIBDIR).toBe("lib64");
+  expect(result.rejectedOverrideBlockedKeys).toEqual(["PYTHONPLATLIBDIR"]);
+});
+
+it("reports blocked and invalid requested overrides", () => {
+  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH"];
+  const result = sanitizeHostExecEnvWithDiagnostics({
+    baseEnv: { DOCKER_CONFIG: "/operator", PATH: "/usr/bin:/bin" },
     overrides: {
       ...Object.fromEntries(blockedKeys.map((key) => [key, "untrusted"])),
       SAFE_KEY: "ok",
@@ -118,6 +129,7 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.rejectedOverrideBlockedKeys).toEqual(blockedKeys);
 
   expect(result.rejectedOverrideInvalidKeys).toEqual(["BAD-KEY"]);
+  expect(result.env.DOCKER_CONFIG).toBe("/operator");
   expect(result.env).toMatchObject({ SAFE_KEY: "ok", PATH: "/usr/bin:/bin" });
   expect(result.env.CARGO_REGISTRIES_CRATES_IO_INDEX).toBeUndefined();
 });
@@ -326,7 +338,6 @@ it("keeps the fixed reported dangerous env baseline fully covered by inherited +
     expect(inheritedSanitized[key]).toBe(expected);
   }
 
-  // Pin the reviewed exception set independently of the production policy.
   expect(allowedInheritedOverrideOnlyKeys.toSorted()).toEqual(
     listKeys(
       `ALL_PROXY AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE AWS_WEB_IDENTITY_TOKEN_FILE AZURE_AUTH_LOCATION
@@ -383,7 +394,6 @@ function readRepoFile(repoRoot: string, relativePath: string): string {
     }
   }
 
-  // Sparse worktrees may omit app sources, but the tracked blob is still the parity source.
   return execFileSync("git", ["show", `HEAD:${relativePath}`], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -417,7 +427,6 @@ it("keeps generated macOS host env policy in sync with shared JSON policy", () =
     expect(parseSwiftStringArray(generatedSource, `static let ${field}`)).toEqual(policy[field]);
   }
 
-  // The sanitizer may consume the generated policy directly or through local aliases.
   const consumedPolicyFields = Array.from(
     sanitizerSource.matchAll(/\bHostEnvSecurityPolicy\s*\.\s*(\w+)/g),
     (match) => expectDefined(match[1], "Swift policy field"),

@@ -200,7 +200,6 @@ describe("handleModelsCommand", () => {
     const available = await buildPreparedModelsProviderData(config, "main");
     expect(available.providers).toEqual(["anthropic"]);
 
-    // Canonical provider discovery failed auth; the independent CLI account remains usable.
     providerOutcomes = [{ provider: "anthropic", status: "auth-rejected" }];
     const unavailable = await buildPreparedModelsProviderData(config, "main");
     expect(unavailable.providers).toEqual(["anthropic", "claude-cli"]);
@@ -266,6 +265,21 @@ describe("handleModelsCommand", () => {
     const result = await runModels("/models anthropic", { model: { primary: "anthropic/chat" } });
     expectText(result?.reply?.text, "Sign-in needed", "Connect with /login anthropic.");
   });
+
+  it.each(["/models", "/models ollama"])(
+    "explains an empty %s view even with provider credentials",
+    async (command) => {
+      setCredentials(["openai"]);
+      catalog = [];
+      const result = await runModels(command, { model: undefined });
+      expectText(
+        result?.reply?.text,
+        "No models are available to this agent.",
+        "Ask the Gateway owner to connect a provider.",
+        "If you're the owner, run /login in a private chat with OpenClaw or open Models in the OpenClaw app.",
+      );
+    },
+  );
 
   it("reports sign-in needed for a logged-out configured CLI runtime", async () => {
     setCredentials([]);

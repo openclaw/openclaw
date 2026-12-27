@@ -12,8 +12,6 @@ import {
   runOwnedCommand,
 } from "./vitest-pair-benchmark.mts";
 
-// Pinned Node v24.22.1: src/compile_cache.cc:108-226,318-338 and
-// src/module_wrap.cc:517-555. A read alone does not establish V8 acceptance.
 export function parseNodeCacheDiagnostic(log: string, sourceUrl: string, cacheRoot: string) {
   if (log && !log.endsWith("\n")) {
     throw new Error("Incomplete or interleaved native cache diagnostic for the required source");
@@ -37,8 +35,6 @@ export function parseNodeCacheDiagnostic(log: string, sourceUrl: string, cacheRo
     }
     const read = readPattern.exec(line);
     const state = statePattern.exec(line);
-    // Check record framing before source selection. A split/truncated source URL
-    // must not disappear behind the filter and leave an earlier acceptance valid.
     if (!read && !state) {
       throw new Error("Incomplete or interleaved native cache diagnostic for the required source");
     }

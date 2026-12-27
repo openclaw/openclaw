@@ -10,6 +10,7 @@ import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js
 import * as rfbProbe from "../desktop/rfb-probe.js";
 import { collectNodeCatalogRuntimeState } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
+import { makeClient } from "../node-registry.test-helpers.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import {
   callEnvironmentMethod as call,
@@ -332,6 +333,60 @@ it.each([
     }
   },
 );
+
+it("advertises a ready reserve only while its node is connected through list and status", async ({
+  onTestFinished,
+}) => {
+  const record = workerRecord({
+    nodeDeviceId: "prepared-node",
+    preparation: {
+      purpose: "reserve",
+      key: "a".repeat(64),
+      demandAtMs: 1,
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
+      consumedAtMs: null,
+    },
+  });
+  const service = workerService({ list: () => [record], get: () => record });
+  const context = mockContext(service);
+  const connect = () =>
+    context.nodeRegistry.register(makeClient("prepared-conn", "prepared-node"), {
+      pairingIdentity: "prepared-pairing",
+    });
+  onTestFinished(() => {
+    context.nodeRegistry.unregister("prepared-conn");
+  });
+  connect();
+  for (const connected of [true, false, true]) {
+    if (!connected) {
+      context.nodeRegistry.unregister("prepared-conn");
+    } else if (!context.nodeRegistry.get("prepared-node")) {
+      connect();
+    }
+    const [listOk, list] = await invoke("environments.list", {}, context);
+    const [statusOk, status] = await invoke("environments.status", workerId, context);
+    expect(listOk).toBe(true);
+    expect(statusOk).toBe(true);
+    for (const summary of [
+      (list as EnvironmentsListResult).environments.find(
+        (entry) => entry.id === record.environmentId,
+      ),
+      status,
+    ]) {
+      expect(summary).toMatchObject({
+        status: connected ? "available" : "unavailable",
+        worker: {
+          state: "ready",
+          ...(connected ? {} : { error: expect.stringContaining("node is not connected") }),
+        },
+        preparation: { purpose: "reserve" },
+      });
+      if (connected) {
+        expect(summary).not.toHaveProperty("worker.error");
+      }
+    }
+  }
+});
 
 it("reports unreadable worker ids without hiding healthy environments or advertising unconfirmed nodes", async () => {
   const service = workerService({

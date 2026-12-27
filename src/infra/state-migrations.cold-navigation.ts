@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import { performance } from "node:perf_hooks";
 import { storeReadsNeedCopies } from "../commands/doctor-live-store-pending.js";
-import { backupDoctorPostgresMigration } from "../commands/doctor-postgres-migration.js";
+import {
+  backupDoctorPostgresMigration,
+  createDoctorPostgresLiveSchemaReader,
+} from "../commands/doctor-postgres-migration.js";
 import { backfillSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
@@ -37,7 +40,6 @@ import type { MigrationMessages } from "./state-migrations.types.js";
 
 const COLD_NAVIGATION_WORK_BUDGET_MS = 10 * 60_000;
 
-/** Cold archives whose transcript has no retained navigation events, first by session. */
 function selectPendingColdNavigation(database: EngineConnection) {
   return getNodeSqliteKysely<DB>(database)
     .selectFrom("session_transcript_cold_archives as archive")
@@ -56,12 +58,10 @@ function selectPendingColdNavigation(database: EngineConnection) {
     .limit(1);
 }
 
-/** Read-only: whether `migrateSessionColdNavigation` has an archive to backfill here. */
 export function hasPendingSessionColdNavigation(database: EngineConnection): boolean {
   return Boolean(executeSqliteQueryTakeFirstSync(database, selectPendingColdNavigation(database)));
 }
 
-/** True only when a read-only open of the target positively finds nothing to backfill. */
 function hasNoPendingColdNavigation(target: AgentDatabaseMigrationTarget, env: NodeJS.ProcessEnv) {
   try {
     const opened = openOpenClawAgentDatabaseReadOnly({
@@ -82,7 +82,6 @@ function hasNoPendingColdNavigation(target: AgentDatabaseMigrationTarget, env: N
   }
 }
 
-/** Doctor adds reconstructible navigation one archive at a time; failures retain the source for retry. */
 export async function migrateSessionColdNavigation(
   params: {
     configuredAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
@@ -97,12 +96,10 @@ export async function migrateSessionColdNavigation(
   const warnings: string[] = [];
   let remainingWorkMs = COLD_NAVIGATION_WORK_BUDGET_MS;
   signal?.throwIfAborted();
-  // Admitted targets whose read-only check finds no pending archive need no lease.
   const preparedTargets =
     params.preparedTargets && !agentEngineInput() && !storeReadsNeedCopies()
       ? params.preparedTargets.filter((target) => !hasNoPendingColdNavigation(target, env))
       : params.preparedTargets;
-  // Empty admitted discovery has no work; acquiring a lease would dirty shared state.
   if (preparedTargets?.length === 0) {
     return { changes, warnings };
   }
@@ -123,6 +120,7 @@ export async function migrateSessionColdNavigation(
           warnings,
           configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
         }).targets;
+      const readLiveSchemas = createDoctorPostgresLiveSchemaReader(env);
       for (const target of targets) {
         try {
           assertCurrent();
@@ -182,10 +180,16 @@ export async function migrateSessionColdNavigation(
               if (!backedUp) {
                 const postgres = agentEngineInput();
                 if (postgres) {
-                  const backup = await backupDoctorPostgresMigration(target.path, postgres, {
-                    assertAdmission: assertCurrent,
-                  });
+                  const backup = await backupDoctorPostgresMigration(
+                    target.path,
+                    postgres,
+                    { assertAdmission: assertCurrent },
+                    env,
+                    "capture",
+                    readLiveSchemas,
+                  );
                   changes.push(...backup.changes);
+                  warnings.push(...backup.cleanupWarnings);
                 } else {
                   changes.push(
                     `Saved pre-repair SQLite backup: ${await backupDoctorSqliteRepair(target.path, "cold-navigation")}`,
@@ -193,7 +197,6 @@ export async function migrateSessionColdNavigation(
                 }
                 backedUp = true;
               }
-              // Share one archive-work budget across databases, excluding their backups.
               const startedAt = performance.now();
               try {
                 const completed = withEngineStoreAdmission(() =>
@@ -241,7 +244,6 @@ export async function migrateSessionColdNavigation(
                   `Cold transcript navigation remains pending in ${target.path}; run openclaw doctor --fix to retry: ${formatErrorMessage(error)}`,
                 );
               }
-              // No transaction or decoded archive remains live across this yield.
               await new Promise<void>((resolve) => {
                 setImmediate(resolve);
               });

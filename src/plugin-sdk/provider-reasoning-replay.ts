@@ -40,7 +40,6 @@ function stripReasoningReplayItems(items: unknown[]): unknown[] {
   return retained;
 }
 
-/** Remove unsupported reasoning from a mutable outbound payload, retaining visible content. */
 export function stripReasoningReplayPayload(payload: Record<string, unknown>): void {
   stripReasoningReplayFields(payload);
   delete payload.reasoning_effort;

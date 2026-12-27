@@ -1,15 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
-import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
-import {
-  captureFinalEffectiveCronCreatorToolAllowlist,
-  type CronCreatorToolAllowlistEntry,
-  type CronToolsAllowCaptureRef,
-} from "../../agents/tools/cron-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { invalidateGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
@@ -19,25 +12,16 @@ import {
   admission,
   cron as creatorCron,
   createCronFixture,
-  inRun,
-  installRequesterCronAuthorityTestHooks,
   SESSION,
   SESSION_ID,
   stateDir,
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import { persistDevicePairingStoreState } from "../../infra/device-pairing-store.js";
-import type { PairedDevice } from "../../infra/device-pairing.types.js";
-import {
-  bindGatewayContextResolver,
-  clearGatewayContextResolver,
-  withPluginRuntimeGatewayRequestScope,
-} from "../../plugins/runtime/gateway-request-scope.js";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
-import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import {
   readScheduledMemoryParent,
   readScheduledToolTargets,
@@ -45,21 +29,17 @@ import {
 } from "../execution-context-registry.js";
 import type { CronEvent } from "../service.js";
 import { onTimer } from "../service/timer.test-support.js";
-import { prepareAuthorityConfig, resetAuthorityRunHarness } from "./run.authority.test-support.js";
-import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
 import {
-  loadRunCronIsolatedAgentTurn,
-  loadSessionEntryMock,
-  patchSessionEntryMock,
-  resolveCronSessionMock,
-  runEmbeddedAgentMock,
-} from "./run.test-harness.js";
+  createControlUiDevice,
+  installOperatorRunFixture,
+  withCreatorAutomations,
+} from "./run.authority-fixture.test-support.js";
+import { prepareAuthorityConfig } from "./run.authority.test-support.js";
+import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
+import { loadRunCronIsolatedAgentTurn, runEmbeddedAgentMock } from "./run.test-harness.js";
 
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
-const session = await vi.importActual<typeof import("./session.js")>("./session.js");
-const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
-  "../../config/sessions/session-accessor.js",
-);
+
 function requesterActor() {
   return {
     type: "human",
@@ -68,38 +48,9 @@ function requesterActor() {
   } as const;
 }
 
-installRequesterCronAuthorityTestHooks(requesterActor);
+const accessor = await installOperatorRunFixture(requesterActor);
+const DEVICE = createControlUiDevice();
 
-const DEVICE: PairedDevice = {
-  deviceId: "control-ui-device",
-  publicKey: "fixture-public-key",
-  roles: ["operator"],
-  approvedScopes: ["operator.admin"],
-  tokens: {
-    operator: {
-      token: "fixture-device-token",
-      role: "operator",
-      scopes: ["operator.admin"],
-      createdAtMs: 1,
-    },
-  },
-  createdAtMs: 1,
-  approvedAtMs: 1,
-};
-
-beforeEach(() => {
-  resetAuthorityRunHarness();
-  resolveCronSessionMock.mockImplementation(session.prepareCronSession);
-  loadSessionEntryMock.mockImplementation(session.loadCronSessionEntryLatest);
-  patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
-});
-afterEach(() => {
-  runEmbeddedAgentMock.mockReset();
-  vi.restoreAllMocks();
-});
-
-// A Control UI turn creates a detached child job; each occurrence rechecks the
-// creator's device and role grant through the stored operator source.
 it.each([
   "valid",
   "device revoked",
@@ -147,7 +98,6 @@ it.each([
     recovery.entry.createdActor = requesterActor();
   }
   await accessor.replaceSessionEntry(recovery.target, recovery.entry);
-  // Without operator admission the creating turn stores only its profile attribution.
   const original =
     scenario === "no operator source"
       ? undefined
@@ -160,74 +110,28 @@ it.each([
           "Control UI operator authority",
         );
   const clock = createGatewaySchedulerClock(Date.now());
-  const toolDefaults = {
-    config,
-    agentId: "main",
-    sessionKey: SESSION,
-    sessionId: SESSION_ID,
-    workspaceDir: stateDir,
-  };
-  const toolConstructionPlan = {
-    includeBaseCodingTools: false,
-    includeShellTools: false,
-    includeChannelTools: false,
-    includeOpenClawTools: true,
-    includePluginTools: false,
-  };
   const create = () =>
-    inRun(
-      "control-ui-creates-child",
-      original ? admission("control-ui-creates-child", recovery.client) : undefined,
-      async (_identity, admitted, creator) => {
-        bindGatewayContextResolver(admitted, () => context);
-        try {
-          await withPreparedEmbeddedGatewayTools(
-            {
-              agentId: "main",
-              sessionKey: SESSION,
-              sessionId: SESSION_ID,
-              agentHarnessId: "openclaw",
-              admittedRunContext: admitted,
-              cronCreatorAuthorityCapability: creator,
-            },
-            async () => {
-              const capturedTools: CronCreatorToolAllowlistEntry[] = [];
-              const capture: CronToolsAllowCaptureRef = {};
-              const tools = await createOpenClawCodingToolsAsync({
-                ...toolDefaults,
-                toolConstructionPlan: { ...toolConstructionPlan },
-                runId: "control-ui-creates-child",
-                operationalRunInstance: admitted.operationalRunInstance,
-                senderIsOwner: true,
-                cronCreatorToolAllowlistRef: capturedTools,
-                cronCreatorToolAllowlistCaptureRef: capture,
-              });
-              captureFinalEffectiveCronCreatorToolAllowlist(
-                capturedTools,
-                capture,
-                tools,
-                getPluginToolMeta,
-              );
-              await expectDefined(
-                tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
-                "creator automations",
-              ).execute("schedule-child", {
-                action: "add",
-                job: {
-                  name: "Check the deploy",
-                  schedule: { kind: "every", everyMs: 180_000 },
-                  sessionTarget: "current",
-                  payload: { kind: "agentTurn", message: "Check the deploy" },
-                  delivery: { mode: "none" },
-                },
-              });
-            },
-          );
-        } finally {
-          clearGatewayContextResolver(admitted);
-        }
+    withCreatorAutomations(
+      {
+        config,
+        context,
+        runId: "control-ui-creates-child",
+        admitted: original ? admission("control-ui-creates-child", recovery.client) : undefined,
+        operatorAuthority: original?.authority,
+        senderIsOwner: true,
       },
-      original?.authority,
+      async (automations) => {
+        await automations.execute("schedule-child", {
+          action: "add",
+          job: {
+            name: "Check the deploy",
+            schedule: { kind: "every", everyMs: 180_000 },
+            sessionTarget: "current",
+            payload: { kind: "agentTurn", message: "Check the deploy" },
+            delivery: { mode: "none" },
+          },
+        });
+      },
     );
   try {
     if (original) {
@@ -249,7 +153,6 @@ it.each([
   if (scenario === "no operator source") {
     expect(job.operatorSource).toBeUndefined();
   } else {
-    // The source links its conversation by key; it records no transcript id.
     expect(job.operatorSource?.source).not.toHaveProperty("sessionId");
     expect(job.operatorSource?.source).toMatchObject({
       agentId: "main",
@@ -297,7 +200,6 @@ it.each([
     const operator = readAdmittedRunOperatorAuthority(admitted);
     operatorAdmitted = operator !== undefined;
     if (scenario === "device revoked during the run") {
-      // This child has already crossed runtime admission, not merely joined a queue.
       persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId: {} }, stateDir, "both");
       invalidateGatewayDeviceRevocation(context, DEVICE.deviceId, "operator");
       const targets = expectDefined(readScheduledToolTargets(admitted), "admitted child targets");
@@ -324,9 +226,6 @@ it.each([
       }
     },
   });
-  // Production wires the occurrence owner; the shared fixture leaves it to each test.
-  state.deps.admitScheduledOccurrence = ({ job: occurrenceJob }) =>
-    admitScheduledOccurrence({ cfg: config, job: occurrenceJob, agentId: "main", trigger: "cron" });
   context.cron = execution;
   setRuntimeConfigSnapshot(config);
   try {
@@ -345,7 +244,6 @@ it.each([
       expect(targets.assertCurrent).toThrow(/settled/);
       expect(expectDefined(targets.assertOwnerCurrent, "finished owner guard")).toThrow(/settled/);
 
-      // The next occurrence is a new start and cannot reuse the admitted child's grant.
       clock.setTime(expectDefined(after.state.nextRunAtMs, "next child occurrence"));
       await onTimer(state);
       await execution.waitForIdle();
@@ -357,7 +255,6 @@ it.each([
       expect(entered).toBe(1);
       expect(operatorAdmitted).toBe(scenario !== "no operator source");
       if (scenario === "parent reset") {
-        // The key-only link keeps the child bound to the parent's current incarnation.
         expect(memoryParent).toMatchObject({
           sessionKey: SESSION,
           sessionId: "reset-session",
@@ -366,10 +263,8 @@ it.each([
         });
       } else if (scenario === "valid") {
         expect(memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
-        // An owner run is an internal turn: it carries no sender bit.
         expect(runSenderIsOwner).toBeUndefined();
       } else {
-        // The stored member can run its automation with non-owner permissions.
         expect(job.createdActor).toEqual({
           ...requesterActor(),
           delegatedBy: { type: "agent", id: "main" },
@@ -382,7 +277,6 @@ it.each([
     expect(entered).toBe(scenario === "device revoked during the run" ? 1 : 0);
     expect(after.state.lastRunStatus).toBe("error");
     expect(after.state.lastError).toEqual(expect.any(String));
-    // The refused source cannot recover through retries, so the job stops.
     expect(after.enabled).toBe(false);
     expect(after.state.nextRunAtMs).toBeUndefined();
     expect(finished).toHaveBeenLastCalledWith(expect.objectContaining({ status: "error" }));

@@ -30,6 +30,11 @@ export const LAB_FEATURES = (
     },
     {
       ...BOOLEAN_GATE,
+      id: "audioRecordings",
+      configPath: ["gateway", "controlUi", "experimental", "audioRecordings"],
+    },
+    {
+      ...BOOLEAN_GATE,
       id: "hostDesktop",
       configPath: ["desktop", "host", "enabled"],
       resetScope: null,
@@ -38,7 +43,6 @@ export const LAB_FEATURES = (
       ...BOOLEAN_GATE,
       id: "openclawId",
       configPath: ["gateway", "openclawId", "enabled"],
-      // Off writes false and keeps the service URLs an operator configured.
       resetScope: null,
     },
     {

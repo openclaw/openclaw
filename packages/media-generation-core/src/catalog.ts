@@ -25,14 +25,12 @@ export type MediaGenerationCatalogEntry<TCapabilities = unknown> = {
   warnings?: readonly string[];
 };
 
-/** Static catalog metadata that overrides provider defaults for one model. */
 export type MediaGenerationCatalogModelEntry<TCapabilities = unknown> = {
   label?: string;
   capabilities?: TCapabilities;
   modes?: readonly string[];
 };
 
-/** Provider metadata used to synthesize static media generation catalog entries. */
 export type MediaGenerationCatalogProvider<TCapabilities = unknown> = {
   id: string;
   aliases?: readonly string[];
@@ -61,15 +59,14 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
       Object.hasOwn(params.provider.capabilitiesByModel, model)
         ? params.provider.capabilitiesByModel[model]
         : undefined;
+    const capabilities =
+      modelCatalogEntry?.capabilities ?? modelCapabilitiesOverride ?? params.provider.capabilities;
     const entry: MediaGenerationCatalogEntry<TCapabilities> = {
       kind: params.kind,
       provider: params.provider.id,
       model,
       source: "static",
-      capabilities:
-        modelCatalogEntry?.capabilities ??
-        modelCapabilitiesOverride ??
-        params.provider.capabilities,
+      capabilities,
     };
     const label = modelCatalogEntry?.label || params.provider.label;
     if (label) {
@@ -79,11 +76,7 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
       entry.default = true;
     }
     const modes =
-      modelCatalogEntry?.modes ??
-      (modelCatalogEntry?.capabilities == null
-        ? undefined
-        : params.modesFromCapabilities?.(modelCatalogEntry.capabilities)) ??
-      params.modes;
+      modelCatalogEntry?.modes ?? params.modesFromCapabilities?.(capabilities) ?? params.modes;
     if (modes) {
       entry.modes = modes;
     }
@@ -91,7 +84,6 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
   });
 }
 
-/** Return unique model ids exposed by a media generation provider. */
 export function listMediaGenerationProviderModels(provider: {
   defaultModel?: string;
   models?: readonly string[];

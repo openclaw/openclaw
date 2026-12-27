@@ -7,16 +7,13 @@ import {
 } from "./heartbeat-compat.js";
 
 const fixture = vi.hoisted(() => ({
-  receipt: { phase: "complete", jobId: "converted" } as
-    | { phase: string; jobId: string }
-    | undefined,
   hook: vi.fn(),
   hasHooks: true,
   readReceipts: vi.fn(),
 }));
 // mock-isolation: Bind receipt selection to the fixture main agent without loading runtime session and workspace scope.
 vi.mock("../agents/agent-scope.js", () => ({ listAgentIds: () => ["main"] }));
-// mock-isolation: Use controlled completed or missing receipts without opening the shared-state database reader.
+// mock-isolation: Use controlled completed receipts without opening the shared-state database reader.
 vi.mock("../cron/proactive-job-receipt.js", () => ({
   readDefaultProactiveJobReceiptsAsync: fixture.readReceipts,
 }));
@@ -29,12 +26,10 @@ vi.mock("../plugins/hook-runner-global.js", () => ({
 }));
 
 beforeEach(() => {
-  fixture.receipt = { phase: "complete", jobId: "converted" };
+  const receipt = { phase: "complete", jobId: "converted" };
   fixture.hook.mockReset();
   fixture.hasHooks = true;
-  fixture.readReceipts
-    .mockReset()
-    .mockImplementation(async () => (fixture.receipt ? { main: fixture.receipt } : {}));
+  fixture.readReceipts.mockReset().mockImplementation(async () => ({ main: receipt }));
 });
 
 describe("deprecated heartbeat wire and hook contracts", () => {

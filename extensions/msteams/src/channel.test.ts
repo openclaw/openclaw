@@ -237,6 +237,43 @@ describe("msteamsPlugin", () => {
       });
     });
   });
+
+  it("skips strict password resolution only for disabled accounts and exposes config.isEnabled", () => {
+    const ref = { source: "file", provider: "default", id: "/legacy" } as const;
+    const cfg = teams({
+      enabled: true,
+      tenantId: "tenant-id",
+      accounts: {
+        active: { enabled: true, appId: "active-id", appPassword: "active-secret" },
+        legacy: { enabled: false, appId: "legacy-id", appPassword: ref, allowFrom: ["user-1"] },
+        broken: { enabled: true, appId: "broken-id", appPassword: ref },
+      },
+    });
+    const channelOff = teams({
+      enabled: false,
+      tenantId: "tenant-id",
+      accounts: { legacy: { enabled: true, appId: "legacy-id", appPassword: ref } },
+    });
+    for (const plugin of [msteamsPlugin, msteamsSetupPlugin]) {
+      const active = plugin.config.resolveAccount(cfg, "active");
+      const legacy = plugin.config.resolveAccount(cfg, "legacy");
+      const off = plugin.config.resolveAccount(channelOff, "legacy");
+      expect(plugin.config.isEnabled?.(active, cfg)).toBe(true);
+      expect(plugin.config.isEnabled?.(legacy, cfg)).toBe(false);
+      expect(plugin.config.isEnabled?.(off, channelOff)).toBe(false);
+      expect([legacy, off]).toMatchObject([
+        { enabled: false, configured: true, tokenStatus: "configured_unavailable" },
+        { enabled: false, configured: true, tokenStatus: "configured_unavailable" },
+      ]);
+      expect(() => plugin.config.resolveAccount(cfg, "broken")).toThrow(/unresolved SecretRef/);
+    }
+    expect(
+      msteamsPlugin.actions?.describeMessageTool?.({ cfg, accountId: "legacy" })?.actions,
+    ).toEqual([]);
+    expect(
+      msteamsPlugin.actions?.describeMessageTool?.({ cfg, accountId: "active" })?.actions,
+    ).toContain("poll");
+  });
 });
 
 describe("msteamsPlugin.approvalCapability", () => {

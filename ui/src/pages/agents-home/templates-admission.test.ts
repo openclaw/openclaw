@@ -21,7 +21,6 @@ const source = {
   packageName: workflowOperator.packageName,
   version: workflowOperator.latestVersion,
 };
-/** What the catalog hands over: the card, its release, and the Template's own agent. */
 const template = {
   entry: workflowOperator,
   source,
@@ -29,12 +28,41 @@ const template = {
   agentName: "Workflow Operator",
 };
 
-/** A catalog page is never shown before the roster that names the main session. */
-function createLoadedPage(options: Parameters<typeof createPage>[0]) {
-  const page = createPage(options);
-  return waitForSolid(() => expect(page.context.agents.state.agentsList).not.toBeNull()).then(
-    () => page,
+type Page = ReturnType<typeof createPage>;
+async function createLoadedPage(options: Parameters<typeof createPage>[0] = {}) {
+  const page = createPage({ templatesEnabled: true, ...options });
+  await waitForSolid(() => expect(page.context.agents.state.agentsList).not.toBeNull());
+  return {
+    ...page,
+    calls: (...methods: string[]) =>
+      page.request.mock.calls.filter(([method]) => methods.includes(method)),
+    takeComposer: (key: string) =>
+      takeCreatedComposer(page.context, key, page.context.gateway.snapshot.client),
+  };
+}
+
+function deferSetup(request: Page["request"], firstId: string, retryId: string) {
+  const original = request.getMockImplementation()!;
+  const first = createDeferredCore<unknown>();
+  const second = createDeferredCore<unknown>();
+  let attempts = 0;
+  request.mockImplementation((method, params, options) => {
+    if (method !== "templates.add.apply") {
+      return original(method, params, options);
+    }
+    attempts += 1;
+    options?.onSent?.(attempts === 1 ? firstId : retryId);
+    return attempts === 1 ? first.promise : second.promise;
+  });
+  return { first, second, attempts: () => attempts };
+}
+
+function mountComposer(composer: Parameters<typeof CreationComposerView>[0]["composer"]) {
+  const view = mountSolid(() =>
+    createComponent(CreationComposerView, { composer, onOpenImage: () => {} }),
   );
+  onTestFinished(view.unmount);
+  return view;
 }
 
 it.each([
@@ -48,9 +76,7 @@ it.each([
 ] as const)(
   "observes the admitted Add without replay after a lost response: %s",
   async (outcome) => {
-    const { request, context, publishEvent, setPhase, setRecoveryScope } = await createLoadedPage({
-      templatesEnabled: true,
-    });
+    const { request, context, publishEvent, setPhase, setRecoveryScope } = await createLoadedPage();
     const first = createDeferredCore<unknown>();
     const saved = { agentId: "treg-sdr", sessionKey: "agent:treg-sdr:team-room" };
     const complete = { ...saved, status: "complete", readiness: { ready: true } };
@@ -136,10 +162,7 @@ it.each([
       outcome === "navigated-away" ? "/templates" : "/chat/treg-sdr",
     );
     if (outcome === "running" || outcome === "unknown" || outcome === "failed") {
-      const view = mountSolid(() =>
-        createComponent(CreationComposerView, { composer, onOpenImage: () => {} }),
-      );
-      onTestFinished(view.unmount);
+      const view = mountComposer(composer);
       if (outcome === "failed") {
         await applying;
         expect(view.getByRole("alert").textContent).toContain("Required automation missing");
@@ -180,9 +203,8 @@ it.each([
 it.each(["ready", "initialization-failed"] as const)(
   "retains buffered input after durable admission until initialization: %s",
   async (outcome) => {
-    const { request, context, replace, publishEvent } = await createLoadedPage({
-      templatesEnabled: true,
-    });
+    const { request, calls, takeComposer, context, replace, publishEvent } =
+      await createLoadedPage();
     const original = request.getMockImplementation()!;
     const apply = createDeferredCore<unknown>();
     request.mockImplementation((method, params, options) => {
@@ -212,9 +234,7 @@ it.each(["ready", "initialization-failed"] as const)(
       true,
     );
     expect(context.chatSubmissions.creation?.admitted).toBe(false);
-    expect(
-      takeCreatedComposer(context, saved.sessionKey, context.gateway.snapshot.client),
-    ).toBeUndefined();
+    expect(takeComposer(saved.sessionKey)).toBeUndefined();
     expect(composer.message).toBe("Still editing");
     expect(composer.inputs.map((input) => input.text)).toEqual(["Buffered follow-up"]);
     expect(
@@ -232,11 +252,7 @@ it.each(["ready", "initialization-failed"] as const)(
       apply.resolve({ ...saved, status: "complete", readiness: { ready: true } });
       await applying;
       expect(context.chatSubmissions.creationFor(saved.sessionKey)).toBeUndefined();
-      const transfer = takeCreatedComposer(
-        context,
-        saved.sessionKey,
-        context.gateway.snapshot.client,
-      );
+      const transfer = takeComposer(saved.sessionKey);
       expect(transfer?.draft).toBe("Still editing");
       expect(transfer?.inputs.map((input) => input.text)).toEqual(["Buffered follow-up"]);
       transfer?.complete();
@@ -254,50 +270,31 @@ it.each(["ready", "initialization-failed"] as const)(
       expect(composer.canDisplay()).toBe(true);
       expect(composer.message).toBe("Still editing");
       expect(composer.inputs.map((input) => input.text)).toEqual(["Buffered follow-up"]);
-      expect(
-        takeCreatedComposer(context, saved.sessionKey, context.gateway.snapshot.client),
-      ).toBeUndefined();
+      expect(takeComposer(saved.sessionKey)).toBeUndefined();
     }
     await applying;
     expect(replace).not.toHaveBeenCalled();
     expect(context.router.getState().location.pathname).toBe("/chat/workflow-operator");
-    expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
-    expect(request.mock.calls.filter(([method]) => method === "templates.add.apply")).toHaveLength(
-      1,
-    );
+    expect(calls("chat.send")).toHaveLength(0);
+    expect(calls("templates.add.apply")).toHaveLength(1);
   },
 );
 
 it.each([false, true])(
   "retries retained Template setup in the same chat and composer (reconnect=%s)",
   async (reconnect) => {
-    const { request, context, navigate, replace, publishEvent, setPhase } = await createLoadedPage({
-      templatesEnabled: true,
-      riskConsentRequired: true,
-    });
-    const original = request.getMockImplementation()!;
-    const first = createDeferredCore<unknown>();
-    const second = createDeferredCore<unknown>();
-    let attempts = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method === "templates.add.apply") {
-        attempts += 1;
-        options?.onSent?.(attempts === 1 ? "partial-setup" : "retry-setup");
-        return attempts === 1 ? first.promise : second.promise;
-      }
-      return original(method, params, options);
-    });
-    // Consent was already given at the catalog seam; retry must reuse it, not re-add.
+    const { request, calls, takeComposer, context, navigate, replace, publishEvent, setPhase } =
+      await createLoadedPage({
+        riskConsentRequired: true,
+      });
+    const { first, second, attempts } = deferSetup(request, "partial-setup", "retry-setup");
     const applying = addTemplateAgent(context, template, true);
     const creation = context.chatSubmissions.creation;
     const composer = context.chatSubmissions.readCreate()!.composer!;
     composer.setMessage("Buffered follow-up");
     expect(composer.enqueue()).toBe(true);
     composer.setMessage("Draft before setup failed");
-    const view = mountSolid(() =>
-      createComponent(CreationComposerView, { composer, onOpenImage: () => {} }),
-    );
-    onTestFinished(view.unmount);
+    const view = mountComposer(composer);
     const saved = {
       agentId: "workflow-operator",
       sessionKey: "agent:workflow-operator:team-room",
@@ -311,11 +308,10 @@ it.each([false, true])(
       error: { code: "verification_failed", message: "Template verification failed" },
     });
     await applying;
-    expect(attempts).toBe(1);
+    expect(attempts()).toBe(1);
     await waitForSolid(() =>
       expect(view.getByRole("button", { name: "Retry setup" })).toBeDefined(),
     );
-    // Editing the retained draft must not erase the recovery action.
     composer.setMessage("Draft edited after setup failed");
     await waitForSolid(() =>
       expect(view.getByRole("button", { name: "Retry setup" })).toHaveProperty("disabled", false),
@@ -323,7 +319,7 @@ it.each([false, true])(
     if (reconnect) {
       setPhase("reconnecting");
       view.getByRole("button", { name: "Retry setup" }).click();
-      expect(attempts).toBe(1);
+      expect(attempts()).toBe(1);
       Object.assign(context.gateway.snapshot, { client: createTestGatewayClient(request) });
       setPhase("connected");
       await waitForSolid(() => expect(context.agents.state.agentsList).not.toBeNull());
@@ -332,7 +328,7 @@ it.each([false, true])(
     const retry = view.getByRole("button", { name: "Retry setup" });
     retry.click();
     retry.click();
-    expect(attempts).toBe(2);
+    expect(attempts()).toBe(2);
     expect(context.chatSubmissions.creation).toBe(creation);
     expect(context.chatSubmissions.readCreate()?.composer).toBe(composer);
     expect(composer.acceptedSessionKey).toBe(saved.sessionKey);
@@ -340,7 +336,7 @@ it.each([false, true])(
     await waitForSolid(() =>
       expect(view.getByRole("button", { name: "Retry setup" })).toHaveProperty("disabled", true),
     );
-    const applies = request.mock.calls.filter(([method]) => method === "templates.add.apply");
+    const applies = calls("templates.add.apply");
     expect(applies).toHaveLength(2);
     expect(applies[1]?.[1]).toEqual({
       mode: "chat",
@@ -349,11 +345,9 @@ it.each([false, true])(
       source,
       acknowledgeClawHubRisk: true,
     });
-    expect(request.mock.calls.filter(([method]) => method === "templates.add.plan")).toHaveLength(
-      0,
-    );
-    expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
-    expect(request.mock.calls.filter(([method]) => method === "sessions.create")).toHaveLength(0);
+    expect(calls("templates.add.plan")).toHaveLength(0);
+    expect(calls("chat.send")).toHaveLength(0);
+    expect(calls("sessions.create")).toHaveLength(0);
     publishEvent({
       type: "event",
       event: "templates.add.progress",
@@ -365,30 +359,72 @@ it.each([false, true])(
     await waitForSolid(() =>
       expect(context.chatSubmissions.creationFor(saved.sessionKey)).toBeUndefined(),
     );
-    const transfer = takeCreatedComposer(
-      context,
-      saved.sessionKey,
-      context.gateway.snapshot.client,
-    );
+    const transfer = takeComposer(saved.sessionKey);
     expect(transfer?.draft).toBe("Draft edited after setup failed");
     expect(transfer?.inputs.map((input) => input.text)).toEqual(["Buffered follow-up"]);
     transfer?.complete();
     expect(context.router.getState().location.pathname).toBe("/chat/workflow-operator");
     expect(navigate.mock.calls.filter(([route]) => route === "chat")).toHaveLength(1);
     expect(replace).not.toHaveBeenCalled();
-    expect(request.mock.calls.filter(([method]) => method === "templates.add.apply")).toHaveLength(
-      2,
-    );
-    expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
+    expect(calls("templates.add.apply")).toHaveLength(2);
+    expect(calls("chat.send")).toHaveLength(0);
   },
 );
+
+it("explains a restart-required save and resumes the same chat without a duplicate agent", async () => {
+  const { request, calls, context } = await createLoadedPage();
+  const { first, second, attempts } = deferSetup(request, "restart-required", "restart-retry");
+  const applying = addTemplateAgent(context, template, false);
+  const creation = context.chatSubmissions.creation;
+  const composer = context.chatSubmissions.readCreate()!.composer!;
+  const view = mountComposer(composer);
+
+  first.resolve({
+    agentId: template.agentId,
+    sessionKey: "agent:workflow-operator:team-room",
+    status: "partial",
+    agentRetained: true,
+    initializationPending: true,
+    readiness: { ready: false },
+    error: {
+      code: "agent_runtime_recovery_required",
+      message: "The Gateway published the agent but requires a recovery restart.",
+    },
+  });
+  await applying;
+  await waitForSolid(() =>
+    expect(view.getByRole("alert").textContent).toContain(
+      "Workflow Operator was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
+    ),
+  );
+
+  view.getByRole("button", { name: "Retry setup" }).click();
+  expect(attempts()).toBe(2);
+  expect(context.chatSubmissions.creation).toBe(creation);
+  expect(context.chatSubmissions.readCreate()?.composer).toBe(composer);
+  expect(calls("templates.add.apply")[1]?.[1]).toEqual({
+    mode: "chat",
+    source,
+    agentId: template.agentId,
+    resume: true,
+  });
+  expect(calls("sessions.create", "chat.send")).toHaveLength(0);
+
+  second.resolve({
+    agentId: template.agentId,
+    sessionKey: "agent:workflow-operator:team-room",
+    status: "complete",
+    readiness: { ready: true },
+  });
+  await waitForSolid(() => expect(context.chatSubmissions.creating).toBe(false));
+  expect(calls("templates.add.apply")).toHaveLength(2);
+});
 
 it.each([false, true])(
   "recovers Template A after creating B while A fails (live: %s)",
   async (live) => {
-    const { request, context, navigate, publishEvent } = await createLoadedPage({
-      templatesEnabled: true,
-    });
+    const { request, calls, takeComposer, context, navigate, publishEvent } =
+      await createLoadedPage();
     const original = request.getMockImplementation()!;
     const first = createDeferredCore<unknown>();
     const retry = createDeferredCore<unknown>();
@@ -456,10 +492,7 @@ it.each([false, true])(
     expect(context.chatSubmissions.creationFor(saved.sessionKey)?.admitted).toBe(live);
     expect(recovered?.message).toBe("A unfinished draft");
     expect(recovered?.inputs.map((input) => input.text)).toEqual(["A buffered follow-up"]);
-    const view = mountSolid(() =>
-      createComponent(CreationComposerView, { composer: recovered!, onOpenImage: () => {} }),
-    );
-    onTestFinished(view.unmount);
+    const view = mountComposer(recovered!);
     await waitForSolid(() =>
       expect(view.getByRole("button", { name: "Retry setup" })).toHaveProperty("disabled", false),
     );
@@ -470,32 +503,24 @@ it.each([false, true])(
     }
     view.getByRole("button", { name: "Retry setup" }).click();
     expect(attempts).toBe(3);
-    const applies = request.mock.calls.filter(([method]) => method === "templates.add.apply");
+    const applies = calls("templates.add.apply");
     expect(applies[2]?.[1]).toEqual({ mode: "chat", source, agentId: saved.agentId, resume: true });
     retry.resolve({ ...saved, status: "complete", readiness: { ready: true } });
     await waitForSolid(() => expect(context.chatSubmissions.creating).toBe(false));
     expect(context.chatSubmissions.creationFor(saved.sessionKey)).toBeUndefined();
-    const transfer = takeCreatedComposer(
-      context,
-      saved.sessionKey,
-      context.gateway.snapshot.client,
-    );
+    const transfer = takeComposer(saved.sessionKey);
     expect(transfer?.draft).toBe("A unfinished draft");
     expect(transfer?.inputs.map((input) => input.text)).toEqual(["A buffered follow-up"]);
     transfer?.complete();
     expect(navigate.mock.calls.filter(([route]) => route === "chat")).toHaveLength(live ? 4 : 3);
-    expect(
-      request.mock.calls.filter(
-        ([method]) => method === "chat.send" || method === "sessions.create",
-      ),
-    ).toHaveLength(0);
+    expect(calls("chat.send", "sessions.create")).toHaveLength(0);
   },
 );
 
 it.each([false, true])(
   "retires settled partial routing with its Gateway scope (background=%s)",
   async (background) => {
-    const { request, context, setPhase } = await createLoadedPage({ templatesEnabled: true });
+    const { request, calls, context, setPhase } = await createLoadedPage();
     const original = request.getMockImplementation()!;
     const saved = { agentId: "workflow-operator", sessionKey: "agent:workflow-operator:team-room" };
     request.mockImplementation((method, params, options) =>
@@ -533,21 +558,14 @@ it.each([false, true])(
     clearReplacement?.();
     expect(context.chatSubmissions.creating).toBe(false);
     retry();
-    expect(request.mock.calls.filter(([method]) => method === "templates.add.apply")).toHaveLength(
-      1,
-    );
-    expect(
-      request.mock.calls.filter(
-        ([method]) => method === "chat.send" || method === "sessions.create",
-      ),
-    ).toHaveLength(0);
+    expect(calls("templates.add.apply")).toHaveLength(1);
+    expect(calls("chat.send", "sessions.create")).toHaveLength(0);
   },
 );
 
 it("asks for an id its roster does not use and retries the id the Gateway admitted", async () => {
-  const { request, context, navigate } = await createLoadedPage({ templatesEnabled: true });
+  const { request, calls, context, navigate } = await createLoadedPage();
   const original = request.getMockImplementation()!;
-  // Another client took harbor-2 first, so the Gateway chose the next unused id.
   const saved = { agentId: "harbor-3", sessionKey: "agent:harbor-3:team-room" };
   request.mockImplementation((method, params, options) =>
     method === "templates.add.apply"
@@ -561,13 +579,12 @@ it("asks for an id its roster does not use and retries the id the Gateway admitt
         })
       : original(method, params, options),
   );
-  // This Template's own agent id belongs to an agent already in the roster.
   await addTemplateAgent(context, { ...template, agentId: "harbor" }, false);
   expect(navigate).toHaveBeenCalledWith(
     "chat",
     expect.objectContaining({ pathname: "/chat/harbor-2" }),
   );
-  const applies = () => request.mock.calls.filter(([method]) => method === "templates.add.apply");
+  const applies = () => calls("templates.add.apply");
   expect(applies()[0]?.[1]).toEqual({ mode: "chat", source, agentId: "harbor-2" });
   const pendingChat = context.chatSubmissions.readCreateFor(saved.sessionKey)!;
   expect(pendingChat.displayName).toBe("Workflow Operator 2");
@@ -578,18 +595,8 @@ it("asks for an id its roster does not use and retries the id the Gateway admitt
 it.each([false, true])(
   "keeps live setup custody and same-agent Retry (canonical route=%s)",
   async (canonical) => {
-    const { request, context, publishEvent } = await createLoadedPage({ templatesEnabled: true });
-    const original = request.getMockImplementation()!;
-    const first = createDeferredCore<unknown>();
-    const second = createDeferredCore<unknown>();
-    let attempts = 0;
-    request.mockImplementation((method, params, options) => {
-      if (method !== "templates.add.apply") {
-        return original(method, params, options);
-      }
-      options?.onSent?.("live-" + ++attempts);
-      return attempts === 1 ? first.promise : second.promise;
-    });
+    const { request, calls, takeComposer, context, publishEvent } = await createLoadedPage();
+    const { first, second, attempts } = deferSetup(request, "live-1", "live-2");
     const applying = addTemplateAgent(context, template, false);
     const composer = context.chatSubmissions.readCreate()!.composer!;
     composer.setMessage("Buffered follow-up");
@@ -612,9 +619,7 @@ it.each([false, true])(
     expect(context.chatSubmissions.creationFor(saved.sessionKey)?.admitted).toBe(true);
     expect(context.chatSubmissions.readCreateComposer(saved.sessionKey)).toBe(composer);
     expect(composer.canAdopt()).toBe(false);
-    expect(
-      takeCreatedComposer(context, saved.sessionKey, context.gateway.snapshot.client),
-    ).toBeUndefined();
+    expect(takeComposer(saved.sessionKey)).toBeUndefined();
     first.resolve({
       ...saved,
       status: "partial",
@@ -627,22 +632,19 @@ it.each([false, true])(
     expect(composer.message).toBe("Draft while setup runs");
     expect(composer.inputs.map((input) => input.text)).toEqual(["Buffered follow-up"]);
     composer.recovery!.retry();
-    expect(attempts).toBe(2);
-    expect(
-      request.mock.calls.filter(([method]) => method === "templates.add.apply")[1]?.[1],
-    ).toMatchObject({ agentId: saved.agentId, resume: true });
+    expect(attempts()).toBe(2);
+    expect(calls("templates.add.apply")[1]?.[1]).toMatchObject({
+      agentId: saved.agentId,
+      resume: true,
+    });
     second.resolve({ ...saved, status: "complete", readiness: { ready: true } });
     await waitForSolid(() =>
       expect(context.chatSubmissions.creationFor(saved.sessionKey)).toBeUndefined(),
     );
-    const transfer = takeCreatedComposer(
-      context,
-      saved.sessionKey,
-      context.gateway.snapshot.client,
-    );
+    const transfer = takeComposer(saved.sessionKey);
     expect(transfer?.draft).toBe("Draft while setup runs");
     expect(transfer?.inputs.map((input) => input.text)).toEqual(["Buffered follow-up"]);
     transfer?.complete();
-    expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
+    expect(calls("chat.send")).toHaveLength(0);
   },
 );

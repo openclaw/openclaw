@@ -1,6 +1,3 @@
-// Synthetic, loopback-only Gateway telemetry for diagnostic-cpu-profile-measure.mts.
-// Pass this exact path as transcript-broadcast-measure.ts --gateway-preload.
-// This listener is benchmark instrumentation, never a production Gateway service.
 import { createServer } from "node:http";
 import inspector from "node:inspector";
 import { syncBuiltinESMExports } from "node:module";
@@ -145,7 +142,6 @@ if (isMainThread) {
           return;
         }
       } else if (request.url === "/profile") {
-        // Serialize only after telemetry stopped, so inspection adds no measured stalls.
         if (measuring) {
           response.writeHead(409).end();
           return;

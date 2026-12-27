@@ -13,11 +13,15 @@ import {
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ConfigSnapshot } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { connectChatGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
+import {
+  createChatGatewayFixture,
+  createChatGatewayInstance,
+} from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:completed-history-proof";
@@ -34,18 +38,11 @@ const text = (value: string) => ({ type: "text", text: value });
 const messageId = (message: unknown) =>
   asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 const suite = createControlUiE2eSuite({
   name: "Completed assistant history through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     instance = await createChatGatewayInstance({
       name: "completed-history",
@@ -122,7 +119,7 @@ async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
 suite.define(() => {
   it("returns to a reply original after a tail refresh interrupts older history", async () => {
     const key = "agent:main:reply-refresh-proof";
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label: "Field trip planning",
@@ -173,7 +170,7 @@ suite.define(() => {
       .click();
     const releaseOlder = await withTimeout(history.received, 10_000);
     expect(new URL(page.url()).searchParams.get("message")).toBe("trip-budget");
-    await client.request("chat.inject", {
+    await getClient().request("chat.inject", {
       sessionKey: key,
       message: "The route map is now ready.",
     });
@@ -218,12 +215,12 @@ suite.define(() => {
     const question = "Inspect the workspace.";
     const reply = "The workspace is clean.";
     const scope = { agentId: "main", sessionKey: key, env: instance.env };
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label: "Workspace check",
     });
-    const neighbor = await client.request<{ sessionId: string }>("sessions.create", {
+    const neighbor = await getClient().request<{ sessionId: string }>("sessions.create", {
       key: other,
       agentId: "main",
       label: "Other conversation",
@@ -274,7 +271,6 @@ suite.define(() => {
       await visible.getByText(question, { exact: true }).waitFor();
       await select(other);
       await visible.getByText("Another chat.", { exact: true }).waitFor();
-      // A separate writer persists the turn. The Gateway publishes its roster row, not the message body.
       await appendTranscriptMessages(
         { ...scope, sessionId },
         {
@@ -296,7 +292,7 @@ suite.define(() => {
         lastRunId: runId,
         endedAt: Date.now(),
       }));
-      await client.request("sessions.patch", { key, label: "Completed check" });
+      await getClient().request("sessions.patch", { key, label: "Completed check" });
       await page
         .locator(`.sidebar-recent-session[data-session-key="${key}"]`)
         .getByText("Completed check", { exact: true })
@@ -318,7 +314,7 @@ suite.define(() => {
   ] as const)("opens %s entries for %s", async (layout, query) => {
     const key = `agent:main:bridge-inspection-${layout}-${query.replace(/[^a-z]/g, "-")}`;
     const label = `East pier inspection (${layout}: ${query})`;
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label,
@@ -353,8 +349,7 @@ suite.define(() => {
       ],
     });
     if (query === "parser 東京") {
-      // The paired browser opts in at connect; this ordinary RPC client did not.
-      const { results } = await client.request<{
+      const { results } = await getClient().request<{
         results: { sessionKey: string; matchLines?: number[] }[];
       }>("sessions.search", { query, scope: { agentId: "main" } });
       const legacyHit = results.find((hit) => hit.sessionKey === key);
@@ -369,12 +364,19 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const { pane } = chatControls(page);
         await pane.getByText(selected, { exact: true }).waitFor();
-        const toggleCommentary = async () => {
+        const toggleCommentary = async (persisted: boolean) => {
           await pane.locator(".chat-header-session-menu__trigger").click();
           await pane.getByRole("menuitem", { name: "View", exact: true }).hover();
           await pane.getByRole("menuitemcheckbox", { name: /Keep commentary/ }).click();
+          await expect
+            .poll(async () => {
+              const snapshot = await getClient().request<ConfigSnapshot>("config.get", {});
+              return asOptionalRecord(asOptionalRecord(snapshot.config?.ui)?.prefs)
+                ?.chatPersistCommentary;
+            })
+            .toBe(persisted);
         };
-        await toggleCommentary();
+        await toggleCommentary(false);
         await pane.getByText(selected, { exact: true }).waitFor({ state: "hidden" });
         await page.goto(new URL("sessions", suite.server.baseUrl).href);
         const search = page.getByRole("search", { name: "Search chats" });
@@ -403,7 +405,7 @@ suite.define(() => {
         await page.reload();
         await pane.getByText(final, { exact: true }).waitFor();
         expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(false);
-        await toggleCommentary();
+        await toggleCommentary(true);
         await pane.getByText(other, { exact: true }).waitFor();
       },
     );
@@ -411,7 +413,7 @@ suite.define(() => {
 
   it("shows the Find match when older history arrives late", async () => {
     const key = "agent:main:shoreline-inspection";
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label: "Shoreline inspection",
@@ -485,7 +487,7 @@ suite.define(() => {
 
   it("reveals the second palette match in one entry while older history is loading", async () => {
     const key = "agent:main:harbor-survey";
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label: "Harbor survey",
@@ -601,7 +603,7 @@ suite.define(() => {
 
   it("keeps background delivery in work details without hiding a blocked reply", async () => {
     const key = "agent:main:dashboard:delivery-history";
-    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+    const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
       key,
       agentId: "main",
       label: "Release notes review",
@@ -621,7 +623,7 @@ suite.define(() => {
           customType: "run-failed-before-reply",
           display: true,
           content,
-          details: { runId, ...(childRunId ? { childRunId } : {}) },
+          details: { runId, ...(childRunId ? { childRunId } : { summaryAsTitle: true }) },
         }),
       });
     await append("review", "user", "Which changes are in the release notes?");
@@ -641,7 +643,8 @@ suite.define(() => {
     const releaseSummary = "The release notes cover the composer layout and sidebar navigation.";
     await append("review-answer", "assistant", releaseSummary);
     await append("follow-up", "user", "Can you check the mobile changes too?");
-    expect((await report("follow-up", "The AI service is temporarily unavailable.")).ok).toBe(true);
+    const blockedReply = "The AI service is temporarily unavailable.";
+    expect((await report("follow-up", blockedReply)).ok).toBe(true);
     await suite.withPage(
       { viewport, colorScheme: "dark", permissions: ["local-network-access"] },
       async ({ page }) => {
@@ -651,8 +654,10 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         const reply = pane.getByText(releaseSummary, { exact: true });
         await reply.waitFor();
-        const errors = pane.locator(".chat-run-failure__toggle");
-        const blocked = pane.locator('[data-run-failure="follow-up"] .chat-run-failure__toggle');
+        const errors = pane.locator("[data-run-failure]");
+        const blocked = pane
+          .locator('[data-run-failure="follow-up"]')
+          .getByText(blockedReply, { exact: true });
         await blocked.waitFor();
         const capture = async (stage: string, selector: string) => {
           if (!captureMedia) {
@@ -669,12 +674,7 @@ suite.define(() => {
             JSON.stringify(frame.elements.map((e) => e.bounds)),
           );
         };
-        await capture(
-          "conversation",
-          (await errors.count()) > 1
-            ? ".chat-run-failure__toggle"
-            : ".chat-activity-group__summary",
-        );
+        await capture("conversation", ".chat-activity-group__summary");
         expect(await errors.count()).toBe(1);
         await composer.fill("Keep my follow-up draft");
         const work = pane.locator(".chat-activity-group__summary").first();
@@ -684,11 +684,8 @@ suite.define(() => {
         }
         await capture("work-details", ".chat-tool-card__block-content");
         await work.click();
-        await blocked.click();
-        await pane
-          .getByText("The AI service is temporarily unavailable.", { exact: true })
-          .waitFor();
-        await capture("blocked-reply", ".chat-run-failure__log");
+        await blocked.waitFor();
+        await capture("blocked-reply", '[data-run-failure="follow-up"] .chat-run-failure');
         expect(await composer.inputValue()).toBe("Keep my follow-up draft");
         await page.reload();
         await blocked.waitFor();
@@ -699,12 +696,12 @@ suite.define(() => {
   });
 
   it("restores completed history on reload without empty replies or lost drafts", async () => {
-    const created = await client.request<{ sessionId: string }>("sessions.create", {
+    const created = await getClient().request<{ sessionId: string }>("sessions.create", {
       key: sessionKey,
       agentId: "main",
       label: "Saved evidence",
     });
-    await client.request("sessions.patch", { key: sessionKey, reasoningLevel: "on" });
+    await getClient().request("sessions.patch", { key: sessionKey, reasoningLevel: "on" });
     const assistant = (content: unknown[], stopReason = "stop") => ({
       role: "assistant",
       content,
@@ -741,7 +738,6 @@ suite.define(() => {
         ],
       },
     );
-    // Pair before recording so the single-use handoff stays outside proof media.
     const setup = await suite.newBrowserContext({
       viewport,
       permissions: ["local-network-access"],
@@ -760,7 +756,6 @@ suite.define(() => {
         ...(captureMedia ? { recordVideo: { dir: suite.artifactDir, size: viewport } } : {}),
       },
       async ({ page }) => {
-        // Reuse the loading fixture's passive frame boundary, retaining only history facts.
         type HistoryRead = {
           cursor: boolean;
           completed: boolean;
@@ -873,7 +868,6 @@ suite.define(() => {
             sessionKey,
             sidebarView: "sessions",
           };
-          // Sidebar persistence has its own writer; transcript settlement does not flush it.
           await page
             .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
             .waitFor();
@@ -909,8 +903,6 @@ suite.define(() => {
             ),
           },
         };
-        // Preserve the real scope/session/current cursor and replace only the affected rows.
-        // Unload pagehide writers before replacing one snapshot; draft/outbox stores stay owned.
         const url = page.url();
         const resetUrl = new URL("/__control-ui-bench-warm-reset__", url).href;
         await page.route(resetUrl, (route) =>
@@ -944,7 +936,6 @@ suite.define(() => {
         await page.goto(url);
         await waitForControlUiGatewayReady(page);
         await capture("warm-version12", staleStart, true);
-        // A replacement snapshot must also survive an ordinary current-cursor reload.
         if (captureMedia) {
           await page.evaluate(() => {
             const cue = document.createElement("aside");
@@ -961,14 +952,14 @@ suite.define(() => {
             });
             document.body.append(cue);
           });
-          await page.waitForTimeout(700); // Readable cue after the settled capture.
+          await page.waitForTimeout(700);
         }
         const warmStart = reads.length;
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await capture("warm-current", warmStart, false);
         if (captureMedia) {
-          await page.waitForTimeout(700); // Keep the settled result legible.
+          await page.waitForTimeout(700);
         }
         for (const observation of observations) {
           expect(observation.ids, observation.phase).toEqual(expectedIds);

@@ -338,7 +338,6 @@ describe("transcript turn physical identity", () => {
             pending,
             "Transcript target read settled before its first registration",
           );
-          // Lifecycle retirement runs outside the cold reader's writer reservation.
           await closeOpenClawStateDatabaseByPathAsync(shared.path);
           openOpenClawStateDatabase();
         } finally {

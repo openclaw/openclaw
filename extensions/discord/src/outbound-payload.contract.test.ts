@@ -41,12 +41,37 @@ describe("Discord starter reply delivery", () => {
     },
     { name: "forum starter", type: MessageType.Default, replyToId: "789", quoted: true },
     {
+      name: "unavailable system starter",
+      type: MessageType.ThreadStarterMessage,
+      replyToId: "789",
+      quoted: false,
+      lookupFails: true,
+      parentType: ChannelType.GuildText,
+    },
+    {
+      name: "unavailable forum starter",
+      type: MessageType.Default,
+      replyToId: "789",
+      quoted: true,
+      lookupFails: true,
+      parentType: ChannelType.GuildForum,
+    },
+    {
+      name: "unavailable forum starter and parent",
+      type: MessageType.Default,
+      replyToId: "789",
+      quoted: true,
+      lookupFails: true,
+      parentLookupFails: true,
+    },
+    {
       name: "existing message",
       type: MessageType.ThreadStarterMessage,
       replyToId: "456",
       quoted: true,
     },
-  ])("delivers an answer targeting a $name", async ({ type, replyToId, quoted }) => {
+  ])("delivers an answer targeting a $name", async (scenario) => {
+    const { type, replyToId, quoted, lookupFails, parentType, parentLookupFails } = scenario;
     const stored: Record<string, unknown>[] = [];
     const text = "x".repeat(2100);
     let starterReads = 0;
@@ -56,11 +81,16 @@ describe("Discord starter reply delivery", () => {
       if (request.method === "GET") {
         if (url.pathname.endsWith("/messages/789")) {
           starterReads += 1;
-          return starterReads === 1
+          return starterReads === 1 && !lookupFails
             ? Response.json({ id: "789", channel_id: "789", type })
             : Response.json({ message: "Message lookup unavailable" }, { status: 403 });
         }
-        return Response.json({ id: "789", type: ChannelType.PublicThread });
+        if (url.pathname.endsWith("/channels/parent")) {
+          return parentLookupFails
+            ? Response.json({ message: "Channel lookup unavailable" }, { status: 403 })
+            : Response.json({ id: "parent", type: parentType });
+        }
+        return Response.json({ id: "789", type: ChannelType.PublicThread, parent_id: "parent" });
       }
       const body = JSON.parse(await request.text());
       if (

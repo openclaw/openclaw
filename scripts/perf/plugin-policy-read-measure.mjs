@@ -1,10 +1,3 @@
-// Warm plugin policy reads; run on the approved benchmark host with an isolated HOME.
-// node-policy exercises resolveNodeCommandAllowlist with 40 wrapped plugin descriptors.
-// Build each arm with --build ROOT BUNDLE, then run with --expose-gc:
-// BUNDLE extensions/codex/index.ts node-policy timing|allocation OUTPUT '' '' 100000
-// Compare CPU/allocation per operation and admissions (warm target: zero), using
-// alternating arms. Timing tails are batch averages; real RPC tails use the Gateway
-// memory-soak workload with --node-policy-churn, not this owner microbenchmark.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -97,7 +90,6 @@ const current = () => {
   reads++;
   return config;
 };
-// Metadata reads need no execution lease; real instance lifecycle behavior is covered by its tests.
 const instance = { pluginId: "synthetic", lifecycle: { signal: new AbortController().signal } };
 let admissions = 0;
 const run = (fn) => {

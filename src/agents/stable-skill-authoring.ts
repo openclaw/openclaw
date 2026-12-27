@@ -10,20 +10,6 @@ type Session = Pick<
   "sessionId" | "lifecycleRevision" | "incognito" | "skillLibraryAuthoringPresentation"
 >;
 
-/**
- * Keeps the skill_library and skill_workshop definitions stable across a
- * session's native turns.
- *
- * Only human turns receive personal-library authority, so completion and other
- * internal turns would otherwise publish a different tool set and break the
- * native prompt cache. Those turns reuse the session's last shape with an
- * expired grant: the definitions match and personal-library calls are refused,
- * including calls that rely on a personal default target. Workspace calls keep
- * the ordinary no-grant rule (unsandboxed runs only), so this never widens
- * access. Expired grants do not replace the remembered human shape. Each
- * runtime keeps its own shapes because runtimes can adjust the human shape
- * before publishing it.
- */
 export function createStableSkillAuthoring() {
   const shapes = new Map<string, SkillLibraryAuthoringPresentation>();
   return (
@@ -35,7 +21,6 @@ export function createStableSkillAuthoring() {
     if (!trimmedKey) {
       return authoring;
     }
-    // Only CLI, unadmitted and memory-only sessions need a process-local catalog.
     const key =
       session && !session.incognito
         ? undefined
@@ -93,5 +78,4 @@ export function createStableSkillAuthoring() {
   };
 }
 
-/** The CLI runtime's own shapes; the embedded runtime keeps a separate instance. */
 export const resolveStableCliSkillAuthoring = createStableSkillAuthoring();

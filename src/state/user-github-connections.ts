@@ -44,7 +44,6 @@ export class UserGitHubConnectionAuthorityChangedError extends Error {
   }
 }
 
-/** Native adapter for the released synchronous personal OAuth service contract. */
 export function cancelUserGitHubAuthorizationSync(
   owner: string,
   requestId: string,
@@ -60,7 +59,6 @@ export function cancelUserGitHubAuthorizationSync(
   );
 }
 
-/** Native adapter for the released synchronous personal OAuth service contract. */
 export function disconnectUserGitHubConnectionSync(owner: string, assertCurrent: () => void): void {
   runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -118,7 +116,6 @@ observeUserGitHubConnectionAuthority(({ databasePath, changedOwners }) => {
   }
 });
 
-/** Retained effect guards consume the same worker snapshot until its owner publishes a write. */
 export async function prepareUserGitHubConnection(
   owner: string,
 ): Promise<PreparedUserGitHubConnection> {
@@ -227,7 +224,6 @@ async function write<Key extends "userGitHubConnections.mutate" | "userGitHubCon
       },
     );
   } catch (error) {
-    // A lost receipt cannot leave credentials prepared before the write authoritative.
     invalidateUserGitHubConnectionAuthority(context.admission.databasePath, [...affectedOwners]);
     throw error;
   }
@@ -246,7 +242,6 @@ export async function mutateUserGitHubConnection(
   return connection ? registerUserGitHubConnectionSecrets(connection) : undefined;
 }
 
-/** An exact remote rotation follows profile transfer; its receipt grants no external authority. */
 export async function updateUserGitHubRefreshAsync(
   input: UserGitHubRefreshMutation,
   assertCurrent: () => void,

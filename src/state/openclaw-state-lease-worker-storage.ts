@@ -28,7 +28,6 @@ import type {
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
-/** Lease acquisition resolves the same transport used for publication and release. */
 export function loadOpenClawStateLeaseWorkerStore() {
   return import("./openclaw-state-worker-store.js");
 }
@@ -62,7 +61,6 @@ export async function acquireLease(
   const assertAdmission = () => {
     context.admission.assertCurrent();
     assertCurrent();
-    // The worker cannot join a transaction held by the caller's verification handle.
     if (opened?.db.isTransaction) {
       throw new OpenClawStateLeaseError("State lease acquisition requires no active transaction", {
         code: "OPENCLAW_STATE_LEASE_INVALID_INPUT",
@@ -106,7 +104,6 @@ type LeaseWorkerOperation<T> = (
   identity: OpenClawStateLeaseIdentity,
 ) => Promise<T>;
 
-/** Keep this importer's admission and release code available across package replacement. */
 export async function prepareOpenClawStateLeaseStorageRuntime(): Promise<void> {
   await Promise.all([
     loadOpenClawStateLeaseWorkerStore(),
@@ -133,7 +130,6 @@ function admittedWorkerOperation<T>(
   };
 }
 
-/** Preserve the original admission, maintenance scope and coordinator runtime. */
 export function createOpenClawStateLeaseWorkerStorage(
   context: OpenClawStateWorkerContext,
   processBound = false,
@@ -266,7 +262,6 @@ export function createOpenClawStateLeaseWorkerStorage(
           existingSchemaPath: context.existingSchemaPath,
           stateIntegrity: context.stateIntegrity,
         };
-        // Canonical close seals reads first; this owner retains only release authority.
         const store = await openOpenClawStateWorkerCleanupStore(
           storage.path,
           cleanupContext,

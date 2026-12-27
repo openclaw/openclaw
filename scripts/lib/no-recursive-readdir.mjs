@@ -1,7 +1,3 @@
-// Static resource-safety guard, not whole-program dataflow analysis. Const aliases and
-// literal builtin module names are resolved. Reassigned/let aliases, computed module or
-// method names, and filesystem functions hidden behind other modules remain unsupported.
-// Escape-sequence names (fs["read\x64ir"]) bypass the prefilter; deliberate obfuscation is out of scope.
 const FS_MODULES = new Map([
   ["fs", "fs"],
   ["node:fs", "fs"],
@@ -82,12 +78,9 @@ export default {
     },
   },
   create(context) {
-    // Avoid materializing JS AST/scope wrappers for the vast majority of source files.
     if (!context.sourceCode.text.includes("readdir")) {
       return {};
     }
-    // Resource exhaustion is equally dangerous in tests, QA, UI, packages and tooling.
-    // Unlike type/assertion policy, this rule covers every file admitted by oxlint.
     const references = new Map();
     const variableFor = (node) => references.get(node.start);
     function initializer(node, visited) {
@@ -204,8 +197,6 @@ export default {
           return true;
         }
         const captured = reference.from.variableScope !== variable.scope.variableScope;
-        // Source order is execution order only within one non-looping scope. A later
-        // escape can affect the next iteration or a function invoked after module setup.
         const laterInSameRun =
           !captured &&
           !insideLoop &&
@@ -227,7 +218,6 @@ export default {
           ) {
             return false;
           }
-          // Calling an object's method can mutate it. Reading a field does not hand it out.
           return laterInSameRun || parent?.type !== "CallExpression" || parent.callee !== node;
         }
         if (laterInSameRun) {
@@ -241,7 +231,6 @@ export default {
         ) {
           return true;
         }
-        // Assignment, publication, return, aliases and unknown calls can retain or mutate it.
         return parent?.type === "BinaryExpression" || parent?.type === "UnaryExpression";
       });
     }
@@ -268,7 +257,6 @@ export default {
         }
         return node.name === "undefined" && !variableFor(node)?.defs.length ? ABSENT : UNKNOWN;
       }
-      // Encoding-only calls, null/undefined options, and callback-only readdir do not recurse.
       if (node.type === "Literal" && (node.value === null || typeof node.value === "string")) {
         return ABSENT;
       }
@@ -281,7 +269,6 @@ export default {
       let recursive = ABSENT;
       for (const property of node.properties) {
         if (property.type === "SpreadElement") {
-          // An unknown spread may override a previous false; an explicit false after it is safe.
           const spread = recursion(property.argument, new Set(visited), use);
           if (spread !== ABSENT) {
             recursive = spread;

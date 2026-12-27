@@ -1,7 +1,3 @@
-/**
- * This adapter applies the generic capability-provider resolver to Talk
- * providers, including default model injection and per-call config overrides.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveConfiguredCapabilityProvider,
@@ -25,35 +21,24 @@ import {
 } from "./provider-registry.js";
 import type { RealtimeVoiceProviderConfig } from "./provider-types.js";
 
-/** Resolved realtime voice provider plus provider-normalized config. */
 export type ResolvedRealtimeVoiceProvider = {
   provider: RealtimeVoiceProviderPlugin;
   providerConfig: RealtimeVoiceProviderConfig;
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
 };
 
-/** Inputs for resolving a configured or auto-selected realtime voice provider. */
 export type ResolveConfiguredRealtimeVoiceProviderParams = {
   configuredProviderId?: string;
   providerConfigs?: Record<string, Record<string, unknown> | undefined>;
-  /** Last-mile overrides from a session/client request. */
   providerConfigOverrides?: Record<string, unknown>;
   cfg?: OpenClawConfig;
-  /** Alternate config object used by generic provider selection internals. */
   cfgForResolve?: OpenClawConfig;
-  /** Agent whose browser-session auth store should be inspected. */
   agentId?: string;
-  /** Test/runtime override for the provider list. */
   providers?: RealtimeVoiceProviderPlugin[];
-  /** Availability gate checked before auto-candidate config normalization. */
   isProviderAvailable?: (provider: RealtimeVoiceProviderPlugin) => boolean;
-  /** Raises the capability-specific error when no automatic provider is available. */
   assertProviderAvailable?: (provider: RealtimeVoiceProviderPlugin) => void;
-  /** Model injected before provider-specific resolveConfig runs. */
   defaultModel?: string;
-  /** Retain the provider's default when adding a transport to an existing consumer. */
   useProviderDefaultModel?: boolean;
-  /** Runtime surface being selected. Defaults to the provider bridge path. */
   surface?: RealtimeVoiceProviderResolveConfigContext["surface"];
   autoRespondToAudio?: RealtimeVoiceProviderResolveConfigContext["autoRespondToAudio"];
   requiredCapabilities?: RealtimeVoiceProviderResolveConfigContext["requiredCapabilities"];
@@ -65,13 +50,11 @@ type RealtimeVoiceProviderContext = {
   provider: RealtimeVoiceProviderPlugin;
   providerConfig: RealtimeVoiceProviderConfig;
   cfg?: OpenClawConfig;
-  /** Host-selected agent scope for provider capability evaluation. */
   agentId?: string;
   surface?: RealtimeVoiceProviderResolveConfigContext["surface"];
 };
 
 type RealtimeVoiceCapabilitiesContext = RealtimeVoiceProviderContext & {
-  /** Effective per-session model after request overrides. */
   model?: string;
   clientControl?: RealtimeVoiceBrowserSessionCreateRequest["clientControl"];
 };
@@ -234,7 +217,6 @@ function prepareRealtimeVoiceProviderConfig(
   cfg: OpenClawConfig,
   rawConfig: RealtimeVoiceProviderConfig,
 ): RealtimeVoiceProviderResolveConfigContext {
-  // Apply defaults and per-call overrides before provider normalization.
   const defaultModel =
     params.defaultModel ?? (params.useProviderDefaultModel ? provider.defaultModel : undefined);
   return {

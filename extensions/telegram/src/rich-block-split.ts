@@ -1,5 +1,3 @@
-// Chunk-limit enforcement for typed rich blocks: surrogate-safe, wrapper- and
-// caption-preserving splitting against the live-verified Bot API limits.
 import { avoidTrailingHighSurrogateBreak } from "openclaw/plugin-sdk/text-chunking";
 import {
   countRichTextChars,
@@ -46,7 +44,6 @@ function groupRichBlockItems<T>(
   let size: RichBlockBudget = { chars: firstChunkChars, blocks: containerBlocks, media: 0 };
   for (const item of items) {
     const itemSize = measure(item);
-    // Keep an indivisible oversized item whole for the existing plain fallback.
     if (current.length > 0 && exceedsRichBlockLimits(addRichBlockBudget(size, itemSize), limits)) {
       chunks.push(current);
       current = [];
@@ -69,8 +66,6 @@ function wrapRichTextFragment(fragment: RichText, wrappers: readonly RichTextWra
   return node;
 }
 
-// Split a RichText tree into pieces of at most `limit` plain chars, duplicating
-// style/link wrappers across boundaries so link targets survive the split.
 function splitRichTextByChars(text: RichText, limit: number): RichText[] {
   const pieces: RichText[] = [];
   let current: RichText[] = [];
@@ -113,8 +108,6 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
       node.type === "custom_emoji" ||
       node.type === "date_time"
     ) {
-      // Atomic leaves: never sliced, only placed whole into the current piece.
-      // A sliced date_time would show the same formatted date in every piece.
       const atomicChars = countRichTextChars(node);
       if (chars > 0 && chars + atomicChars > limit) {
         flush();
@@ -167,8 +160,6 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
       remainingText < 0 ||
       (remainingText === 0 && measureInputRichBlocks(block.blocks).chars > 0)
     ) {
-      // Wrapper text cannot be divided without losing its owner; the existing
-      // plain fallback handles this irreducibly oversized semantic unit.
       return [block];
     }
     const pieces = splitTelegramRichBlocks(block.blocks, {
@@ -176,7 +167,6 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
       blockLimit: Math.max(1, blockLimit - 1),
     });
     if (block.type === "blockquote") {
-      // Attribution belongs at the quote's end, so emit the credit only once.
       return pieces.map((inner, index) =>
         index === pieces.length - 1 && block.credit !== undefined
           ? { type: "blockquote", blocks: inner, credit: block.credit }
@@ -198,8 +188,6 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
     return albumPieces;
   }
   if (block.type === "table") {
-    // Row-splitting a table with rowspans would strand spans across messages;
-    // such tables stay atomic and degrade via the TEXT_TOO_LONG fallback.
     if (block.cells.some((row) => row.some((cell) => (cell.rowspan ?? 1) > 1))) {
       return [block];
     }
@@ -236,14 +224,9 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
       1,
     ).map((items) => ({ type: "list", items }));
   }
-  // Remaining atomic blocks stay intact and degrade through the existing
-  // structural-error plain fallback if Telegram rejects them.
   return [block];
 }
 
-// Chunking is locality-blind for anchors: an anchor_link whose target lands in
-// an earlier chunk renders as an inert link. Accepted trade-off — it needs a
-// >32k message with cross-chunk fragment links, and delivery is unaffected.
 export function splitTelegramRichBlocks(
   blocks: readonly InputRichBlock[],
   options: { blockLimit?: number; textLimit?: number } = {},

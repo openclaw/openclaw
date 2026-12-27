@@ -10,7 +10,6 @@ export function disposePreview(card: HTMLDivElement): void {
   roots.delete(card);
 }
 
-/** Each portaled card keeps one Solid root until its owner closes or changes its view. */
 export function createPreviewRenderer<T>(
   View: (props: { value: T }) => JSX.Element,
   label: (value: T) => string,

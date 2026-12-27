@@ -1,4 +1,3 @@
-// Tlon tests cover approval plugin behavior.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const cryptoMocks = vi.hoisted(() => ({
@@ -37,7 +36,6 @@ describe("createPendingApproval ID", () => {
 
 it("keeps the stored and rendered approval preview on a UTF-16 boundary", () => {
   cryptoMocks.randomBytes.mockReturnValue(Buffer.from("aabbcc", "hex"));
-  // The emoji straddles the 100-code-unit preview boundary.
   const approval = createPendingApproval({
     type: "dm",
     requestingShip: "~sampel-palnet",

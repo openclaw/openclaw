@@ -45,7 +45,6 @@ export const IncognitoSessionSyncAccessError = resolveGlobalSingleton(
     },
 );
 
-/** An ended actor or unsupported sync access is never an empty or successfully updated session. */
 export function rethrowIncognitoSessionError(error: unknown): void {
   if (
     collectNestedErrorCandidates(error).some(

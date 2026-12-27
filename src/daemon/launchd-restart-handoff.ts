@@ -18,10 +18,6 @@ type LaunchdHandoffMode = LaunchdRestartHandoffMode | "park";
 
 type LaunchdRestartHandoffResult = Result<Promise<boolean>, string>;
 
-// The booted-out label stays registered until launchd finishes stopping the
-// old process. ExitTimeOut bounds that stop with SIGKILL, so the reload wait is
-// that ceiling plus teardown margin. A 3s poll could advance mid-stop and
-// strand the LaunchAgent.
 const RELOAD_BOOTOUT_WAIT_DELAY_SECONDS = 1;
 const RELOAD_BOOTOUT_WAIT_COUNT = LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS + 15;
 const RELOAD_BOOTSTRAP_RETRY_COUNT = 15;
@@ -31,9 +27,6 @@ function buildLaunchdRestartScript(
   restartLogEnv: NodeJS.ProcessEnv,
   label: string,
 ): string {
-  // Node closes the unreferenced pipe during native cleanup, after its synchronous
-  // exit handlers. Its JS watchdog can no longer fire if teardown stalls there.
-  // Signal only our outgoing parent so a KeepAlive replacement keeps running.
   const waitForCaller =
     mode === "start-after-exit"
       ? `IFS= read -r _ || :
@@ -99,12 +92,6 @@ exit "$status"
 `;
 
   if (mode === "reload") {
-    // Reloading is required after plist content changes; kickstart alone keeps
-    // launchd's already-loaded stdout/stderr/stdin paths.
-    // After bootout the label stays registered until launchd finishes its
-    // ExitTimeOut-bounded stop, so this poll must outlast that stop window.
-    // Bootstrapping early fails with EIO (Bootstrap failed: 5) and can leave
-    // the LaunchAgent deregistered.
     const bootoutWaitLoop = `bootout_wait_count="${RELOAD_BOOTOUT_WAIT_COUNT}"
 while [ "$bootout_wait_count" -gt 0 ]; do
   if ! launchctl print "$service_target" >/dev/null 2>&1; then
@@ -114,9 +101,6 @@ while [ "$bootout_wait_count" -gt 0 ]; do
   sleep ${RELOAD_BOOTOUT_WAIT_DELAY_SECONDS}
 done
 `;
-    // kickstart -k cannot succeed on a booted-out label, so it is only a valid
-    // fallback while the label is registered; otherwise retry bootstrap so the
-    // handoff never exits with the service deregistered.
     const bootstrapRetryLoop = `bootstrap_retry_count="${RELOAD_BOOTSTRAP_RETRY_COUNT}"
 while :; do
   if launchctl bootstrap "$domain" "$plist_path"; then
@@ -155,9 +139,6 @@ ${bootstrapRetryLoop}
 ${completion}`;
   }
 
-  // Without -k, kickstart starts an inert service but leaves a KeepAlive
-  // replacement alone. This actively schedules relaunch without a second
-  // interruption when launchd wins the race after the caller exits.
   const kickstart = mode === "kickstart" ? "kickstart -k" : "kickstart";
   return `${preamble}
 ${systemOwnershipGuard}
@@ -192,8 +173,6 @@ function scheduleDetachedLaunchdHandoff(params: {
       ? Math.floor(params.waitForPid)
       : 0;
   const restartLogEnv = { ...process.env, ...params.env };
-  // Keep the caller's executable search path: service overrides must not redirect
-  // the detached control shell's launchctl, as with the previous host sanitizer.
   const restartEnv = resolveServiceManagerEnv(
     mergeProcessEnv([process.env, params.env, { PATH: process.env.PATH }]),
   );
@@ -218,8 +197,6 @@ function scheduleDetachedLaunchdHandoff(params: {
     if (child.stdin instanceof Socket) {
       child.stdin.unref();
     }
-    // Node reports OS-level spawn failures asynchronously. The caller must
-    // confirm this before exiting or a failed handoff can strand the gateway.
     const spawned = new Promise<boolean>((resolve) => {
       child.once("spawn", () => resolve(true));
       child.once("error", () => resolve(false));
@@ -240,7 +217,6 @@ export function scheduleDetachedLaunchdRestartHandoff(params: {
   return handoff.ok ? ok(handoff.value.spawned) : handoff;
 }
 
-/** Synchronous supervisor exit can confirm a PID, but cannot wait for the spawn event. */
 export function scheduleDetachedLaunchdRestartHandoffSync(
   params: Parameters<typeof scheduleDetachedLaunchdRestartHandoff>[0],
 ): Result<void, string> {
@@ -248,7 +224,6 @@ export function scheduleDetachedLaunchdRestartHandoffSync(
   if (!handoff.ok) {
     return handoff;
   }
-  // A later spawn error is accepted here; login/boot still reads the staged plist.
   return handoff.value.pid ? ok(undefined) : err("helper failed to spawn");
 }
 

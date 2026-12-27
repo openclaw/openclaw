@@ -20,7 +20,6 @@ async function runInterruptibleServer(label: string, server: InterruptibleServer
         return;
       }
       stopping = true;
-      // Retain the handlers during teardown so a second signal cannot interrupt it.
       void Promise.resolve()
         .then(() => server.stop())
         .finally(() => {

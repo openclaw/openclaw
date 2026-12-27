@@ -12,7 +12,6 @@ export type GenerationRead = (
   consume: (reads: readonly PreparedSessionEntryWorkerRead[]) => RetainedGeneration,
 ) => Promise<RetainedGeneration>;
 
-/** Collect only the initial reads; existing lease consumers keep their individual authority. */
 export function createSessionGenerationReadBatch() {
   type Pending = {
     input: Parameters<GenerationRead>[0][number];
@@ -75,7 +74,6 @@ export function createSessionGenerationReadBatch() {
             }
           }
         } catch (error) {
-          // An unreadable row cannot suppress healthy siblings; never replay an installed lease.
           await Promise.all(
             group.map(async (item) => {
               if (consumed || group.length === 1) {

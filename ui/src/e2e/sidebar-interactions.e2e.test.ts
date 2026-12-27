@@ -123,7 +123,6 @@ suite.define(() => {
           }),
         },
       };
-      // The opener and real browser-created tabs must receive the same Gateway fixture.
       await context.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, (route) =>
         route.fulfill({ json: createControlUiMockBootstrapConfig(scenario) }),
       );
@@ -164,7 +163,6 @@ suite.define(() => {
           newTab: "modified",
         },
       ];
-      // The header action closes with its panel, so every action runs with Sessions open.
       for (const [index, action] of actions.entries()) {
         if (action.section) {
           await page
@@ -174,7 +172,6 @@ suite.define(() => {
         const link = page.locator(action.selector);
         await link.hover();
         if (index === 0) {
-          // Exercise the neighboring header with the shortcut hint already open.
           await expect
             .poll(() =>
               link.evaluate(
@@ -200,7 +197,6 @@ suite.define(() => {
           continue;
         }
 
-        // Native tab gestures do not retain an opener, so observe the browser context.
         const [popup] = await Promise.all([
           context.waitForEvent("page"),
           action.newTab === "modified"
@@ -386,7 +382,7 @@ suite.define(() => {
         .toBe(1);
       await sidebar.locator(".sidebar-agent-card__main").click();
       await menu.getByRole("menuitem", { name: "Show all", exact: true }).click();
-      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+      await expectPath(page, controlUiSessionPath("agent:research:main"));
       await sidebar.locator(".sidebar-workspace-header__main").click();
       await expectAttribute(
         menu.getByRole("menuitem", { name: "Show all", exact: true }),
@@ -409,7 +405,6 @@ suite.define(() => {
             valid: true,
             issues: [],
           },
-          // The default chat fixture keeps the sent message in the opened transcript.
           "agents.list": {
             agents: [
               { id: "main", name: "Main" },
@@ -433,7 +428,6 @@ suite.define(() => {
       const resting = await share.evaluate((button) => getComputedStyle(button).color);
       for (const action of [share, settings]) {
         await action.hover();
-        // Hover brightens the icon without drawing a box behind it.
         await expect
           .poll(() =>
             action.evaluate((button, restingColor) => {

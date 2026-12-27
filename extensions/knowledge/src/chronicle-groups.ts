@@ -3,15 +3,12 @@ import { recordOccurrence } from "./claim-occurrence.js";
 import type { LoadedRecord } from "./model.js";
 import { dateInterval, recordDate } from "./temporal-query.js";
 
-/** One derived entity Timeline row: a dated source, or a dated claim with no dated source. */
 type SourceRow = {
   record: LoadedRecord;
   date: string;
   summary: string;
-  /** The entity's claims from this source; absent on a claim's own row. */
   claims?: number;
   note?: LoadedRecord;
-  /** The record whose body is the summary; its links resolve from its own path. */
   author?: LoadedRecord;
 };
 
@@ -22,7 +19,6 @@ type Group = {
   claims: LoadedRecord[];
 };
 
-// Prefer a current note with a body, then any current note, then an inactive one.
 const noteRank = (record: LoadedRecord) =>
   (record.lifecycle === "active" &&
   !(record.metadata.expires_at && Date.parse(record.metadata.expires_at) <= Date.now())
@@ -35,14 +31,12 @@ function occursOutside(claim: LoadedRecord, date: string, row = dateInterval(dat
     return false;
   }
   if (at.length <= 7) {
-    // A partial period describes the calendar date as authored, including its offset.
     return !date.startsWith(at);
   }
   const span = dateInterval(at);
   return span.end < row.start || span.start > row.end;
 }
 
-/** Source grouping answers one entity's occurrence Timeline; reject inputs it cannot honor. */
 export function assertSourceGrouping(input: TimelineInput) {
   if (
     input.group &&
@@ -54,18 +48,6 @@ export function assertSourceGrouping(input: TimelineInput) {
   }
 }
 
-/**
- * Derive an entity's Timeline from records instead of page prose. A relationship
- * between the entity and a page makes that page a source and supplies the row's
- * note; a claim naming the entity joins the group of its source page, where a
- * source-event claim dates the row and stands in for a missing note. The row
- * date is the source's own occurrence date, else its source-event date, found
- * by source even when that claim does not name the entity. Claims
- * from an undated source, dated claims without one, and claims dated outside
- * the row's date (a past event a later source reports) stay individual rows.
- * Current notes win over superseded or expired ones.
- * `associated` must be in a stable order so the chosen note is deterministic.
- */
 export function sourceRows(
   entity: string,
   associated: readonly LoadedRecord[],
@@ -88,7 +70,6 @@ export function sourceRows(
       const page = other && other !== entity ? byId.get(other) : undefined;
       if (page?.kind === "page") {
         const found = group(page);
-        // The first current relationship with a written body is the note; an empty one still links.
         if (noteRank(record) > (found.note ? noteRank(found.note) : -1)) {
           found.note = record;
         }
@@ -118,7 +99,6 @@ export function sourceRows(
       group(source).claims.push(record);
     }
   }
-  // A source's event claim dates it for every entity, including ones the claim does not list.
   let events: Map<string, LoadedRecord> | undefined;
   const eventOf = (source: LoadedRecord) => {
     if (!events) {
@@ -150,7 +130,6 @@ export function sourceRows(
       standalone.push(...claims);
       continue;
     }
-    // A claim keeps its own row when its date falls outside the row's date.
     const row = dateInterval(date);
     const own = claims.filter((claim) => occursOutside(claim, date, row));
     standalone.push(...own);

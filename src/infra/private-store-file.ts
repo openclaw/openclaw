@@ -41,8 +41,6 @@ function createPrivateStoreDirectorySync(directory: string): void {
     ) {
       throw error;
     }
-    // Linux inherits setgid even for mkdir(0700). Normalize only this published,
-    // owner-only directory; all other private-creation refusals remain failures.
     let fd: number | undefined;
     try {
       assertDirectoryIdentitySync(parentPath, parent);
@@ -83,13 +81,11 @@ function createPrivateStoreDirectorySync(directory: string): void {
   }
 }
 
-/** The caller admits the existing parent before preparing this store's private file. */
 export function preparePrivateStoreFileSync(pathname: string, directoryExists: boolean): boolean {
   const directory = path.dirname(pathname);
   if (!directoryExists) {
     fs.mkdirSync(path.dirname(directory), { recursive: true, mode: 0o700 });
   }
-  // State roots may be aliases; private children must still be real directories.
   const creationDirectory = path.join(
     fs.realpathSync.native(path.dirname(directory)),
     path.basename(directory),

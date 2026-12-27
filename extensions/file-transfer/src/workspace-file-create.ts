@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 
-/** Send bounded messages over the existing paired-node stream, never inline JSON bytes. */
 export async function createWorkspaceFile(options: {
   openDuplex: NonNullable<OpenClawPluginServiceContext["openNodeDuplex"]>;
   nodeId: string;
@@ -30,7 +29,6 @@ export async function createWorkspaceFile(options: {
     assertCurrent: options.assertCurrent,
     timeoutMs: 60_000,
   });
-  // Observe closure even if the next authority check or send throws first.
   void channel.closed.catch(() => {});
   let unsubscribe: (() => void) | undefined;
   try {
@@ -50,7 +48,6 @@ export async function createWorkspaceFile(options: {
       receipt = createDeferred<void>();
       awaiting = true;
       await channel.send(options.data.subarray(offset, offset + 1024 * 1024));
-      // Sending frames does not await the node's receiver; one ACK bounds queued bytes.
       await Promise.race([
         receipt.promise,
         channel.closed.then(() => {

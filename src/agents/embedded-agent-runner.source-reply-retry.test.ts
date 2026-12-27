@@ -1,5 +1,3 @@
-// Real message-tool settlement and reply ownership cross the real retry/terminal loop.
-// Only channel I/O and model attempts are scripted; no live provider or channel is contacted.
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type {
   ChannelMessageActionContext,
@@ -254,6 +252,11 @@ it.each([
 it.each([
   ["subagent", "NO_REPLY", { lane: "subagent" }],
   ["private", "", { privateCompletion: true }],
+  [
+    "MCP job",
+    "NO_REPLY",
+    { inputProvenance: { kind: "internal_system", sourceTool: "exec", mcpTask: true } },
+  ],
   [
     "webchat",
     "NO_REPLY",

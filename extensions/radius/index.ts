@@ -126,6 +126,7 @@ export default defineSingleProviderPluginEntry({
           }
         : undefined;
     },
+    resolveRequestOutputTokens: (_model, options) => options.maxTokens,
     createStreamFn:
       () =>
       async (...args) =>

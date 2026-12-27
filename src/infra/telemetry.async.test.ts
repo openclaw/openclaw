@@ -153,7 +153,6 @@ it.each(["do-not-track", "opt-out", "update-disabled", "CI"] as const)(
       claim.resolve("1;20688;31");
       await checking;
     }
-    // The valid update answer is retained; revocation suppresses only the later count POST.
     expect(await checking).toEqual({ version: "2026.8.24" });
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(

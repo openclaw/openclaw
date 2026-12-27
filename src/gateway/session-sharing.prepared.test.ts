@@ -52,7 +52,6 @@ it("keeps retained policies isolated across memberships and current across autho
     );
     const outer = member!.policy(cfg, [identityId])!;
     expect(outer.roleForTarget(target)).toBe("member");
-    // Interleaved consumers reuse only their own current prepared facts.
     expect(member!.policy(cfg, [identityId])).toBe(outer);
     expect(outsider!.policy(cfg, [])!.roleForTarget(target)).toBe("viewer");
     expect(member!.policy(cfg, [identityId])!.roleForTarget(target)).toBe("member");
@@ -104,13 +103,11 @@ it("reuses interleaved audience keys and copies scope snapshots without iteratio
   sets.mockRestore();
   expect(reused).toEqual(initial);
   expect(allocations).toBe(0);
-  // An access publication retires the facts; native array copying avoids iterable expansion.
   setRuntimeConfigSnapshot(cfg);
   expect(clients.map(key)).toEqual(initial);
   expect(iterate).not.toHaveBeenCalled();
   iterate.mockRestore();
 
-  // Scope values, not the array identity, remain live authorization inputs.
   scopes[0] = "operator.admin";
   expect(key(clients[0]!)).not.toBe(initial[0]);
   expect(key(clients[1]!)).toBe(initial[1]);
@@ -157,7 +154,6 @@ it("refreshes retained sharing facts on profile changes and clears them when ide
       expect(key()).not.toBe(mergedKey);
       client.connect.scopes!.pop();
       expect(key()).toBe(mergedKey);
-      // The config owner publishes same-object policy edits before the next read.
       cfg.gateway!.roles!.definitions.none!.sessions.others = "view";
       setRuntimeConfigSnapshot(cfg);
       expect(key()).not.toBe(mergedKey);

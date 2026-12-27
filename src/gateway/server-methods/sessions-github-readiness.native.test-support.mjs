@@ -11,7 +11,6 @@ if (process.versions.bun) {
   ensureSqliteLibrarySelected();
 }
 const sqlite = createRequire(import.meta.url)("node:sqlite");
-// Call through at the native I/O boundary; qualification and SQL remain production-owned.
 sqlite.DatabaseSync = new Proxy(sqlite.DatabaseSync, {
   construct(target, args, newTarget) {
     const database = Reflect.construct(target, args, newTarget);

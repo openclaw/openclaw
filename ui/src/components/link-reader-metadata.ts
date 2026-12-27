@@ -16,7 +16,6 @@ type MetadataOwner = {
 };
 const owners = new WeakMap<Window, MetadataOwner>();
 
-/** Routes committed metadata; providers still validate reader membership and live context. */
 export function subscribeLinkReaderMetadata(
   window: Window,
   scope: {
@@ -58,7 +57,6 @@ export function subscribeLinkReaderMetadata(
     owners.set(window, owner);
   }
   const current = owner;
-  // Capture registration identity: callers rebind when any routing input changes.
   const { client, agentId } = scope;
   const sessionKey = scope.sessionKey ?? "";
   let agents = current.clients.get(client);
@@ -98,7 +96,6 @@ export function subscribeLinkReaderMetadata(
   };
 }
 
-/** A mounting batch needs one replay from panels, not one replay per provider. */
 export function requestLinkReaderMetadata(window: Window): void {
   const owner = owners.get(window);
   if (!owner || owner.requestQueued) {

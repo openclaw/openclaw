@@ -34,7 +34,6 @@ function generationWindowIdentity(
   generation: SqliteSessionGenerationComparison,
   canonicalKey: string,
 ) {
-  // Derived previews and local write clocks do not distinguish retained histories.
   const {
     updated_at: _updatedAt,
     transcript_updated_at: _transcriptUpdatedAt,
@@ -127,7 +126,6 @@ export function readClaim(
   });
 }
 
-/** Detection compares history; only Doctor acquires the artifact custody needed to delete it. */
 export function readComparisonClaim(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   store: PhysicalStore,

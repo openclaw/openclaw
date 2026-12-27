@@ -1,9 +1,3 @@
-import {
-  buildImageResizeSideGrid,
-  getImageMetadata,
-  IMAGE_REDUCE_QUALITY_STEPS,
-  resizeToJpeg,
-} from "openclaw/plugin-sdk/media-runtime";
 import type { AnnotationItem } from "./screenshot-annotate.js";
 
 export type ScreenshotCapture = {
@@ -13,7 +7,27 @@ export type ScreenshotCapture = {
   skipped?: number;
   truncated?: boolean;
   annotations?: AnnotationItem[];
+  viewport?: { width: number; height: number };
 };
+
+export const SCREENSHOT_VIEWPORT_EXPRESSION =
+  "visualViewport.scale === 1 ? [innerWidth, innerHeight] : null";
+
+export function readScreenshotViewport(value: unknown): ScreenshotCapture["viewport"] {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  // SAFETY: Array.isArray narrowed the page value; elements stay unknown until checked below.
+  const [width, height] = value as unknown[];
+  return typeof width === "number" &&
+    typeof height === "number" &&
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width > 0 &&
+    height > 0
+    ? { width, height }
+    : undefined;
+}
 
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE = 2000;
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
@@ -28,6 +42,8 @@ export async function normalizeBrowserScreenshot(
   contentType?: "image/jpeg";
   sourceDimensions: { width: number; height: number } | null;
 }> {
+  const { buildImageResizeSideGrid, getImageMetadata, IMAGE_REDUCE_QUALITY_STEPS, resizeToJpeg } =
+    await import("openclaw/plugin-sdk/media-runtime");
   const maxSide = Math.max(1, Math.round(opts?.maxSide ?? DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE));
   const maxBytes = DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES;
 

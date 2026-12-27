@@ -6,12 +6,10 @@ import type {
   NodeWorkerSupervisorTransport,
 } from "../node-registry-private.js";
 
-// GatewayClient backs off from 1s to 30s; leave time for the replacement handshake.
 const NODE_RECONNECT_WINDOW_MS = 45_000;
 
 export class NodeWorkerReconnectExpiredError extends Error {}
 
-/** Provisioning and attached lease recovery share one replacement-connection window. */
 export async function withNodeWorkerReconnectWindow<T>(options: {
   signal?: AbortSignal;
   deadlineAtMs?: number;
@@ -53,7 +51,6 @@ function sameNodeAuthority(
   );
 }
 
-/** Only content-addressed provisioning operations may replay after a lost response. */
 export async function withNodeWorkerProvisioningReconnect(options: {
   node: NodeWorkerSupervisorNodeProof;
   transport: NodeWorkerSupervisorTransport;

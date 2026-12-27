@@ -1,4 +1,3 @@
-// Verifies shared provider registry helper behavior.
 import { describe, expect, it } from "vitest";
 import { buildCapabilityProviderIndex } from "./provider-registry-shared.js";
 

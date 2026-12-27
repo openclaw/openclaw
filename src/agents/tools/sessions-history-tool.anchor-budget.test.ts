@@ -1,6 +1,11 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
+import {
+  resolveToolResultBudget,
+  runWithToolResultDelivery,
+  toolResultFitsBudget,
+} from "../tool-result-limits.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
   historyFixture,
@@ -30,9 +35,6 @@ it("sessions_history preserves Unicode messages in an anchored window", async ()
   expect(stringify(messages)).toBe(originalMessages);
 });
 
-// Shrinking the requested limit preserves the Gateway's centered window. An
-// asymmetric page can continue in either direction; it is not a second local
-// older-first selector. Exercise whole rows and the anchor, not an array budget.
 it.each([
   [10, 10, 10],
   [21, 0, 0],
@@ -101,6 +103,121 @@ it("narrows excess pending metadata without changing IDs or losing its continuat
     pendingInputs: { items: [{ ...items[0], id: "x".repeat(5000) }], total: 1 },
   });
   expect(await readHistory(single.tool)).toMatchObject({ status: "error" });
+});
+
+it("reopens only the saved conversation boundary when there are no newer messages", async () => {
+  const boundary = { role: "assistant", timestamp: 1000, content: "decision" };
+  const older = { role: "user", timestamp: 900, content: "earlier" };
+  const read = (messages: unknown[], offset = 0) => {
+    const { tool } = historyFixture(
+      { messages, offset, hasMore: false },
+      { historyAfter: () => 1000, recoverBoundary: (_, page) => page === 0 },
+    );
+    return readHistory(tool, { conversationOnly: true, offset });
+  };
+
+  expect(await read([older, boundary])).toMatchObject({
+    messages: [boundary],
+    hasMore: false,
+    contentTruncated: false,
+  });
+  expect(await read([boundary, { ...older, timestamp: 1100 }])).toMatchObject({
+    messages: [{ timestamp: 1100 }],
+  });
+  expect(await read([boundary], 1)).toMatchObject({ messages: [] });
+  expect(await read([older])).toMatchObject({ messages: [] });
+  expect(await read([{ ...boundary, role: "tool" }])).toMatchObject({ messages: [] });
+  expect(await read([])).toMatchObject({ messages: [] });
+  expect(await read([{ ...boundary, content: "x".repeat(70000) }])).toMatchObject({
+    contentTruncated: true,
+  });
+});
+
+it.each([
+  { recover: true, first: "toolResult", expected: [1000], clipped: false },
+  { recover: true, first: "toolResult", expected: [1000], clipped: true },
+  { recover: true, first: "user", expected: [], clipped: false },
+  { recover: false, first: "toolResult", expected: [], clipped: false },
+])(
+  "reads a saved boundary after a $first page (recover=$recover, clipped=$clipped)",
+  async ({ recover, first, expected, clipped }) => {
+    const content = clipped ? "x".repeat(5000) : "saved";
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    )!;
+    const observe = (name: string, details: Record<string, unknown>) =>
+      work.observe(name, { details }, false);
+    observe("sessions_list", { sessions: [{ key: "main", updatedAt: 1200 }], hasMore: false });
+    observe("knowledge_plan_conversations", {
+      pending: ["main"],
+      covered: [],
+      previousCursors: [{ sessionKey: "main", through: 1000, recoverBoundary: recover }],
+    });
+    const { tool } = historyFixture(
+      ({ params }) => {
+        const { offset } = params as { offset: number };
+        return offset === 0
+          ? {
+              messages: [{ role: first, timestamp: 1100, content: "later" }],
+              offset,
+              hasMore: true,
+              nextOffset: 1,
+            }
+          : {
+              messages: [{ role: "assistant", timestamp: 1000, content }],
+              offset,
+              hasMore: false,
+            };
+      },
+      {
+        historyAfter: (key) => work.historyAfter(key),
+        recoverBoundary: (key: string, offset: number) => work.recoverBoundary(key, offset),
+      },
+    );
+    const read = (offset: number) =>
+      readHistory(tool, { conversationOnly: true, limit: 1, offset });
+    expect((await read(1)).messages).toEqual([]);
+    const start = await read(0);
+    expect(start.messages).toHaveLength(first === "user" ? 1 : 0);
+    observe("sessions_history", start);
+    expect((await read(2)).messages).toEqual([]);
+    if (clipped) {
+      const partial = await read(1);
+      expect(partial.contentTruncated).toBe(true);
+      observe("sessions_history", partial);
+      expect(() => work.publicationWindow("main", 1000)).toThrow("No complete read");
+      expect((await read(2)).messages).toEqual([]);
+    }
+    const end = clipped
+      ? await readHistory(tool, { conversationOnly: true, limit: 1, offset: 1, maxChars: 64000 })
+      : await read(1);
+    expect(end.contentTruncated).toBe(false);
+    expect(end.messages).toEqual(
+      expected.map((timestamp) => expect.objectContaining({ timestamp, content })),
+    );
+    observe("sessions_history", end);
+    if (!recover) {
+      expect(work.check()).toBeUndefined();
+    } else {
+      expect(work.publicationWindow("main", first === "user" ? 1100 : 1000)).toBe(1200);
+    }
+  },
+);
+
+it("skips a receiptless boundary instead of requesting a one-time publication", async () => {
+  const { tool } = historyFixture(
+    {
+      messages: [{ role: "assistant", content: "saved", timestamp: 1000 }],
+      offset: 0,
+      hasMore: false,
+    },
+    { historyAfter: () => 1000, recoverBoundary: () => false },
+  );
+  expect(await readHistory(tool, { conversationOnly: true, offset: 0 })).toMatchObject({
+    messages: [],
+    hasMore: false,
+  });
 });
 
 it("finishes the new window at the saved cursor even when older text was clipped", async () => {
@@ -329,7 +446,6 @@ it.each(["narrowed", "clipped", "oversized"])(
     } else {
       expect(first.contentTruncated).toBe(true);
       expect((await read("main", 0, 1)).contentTruncated).toBe(true);
-      // A later terminal page must not cover the unread gap.
       await read("main", 2, 1);
       expect(() => work.publicationWindow("main", 1003)).toThrow("No complete read");
       expect(work.check()).toContain("agent:main:readable");
@@ -337,7 +453,6 @@ it.each(["narrowed", "clipped", "oversized"])(
     await read("agent:main:readable", 0);
     expect(work.publicationWindow("agent:main:readable", 2000)).toBe(2046);
     if (kind !== "narrowed") {
-      // The publisher's terminal result is external I/O to this run-local guard.
       observe("knowledge_finish_conversation", {
         state: "published",
         sessionKey: "agent:main:readable",
@@ -358,3 +473,73 @@ it.each(["narrowed", "clipped", "oversized"])(
     }
   },
 );
+
+it.each([
+  { reader: "a 1M model", modelContextWindowTokens: 1_000_000, text: "x" },
+  { reader: "a 128K model", modelContextWindowTokens: 128_000, text: "x" },
+  { reader: "Chinese text", modelContextWindowTokens: 1_000_000, text: "界" },
+  { reader: "Codex", modelContextWindowTokens: 1_000_000, maxBytes: 16_000, text: "x" },
+])(
+  "pages a long chat to what $reader receives",
+  async ({ modelContextWindowTokens, maxBytes, text }) => {
+    const messages = Array.from({ length: 60 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      timestamp: index + 1,
+      content: text.repeat(2_000),
+      __openclaw: { id: `row-${index}`, seq: index + 1 },
+    }));
+    const { tool } = historyFixture(
+      (request) => {
+        const { offset = 0, limit = 200 } = request.params as { offset?: number; limit?: number };
+        const start = Math.max(0, messages.length - offset - limit);
+        return {
+          messages: messages.slice(start, messages.length - offset),
+          offset,
+          hasMore: start > 0,
+          ...(start > 0 ? { nextOffset: messages.length - start } : {}),
+        };
+      },
+      {
+        modelContextWindowTokens,
+        ...(maxBytes ? { getToolResultMaxBytes: () => maxBytes } : {}),
+      },
+    );
+    const budget = resolveToolResultBudget(modelContextWindowTokens);
+    const received: unknown[] = [];
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const result = await tool.execute("page", {
+        sessionKey: "main",
+        conversationOnly: true,
+        offset,
+      });
+      const content = result.content[0];
+      if (content?.type !== "text") {
+        throw new Error("missing history text");
+      }
+      expect(toolResultFitsBudget(content.text, budget)).toBe(true);
+      expect(Buffer.byteLength(content.text)).toBeLessThanOrEqual(maxBytes ?? 80 * 1024);
+      const page = JSON.parse(content.text) as { messages: unknown[]; nextOffset?: number };
+      received.unshift(...page.messages);
+      offset = page.nextOffset;
+    }
+    expect(received).toEqual(messages);
+
+    const value = await runWithToolResultDelivery("value", () =>
+      tool.execute("value", { sessionKey: "main", limit: 12 }),
+    );
+    expect(readHistoryDetails(value).messages).toEqual(messages.slice(-12));
+  },
+);
+
+it("keeps one message whole when only the model limit is exceeded", async () => {
+  const message = { role: "user", timestamp: 1, content: "x".repeat(40_000) };
+  const { tool } = historyFixture(
+    { messages: [message], offset: 0, hasMore: false },
+    { modelContextWindowTokens: 128_000 },
+  );
+  expect(await readHistory(tool, { offset: 0, maxChars: 64_000 })).toMatchObject({
+    messages: [message],
+    droppedMessages: false,
+  });
+});

@@ -23,14 +23,13 @@ import {
   createColdPluginHermeticEnv,
   isColdPluginRuntimeLoaded,
 } from "./test-helpers/cold-plugin-fixtures.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
 
-const tempDirs: string[] = [];
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-plugin-status", tempDirs);
-}
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-plugin-status", () => {
+  vi.restoreAllMocks();
+  clearPluginMetadataLifecycleCaches();
+});
 
 function createStatusEnv(disableBundled = true) {
   const rootDir = fs.realpathSync(makeTempDir());
@@ -82,12 +81,6 @@ function createWorkspaceFixture() {
   };
   return { ...params, mainWorkspace, global, main, gadget, config };
 }
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
-});
 
 describe("buildPluginRegistrySnapshotReport", () => {
   it("reports shared-only inventory when an explicit roster has no system owner", async () => {

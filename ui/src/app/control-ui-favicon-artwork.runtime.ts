@@ -2,11 +2,11 @@ import { agentTabIconShape } from "../../../packages/gateway-protocol/src/schema
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { registerAvatarGatewayReset } from "../lib/identity-avatar-context.ts";
 import { resolveAvatarImageUrl, retainAvatarImageUrl } from "../lib/identity-avatar-loader.ts";
+import { pendingReconnectReply } from "./connection-bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
 import { applyControlUiFaviconImage } from "./control-ui-environment-presentation.runtime.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
 
-// Artwork consumes invalidation only, not payloads that some stores also publish.
 type ChangeSource = { subscribe: (listener: () => void) => () => void };
 
 async function decodeFaviconImage(url: string): Promise<HTMLImageElement> {
@@ -19,7 +19,6 @@ async function decodeFaviconImage(url: string): Promise<HTMLImageElement> {
   return image;
 }
 
-/** Personal and theme artwork share one lifecycle; the status owner remains independent. */
 export function connectControlUiFaviconArtwork(context: {
   gateway: ApplicationContext["gateway"];
   theme: ChangeSource & {
@@ -33,6 +32,7 @@ export function connectControlUiFaviconArtwork(context: {
   agentSelection: ChangeSource & Pick<ApplicationContext["agentSelection"], "state">;
 }): () => void {
   let disposed = false;
+  let waitingForReply: Promise<boolean> | undefined;
   let request = 0;
   let sourceKey = "";
   let avatarShape: ReturnType<typeof agentTabIconShape> = null;
@@ -57,7 +57,6 @@ export function connectControlUiFaviconArtwork(context: {
     const branding = context.theme.branding;
     const themeSource = branding.artwork?.icons?.[branding.brandIcon]?.url;
     const preference = context.theme.settings.tabIcon ?? "default";
-    // Theme suppression is presentation-only; switching back restores the saved choice.
     const mode = !branding.lobsterdex && preference.startsWith("lobster:") ? "default" : preference;
     const shape = agentTabIconShape(mode);
     const lobsterId = mode.startsWith("lobster:") ? mode.slice("lobster:".length) : null;
@@ -68,7 +67,22 @@ export function connectControlUiFaviconArtwork(context: {
     const agentId = context.agentSelection.state.selectedId;
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     if (shape !== null && agentId && context.gateway.snapshot.phase === "connected") {
-      void context.agentIdentity.ensure([agentId]);
+      const client = context.gateway.snapshot.client;
+      const reply = client && pendingReconnectReply(client);
+      if (!reply) {
+        void context.agentIdentity.ensure([agentId]);
+      } else if (reply !== waitingForReply) {
+        waitingForReply = reply;
+        void reply.then((resume) => {
+          if (
+            resume &&
+            client === context.gateway.snapshot.client &&
+            scope === gatewayPresentationScope(context.gateway)
+          ) {
+            synchronize();
+          }
+        });
+      }
     }
     const source =
       shape !== null && agent
@@ -94,7 +108,6 @@ export function connectControlUiFaviconArtwork(context: {
     avatarShape = shape;
     sourceKey = nextKey;
     retireImage();
-    // Never leave the previous agent's image visible while the new identity resolves.
     applyControlUiFaviconImage(null);
     const generation = request;
     const current = () =>
@@ -181,7 +194,6 @@ export function connectControlUiFaviconArtwork(context: {
       })
       .catch(() => {
         if (current()) {
-          // Retry a failed source on the next publication, without a timer or a stale lease.
           sourceKey = "";
           releaseImage();
           releaseImage = () => {};
@@ -190,12 +202,9 @@ export function connectControlUiFaviconArtwork(context: {
       });
   }
 
-  // Keep document artwork and its scoped image lease current without a mounted view.
   const stops = [
     context.gateway.subscribe(synchronize),
     context.theme.subscribe(() => {
-      // Theme publications include applied lazy palettes and system-mode changes,
-      // not just preference intent. Re-bake CSS-dependent artwork after either.
       lobsterRevision += 1;
       synchronize();
     }),
@@ -207,7 +216,6 @@ export function connectControlUiFaviconArtwork(context: {
       sourceKey = "";
       retireImage();
       applyControlUiFaviconImage(null);
-      // The avatar context publishes its new origin after notifying reset listeners.
       queueMicrotask(synchronize);
     }),
   ];

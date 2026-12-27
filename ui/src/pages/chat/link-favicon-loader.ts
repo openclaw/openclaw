@@ -1,6 +1,7 @@
 import { resolveControlUiAuthCandidates } from "../../app/control-ui-auth.ts";
 import { hasSameOriginGatewayTransport } from "../../dev-gateway.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { getSafeLocalStorage } from "../../local-storage.ts";
 import { fetchLinkFaviconBlobUrl } from "../plugins/icon-loader.ts";
 import { observeChatAttachmentViewport } from "./components/chat-attachment-viewport.ts";
 import {
@@ -18,9 +19,25 @@ let currentFetcher:
     }
   | undefined;
 
+export function rememberLinkFaviconSlots(
+  config: { automaticallyFetchFavicons?: boolean },
+  resourceBasePath: string,
+): boolean {
+  const enabled = config.automaticallyFetchFavicons;
+  const key = `openclaw.control.link-favicons.v1:${resourceBasePath}`;
+  const storage = getSafeLocalStorage();
+  if (enabled === undefined) {
+    return storage?.getItem(key) === "1";
+  }
+  try {
+    storage?.setItem(key, enabled ? "1" : "0");
+  } catch {}
+  return enabled;
+}
+
 export function resolveChatLinkFaviconFetcher(
   state: Parameters<typeof fetchLinkFaviconBlobUrl>[0]["auth"] & {
-    automaticallyFetchFavicons: boolean;
+    automaticallyFetchFavicons?: boolean;
     resourceBasePath: string;
     settings: { gatewayUrl: string };
     client: { gatewayUrl: string } | null;
@@ -81,7 +98,6 @@ export function hydrateLinkFavicons(root: ParentNode, fetchFavicon?: LinkFavicon
       release();
     }
   }
-  // Markdown owns these image nodes; this hydrator supplies their one-shot load/error state.
   for (const image of root.querySelectorAll<HTMLImageElement>(
     "img.markdown-link-favicon[data-link-favicon-host]",
   )) {
@@ -124,6 +140,8 @@ export function hydrateLinkFavicons(root: ParentNode, fetchFavicon?: LinkFavicon
         "error",
         () => {
           settled.abort();
+          image.removeAttribute("src");
+          image.classList.remove("is-loaded");
           image.dataset.linkFaviconState = "failed";
         },
         { signal: settled.signal },
@@ -135,7 +153,6 @@ export function hydrateLinkFavicons(root: ParentNode, fetchFavicon?: LinkFavicon
       image.dataset.linkFaviconState = "loading";
       apply();
     };
-    // Reusing admitted work needs no second viewport wait on row remounts.
     if (hasLinkFavicon(hostname, fetchFavicon)) {
       load();
     } else {

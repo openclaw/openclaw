@@ -7,7 +7,6 @@ type FixtureResource = {
   headers?: Record<string, string>;
 };
 
-/** Serve parser resources natively: new opaque child renderers can race browser interception. */
 export function createControlUiSandboxFixtureServer(
   readResource: (pathname: string) => FixtureResource | undefined = () => undefined,
 ) {

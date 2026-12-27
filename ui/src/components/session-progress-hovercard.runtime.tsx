@@ -99,7 +99,6 @@ function createSessionProgressHovercard(
       ? scopedSessionArtifactKey(activeSession.sessionKey, activeSession.agentId)
       : null;
   }
-  // Hover/focus admission must be visible within the same event turn.
   let open = false;
   let delayed = true;
   let animateNextOpen = true;
@@ -126,6 +125,15 @@ function createSessionProgressHovercard(
     }
   });
 
+  let pressedSession: string | undefined;
+  const handlePointerDown = (event: PointerEvent) => {
+    const row = sessionProgressHoverTargetFromEvent(event);
+    if (row?.matches(".sidebar-recent-session")) {
+      pressedSession = row.dataset.sessionKey;
+      close();
+    }
+  };
+
   const handlePointerOver = (event: PointerEvent) => {
     if (event.pointerType === "touch" || !globalThis.matchMedia?.("(hover: hover)").matches) {
       return;
@@ -134,11 +142,16 @@ function createSessionProgressHovercard(
     if (!target || sessionHovercardMenuOpen(host)) {
       return;
     }
+    if (pressedSession && target.matches(".sidebar-recent-session")) {
+      if (target.dataset.sessionKey === pressedSession) {
+        return;
+      }
+      pressedSession = undefined;
+    }
     const enter = () => {
       activate(target, target, delayed ? OPEN_DELAY_MS : SWEEP_OPEN_DELAY_MS, delayed);
       hovercard.pointerInside = true;
     };
-    // Rows and links crossed on the way to the open card must not take it over.
     if (target !== activeTarget && hovercard.deferPointerSwitch(event, target, enter)) {
       return;
     }
@@ -166,6 +179,9 @@ function createSessionProgressHovercard(
       ? focused?.closest<HTMLElement>("a.sidebar-recent-session__link")
       : focused;
     if (!target || !trigger || sessionHovercardMenuOpen(host)) {
+      return;
+    }
+    if (pressedSession && target.dataset.sessionKey === pressedSession && target !== trigger) {
       return;
     }
     activate(target, trigger, 0, false);
@@ -220,14 +236,30 @@ function createSessionProgressHovercard(
       }
       return;
     }
-    close(delay > 0);
+    const sweep =
+      open &&
+      hovercard.card &&
+      !hovercard.cardFocusInside &&
+      !hovercard.focusInside &&
+      target === trigger &&
+      activeTarget?.matches(".sidebar-recent-session") &&
+      target.matches(".sidebar-recent-session") &&
+      target.closest("openclaw-app-sidebar") === activeTarget.closest("openclaw-app-sidebar");
+    if (!sweep) {
+      close(delay > 0);
+    }
     activeTarget = target;
     activeTrigger = trigger;
     activeSession = { sessionKey, agentId };
-    open = false;
     animateNextOpen = animateEntry;
     lastProgressCard = null;
     progressCards?.watch(watchOwner, [activeSession]);
+    if (sweep) {
+      hovercard.pointerInside = true;
+      hovercard.moveToTrigger(trigger);
+      loadAndShow(sessionKey);
+      return;
+    }
     hovercard.markTrigger(trigger);
     activeTargetObserver.observe(host, {
       attributes: true,
@@ -243,7 +275,16 @@ function createSessionProgressHovercard(
     const artifactKey = activeArtifactKey();
     const session = activeSession;
     if (target instanceof HTMLAnchorElement && target.dataset.sessionKey === sessionKey) {
-      void sessionLinkTitler.decorate(target);
+      const titleReady = sessionLinkTitler.decorate(target);
+      if (target.classList.contains("markdown-session-link--stored")) {
+        void titleReady
+          .then(() => {
+            if (activeTarget === target) {
+              showCurrent();
+            }
+          })
+          .catch(() => {});
+      }
     }
     if (
       session?.sessionKey !== sessionKey ||
@@ -264,7 +305,6 @@ function createSessionProgressHovercard(
       pullRequestStore.watch(watchOwner, [artifactKey], { foreground: true });
     }
     showCurrent();
-    // The projection receives both successful loads and failures; keep the last useful card.
     void progressCards?.load(session).catch(() => {});
   }
 
@@ -279,6 +319,9 @@ function createSessionProgressHovercard(
       return current;
     }
     const sidebarRow = host.lookupSidebarRow?.(sessionKey);
+    const title = activeTarget.classList.contains("markdown-session-link--stored")
+      ? sessionLinkTitler.readTitle(sessionKey, activeTarget.dataset.sessionHref ?? "")
+      : undefined;
     const pullRequests = pullRequestStore?.get(artifactKey);
     const currentProgressCard = progressCards?.get(session);
     if (currentProgressCard !== undefined) {
@@ -286,7 +329,9 @@ function createSessionProgressHovercard(
     }
     const gateway = applicationGateway();
     const revision = JSON.stringify({
+      artifactKey,
       gateway: gatewaySnapshotRevision,
+      title,
       progress: lastProgressCard?.revision ?? null,
       pullRequests: pullRequests
         ? {
@@ -339,6 +384,7 @@ function createSessionProgressHovercard(
     const currentContext = applicationContext();
     const input: SessionHovercardInput = {
       row: sidebarRow,
+      title,
       connected: gateway?.snapshot.phase === "connected",
       selfUserId: currentContext?.gateway.snapshot.selfUser?.id,
       avatarAuth: resolveControlUiAvatarAuth({
@@ -346,7 +392,6 @@ function createSessionProgressHovercard(
         settings: gateway?.connection,
         password: gateway?.connection.password,
       }),
-      // The card can outlive its row after navigation.
       personActivity: currentContext
         ? personActivityRouting(currentContext, () => close())
         : undefined,
@@ -386,8 +431,6 @@ function createSessionProgressHovercard(
 
   function showCurrent(): void {
     const next = readCurrent(true);
-    // Empty renders retire their portal; retain the revision so our trigger mutation
-    // cannot remount the same empty input in a MutationObserver loop.
     if (!next || renderedRevision === next.revision) {
       return;
     }
@@ -435,7 +478,6 @@ function createSessionProgressHovercard(
             const frame = read();
             pending = frame;
             renderedRevision = frame.revision;
-            // A second settle follows the Markdown islands' DOM-writing effects.
             onSettled(() => onSettled(commit));
             return { "aria-label": t("sessionHovercard.ariaLabel") };
           },
@@ -448,7 +490,6 @@ function createSessionProgressHovercard(
         );
       }, card),
     );
-    // An empty initial render can retire its portal before render() returns its disposer.
     if (!isCurrentCard()) {
       dispose?.();
     }
@@ -516,6 +557,28 @@ function createSessionProgressHovercard(
   onSettled(() => {
     host.style.display = "contents";
     const stops = [
+      listen(host, "pointerdown", handlePointerDown, true),
+      listen(
+        document,
+        "pointermove",
+        (event) => {
+          if (
+            pressedSession &&
+            sessionProgressHoverTargetFromEvent(event)?.dataset.sessionKey !== pressedSession
+          ) {
+            pressedSession = undefined;
+          }
+        },
+        { passive: true },
+      ),
+      listen(
+        document,
+        "keydown",
+        () => {
+          pressedSession = undefined;
+        },
+        true,
+      ),
       listen(host, "pointerover", { handleEvent: handlePointerOver }),
       listen(host, "pointerout", { handleEvent: handlePointerOut }),
       listen(host, "focusin", { handleEvent: handleFocusIn }),
@@ -539,7 +602,6 @@ function createSessionProgressHovercard(
     <>
       <Show when={projection.read()} keyed>
         {(_frame) => {
-          // An empty preview can gain content during a commit. Its render root must flush afterward.
           queueMicrotask(() => {
             if (open && hovercard.held && !hovercard.card) {
               showCurrent();
@@ -558,9 +620,7 @@ function createSessionProgressHovercard(
               sessionLinkTitler.refresh();
             }
             projection.replaceSource(readSources());
-            // The title owner decorates retained Markdown links even when no card is open.
             const stopTitles = context?.sessions.subscribe(() => sessionLinkTitler.refresh());
-            // A retained global row can keep its DOM/key while its selected owner changes.
             const stopSelection = context?.agentSelection.subscribe(() => close());
             return () => {
               stopTitles?.();
@@ -575,7 +635,6 @@ function createSessionProgressHovercard(
           onSettled(() => {
             close();
             progressCards = sessionProgressCardsForGateway(gateway);
-            // Provider-lifetime custody keeps cached cards when the projection reconnects.
             const stopCache = progressCards.subscribe(() => {});
             projection.replaceSource(readSources());
             return () => {

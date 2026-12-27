@@ -89,7 +89,6 @@ it("does not spend the activation budget on excluded work", async () => {
   const outcome = await withUpdateCommandExecutor("exclude-run", async (executor) => {
     const fence = await executor.enter(root, { activationTimeoutMs: 1000 });
     await vi.advanceTimersByTimeAsync(400);
-    // Five seconds of separately bounded work (the original-state copy) inside a 1 s budget.
     await executor.exclude!(async () => {
       await vi.advanceTimersByTimeAsync(5000);
     });

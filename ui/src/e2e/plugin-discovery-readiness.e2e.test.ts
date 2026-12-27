@@ -77,9 +77,7 @@ suite.define(() => {
           });
           await writeFile(path.join(artifacts, "failed-search.png"), frame.png);
         }
-        expect(
-          await results.getByText("No plugins match your search.", { exact: true }).count(),
-        ).toBe(0);
+        expect(await results.getByText("No plugins found.", { exact: true }).count()).toBe(0);
         expect(await query.inputValue()).toBe("matrix");
         await gateway.setMethodResponse("plugins.catalog.browse", {
           items: [matrixDiscoveryPlugin],
@@ -94,12 +92,11 @@ suite.define(() => {
         await query.fill("calendar");
         await error.waitFor();
         await results.getByRole("heading", { name: "Local Calendar", exact: true }).waitFor();
-        expect(
-          await results.getByText("No plugins match your search.", { exact: true }).count(),
-        ).toBe(0);
+        expect(await results.getByText("No plugins found.", { exact: true }).count()).toBe(0);
         await gateway.setMethodResponse("plugins.catalog.browse", { items: [] });
         await query.fill("no-such-plugin");
-        await results.getByText("No plugins match your search.", { exact: true }).waitFor();
+        await results.getByText("No plugins found.", { exact: true }).waitFor();
+        await results.getByText("Try a different search or choose another filter.").waitFor();
         expect(await error.count()).toBe(0);
         expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
       },

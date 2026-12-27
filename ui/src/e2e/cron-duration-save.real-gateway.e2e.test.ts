@@ -1,5 +1,4 @@
 import { withTimeout } from "@openclaw/fs-safe/advanced";
-// Browser edits persist through the normal built Gateway with independent readback.
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { GatewayClient } from "../../../src/gateway/client.ts";
@@ -229,10 +228,6 @@ catalogSuite.define(() => {
                 catalogDrained?.();
               }
             }
-            // Exercise reads after real publication, not config changes during an in-flight read.
-            // Once a notification is held, hold subsequent events too: forwarding a
-            // later sequence (for example skills.changed) would force a gap reconnect.
-            // Responses still flow so publication and in-flight reads can complete.
             if (
               awaitCatalogPublication &&
               (catalogChange || (pendingNotifications.length > 0 && frame.type === "event"))
@@ -257,8 +252,6 @@ catalogSuite.define(() => {
               }
               return;
             }
-            // Inject failure after observing the real reply. Notifications and recovery
-            // still come from the Gateway; no synthetic catalog or event replaces them.
             if (catalogReply && rejectCatalogReplies && typeof frame.id === "string") {
               traceCatalog("catalog-reply-rejected");
               rejected.add(frame.id);
@@ -277,7 +270,6 @@ catalogSuite.define(() => {
         });
         await page.goto(url.toString());
         await waitForControlUiGatewayReady(page);
-        // Without an automation, the page's empty state offers New automation.
         await page.locator('[data-test-id="cron-new-task"]').click();
         await page.locator("#cron-payload-text").fill("Do not submit this draft");
         const scope = page.locator(".cron-prompt__run-controls");
@@ -450,7 +442,6 @@ async function withCronJobPage(
       }
       expect(document.status()).toBe(200);
     } else {
-      // Retire the previous editor and its open disclosures through normal routing.
       await evaluateControlUiContext(page, (app) => app.navigate("about"));
       await page.locator("openclaw-about-page").waitFor();
       await page.locator("openclaw-cron-page").waitFor({ state: "detached" });
@@ -643,7 +634,6 @@ suite.define(() => {
         expect(await toggle.isEnabled()).toBe(true);
         await toggle.click();
         await expect.poll(() => held.has(b)).toBe(true);
-        // A second real client advances only A's revision after both UI requests are captured.
         const original = await readStoredJob(a);
         await client.request("cron.update", {
           id: a,
@@ -691,7 +681,6 @@ suite.define(() => {
         await input.fill(edited);
         const saved = await submitCronForm(evidence, "cron.update");
         expect(saved.stored.payload).toMatchObject({ kind: "agentTurn", message: edited });
-        // The reload reopens the automation from its ?job= link.
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await openEdit(page);
@@ -758,6 +747,7 @@ suite.define(() => {
         await openAdvanced(page, job.name);
         const reloadedStagger = await amount.inputValue();
         await amount.scrollIntoViewIfNeeded();
+        expect(request.params).not.toHaveProperty("patch.enabled");
         expect({ loadedStagger, submitted: request.params, stored, reloadedStagger }).toMatchObject(
           {
             loadedStagger: "1.001",
@@ -765,7 +755,6 @@ suite.define(() => {
               id: jobId,
               expectedConfigRevision: job.configRevision,
               patch: {
-                enabled: false,
                 schedule: { kind: "cron", expr: "*/5 * * * *", tz: "UTC", staggerMs: 1_001 },
               },
             },

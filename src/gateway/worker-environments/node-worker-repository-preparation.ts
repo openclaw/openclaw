@@ -92,15 +92,10 @@ function gitFailure(
   };
 }
 
-/**
- * Admission owns the validated repository source; the command owner fences
- * every operation to its remote session workspace. This owner never reads a Gateway checkout.
- */
 export function createNodeWorkerRepositoryPreparation(
   run: NodeWorkerRepositoryExec,
   authorize?: () => void,
 ) {
-  // Invocation-owned preparation must not lend its authority to retained workspace custody.
   const exec: NodeWorkerRepositoryExec = async (command) => {
     authorize?.();
     const assertCurrent = () => {
@@ -147,7 +142,6 @@ export function createNodeWorkerRepositoryPreparation(
     expectedManifestRef: string | undefined,
     seeded: boolean,
   ): Promise<NodeWorkerRepositoryOutcome> => {
-    // Restore asks for the immutable SHA even when a force push removed its branch ref.
     const fetched = await git(identity, [
       "fetch",
       "--no-tags",
@@ -209,8 +203,6 @@ export function createNodeWorkerRepositoryPreparation(
       if (identity.commit !== prepared.baseCommit) {
         throw new Error("Prepared repository does not match the pinned session commit");
       }
-      // Bind the branch and author in one remote command without fetching,
-      // resetting, or reseeding the workspace that owns reusable build outputs.
       const bound = await exec({
         argv: ["node", "-e", BIND_PREPARED_REPOSITORY_JS],
         input: JSON.stringify({
@@ -244,7 +236,6 @@ export function createNodeWorkerRepositoryPreparation(
         "user.email": author.email,
       };
       if (origin) {
-        // Retained checkouts own their origin after the initial materialization.
         const remotes = await git(undefined, ["-C", workspaceDir, "remote"]);
         if (!succeeded(remotes)) {
           throw workspaceSyncError(remotes);
@@ -315,8 +306,6 @@ export function createNodeWorkerRepositoryPreparation(
         if (error instanceof Error && error.message.includes("INVALID_REQUEST")) {
           throw error;
         }
-        // Seeded failure self-heals through the clone path; without this line the
-        // degradation would be invisible behind an ordinary "published-origin" sync.
         workspaceSyncLog.info("node worker workspace seeded sync failed; cloning", {
           error: boundedWorkerError(error),
         });

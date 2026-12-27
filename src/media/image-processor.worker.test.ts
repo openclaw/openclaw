@@ -30,7 +30,6 @@ it("transfers Photon's owned PNG without copying either side of the BMP conversi
     undefined,
     createWorkerTaskControl(new Int32Array(new SharedArrayBuffer(4)), () => true),
   );
-  expect(reply.kind).toBe("bmpToPng");
   if (reply.kind !== "bmpToPng") {
     throw new Error("BMP conversion failed");
   }

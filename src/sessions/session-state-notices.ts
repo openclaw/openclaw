@@ -1,4 +1,3 @@
-/** Stale-state notice text, coalescing keys, and watcher eligibility. */
 import { createInboundDebouncer } from "../auto-reply/inbound-debounce.js";
 import {
   assertSessionEventTargetCurrent,
@@ -69,7 +68,6 @@ const notices = resolveGlobalSingleton(
               return;
             }
             const pending = peekSystemEventEntries(latest.sessionKey);
-            // A user turn or store replacement can consume the notice before admission.
             const selected = items.filter((item) =>
               pending.some((event) => event.id === item.occurrence.id),
             );
@@ -104,7 +102,6 @@ const notices = resolveGlobalSingleton(
               if (outcome.status === "failed") {
                 throw new Error(outcome.error ?? "Session state notice failed");
               }
-              // Cancellation leaves unconsumed notices for an ordinary turn or the next sweep.
             }
           },
         });
@@ -136,9 +133,6 @@ export function decodeSessionStateNoticeContextKey(contextKey: string): string |
   if (!encoded || encoded.length % 2 !== 0 || !/^[0-9a-f]+$/.test(encoded)) {
     return undefined;
   }
-  // The notice writer always encodes a valid UTF-8 session key, so a
-  // payload that fails strict UTF-8 decoding is corrupt: fail closed instead of
-  // letting U+FFFD collisions acknowledge an unrelated watcher cursor.
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       Buffer.from(encoded, "hex"),
@@ -160,7 +154,6 @@ export function enqueueSessionStateNotice(params: {
     return;
   }
   const storePath = params.watcherStorePath ?? null;
-  // An accepted notice will refill this store's durable backlog when it is acknowledged.
   const enqueue =
     params.queueOnly &&
     peekSystemEventEntries(params.watcherSessionKey).some(
@@ -179,7 +172,6 @@ export function enqueueSessionStateNotice(params: {
       ...(params.queueOnly ? { replace: true } : {}),
     },
   );
-  // Ambient group and nested-session notices remain context for the next ordinary turn.
   if (!occurrence || params.queueOnly || isSubagentSessionKey(params.watcherSessionKey)) {
     return;
   }

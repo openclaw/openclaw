@@ -3,7 +3,6 @@ import { createWorkspaceBootstrapFilePolicy } from "./workspace-bootstrap-policy
 
 vi.mock("node:path", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:path")>();
-  // Exercise Windows relative-path output while filesystem containment stays native.
   return {
     ...original,
     default: {

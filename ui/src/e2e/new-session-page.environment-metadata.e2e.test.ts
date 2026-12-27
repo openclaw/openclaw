@@ -6,6 +6,7 @@ import {
   createControlUiE2eContextOptions,
   tooltipTitleText,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { bounds } from "./new-session-page.scenario.test-support.ts";
 import {
   pollText,
   pollEnabled,
@@ -61,6 +62,7 @@ suite.define(() => {
   it("offers paired devices to every model whose runtime explicitly supports them", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
         agentModel: "anthropic/claude-sonnet-4-6",
         models: [
           runtimeModel("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "openclaw", {
@@ -80,14 +82,26 @@ suite.define(() => {
                 ["build-mac", "Build Mac", 0, true],
                 ["restricted-mac", "Restricted Mac", 1, false],
               ] as const
-            ).map(([id, label, available, authorized]) =>
-              deviceEnvironment(`node:${id}`, label, {
-                workerSlots: { total: 2, available },
-                capabilities: [command],
-                invocableCommands: authorized ? [command] : [],
-                requiredNodeCommand: { command, state: authorized ? "invocable" : "unauthorized" },
-              }),
-            ),
+            )
+              .map(([id, label, available, authorized]) =>
+                deviceEnvironment(`node:${id}`, label, {
+                  workerSlots: { total: 2, available },
+                  capabilities: [command, "system.run"],
+                  invocableCommands: authorized ? [command] : [],
+                  requiredNodeCommand: {
+                    command,
+                    state: authorized ? "invocable" : "unauthorized",
+                  },
+                }),
+              )
+              .concat(
+                ["Cedar", "Cedar Lab", "Cedar-Lab", "Never"].map((label) =>
+                  deviceEnvironment("node:ssh:" + encodeURIComponent(label), label, {
+                    sessionHost: false,
+                    capabilities: ["ssh", "system.run"],
+                  }),
+                ),
+              ),
             profiles: [],
           },
         },
@@ -120,11 +134,13 @@ suite.define(() => {
       await selectModel("openai/gpt-5.6-sol", "5.6 Sol");
       await pollEnabled(device).toBe(true);
       await pollDisabled(restrictedDevice).toBe(true);
+      const ssh = where.locator('[data-value="device:ssh:Cedar"]');
+      expect(await ssh.count()).toBe(0);
       await expect
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),
         )
-        .toContainEqual({ runtimeId: "codex", includeProfiles: false });
+        .toContainEqual({ runtimeId: "codex", agentId: "main", includeProfiles: false });
       await expect
         .poll(() => tooltipTitleText(restrictedDevice))
         .toBe("Ask an admin to allow the required command on this device, or pick another device.");
@@ -138,18 +154,57 @@ suite.define(() => {
       expect(await device.locator(".session-menu__description").count()).toBe(0);
       await expect
         .poll(() => tooltipTitleText(device))
-        .toBe("This runtime doesn’t support paired devices");
+        .toBe("This harness doesn’t support paired devices.");
       await captureDeviceRuntimeUiProof(suite, page, "03-cloud-only-device-disabled.png");
       await selectModel("anthropic/claude-sonnet-4-6");
       await pollDisabled(device).toBe(true);
       await pollEnabled(restrictedDevice).toBe(true);
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
+      await page.setViewportSize({ width: 400, height: 900 });
+      await page.reload();
+      const composer = page.locator(".new-session-page__composer textarea");
+      const editBefore = async (draft: string, suffix: string) => {
+        await composer.fill(draft);
+        await composer.evaluate((input: HTMLTextAreaElement, tail) => {
+          const caret = input.value.indexOf(tail);
+          input.setSelectionRange(caret, caret);
+        }, suffix);
+        await composer.dispatchEvent("select");
+      };
+      await editBefore("Check disk space on /devices Cedar Lab tomorrow", "ices");
+      await page.getByRole("option", { name: /\/devices/ }).click();
+      const choices = page.getByRole("listbox", { name: "Command arguments" });
+      const machine = choices.getByRole("option", { name: "Cedar", exact: true });
+      await machine.waitFor();
+      const optionIds = await choices
+        .getByRole("option")
+        .evaluateAll((rows) => rows.map((row) => row.id));
+      expect(optionIds).toHaveLength(4);
+      expect.soft(new Set(optionIds).size).toBe(4);
+      const menu = await bounds(choices);
+      expect(menu.y + menu.height).toBeLessThanOrEqual((await bounds(composer)).y);
+      await machine.click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("Check disk space on SSH machine “Cedar” tomorrow");
+      await editBefore("Check disk space on /devices Cedar Lab tomorrow", "dar");
+      await choices.getByRole("option", { name: "Cedar Lab", exact: true }).click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("Check disk space on SSH machine “Cedar Lab” tomorrow");
+      await editBefore("On /devices never restart the service", "ices");
+      await page.getByRole("option", { name: /\/devices/ }).click();
+      await machine.click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("On SSH machine “Cedar” never restart the service");
     });
   });
 
   it("renders authoritative device eligibility and exact live capacity", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
         workspace: WORKSPACE,
         workspaceGit: true,
         methodResponses: {
@@ -173,6 +228,10 @@ suite.define(() => {
                 lastConnectedAtMs: 1_000,
                 lastDisconnectedAtMs: 4_000,
               }),
+              deviceEnvironment("node:ssh:Cedar", "Cedar", {
+                sessionHost: false,
+                capabilities: ["ssh"],
+              }),
               deviceEnvironment("node:disabled", "Hosting disabled", { sessionHost: false }),
               deviceEnvironment("node:outdated", "Outdated runner", {
                 workerSlots: { total: 1, available: 1 },
@@ -193,6 +252,7 @@ suite.define(() => {
       expect(await row("alpha-device").isEnabled()).toBe(true);
       const details = (id: string) =>
         row(id).locator("xpath=ancestor::openclaw-tooltip[1]").locator('[slot="content"]');
+      expect(await row("ssh:Cedar").count()).toBe(0);
       await row("alpha-device").hover();
       await pollText(details("alpha-device")).toContain("macOS");
       expect(await details("alpha-device").textContent()).toContain("2 of 4 session slots in use");

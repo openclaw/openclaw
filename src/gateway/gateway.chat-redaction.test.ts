@@ -33,7 +33,6 @@ describe("registered Control UI chat text fidelity", () => {
 
   async function expectStoredAndSent(message: string): Promise<void> {
     const sessionKey = `agent:main:redaction-${randomUUID()}`;
-    // The first turn creates the session; the regression affects subsequent admission.
     await sendChatAndWait(fixture.client, sessionKey, "Initialize this fixture conversation.");
     const requestStart = fixture.requests.length;
     await sendChatAndWait(fixture.client, sessionKey, message);

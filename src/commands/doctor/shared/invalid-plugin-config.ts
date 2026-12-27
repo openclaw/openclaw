@@ -12,7 +12,9 @@ async function scanInvalidPluginConfig(cfg: OpenClawConfig): Promise<Set<string>
   if (validation.ok) {
     return hits;
   }
-  const legacyIssues = await findDoctorLegacyConfigIssues(cfg);
+  const legacyIssues = (await findDoctorLegacyConfigIssues(cfg)).filter(
+    (issue) => !issue.reviewOnly,
+  );
   for (const issue of validation.issues) {
     if (!issue.message.startsWith("invalid config:")) {
       continue;
@@ -22,8 +24,6 @@ async function scanInvalidPluginConfig(cfg: OpenClawConfig): Promise<Set<string>
     if (!pluginId || hits.has(pluginId)) {
       continue;
     }
-    // A pending owner migration may still need this invalid config as its source
-    // locator. Quarantine must not delete the only way to discover state on retry.
     const configPath = `plugins.entries.${pluginId}.config`;
     if (
       legacyIssues.some(

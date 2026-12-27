@@ -3,12 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Compilable } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -258,7 +255,7 @@ it("admits foreground writes during retention selection and between deletion bat
   for (let index = 0; index < 17; index++) {
     seed(`batch-${String(index).padStart(3, "0")}`);
   }
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const target = scope("agent:main:retention-owner");
   replaceSessionEntrySync(target, { sessionId: "live-generation", updatedAt: Date.now() });
@@ -284,17 +281,13 @@ it("admits foreground writes during retention selection and between deletion bat
     },
     pruneRetention: async (retention) => {
       const removed = await archives.pruneRetention(retention);
-      // Queue while the first batch still owns the writer.
       foreground ??= writeForeground("batch-016");
       return removed;
     },
   }));
   const work = prune();
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, work, "retention never reached selection"),
-      signal,
-    );
+    await entered.waitBefore(work, "retention never reached selection", signal);
     selectionWrite = writeForeground();
     await withinTest(selectionWrite, signal);
     release.resolve();
@@ -320,7 +313,7 @@ it.each(["changed", "revoked", "rejected", "policy"])(
       sessionId: "live-generation",
       updatedAt: 1,
     });
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     interceptArchives((archives) => ({
       pruneRetention: async (retention) => {
@@ -339,7 +332,7 @@ it.each(["changed", "revoked", "rejected", "policy"])(
       }
     });
     try {
-      await awaitGateBeforeSettlement(entered.promise, work, "retention never reached deletion");
+      await entered.waitBefore(work, "retention never reached deletion");
       expect(retainedIds()).toEqual([...candidates, "unaffected"]);
       if (outcome === "revoked") {
         closeOpenClawAgentDatabaseByPath(database.path);

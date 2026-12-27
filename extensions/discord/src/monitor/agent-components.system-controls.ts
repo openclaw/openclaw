@@ -33,8 +33,6 @@ type MessageComponent =
   | APIComponentInContainer
   | APIComponentInMessageActionRow;
 
-// The tap consumes the agent's controls by disabling them; text, media, links and other
-// controls stay, and the message never becomes empty.
 function withAgentControlsDisabled<T extends MessageComponent>(components: readonly T[]): T[] {
   return components.map((component): T => {
     if ("custom_id" in component && isDiscordAgentControlCustomId(component.custom_id)) {
@@ -50,7 +48,6 @@ function withAgentControlsDisabled<T extends MessageComponent>(components: reado
   });
 }
 
-// Plugin handlers get the selected option labels, as for registry selects.
 function selectedOptionLabels(
   components: readonly MessageComponent[],
   customId: string,
@@ -71,7 +68,6 @@ function selectedOptionLabels(
   return undefined;
 }
 
-/** A stateless agent control: the marked value travels with the tap, so it never expires. */
 async function runAgentControlInteraction(params: {
   ctx: AgentComponentContext;
   interaction: AgentComponentMessageInteraction;
@@ -103,7 +99,6 @@ async function runAgentControlInteraction(params: {
   }
   const messageId = interaction.message?.id;
   const components = interaction.rawData.message?.components ?? [];
-  // Answer once, after a plugin claims the tap or the conversation route resolves.
   let disabled = false;
   const answerTap = async () => {
     if (interaction.acknowledged) {
@@ -140,7 +135,6 @@ async function runAgentControlInteraction(params: {
   if (pluginDispatch === "handled") {
     return;
   }
-  // The conversation's session owns the tap, as if the user had typed the value.
   const { ctx, interactionCtx, channelCtx } = authorized;
   const { effectiveRoute: route } = await resolveDiscordPreflightRoute({
     preflight: { cfg: ctx.cfg, accountId: ctx.accountId, data: interaction.rawData },
@@ -149,7 +143,6 @@ async function runAgentControlInteraction(params: {
     messageChannelId: interactionCtx.channelId,
     earlyThreadParentId: channelCtx.parentId,
   }).catch(async (error: unknown) => {
-    // A matched plugin can decline. Release only our provisional disable, not the plugin's replacement.
     if (disabled && pluginDispatch !== "replaced-controls") {
       await interaction.editReply({ components });
     }

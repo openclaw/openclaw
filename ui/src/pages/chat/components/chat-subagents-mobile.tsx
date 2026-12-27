@@ -21,13 +21,11 @@ export type ChatSubagentMobileItem = {
   modelProvider?: string;
   status: "running" | "waiting" | "queued" | "finished" | "failed" | "stopped";
   statusLabel: string;
-  /** The native elapsed-time element or formatted duration; no presenter timer. */
   elapsed?: JSX.Element;
-  /** Omitted when the native owner does not offer Stop for this run. */
   stop?: ChatSubagentMobileStop;
 };
 
-export type ChatSubagentsMobileListProps = {
+type ChatSubagentsMobileListProps = {
   running: readonly ChatSubagentMobileItem[];
   finished: readonly ChatSubagentMobileItem[];
   runningLabel: string;
@@ -41,13 +39,11 @@ export type ChatSubagentsMobileListProps = {
   finishedMore: JSX.Element;
   onToggleFinished: () => void;
   onOpen: (key: string) => void;
-  /** Parent-owned loading/error/retry and empty feedback. */
   notice?: JSX.Element;
   empty?: JSX.Element;
   loading: boolean;
   emptyLoading?: boolean;
   createStop: (key: () => string) => SubagentStopControl;
-  /** The navigation owner retains/restores list scroll across child navigation. */
   listRef?: (element: HTMLDivElement, firstButton: () => HTMLButtonElement | undefined) => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
@@ -150,6 +146,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
   return (
     <div
       class="chat-subagents-mobile"
+      tabindex="-1"
       style={{ padding: props.emptyLoading ? "0" : undefined }}
       ref={[(element) => props.listRef?.(element, firstButton), elementRef(props.onScrollPortRef)]}
       aria-busy={props.loading ? "true" : "false"}

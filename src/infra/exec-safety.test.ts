@@ -1,4 +1,3 @@
-// Covers executable config safety classification.
 import { describe, expect, it } from "vitest";
 import { isSafeExecutableValue } from "./exec-safety.js";
 
@@ -13,7 +12,7 @@ describe("isSafeExecutableValue", () => {
     ["   ", false],
     ["-rf", false],
     ["node;rm -rf /", false],
-    ['node "arg"', false],
+    ['/usr/bin/"node"', false],
     ["node\nnext", false],
     ["node\0", false],
   ])("classifies executable value %j", (value, expected) => {

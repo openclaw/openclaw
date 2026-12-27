@@ -5,7 +5,6 @@ const FOCUS_SEGMENT = "/focus";
 
 type ControlUiFocusDashboardTarget = {
   kind: "dashboard";
-  /** Existing canonical dashboard route, including any search or hash suffix. */
   path: string;
 };
 

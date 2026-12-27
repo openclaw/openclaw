@@ -202,7 +202,6 @@ describe("public reader admission", () => {
     expect(cached).toEqual({ kind: "ok", value: completed.value });
     expect(slowWork).toHaveBeenCalledTimes(1);
 
-    // The late completion must count against the 16 MiB budget, not just survive eviction.
     const next = await gate.run({
       ...request(2),
       work: async () => Buffer.alloc(8 * 1024 * 1024, "b"),

@@ -8,6 +8,7 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { showToast } from "../../lib/toast.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -92,6 +93,39 @@ describe("Cloud environments", () => {
     },
   );
 
+  it("keeps a settled pool refusal on reconnect but retires it on connection replacement", async () => {
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request, client, harness, runtimeConfig } = mountTestPage(methods, {
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    change(input(page, "Pool limit"), "6");
+    click(page, "Save pool");
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledOnce());
+    const notice = vi.mocked(showToast).mock.calls[0]?.[0];
+    expect(notice?.message).toContain("Saving the pool limit didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(false, client, null);
+    harness.publish(true, client, gatewayHelloForMethods(methods));
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    expect(input(page, "Pool limit").value).toBe("6");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(
+      true,
+      { request } as unknown as GatewayBrowserClient,
+      gatewayHelloForMethods(methods),
+    );
+    await waitForSolid(() => expect(notice?.signal?.aborted).toBe(true));
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
+
   it("keeps snapshot absence unknown after a pending or failed first image read", async () => {
     const first = createDeferred<unknown>();
     const retry = createDeferred<unknown>();
@@ -167,7 +201,7 @@ describe("Cloud environments", () => {
         gatewayHelloForMethods(["environments.list", "environments.prepare"]),
       );
       await waitForSolid(() => expect(reads).toBe(2));
-      await waitForSolid(() => expect(button(sheet(page), "Rebuild").disabled).toBe(true));
+      await waitRebuild(page, true);
       expect(page.querySelector(".cloud-environments__row")).toBe(row);
       expect(sheet(page).textContent).toContain("01234567");
       refresh.resolve({ environments: [], profiles: [] });
@@ -246,7 +280,7 @@ describe("Cloud environments", () => {
       invalidate();
       await waitForSolid(() => expect(reads).toBe(2));
       invalidate();
-      await waitForSolid(() => expect(button(sheet(page), "Rebuild").disabled).toBe(true));
+      await waitRebuild(page, true);
       expect(reads).toBe(2);
       pending[0]!.resolve(inventory);
       await waitForSolid(() => expect(reads).toBe(3));
@@ -256,12 +290,11 @@ describe("Cloud environments", () => {
       pending[1]!.reject(new Error("Retired inventory failure"));
       await pending[1]!.promise.catch(() => {});
       flush();
-      expect(button(sheet(page), "Rebuild").disabled).toBe(true);
+      expect(rebuildUnavailable(page)).toBe(true);
       pending[2]!.resolve(inventory);
-      await waitForSolid(() => expect(button(sheet(page), "Rebuild").disabled).toBe(false));
+      await waitForSolid(() => expect(reads).toBe(5));
+      await waitRebuild(page);
       expect(page.textContent).not.toContain("Retired inventory failure");
-      // Reconnect's permission receipt and initial load coalesce into one trailing refresh.
-      expect(reads).toBe(5);
       expect(page.querySelector('[role="alert"]')).toBeNull();
     } finally {
       for (const request of pending) {
@@ -482,6 +515,62 @@ describe("Cloud environments", () => {
     },
   );
 
+  it("dismisses a repository refusal when another repository replaces the editor", async () => {
+    const result = localSnapshot();
+    result.images.push({
+      ...result.images[0]!,
+      checkpointId: "image-tools",
+      projectLabel: "github.com/acme/tools",
+      projectRoot: "/projects/tools",
+    });
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request } = mountTestPage(methods, {
+      result,
+      config: {
+        cloudWorkers: {
+          profiles: { "linux-build": machineProfile(), large: machineProfile("large") },
+          projectProfiles: {
+            "github.com/acme/app": "linux-build",
+            "github.com/acme/tools": "large",
+          },
+        },
+      },
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await waitForSolid(() => expect(button(sheet(page), "Change").disabled).toBe(false));
+    click(sheet(page), "Change");
+    change(
+      expectDefined(
+        sheet(page).querySelector<HTMLSelectElement>('select[aria-label="Default profile"]'),
+        "Default profile selector",
+      ),
+      "large",
+    );
+    await configPatch(request);
+    await waitForSolid(() => expect(showToast).toHaveBeenCalled());
+    const notice = vi.mocked(showToast).mock.calls.at(-1)?.[0];
+    expect(notice?.message).toContain("Changing this repository’s default profile didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    const tools = expectDefined(
+      [...page.querySelectorAll<HTMLButtonElement>(".cloud-environments__row")].find((row) =>
+        row.textContent?.includes("github.com/acme/tools"),
+      ),
+      "Tools repository row",
+    );
+    tools.click();
+    await waitForSolid(() =>
+      expect(sheet(page).getAttribute("aria-label")).toBe("github.com/acme/tools"),
+    );
+    expect(notice?.signal?.aborted).toBe(true);
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
+
   it.each([0, 1])("validates retention minima and saves keepPrevious=%s", async (keepPrevious) => {
     const { page, request } = mountTestPage(methods);
     await waitForSolid(() => expect(input(page, "Refresh after").disabled).toBe(false));
@@ -561,9 +650,37 @@ const buildMethods = [
   "crabbox.images.recover",
 ];
 const rebuildButton = (page: Element) => button(sheet(page), "Rebuild");
+const rebuildUnavailable = (page: Element) =>
+  rebuildButton(page).matches(':disabled, [aria-disabled="true"]');
 const waitRebuild = (page: Element, disabled = false) =>
-  waitForSolid(() => expect(rebuildButton(page).disabled).toBe(disabled));
+  waitForSolid(() => expect(rebuildUnavailable(page)).toBe(disabled));
 const prepareParams = { profileId: "linux-build", projectPath: "/projects/app" };
+
+it("points invalid rebuild sources to the OpenClaw host without reporting a build start", async () => {
+  const { page, request } = mountTestPage(buildMethods, {
+    result: localSnapshot(),
+    response: (method) => {
+      if (method === "environments.prepare") {
+        throw gatewayRequestError(
+          "INVALID_REQUEST",
+          "Project must be an accessible local Git checkout root with committed files",
+          { details: { code: "invalid_project" } },
+        );
+      }
+      return undefined;
+    },
+  });
+
+  await waitRebuild(page);
+  rebuildButton(page).click();
+  await waitRequest(request, "environments.prepare", prepareParams);
+  await waitText(() => page, "Couldn’t build the snapshot.");
+  expect(page.querySelector('[role="alert"]')?.textContent).toBe(
+    "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
+  );
+  expect(page.textContent).not.toContain("Build started");
+  await waitRebuild(page);
+});
 
 it.each(["completion", "reconnect", "inventory refresh"] as const)(
   "admits one native rebuild and retires its presentation after %s",
@@ -590,7 +707,7 @@ it.each(["completion", "reconnect", "inventory refresh"] as const)(
       expect(
         request.mock.calls.filter(([method]) => method === "environments.prepare"),
       ).toHaveLength(1);
-      await waitRebuild(page, true);
+      await waitForSolid(() => expect(rebuild.disabled).toBe(true));
       if (mode === "reconnect") {
         harness.publish(false, client, null);
         harness.publish(true, client, gatewayHelloForMethods(buildMethods));
@@ -683,11 +800,7 @@ it("refreshes rebuild eligibility after a machine save and shows capacity failur
         return result;
       }
       if (method === "environments.prepare") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "full",
-          details: { code: "capacity" },
-        });
+        throw gatewayRequestError("INVALID_REQUEST", "full", { details: { code: "capacity" } });
       }
       return undefined;
     },
@@ -785,6 +898,84 @@ it.each([
     }
   },
 );
+
+it.each([
+  { previous: false, action: "Pin", inverse: "Unpin", sibling: "Pin previous" },
+  { previous: true, action: "Pin previous", inverse: "Unpin previous", sibling: "Pin" },
+])("previews $action without changing the other checkpoint", async (test) => {
+  const result = localSnapshot();
+  const image = result.images[0]!;
+  const previous = { checkpointId: "image-app-previous", createdAtMs: 1 };
+  image.previous = previous;
+  const pin = createDeferred<unknown>();
+  const refresh = createDeferred<unknown>();
+  let reads = 0;
+  const { page, request } = mountTestPage(
+    [...methods, "crabbox.images.pin", "crabbox.images.delete"],
+    {
+      result,
+      response(method) {
+        if (method === "crabbox.images.pin") {
+          return pin.promise;
+        }
+        if (method === "crabbox.images.list" && ++reads > 1) {
+          return refresh.promise;
+        }
+        return undefined;
+      },
+    },
+  );
+  const menuItem = (name: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (item) => item.textContent?.trim() === name,
+    );
+  const trigger = await waitForSolid(() =>
+    expectDefined(
+      sheet(page).querySelector<HTMLButtonElement>('[aria-label="Environment actions"]'),
+      "Snapshot actions",
+    ),
+  );
+  trigger.click();
+  const action = await waitForSolid(() => expectDefined(menuItem(test.action), test.action));
+  action.click();
+  await waitRequest(request, "crabbox.images.pin", {
+    checkpointId: test.previous ? previous.checkpointId : image.checkpointId,
+    pinned: true,
+  });
+  trigger.click();
+  await waitForSolid(() =>
+    expect(menuItem(test.inverse)?.getAttribute("aria-disabled")).toBe("true"),
+  );
+  expect(menuItem(test.sibling)).toBeDefined();
+  expect(menuItem("Delete")?.getAttribute("aria-disabled")).toBe("true");
+  expect(menuItem("Delete")?.getAttribute("title")).toBeNull();
+  menuItem(test.inverse)?.click();
+  expect(request.mock.calls.filter(([method]) => method === "crabbox.images.pin")).toHaveLength(1);
+
+  if (!test.previous) {
+    pin.reject(new Error("Pin was refused"));
+    await waitForSolid(() =>
+      expect(showToast).toHaveBeenCalledWith({
+        severity: "error",
+        message: "Pin was refused",
+      }),
+    );
+    await waitForSolid(() =>
+      expect(menuItem(test.action)?.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(reads).toBe(1);
+  } else {
+    pin.resolve({ ...image, previous: { ...previous, pinned: { atMs: 10 } } });
+    await waitForSolid(() => expect(reads).toBe(2));
+    refresh.reject(new Error("Snapshot inventory unavailable"));
+    await waitText(() => page, "Snapshot inventory unavailable");
+    await waitForSolid(() =>
+      expect(menuItem(test.inverse)?.getAttribute("aria-disabled")).toBeNull(),
+    );
+    expect(menuItem(test.sibling)).toBeDefined();
+    expect(showToast).not.toHaveBeenCalled();
+  }
+});
 
 it.each(["creating", "retiring"] as const)("keeps %s snapshot guidance accurate", async (state) => {
   const result = localSnapshot();

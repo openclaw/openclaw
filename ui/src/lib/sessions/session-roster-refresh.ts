@@ -13,6 +13,7 @@ import {
   canApplySessionListSnapshot,
   isPrimarySessionListQuery,
   isSameSessionListQuery,
+  negotiatedSessionList,
   prepareSessionRefreshOptions,
   retainSessionPaginationWindow,
   sessionListAgentMatcher,
@@ -42,10 +43,14 @@ import type {
   SessionRefreshOptions,
 } from "./session-types.ts";
 
-export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
+export function createSessionRosterRefresh(
+  host: SessionRosterRefreshHost & { initialRosterVisible?: boolean },
+) {
+  const navigation = {};
+  const consumers = new Set<object>(host.initialRosterVisible === false ? [] : [navigation]);
+  const demanded = () => consumers.size > 0;
   let gatewayAvailable = isGatewayAvailable(host.snapshot());
   let requestRevision = 0;
-  // A queued foreground replacement owns publication; older loads may only finish for callers.
   let foregroundPublicationGeneration = 0;
   let lastListOptions: SessionListOptions = {};
   let primaryList: { scope: SessionListScope } = { scope: {} };
@@ -78,16 +83,28 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
   const scheduleManagedLists = (
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
-    options: { foreground?: boolean } = {},
+    options: { foreground?: boolean; readAt?: number } = {},
   ) => {
-    // Dormant primary windows cannot close event gaps until selection revalidates them.
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
       if (entry.key !== excludedKey && matches(entry)) {
         entry.readGeneration += 1;
-        if (options.foreground && pageActive && entry.listeners.size > 0) {
-          // Accepted user actions need authoritative membership now,
-          // independently of a slow primary read or background bootstrap.
+        if (
+          options.readAt !== undefined &&
+          options.readAt > (entry.snapshot.result?.ts ?? 0) &&
+          entry.scope.unreadAgentsOnly &&
+          !entry.pending &&
+          pageActive &&
+          entry.listeners.size
+        ) {
+          entry.coordinator.absorb();
+          entry.coordinator.wake();
+        } else if (
+          options.foreground &&
+          !entry.scope.backgroundOnly &&
+          pageActive &&
+          entry.listeners.size > 0
+        ) {
           void refreshManagedList(entry, { append: false, invalidated: true });
         } else {
           entry.coordinator.schedule();
@@ -107,12 +124,8 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     immediate = false,
   ) => {
     const matches = sessionListEventMatcher({ agentId, session: row });
-    // Adopting a query's accepted row into the primary roster cannot make
-    // that supplying query stale. Other membership projections still refresh.
     scheduleManagedLists(
       (entry) =>
-        // A list already covers metadata requested before it; real events
-        // and later observations still retire its pages and schedule a fresh read.
         !(
           (entry.pending || entry.snapshot.readSucceeded === true) &&
           observedReadRevision !== undefined &&
@@ -133,6 +146,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     publishPrimary: (result) =>
       host.publish({ ...host.readState(), result: host.decorate(result, primaryList) }),
     primary: {
+      demanded,
       prepare: (read, options, bootstrap, isErrorCurrent) =>
         preparePrimary(read, options, bootstrap, isErrorCurrent),
       retirePublication: () => {
@@ -143,7 +157,12 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
       options: (agentId) => replacementOptions(agentId),
     },
   });
-  const refreshManagedList = requests.refresh;
+  const refreshManagedList: typeof requests.refresh = (entry, refresh, isCurrent) =>
+    requests.refresh(
+      entry,
+      entry.scope.backgroundOnly ? { ...refresh, background: true } : refresh,
+      isCurrent,
+    );
 
   const listReader = createSessionRosterListReader(
     host,
@@ -164,9 +183,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     const isCurrent = () =>
       host.connection.isCurrent(scope) && publicationGeneration === foregroundPublicationGeneration;
     const { append = false, force: _force, backgroundHydrate = false, ...requestOptions } = options;
-    // Pagination is request-local; replacements retain filters but restart at page one.
     const { offset: _offset, ...pageOptions } = requestOptions;
-    // Load More omits ownerFirst on the wire; the signed-in prefix still owns its wake and retry.
     const durableListOptions = append
       ? prepareSessionRefreshOptions(pageOptions, host.snapshot())
       : pageOptions;
@@ -209,7 +226,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
           const mergeWithCurrent =
             !currentState.resultCached && append && requestOptions.offset !== undefined;
           const currentResult = currentState.resultCached ? null : currentState.result;
-          const observed = observations.accept(result, currentState, null, requestOptions.agentId);
+          const observed = observations.accept(result, currentState, requestOptions.agentId);
           let nextResult =
             observed && mergeWithCurrent && currentResult
               ? appendSessionResults(currentResult, observed)
@@ -329,21 +346,39 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     requests.refreshPrimary(options).then(() => undefined);
 
   const eventRefreshCoordinator = createSessionEventRefreshCoordinator({
-    active: pageActive,
+    active: pageActive && demanded(),
     refresh: (isCurrent) =>
-      host.background(eventRefreshCoordinator, () => {
-        if (!pageActive) {
+      host.background(eventRefreshCoordinator, async () => {
+        if (!pageActive || !demanded()) {
           eventRefreshCoordinator.setActive(false, true);
-          return Promise.resolve();
+          return;
         }
-        return requests.refreshEvent(isCurrent);
+        if (!(await requests.refreshEvent(isCurrent))) {
+          eventRefreshCoordinator.schedule();
+        }
       }),
   });
+
+  const setPrimaryDemand = (consumer: object, active: boolean) => {
+    const before = demanded();
+    if (active) {
+      consumers.add(consumer);
+    } else {
+      consumers.delete(consumer);
+    }
+    if (before !== demanded()) {
+      eventRefreshCoordinator.setActive(pageActive && demanded());
+      requests.primaryDemandChanged();
+    }
+  };
 
   const handlePageLifecycle = (event: Event) => {
     const markDirty = event.type === "pagehide";
     pageActive = !markDirty && document.visibilityState !== "hidden";
-    eventRefreshCoordinator.setActive(pageActive, markDirty || requests.primaryPending !== null);
+    eventRefreshCoordinator.setActive(
+      pageActive && demanded(),
+      markDirty || requests.primaryPending !== null,
+    );
     for (const entry of managedLists.values()) {
       if (entry.listeners.size > 0) {
         entry.coordinator.setActive(pageActive, markDirty || entry.pending !== null);
@@ -374,6 +409,8 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     read: listReader.reconcile,
   });
   return {
+    setPrimaryDemand,
+    setNavigationRosterVisible: (visible: boolean) => setPrimaryDemand(navigation, visible),
     observeGateway(snapshot: SessionGateway["snapshot"], connectionChanged: boolean) {
       const available = isGatewayAvailable(snapshot);
       if (available && !gatewayAvailable && !connectionChanged) {
@@ -393,7 +430,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         matches,
         observations.observedRow,
         scope?.epoch ?? null,
-        host.snapshot().selfUser?.id,
+        host.snapshot(),
       );
       return {
         revision,
@@ -410,11 +447,18 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     list: listReader.list,
     listSnapshot: primaryWindows.snapshot,
     subscribeList(scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) {
-      // Subscribers share the capability-owned membership window and its refresh lifecycle.
       return primaryWindows.subscribe(managedList(scope), listener, pageActive);
     },
-    observeList: (scope: SessionListScope, listener: (snapshot: SessionListSnapshot) => void) => {
+    observeList: (
+      scope: SessionListScope,
+      listener: (snapshot: SessionListSnapshot) => void,
+      prefix?: SessionListSnapshot,
+    ) => {
       const entry = managedList(scope);
+      if (prefix?.result && !entry.snapshot.result && !entry.pending) {
+        entry.snapshot = prefix;
+        entry.receivedKeys = new Set(prefix.result.sessions.map(({ key }) => key));
+      }
       return primaryWindows.observe(entry, listener, pageActive, host.connection, (coverPending) =>
         refreshManagedList(
           entry,
@@ -442,7 +486,6 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
       } else if (agentId(scope) === agentId(lastListOptions)) {
         eventRefreshCoordinator.wake();
       } else {
-        // Another agent's read owns the primary window; read the requested agent instead.
         void refresh({ ...scope, force: true });
       }
     },
@@ -471,17 +514,16 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         true,
         undefined,
         "automatic",
-        foreground,
+        { foreground, requiresRoster: true },
       ),
     refreshAutomatic: (options: SessionRefreshOptions) =>
-      requests.refreshPrimary(options, false, undefined, "automatic"),
+      requests.refreshPrimary(options, false, undefined, "automatic", { requiresRoster: true }),
     refreshReplacement: () =>
       requests
         .refreshPrimary(replacementOptions(), false, undefined, "automatic")
         .then((attempt) => (attempt?.matchesRequestedQuery ? attempt.result : null)),
     refreshSelection: (selectedAgent: () => string | null, foreground = false) => {
       if (foreground) {
-        // Only primary publication retires; a shared observed read still owns its caller.
         requests.replacePrimary();
       }
       return requests.refreshPrimary(
@@ -489,12 +531,10 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         false,
         undefined,
         selectedAgent,
-        foreground,
+        { foreground, requiresRoster: true },
       );
     },
     reconcileMutation,
-    /** Republishes every held list through `decorate` so a UI-owned overlay
-     * reaches the archived/all snapshots too, not just the primary state. */
     redecorateLists(this: void) {
       const state = host.readState();
       const result = host.decorate(state.result, primaryList);
@@ -506,7 +546,6 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         host.publish({ ...state, result });
       }
       staged.notify();
-      // Local overlays must settle even if a retained list has not revalidated this connection.
       for (const entry of managedLists.values()) {
         const decorated = host.decorate(entry.snapshot.result, entry);
         if (decorated !== entry.snapshot.result) {
@@ -531,7 +570,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         canApplySessionListSnapshot(
           state.result,
           payload,
-          lastListOptions,
+          negotiatedSessionList(lastListOptions, host.snapshot()),
           "updatedAt",
           observations.observedRow,
           host.snapshot().selfUser?.id,
@@ -546,6 +585,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         primarySnapshotApplied?: boolean;
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
+        readAt?: number;
       } = {},
     ) {
       const matchesAgent = sessionListAgentMatcher(options.agentId);
@@ -561,7 +601,9 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         eventRefreshCoordinator.schedule();
       }
       if (affected) {
-        scheduleManagedLists((entry) => affected.has(entry));
+        scheduleManagedLists((entry) => affected.has(entry), undefined, {
+          readAt: options.readAt,
+        });
       } else {
         invalidateManagedLists(options.agentId);
       }

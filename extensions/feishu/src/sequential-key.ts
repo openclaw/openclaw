@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { FeishuMessageEvent } from "./event-types.js";
 import {
+  isFeishuSenderAuthoredContent,
   normalizeFeishuCommandProbeBody,
   parseFeishuMessageEvent,
   projectFeishuCommandSource,
@@ -21,6 +22,15 @@ export function getFeishuSequentialKey(params: {
   const { accountId, event, botOpenId, preparedContent, isControlCommandMessage } = params;
   const chatId = event.message.chat_id?.trim() || "unknown";
   const baseKey = `feishu:${accountId}:${chatId}`;
+  // Forwarded or shared content is an ordinary turn whatever it says; it takes no command lane.
+  if (
+    !isFeishuSenderAuthoredContent({
+      contentType: event.message.message_type,
+      senderType: event.sender.sender_type === "bot" ? "bot" : "user",
+    })
+  ) {
+    return baseKey;
+  }
   const source =
     params.preparedCommandSource ??
     (preparedContent === undefined
@@ -38,6 +48,5 @@ export function getFeishuSequentialKey(params: {
     return `${baseKey}:btw`;
   }
 
-  // Commands that may run inference must not hold the abort lane.
   return isControlCommandMessage(text) ? `${baseKey}:commands` : baseKey;
 }

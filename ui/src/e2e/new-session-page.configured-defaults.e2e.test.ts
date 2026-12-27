@@ -152,8 +152,6 @@ suite.define(() => {
                 animations: "disabled",
               });
             }
-            // Configured model metadata can render before the independent identity
-            // preference request mirrors its result into browser storage.
             await expect
               .poll(() =>
                 page.evaluate(
@@ -165,8 +163,6 @@ suite.define(() => {
               .toBe("low");
             if (fullDraftJourney) {
               if (source === "browser") {
-                // A draft with no explicit model choice has exactly the pre-change row
-                // format: content and blobs, without the optional modelSelection field.
                 await page.locator(".new-session-page__message").fill("Unsent before upgrade");
                 await page.locator(".agent-chat__file-input").setInputFiles({
                   name: "upgrade-notes.txt",
@@ -224,8 +220,6 @@ suite.define(() => {
                     hasModelSelection: false,
                     attachmentText: "Keep these attachment bytes",
                   });
-                // Remove the running app before seeding the old serializer shape. Only
-                // its already-scoped identity/fence fields are reused; no new row fields.
                 await page.route("**/legacy-draft-seed", (route) =>
                   route.fulfill({
                     contentType: "text/html",
@@ -260,8 +254,6 @@ suite.define(() => {
                             transaction.abort();
                             return;
                           }
-                          // Matches writeDurableComposerDraft at the pre-change base:
-                          // 60d9d1042375f014944b94006f4b1c2b2f5af9c0.
                           store.put({
                             key: old.key,
                             ownerKey: old.ownerKey,
@@ -400,7 +392,6 @@ suite.define(() => {
             }
             if (fullDraftJourney) {
               await waitForCommittedChatRoute(page);
-              // Replacing the document must not interrupt the submitted draft's cleanup.
               await waitForCommittedComposerDraft(page, JSON.stringify(["", "", ""]), null, 0);
               await page.goto(suite.server.baseUrl + "new");
               await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("");

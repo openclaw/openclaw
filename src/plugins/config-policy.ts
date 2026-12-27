@@ -3,7 +3,6 @@ import type { PackEntryIdHints } from "./package-entry-resolution.js";
 
 export { normalizePluginsConfigWithResolverCore as normalizePluginsConfigWithResolver } from "./config-normalization-shared.js";
 
-/** Keep a configured released spelling only for the entry that declared its runtime file. */
 export function configuredPackEntryId(
   candidate: PackEntryIdHints & { effectivePluginId?: string },
   config: NormalizedPluginsConfig,

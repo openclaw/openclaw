@@ -11,6 +11,7 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import {
+  hasIncompleteRecording,
   normalizeRpcAttachmentsToChatAttachments,
   type RpcAttachmentInput,
 } from "./attachment-normalize.js";
@@ -40,7 +41,10 @@ export function resolveSessionCreateInitialTurn(params: {
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
     params.attachments as RpcAttachmentInput[] | undefined,
   );
-  if (params.attachments?.length && !message && normalizedAttachments.length === 0) {
+  if (
+    hasIncompleteRecording(normalizedAttachments) ||
+    (params.attachments?.length && !message && normalizedAttachments.length === 0)
+  ) {
     return null;
   }
   const attachments = normalizedAttachments.length ? normalizedAttachments : undefined;
@@ -48,7 +52,6 @@ export function resolveSessionCreateInitialTurn(params: {
     attachments,
     hasInitialTurn: message !== undefined || attachments !== undefined,
     message,
-    // Agent-authored widget prompts never become commands or directives, matching chat.send.
     widgetPrompt: params.widgetPrompt === true ? (true as const) : undefined,
   };
 }
@@ -73,8 +76,6 @@ export async function dispatchSessionCreateInitialTurn(
 ): Promise<void> {
   const { opening, session, initialTurn, request } = params;
   if (!session.isNew) {
-    // Creation admitted a new row; an adopted row gets the turn chat.send would: the run-start
-    // admission (agent allowlist and required sandbox) of the request authorizer.
     const admission = await resolveSessionMutationAuthorizationAsync({
       client: options.client,
       context: options.context,
@@ -109,7 +110,6 @@ export async function dispatchSessionCreateInitialTurn(
     undefined,
   );
   params.assertCurrent();
-  // The run owns its writer and memory admission beyond the creation request's lifetime.
   await runWithoutOwnedSessionTranscriptWrites(() =>
     runWithoutSessionActorStorage(async () => {
       if (opening.internalInput) {
@@ -134,7 +134,6 @@ export function isFreshChatSendStarted(params: { cached?: boolean; payload: unkn
   return status === "started";
 }
 
-/** Validate the initial turn against the same child identity used by creation. */
 export async function validateSessionCreateInitialMentions(params: {
   client: GatewayClient | null;
   context: GatewayRequestContext;

@@ -101,6 +101,58 @@ it("preserves plugin rowids, views, and triggers as well as declared values", ()
   expect(check()).toEqual({ warnings: [] });
 });
 
+it("reports a virtual table it cannot read and still checks every other table", () => {
+  using database = new DatabaseSync(":memory:");
+  database.enableDefensive(false);
+  database.exec(`
+    CREATE TABLE notes (value TEXT);
+    INSERT INTO notes VALUES ('kept');
+    CREATE TABLE chunks_vec_chunks (id INTEGER PRIMARY KEY, vectors BLOB);
+    INSERT INTO chunks_vec_chunks VALUES (1, x'00ff2a');
+    CREATE VIRTUAL TABLE search USING fts5(value);
+    INSERT INTO search VALUES ('kept');
+    PRAGMA writable_schema = ON;
+    INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql)
+    VALUES ('table', 'chunks_vec', 'chunks_vec', 0,
+      'CREATE VIRTUAL TABLE chunks_vec USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[4])');
+    PRAGMA writable_schema = RESET;
+  `);
+  expect(() => database.prepare("SELECT * FROM chunks_vec")).toThrow("no such module: vec0");
+  const original = captureOpenClawMigrationWitness(database);
+  const check = () =>
+    assertOpenClawMigrationWitnessPreserved(original, captureOpenClawMigrationWitness(database));
+  expect(check()).toEqual({ warnings: ["Virtual table contents not checked: chunks_vec"] });
+  for (const mutation of [
+    "UPDATE notes SET value = 'changed'",
+    "DROP TABLE notes",
+    "UPDATE chunks_vec_chunks SET vectors = x'00'",
+    "DROP TABLE chunks_vec_chunks",
+    "UPDATE search SET value = 'changed'",
+    "PRAGMA writable_schema = ON; DELETE FROM sqlite_schema WHERE name = 'chunks_vec'",
+  ]) {
+    database.exec(`SAVEPOINT changed; ${mutation}`);
+    expect(check, mutation).toThrow(/changed or lost/);
+    database.exec("ROLLBACK TO changed; RELEASE changed");
+  }
+  expect(check().warnings).toHaveLength(1);
+  for (const [unreadable, message] of [
+    [
+      'CREATE TABLE "no such module: vec0" (rowid TEXT, _rowid_ TEXT, oid TEXT)',
+      "cannot inspect implicit row identity: no such module: vec0",
+    ],
+    [
+      `PRAGMA writable_schema = ON;
+       UPDATE sqlite_schema SET sql = replace(sql, 'vec0', 'csv') WHERE name = 'chunks_vec';
+       PRAGMA writable_schema = RESET`,
+      "no such module: csv",
+    ],
+  ] as const) {
+    database.exec(`SAVEPOINT unreadable; ${unreadable}`);
+    expect(check).toThrow(message);
+    database.exec("ROLLBACK TO unreadable; RELEASE unreadable");
+  }
+});
+
 it("excludes only the agent media repair completion row from retained metadata", () => {
   using database = new DatabaseSync(":memory:");
   database.exec(OPENCLAW_AGENT_SCHEMA_V24_SQL);
@@ -199,7 +251,6 @@ it("binds semantic preservation to original backups across a partial migration a
       await maintenance!.run(async () => {
         const scope = getOpenClawDatabaseMaintenanceScope()!;
         const capture = async (runId: string) => {
-          // Registry assertions reopen this handle; drain its WAL maintenance before raw capture.
           await closeOpenClawStateDatabaseAsync();
           const captured = await captureUpdateRecoveryBaseline({
             runId,
@@ -297,7 +348,6 @@ it("binds semantic preservation to original backups across a partial migration a
         await expect(
           inspect(candidate, { ...original, manifestSha256: candidate.manifestSha256 }),
         ).rejects.toThrow(/manifest changed/);
-        // Loss in a newly sealed candidate must still fail against the first originals.
         {
           using db = new DatabaseSync(plugin);
           db.exec("DELETE FROM payload");
@@ -315,7 +365,6 @@ it("binds semantic preservation to original backups across a partial migration a
         await expect(
           inspect({ ...candidate, manifestSha256: sha256(corruptManifest) }),
         ).rejects.toThrow(/integrity_check/);
-        // An unreadable or substituted original payload cannot become a fresh baseline.
         const manifest = parseUpdateRecoveryBackupManifest(originalBytes.toString("utf8"));
         const payload = capturedPayload(manifest, external);
         await fs.writeFile(path.join(original.directory, payload.archivePath), "corrupt");

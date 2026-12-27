@@ -1,11 +1,20 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
+import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import type { QaParitySuiteSummary } from "./agentic-parity-report.js";
+import { runQaParityReportCommand } from "./cli-report.runtime.js";
 import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
+import { captureRuntimeParityCell } from "./runtime-parity.js";
 import type {
   RuntimeParityCell,
   RuntimeParityResult,
   RuntimeParityToolCall,
 } from "./runtime-parity.types.js";
+import { createTempDirHarness } from "./temp-dir.test-helper.js";
 import {
   buildTokenEfficiencyReport,
   renderTokenEfficiencyMarkdownReport,
@@ -39,7 +48,10 @@ function makeCell(
     usage: cellUsage,
     wallClockMs: 10,
     bootStateLines: [],
-    ...(turns ? { cacheDiagnostics: buildRuntimeParityCacheDiagnostics(turns) } : {}),
+    cacheDiagnostics: {
+      ...buildRuntimeParityCacheDiagnostics(turns ?? []),
+      evidenceComplete: true,
+    },
   };
 }
 
@@ -103,6 +115,7 @@ describe("token efficiency report", () => {
 
     const report = liveReport("first-hour-cache-miss", openclaw, codex);
 
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.pass).toBe(false);
     expect(report.rows[0]).toMatchObject({
       classification: "regression",
@@ -135,7 +148,7 @@ describe("token efficiency report", () => {
       makeCell(usage(10, 5, 135, 100)),
     );
 
-    expect(report.pass).toBe(false);
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.rows[0]).toMatchObject({
       classification: "regression",
       flagged: true,
@@ -153,6 +166,7 @@ describe("token efficiency report", () => {
 
     const report = liveReport("incomplete-cache-write-telemetry", makeCell(), codex);
 
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.pass).toBe(false);
     expect(report.rows[0]?.codex).toMatchObject({
       cacheReadTokens: 100,
@@ -189,7 +203,7 @@ describe("token efficiency report", () => {
     ({ name, cell, misses, unmeasured, markdown }) => {
       const report = liveReport(name, makeCell(), cell);
       if (name === "partial-warm-telemetry") {
-        expect(report.pass).toBe(true);
+        expect(report.costDiagnosticPass).toBe(true);
       }
       expect(report).toMatchObject({
         rows: [{ codex: { cacheMisses: misses, unmeasuredPostWarmTurns: unmeasured } }],
@@ -219,6 +233,7 @@ describe("token efficiency report", () => {
     ],
   ] as const)("rejects %s live token usage", (name, openclaw, codex, failures) => {
     const report = liveReport(name, makeCell(openclaw), makeCell(codex));
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.pass).toBe(false);
     expect(report.rows).toEqual([]);
     expect(report.aggregate).toMatchObject({
@@ -282,11 +297,12 @@ describe("token efficiency report", () => {
   it("keeps completed measurements but fails a live report with an incomplete pair", () => {
     const cell = makeCell(usage(100, 20, 120, 0, 0));
     const summary = makeSummary([makeRuntimeParity("completed", cell, cell)]);
-    expect(buildTokenEfficiencyReport({ summary }).pass).toBe(true);
+    expect(buildTokenEfficiencyReport({ summary }).costDiagnosticPass).toBe(true);
 
     summary.scenarios.push({ name: "incomplete", status: "fail" });
     const report = buildTokenEfficiencyReport({ summary });
     expect(report.rows.map((row) => row.scenarioId)).toEqual(["completed"]);
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.pass).toBe(false);
     expect(report.failures).toEqual(["incomplete: runtime parity capture missing"]);
   });
@@ -310,6 +326,7 @@ describe("token efficiency report", () => {
           ]),
         });
 
+        expect(report.costDiagnosticPass).toBe(false);
         expect(report.pass).toBe(false);
         expect(report.rows.map((row) => row.scenarioId)).toEqual(["successful"]);
         expect(report.aggregate).toMatchObject({
@@ -380,4 +397,344 @@ describe("token efficiency report", () => {
     expect(markdown).toContain("| codex-regression | live-usage |");
     expect(markdown).toContain("| +30.0% | regression | yes |");
   });
+});
+
+const cacheDirs = createTempDirHarness();
+afterAll(() => cacheDirs.cleanup());
+
+function assistant(cacheRead: number, cacheWrite = 0, extra = {}) {
+  return {
+    type: "message",
+    message: {
+      role: "assistant",
+      provider: "openai",
+      model: "model-a",
+      content: "done",
+      usage: {
+        input: 100 - cacheRead - cacheWrite,
+        output: 5,
+        totalTokens: 105,
+        cacheRead,
+        cacheWrite,
+      },
+      ...extra,
+    },
+  };
+}
+
+async function captureSessions(
+  sessions: Array<{
+    id: string;
+    events: Array<{ message?: Record<string, unknown>; [key: string]: unknown }>;
+  }>,
+  selected?: string[],
+  runtime: RuntimeParityCell["runtime"] = "openclaw",
+) {
+  const tempRoot = await cacheDirs.makeTempDir("transcript-cache-");
+  onTestFinished(() => closeQaRuntimeStores(tempRoot));
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(tempRoot, "state") };
+  const storePath = resolveStorePath(undefined, { agentId: "qa", env });
+  for (const { id, events } of sessions) {
+    const scope = { agentId: "qa", env, storePath, sessionId: id, sessionKey: `agent:qa:${id}` };
+    await upsertSessionEntry({ ...scope, entry: { sessionId: id, updatedAt: 1 } });
+    for (const [index, event] of events.entries()) {
+      if (event.type === "message" && event.message) {
+        await appendSessionTranscriptMessageByIdentity({
+          ...scope,
+          eventId: `${id}-${index}`,
+          now: index + 1,
+          message: event.message,
+        });
+      } else {
+        await appendSqliteSessionTranscriptEventForTest({
+          ...scope,
+          event: {
+            id: `${id}-${index}`,
+            parentId: index ? `${id}-${index - 1}` : null,
+            timestamp: new Date(index + 1).toISOString(),
+            ...event,
+          },
+        });
+      }
+    }
+  }
+  return captureRuntimeParityCell({
+    runtime,
+    runtimeSelection: "configured",
+    gateway: { tempRoot },
+    scenarioResult: {
+      status: "pass",
+      runtimeParitySessionKeys: (selected ?? sessions.map((s) => s.id)).map(
+        (id) => `agent:qa:${id}`,
+      ),
+    },
+    wallClockMs: 1,
+  });
+}
+
+it("keeps the 15-versus-105 cost difference diagnostic at the reporter entrypoint", async () => {
+  const result = makeRuntimeParity(
+    "independent-cache-states",
+    makeCell(usage(10, 5, 105, 90, 0)),
+    makeCell(usage(100, 5, 105, 0, 0)),
+  );
+  const summary = makeSummary([result]);
+  const report = buildTokenEfficiencyReport({ summary });
+  expect(report.rows[0]).toMatchObject({
+    deltaPercent: 600,
+    openclaw: { processedTokens: 15 },
+    codex: { processedTokens: 105 },
+  });
+  const dir = await cacheDirs.makeTempDir("cache-verdict-");
+  await fs.writeFile(
+    path.join(dir, "summary.json"),
+    JSON.stringify({ ...summary, run: { ...summary.run, status: "completed" } }),
+  );
+  const exitCode = process.exitCode;
+  try {
+    process.exitCode = 0;
+    await runQaParityReportCommand({
+      repoRoot: dir,
+      runtimeAxis: true,
+      tokenEfficiency: true,
+      summary: "summary.json",
+      outputDir: "report",
+    });
+    expect(process.exitCode).toBe(0);
+    expect(report).toMatchObject({ pass: true, costDiagnosticPass: false });
+  } finally {
+    process.exitCode = exitCode;
+  }
+});
+
+it("keeps session and model warmth separate without forgetting a returning model", async () => {
+  const cell = await captureSessions([
+    { id: "a", events: [assistant(90), assistant(0, 90, { model: "model-b" }), assistant(0, 90)] },
+    { id: "b", events: [assistant(0, 90)] },
+  ]);
+  expect(cell.cacheDiagnostics).toMatchObject({
+    evidenceComplete: true,
+    cacheMisses: [{ turn: 3, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+  });
+});
+
+it.each(["embedded", "codex"])(
+  "resets warmth only at a committed %s compaction boundary",
+  async (runtime) => {
+    const boundary =
+      runtime === "embedded"
+        ? {
+            type: "compaction",
+            summary: "retained checkpoint",
+            firstKeptEntryId: "s-1",
+            tokensBefore: 200,
+          }
+        : {
+            type: "message",
+            message: {
+              role: "custom",
+              customType: "openclaw.context-compaction",
+              content: "Context compacted",
+              details: {
+                kind: "context_compaction",
+                backend: "codex-app-server",
+                threadId: "thread",
+                turnId: "turn",
+                itemId: "compaction",
+              },
+            },
+          };
+    const turn = (cacheRead: number, cacheWrite: number, turnId: string) =>
+      assistant(
+        cacheRead,
+        cacheWrite,
+        runtime === "codex"
+          ? {
+              __openclaw: {
+                mirrorOrigin: "codex-app-server",
+                mirrorIdentity: `${turnId}:assistant`,
+              },
+            }
+          : {},
+      );
+    const cell = await captureSessions([
+      {
+        id: "s",
+        events: [
+          turn(90, 0, "before-1"),
+          turn(90, 0, "before-2"),
+          boundary,
+          turn(0, 90, "after-1"),
+          turn(0, 90, "after-2"),
+        ],
+      },
+    ]);
+    expect(cell.cacheDiagnostics).toMatchObject({
+      evidenceComplete: true,
+      cacheMisses: [{ turn: 4, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+    });
+    if (runtime === "codex") {
+      const spanning = turn(0, 0, "turn");
+      spanning.message.usage = {
+        input: 500,
+        output: 20,
+        totalTokens: 1420,
+        cacheRead: 900,
+        cacheWrite: 0,
+      };
+      const before = turn(90, 0, "before");
+      const after = turn(0, 0, "after");
+      const events = [before, boundary, spanning, after];
+      const cold = await captureSessions([{ id: "spanning", events }], undefined, "codex");
+      expect(cold.usage).toEqual({
+        inputTokens: 610,
+        outputTokens: 30,
+        totalTokens: 1630,
+        cacheRead: 990,
+        cacheWrite: 0,
+      });
+      expect(liveReport("spanning-turn", makeCell(), cold).pass).toBe(true);
+      expect(cold.cacheDiagnostics).toMatchObject({
+        evidenceComplete: true,
+        cacheHitTurns: 2,
+        cacheTelemetryTurns: 3,
+        cacheMisses: [],
+      });
+      const lost = await captureSessions(
+        [{ id: "spanning", events: [...events, turn(90, 0, "warm"), turn(0, 0, "lost")] }],
+        undefined,
+        "codex",
+      );
+      expect(lost.cacheDiagnostics).toMatchObject({
+        evidenceComplete: true,
+        cacheMisses: [{ turn: 5, inputTokens: 100, cacheRead: 0, cacheWrite: 0 }],
+      });
+      expect(liveReport("post-boundary-loss", makeCell(), lost).pass).toBe(false);
+      const unidentified = await captureSessions(
+        [
+          {
+            id: "spanning",
+            events: [
+              before,
+              boundary,
+              {
+                ...spanning,
+                message: {
+                  ...spanning.message,
+                  __openclaw: { mirrorOrigin: "codex-app-server" },
+                },
+              },
+              after,
+            ],
+          },
+        ],
+        undefined,
+        "codex",
+      );
+      expect(unidentified.usage).toEqual(cold.usage);
+      expect(unidentified.cacheDiagnostics?.evidenceComplete).toBe(false);
+      expect(liveReport("unidentified-turn", makeCell(), unidentified).pass).toBe(false);
+    }
+  },
+);
+
+it("rejects zero-read loss after a warm comparison when a retained checkpoint is replaced", async () => {
+  const checkpoint = (value: string) => ({
+    providerReplay: { type: "openai-responses-retained-compaction", encrypted_content: value },
+  });
+  const cell = await captureSessions([
+    {
+      id: "s",
+      events: [
+        assistant(90, 0, checkpoint("A")),
+        assistant(90, 0, checkpoint("A")),
+        ...["failed", "incomplete", "unknown"].map((status) => ({
+          type: "custom",
+          customType: "provider-compaction-attempt",
+          data: { status, checkpoint: "B" },
+        })),
+        assistant(0, 90, checkpoint("B")),
+      ],
+    },
+  ]);
+  expect(cell.cacheDiagnostics).toMatchObject({
+    evidenceComplete: true,
+    cacheMisses: [{ turn: 3, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+  });
+  expect(liveReport("replaced-checkpoint", cell, makeCell()).pass).toBe(false);
+});
+
+it("fails missing selected transcripts, unknown model identity and incomplete boundaries closed", async () => {
+  const healthy = { id: "healthy", events: [assistant(90), assistant(90)] };
+  const cell = await captureSessions(
+    [healthy, { id: "empty", events: [] }],
+    ["healthy", "empty", "absent"],
+  );
+  expect(cell.usage.totalTokens).toBe(210);
+  expect(cell.finalText).toBe("done");
+  expect(cell.cacheDiagnostics?.evidenceComplete).toBe(false);
+  expect(liveReport("missing", cell, makeCell()).pass).toBe(false);
+  const unknown = await captureSessions([
+    {
+      id: "s",
+      events: [
+        assistant(90),
+        { type: "compaction", summary: "unconfirmed" },
+        assistant(0, 90),
+        assistant(0, 0, { model: undefined }),
+      ],
+    },
+  ]);
+  expect(unknown.cacheDiagnostics).toMatchObject({
+    evidenceComplete: false,
+    cacheMisses: [{ turn: 2, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+  });
+  expect(liveReport("unknown", unknown, makeCell()).pass).toBe(false);
+});
+
+it("keeps partial losses diagnostic without exempting the long-context case from complete loss", () => {
+  const partial = makeCell(
+    usage(40, 10, 210, 160, 0),
+    [],
+    [usage(10, 5, 105, 90, 0), usage(30, 5, 105, 70, 0)],
+  );
+  expect(liveReport("runtime-long-context-cache-stability", makeCell(), partial).pass).toBe(true);
+  const lost = makeCell(
+    usage(20, 10, 210, 90, 90),
+    [],
+    [usage(10, 5, 105, 90, 0), usage(10, 5, 105, 0, 90)],
+  );
+  expect(liveReport("runtime-long-context-cache-stability", makeCell(), lost).pass).toBe(false);
+  expect(liveReport("missing", makeCell(), { ...partial, cacheDiagnostics: undefined }).pass).toBe(
+    false,
+  );
+});
+
+it.each([
+  undefined,
+  { input: -10, output: 5, totalTokens: 95, cacheRead: 100, cacheWrite: 0 },
+  { input: 10, output: 5, totalTokens: "105", cacheRead: 90, cacheWrite: 0 },
+  {
+    input: 10,
+    output: 5,
+    totalTokens: 105,
+    cacheRead: 90,
+    cache_read_tokens: "90",
+    cacheWrite: 0,
+  },
+  {
+    input: 10,
+    output: 5,
+    totalTokens: 105,
+    cacheRead: 90,
+    cacheWrite: 0,
+    usageReport: { state: "unavailable" },
+  },
+])("does not hide missing or incoherent per-turn usage in aggregates: %j", async (rawUsage) => {
+  const cell = await captureSessions([
+    { id: "s", events: [assistant(0, 0, { usage: rawUsage }), assistant(90)] },
+  ]);
+  expect(liveReport("incomplete-usage", cell, makeCell()).pass).toBe(false);
+  expect(cell.cacheDiagnostics?.evidenceComplete).toBe(false);
+  expect(cell.finalText).toBe("done");
 });

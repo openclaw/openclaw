@@ -33,7 +33,6 @@ describe("protection fast path", () => {
   });
 
   it("keeps successive lookups linear instead of rescanning from the start each time", () => {
-    // A fresh scan for each candidate made lookup quadratic.
     const lineCount = 512;
     const body = Array.from({ length: lineCount }, (_, index) => `[read.${index}]`).join("\n");
     const incoming = `\`\`\`toml\n${body}\n\`\`\`\n`;
@@ -44,7 +43,6 @@ describe("protection fast path", () => {
 
     let offset = 0;
     let comparisons = 0;
-    // Observe numeric comparisons without exposing the closure's line index.
     const countedOffset = {
       [Symbol.toPrimitive]() {
         comparisons += 1;
@@ -61,7 +59,6 @@ describe("protection fast path", () => {
   });
 
   it("advances a long newline-free stream in token-sized deltas without rescanning it", () => {
-    // Rescanning partialLine for each small delta made newline-free streams quadratic.
     const state = createProtectionScanState();
     const chunk = "abcdefghij";
     const chunkCount = 512;

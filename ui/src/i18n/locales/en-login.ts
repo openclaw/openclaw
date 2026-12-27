@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Recovery copy follows the lazy login and plugin views; the loader label stays eager.
 const enLogin = {
   connection: {
     help: {
@@ -41,14 +40,14 @@ const enLogin = {
       intro:
         "Run the command yourself on the computer running OpenClaw, or sign in instead. Never share the code: approving it gives this browser administrator access.",
       runOnGatewayHost: "Run on the computer running OpenClaw",
-      reconnecting: "Connection interrupted. Retrying with the same code…",
+      reconnecting: "Couldn’t check for approval. Retrying with the same code.",
       cancelling: "Withdrawing the request on the Gateway…",
       cancelled: "Pairing request withdrawn.",
       cancelFailed:
-        "Could not confirm cancellation. The request may still be approved. Retry cancellation.",
+        "Your pairing request might still be open or already approved. Choose Retry cancellation to try withdrawing it again.",
       retryCancel: "Retry cancellation",
       alreadyApproved:
-        "This browser was already approved. Cancel did not revoke its access. Choose Continue to connect.",
+        "The pairing request was already approved, so Cancel didn’t remove access. Choose Continue to connect.",
       continue: "Continue",
       getCode: "Get a code",
       starting: "Requesting a pairing code…",
@@ -56,13 +55,14 @@ const enLogin = {
         "Keep this page open while you approve the code. Browser codes don’t appear in the pending list in Devices.",
       failure: {
         identityRequired:
-          "This Gateway requires a verified identity. Use its normal identity-aware sign-in instead of browser code pairing.",
-        declined: "This request was declined on the Gateway host.",
-        expired: "This code expired. Pair this browser again for a new one.",
-        busy: "Too many pairing requests right now. Wait a few minutes and try again.",
-        unavailable: "This Gateway could not start pairing. Reload the page and try again.",
-        noIdentity:
-          "This browser could not create its device key. Open this Gateway over HTTPS or localhost.",
+          "This Gateway requires a sign-in that verifies who you are. Ask an admin how to sign in.",
+        declined:
+          "An OpenClaw administrator declined this pairing request. Check with them before choosing Retry.",
+        expired: "This pairing code no longer works. Choose Retry to request another one.",
+        busy: "Too many pairing requests right now. Wait before choosing Retry.",
+        unavailable:
+          "Couldn’t get a pairing code. Choose Retry, or choose Back to sign-in to use a different method.",
+        noIdentity: "This browser couldn’t get ready for pairing. Choose Retry to try again.",
       },
     },
     connection: {
@@ -75,7 +75,7 @@ const enLogin = {
     failure: {
       rawError: "Show details",
       busy: {
-        title: "Gateway busy, retrying…",
+        title: "Gateway is busy",
         summary:
           "Couldn’t connect because the Gateway is busy. This page will retry automatically.",
         countdown: "Retrying in {seconds}s…",
@@ -83,16 +83,19 @@ const enLogin = {
       },
       profileUnavailable: {
         title: "Couldn’t verify your account",
-        summary: "Couldn’t verify your account. Try again shortly.",
-        stepRetry: "Retry shortly.",
-        stepAdmin: "If this continues, ask an admin to check your account access.",
+        summary: "OpenClaw can’t connect this browser until it verifies your account.",
+        stepRetry: "Wait a moment, then choose Connect.",
+        stepAdmin:
+          "If you still can’t connect, ask a Gateway admin to check what’s blocking account verification.",
       },
       verifiedUserRequired: {
         title: "Verified identity required",
-        summary: "Couldn’t verify your identity. Device and setup tokens don’t identify a person.",
-        stepIdentity: "Sign in through the trusted proxy or Tailscale to verify your identity.",
+        summary:
+          "This Gateway requires a verified sign-in for this connection. Device and setup tokens don’t identify a person.",
+        stepIdentity:
+          "Open OpenClaw through your sign-in proxy or Tailscale Serve, if your Gateway is set up for it.",
         stepSharedSecret:
-          "For trusted local admin access, use the shared Gateway token or password.",
+          "If you’re authorized to administer this Gateway and it accepts a shared token or password, open Change, enter it in Gateway secret, and choose Connect.",
       },
       accessDenied: {
         title: "No access to this Gateway",
@@ -108,20 +111,25 @@ const enLogin = {
         passwordTitle: "This Gateway expects its password",
         summary: "Couldn’t connect to {host}. Enter its token or password to continue.",
         stepPaste:
-          "On the computer running OpenClaw, run openclaw gateway auth-token --show. Paste its token into Gateway secret.",
+          "If you manage this Gateway and it uses a token, run openclaw gateway auth-token --show in an interactive terminal on its computer. Paste the token into Gateway secret.",
         stepProfile:
           "Example for the work profile: openclaw --profile work gateway auth-token --show",
         stepPassword: "Type the configured Gateway password into Gateway secret.",
         stepGenerate:
-          "If no token is configured, run openclaw doctor --generate-gateway-token on the gateway host.",
+          "If you manage this Gateway, generate a token only after confirming it uses token mode and has no token configured. Run openclaw doctor --generate-gateway-token on its computer. If Doctor configures a token, restart the Gateway and run the token lookup again.",
         stepConnect: "Click Connect again after updating the Gateway secret.",
+      },
+      deviceTokenRepair: {
+        staleTitle: "The Gateway secret changed",
+        legacyTitle: "This browser’s pairing is out of date",
+        summary: "Pair this browser again to reconnect.",
       },
       authFailed: {
         title: "Gateway secret rejected",
         summary:
           "Couldn’t connect with this token or password. Check that it belongs to this Gateway and try again.",
         stepDashboard:
-          "On the computer running OpenClaw, run openclaw dashboard --no-open for a fresh link, or openclaw gateway auth-token --show to recover the token.",
+          "If you manage this Gateway, run openclaw dashboard --no-open on its computer. OpenClaw tries to copy a one-time pairing link. If this Gateway uses a token, you can instead run openclaw gateway auth-token --show there in an interactive terminal.",
         stepReplace: "Replace the Gateway secret with the token for this Gateway URL.",
       },
       bootstrapInvalid: {
@@ -134,11 +142,12 @@ const enLogin = {
           "If the browser or clipboard is unavailable, run openclaw dashboard --json --browser-only on the computer running OpenClaw and open its browserUrl in this browser.",
       },
       trustedProxy: {
-        title: "Proxy authentication required",
-        summary: "Couldn’t verify your proxy sign-in. Sign in through the proxy to continue.",
+        title: "Proxy sign-in failed",
+        summary:
+          "The Gateway didn’t accept this connection. If you’re already using the sign-in proxy or need its address, ask an admin for help.",
         stepSignIn: "Open OpenClaw through the sign-in proxy, not the Gateway directly.",
         stepHeaders:
-          "Ask an admin to check identity headers, required-header forwarding on WebSocket upgrade requests, and your account access.",
+          "Ask an admin to check your account access and whether the Gateway trusts the proxy. The proxy must forward the identity header and any other required headers on WebSocket upgrade requests.",
         stepNoToken: "A Gateway token cannot replace proxy authentication.",
       },
       rateLimited: {
@@ -146,9 +155,9 @@ const enLogin = {
         summary:
           "Couldn’t sign in because there were too many failed attempts. Wait before trying again.",
         stepStop: "Stop retrying from this tab for a moment.",
-        stepWait: "Wait a few minutes, then reconnect with the correct token or password.",
+        stepWait: "After waiting, choose Connect to try again.",
         stepCheckClients:
-          "On a shared computer, check whether other clients are retrying with the wrong token or password.",
+          "If you manage other apps or devices that connect to this Gateway, check whether they’re also failing to sign in.",
       },
       pairing: {
         title: "Approve this browser",
@@ -157,7 +166,7 @@ const enLogin = {
         metadataTitle: "Re-approve this browser",
         restoreTitle: "Approve this browser again",
         restoreSummary:
-          "Couldn’t connect to {host} because this browser’s {role} access is no longer active. The request asks for the same access it had before, nothing new. Approve it on the computer running OpenClaw.",
+          "This browser’s {role} access to {host} isn’t active. The request doesn’t add access. Have someone with device approval access approve it on the computer running OpenClaw.",
         roleSummary:
           "Couldn’t connect to {host} because this browser is asking for the {role} role, which it doesn’t have yet. Approve the request on the computer running OpenClaw.",
         scopeSummary:
@@ -167,8 +176,9 @@ const enLogin = {
         upgradeSummary:
           "Couldn’t connect to {host} with the requested access. Approve the new request on the computer running OpenClaw.",
         stepDashboard:
-          "For a one-time link, run openclaw dashboard on the computer running OpenClaw and open the link in this browser.",
-        stepProfile: "Example for the work profile: openclaw --profile work {approve}",
+          "If you manage this Gateway and intend to give this browser admin access, run openclaw dashboard on the computer running OpenClaw. Open the one-time link in this browser.",
+        stepProfile:
+          "If the Gateway uses a named profile, use that profile. For example: openclaw --profile work {approve}",
         stepLatest:
           "This previews the newest request. Run the printed approval command only if the device matches this browser.",
         stepReconnect: "Once approved, choose Connect.",
@@ -179,7 +189,7 @@ const enLogin = {
           "Couldn’t connect because this browser’s access request was declined. Automatic retries have stopped. You can request approval again.",
         expiredTitle: "Access request expired",
         expiredSummary:
-          "Couldn’t connect because this browser’s access request expired. Request approval again to continue.",
+          "Couldn’t connect because this browser’s access request expired. Choose Request again to try connecting.",
         requestAgain: "Request again",
       },
       browserBlocked: {
@@ -188,43 +198,50 @@ const enLogin = {
           "Check the Gateway URL. If the Gateway uses HTTPS, use its wss:// address. If the address is already correct, open Show details.",
       },
       insecure: {
-        title: "Secure browser context required",
-        summary:
-          "Couldn’t connect over HTTP because this browser needs a secure page to identify itself.",
+        title: "Secure access requirements",
+        pluginTitle: "This plugin needs a secure page",
+        summary: "Couldn’t connect because the Gateway requires this browser to identify itself.",
         stepHttps:
-          "Use HTTPS/Tailscale Serve, or open http://127.0.0.1:18789 on the computer running OpenClaw.",
+          "If this page isn’t secure, use the Control UI’s HTTPS address (for example, through Tailscale Serve) or, on the computer running OpenClaw, this Gateway’s loopback address (localhost).",
         stepAvoidDisable:
-          "Don’t use a remote HTTP URL. A token or password can’t replace browser device identity.",
+          "Changing the Gateway secret won’t help this browser identify itself. Use HTTPS instead of a remote HTTP address.",
+      },
+      remotePluginFrame: {
+        title: "Not available over remote access",
+        summary:
+          "This plugin page opens in an isolated frame that OpenClaw ID remote access can’t carry. Open it from the Gateway’s own address instead.",
       },
       origin: {
-        title: "Browser origin not allowed",
+        title: "Page address not allowed",
         summary:
           "Couldn’t connect because this page’s address isn’t allowed. Ask an admin to allow it.",
-        stepAllowedOrigins: "Add this browser origin to gateway.controlUi.allowedOrigins.",
-        stepFullOrigin: "Use full origins such as http://localhost:5173, not wildcard patterns.",
-        stepRestart: "Once the allowed origins change takes effect, choose Connect.",
+        stepAllowedOrigins:
+          "If this is the right address, ask a Gateway admin to check Web App Allowed Origins (gateway.controlUi.allowedOrigins).",
+        stepFullOrigin:
+          "Use the scheme and host, plus the port if needed (for example, http://localhost:5173). Don’t include a path or wildcard.",
+        stepRestart: "Once the admin confirms the change is active, choose Connect.",
       },
       protocol: {
-        title: "Protocol mismatch",
+        title: "Incompatible versions",
         summary:
-          "Couldn’t connect because this page and the Gateway use different versions. Reopen OpenClaw.",
+          "Couldn’t connect because this page and the Gateway use incompatible versions. Choose Refresh page or reopen OpenClaw.",
         refresh: "Refresh page",
         stepDashboard:
-          "Reopen OpenClaw with openclaw dashboard so the web app and Gateway come from the same install.",
+          "If you manage this Gateway, run openclaw dashboard on the computer running OpenClaw to reopen its Control UI.",
         stepDevUi:
-          "If using pnpm ui:dev, rebuild or restart the dev UI against the current checkout.",
+          "If you use pnpm ui:dev, restart it from a checkout that matches the Gateway’s version, then reload the page.",
         stepRestart:
-          "Restart the Gateway after updating OpenClaw so it serves the current protocol.",
+          "If you manage the Gateway and haven’t restarted it since updating OpenClaw, restart it now.",
       },
       network: {
-        title: "Gateway unreachable",
-        summary:
-          "Couldn’t reach {host}. Check the URL and connection before trying another token or password.",
-        stepGateway: "Confirm the Gateway is running with openclaw status or openclaw gateway run.",
+        title: "Gateway connection failed",
+        summary: "Couldn’t connect to {host}. Check the Gateway URL and your network connection.",
+        stepGateway:
+          "If you manage the Gateway, run openclaw status on the computer running OpenClaw. If you normally run the Gateway in a terminal and it’s stopped, start it with openclaw gateway run.",
         stepUrl:
-          "Check the Gateway URL and use wss:// when the Gateway is behind HTTPS/Tailscale Serve.",
+          "If you reach this Gateway over HTTPS, including through Tailscale Serve, use its wss:// address in Gateway URL.",
         stepDashboard:
-          "Run openclaw dashboard --no-open on the computer running OpenClaw for the current URL and sign-in details.",
+          "If you manage the Gateway, run openclaw dashboard --no-open on the computer running OpenClaw. On success, it prints the local Control UI address and tries to copy a one-time pairing link.",
       },
     },
   },

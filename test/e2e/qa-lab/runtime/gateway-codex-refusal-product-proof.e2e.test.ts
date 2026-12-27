@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, onTestFailed } from "vitest";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../../src/shared/provider-refusal-notice.test-support.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../../src/state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../../../../src/test-utils/bundled-plugin-public-surface.js";
@@ -55,7 +56,7 @@ it.each(["bio", "cyber", "misalignment", "retryable"])(
       ? undefined
       : paused
         ? "Your request couldn't be completed: Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel)."
-        : `Your request couldn't be completed: The provider refused this request (category: ${failureKind}). Revise the request and try again.`;
+        : `Your request couldn't be completed: ${PROVIDER_REFUSAL_NOTICE}`;
     const { CODEX_APP_SERVER_VERSION } = await loadBundledPluginFacade<{
       CODEX_APP_SERVER_VERSION: string;
     }>({ pluginId: "codex", artifactBasename: "test-api.js" });
@@ -73,7 +74,6 @@ it.each(["bio", "cyber", "misalignment", "retryable"])(
         OPENCLAW_QA_CODEX_APP_SERVER_VERSION: CODEX_APP_SERVER_VERSION,
         OPENCLAW_QA_CODEX_FAILURE_KIND: failureKind,
         OPENCLAW_SKIP_PROVIDERS: undefined,
-        // Native task admission needs the configured owner published by full Gateway startup.
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
       },
       config: {

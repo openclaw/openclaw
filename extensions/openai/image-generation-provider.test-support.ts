@@ -1,4 +1,3 @@
-// Synthetic auth and endpoint configuration for OpenAI image provider tests.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 

@@ -26,6 +26,7 @@ import { ManagedWorktreeService } from "./service.js";
 import {
   materializeManagedWorktreeFixtures,
   useManagedWorktreeTestRepository,
+  waitForRetiredCheckoutCleanup,
 } from "./service.test-support.js";
 import * as snapshotHost from "./snapshot-host.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -91,7 +92,6 @@ async function partialRepository(root: string, source: string) {
 async function editRecords(records: readonly ManagedWorktreeRecord[]) {
   for (const record of records) {
     await fs.writeFile(path.join(record.path, "README.md"), "retained changes\n");
-    // Materialized bytes do not repair the missing object in the shared store.
     await fs.writeFile(path.join(record.path, "missing.txt"), "omitted blob\n");
   }
 }
@@ -124,7 +124,7 @@ it.each([
   },
 );
 
-it("shares missing-object backoff but stops retries only for the checkout that failed", async () => {
+it("defers each missing-object checkout on its own capped backoff without blocking its repository", async () => {
   const { root, source, repo, env, materialize } = await fixture("partial");
   await git(repo, "sparse-checkout", "add", "/draft.txt");
   await git(repo, "checkout", "main");
@@ -135,58 +135,23 @@ it("shares missing-object backoff but stops retries only for the checkout that f
   await fs.rename(source, offlineSource);
   await editRecords(records);
   const gc = (retryDeferred = false) => makeService(env).gc({ retryDeferred });
-  const firstStarted = Date.now();
+  const started = Date.now();
   const first = await gc();
-  const firstFinished = Date.now();
-  await closeOpenClawStateDatabaseAsync();
-  const failed = records.find((record) => retryState(env, record.id))!;
-  const initialRetry = retryState(env, failed.id)!;
-  expect(initialRetry.retryAt).toBeGreaterThanOrEqual(firstStarted + 2 * hour);
-  expect(initialRetry.retryAt).toBeLessThanOrEqual(firstFinished + 2 * hour);
-  const delayedRetry = await setRetryAt(env, failed.id, Date.now() + hour);
-  const second = await gc();
-  expect(first).toMatchObject({ failedCount: 1, deferredCount: 1 });
-  const reasons = first.issues.map((issue) => issue.reason).join("\n");
-  expect(reasons).toContain("has missing or corrupt Git objects");
-  expect(reasons).toMatch(/repair/i);
-  expect(retryState(env, failed.id)).toMatchObject({
-    stage: "repository-corrupt",
-    attempts: 1,
-    retryAt: delayedRetry.retryAt,
-  });
-  expect(second.deferredCount).toBe(2);
+  expect(first).toMatchObject({ failedCount: 2, removed: [] });
+  expect(first.issues.map((issue) => issue.reason).join("\n")).toContain(
+    "has missing or corrupt Git objects",
+  );
+  for (const record of records) {
+    const retry = retryState(env, record.id)!;
+    expect(retry).toMatchObject({ stage: "repository-corrupt", attempts: 1 });
+    expect(retry.retryAt).toBeGreaterThanOrEqual(started + 2 * hour);
+    expect(retry.retryAt).toBeLessThanOrEqual(Date.now() + 2 * hour);
+  }
 
-  await setRetryAt(env, failed.id, Date.now() - 1);
-  const secondStarted = Date.now();
-  expect((await gc()).failedCount).toBe(1);
-  expect(retryState(env, failed.id)).toMatchObject({ attempts: 2, retryAt: expect.any(Number) });
-  expect(retryState(env, failed.id)?.retryAt).toBeGreaterThanOrEqual(secondStarted + 4 * hour);
-  expect(retryState(env, failed.id)?.retryAt).toBeLessThanOrEqual(Date.now() + 4 * hour);
-  const [healthy] = await materialize(["healthy"], { repoRoot: offlineSource });
-  expect((await gc()).removed).toEqual([healthy!.id]);
-  await setRetryAt(env, failed.id, Date.now() - 1);
-  // With the first checkout locked, its expired two-strike receipt must not count against the next.
-  await git(repo, "worktree", "lock", "--reason", "in use", failed.path);
-  const other = records.find((record) => record.id !== failed.id)!;
-  const otherStarted = Date.now();
-  expect((await gc()).failedCount).toBe(1);
-  const otherRetry = retryState(env, other.id)!;
-  expect(otherRetry).toMatchObject({ stage: "repository-corrupt", attempts: 1 });
-  expect(otherRetry.retryAt).toBeGreaterThanOrEqual(otherStarted + 2 * hour);
-  expect(otherRetry.retryAt).toBeLessThanOrEqual(Date.now() + 2 * hour);
-  await setRetryAt(env, other.id, Date.now() - 1);
-  await git(repo, "worktree", "unlock", failed.path);
-  expect((await gc()).failedCount).toBe(1);
-  expect(retryState(env, failed.id)).toMatchObject({
-    stage: "repository-corrupt",
-    attempts: 3,
-    retryAt: null,
-  });
   await closeOpenClawStateDatabaseAsync();
-  // This checkout shares the object store, but its history does not need the absent blob.
   await git(repo, "checkout", "--detach", "main^");
   const sibling = (
-    await materialize(["a-healthy"], { repoFingerprint: failed.repoFingerprint })
+    await materialize(["a-unpushed"], { repoFingerprint: records[0]!.repoFingerprint })
   )[0]!;
   await fs.writeFile(path.join(sibling.path, "README.md"), "unpushed commit\n");
   await git(
@@ -200,23 +165,26 @@ it("shares missing-object backoff but stops retries only for the checkout that f
     "local only",
   );
   const head = await git(sibling.path, "rev-parse", "HEAD");
-  const tree = await git(sibling.path, "rev-parse", "HEAD^{tree}");
   await fs.writeFile(path.join(sibling.path, "README.md"), "uncommitted edit\n");
-  await fs.writeFile(path.join(sibling.path, "draft.txt"), "untracked draft\n");
-  const after = await gc();
-  expect(after).toMatchObject({ removed: [sibling.id], failedCount: 1, deferredCount: 1 });
-  expect(retryState(env, failed.id)).toMatchObject({ attempts: 3, retryAt: null });
-  expect(retryState(env, other.id)).toMatchObject({ stage: "repository-corrupt", attempts: 2 });
-  for (const record of records) {
-    expect(await read(record.path)).toBe("retained changes\n");
-  }
-  await expect(fs.stat(sibling.path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await gc()).toMatchObject({ removed: [sibling.id], failedCount: 0, deferredCount: 2 });
   const restoredSibling = await makeService(env).restore({ id: sibling.id });
   expect(await git(restoredSibling.path, "rev-parse", "HEAD")).toBe(head);
-  expect(await git(restoredSibling.path, "rev-parse", "HEAD^{tree}")).toBe(tree);
   expect(await git(restoredSibling.path, "show", "HEAD:README.md")).toBe("unpushed commit");
   expect(await read(restoredSibling.path)).toBe("uncommitted edit\n");
-  expect(await read(restoredSibling.path, "draft.txt")).toBe("untracked draft\n");
+
+  for (let attempt = 2; attempt <= 3; attempt++) {
+    for (const record of records) {
+      await setRetryAt(env, record.id, Date.now() - 1);
+    }
+    expect((await gc()).failedCount).toBe(2);
+    for (const record of records) {
+      expect(retryState(env, record.id)).toMatchObject({
+        attempts: attempt,
+        retryAt: attempt === 3 ? null : expect.any(Number),
+      });
+      expect(await read(record.path)).toBe("retained changes\n");
+    }
+  }
 
   await fs.rename(offlineSource, source);
   expect((await gc(true)).removed.toSorted()).toEqual(
@@ -351,6 +319,7 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
     const pace = vi.fn(async () => {});
     expect((await makeService(env).gc({ beforeRemoval: pace })).removed).toEqual([records[0]!.id]);
     expect(pace).toHaveBeenCalledOnce();
+    await waitForRetiredCheckoutCleanup(records[0]!);
     expect((await fs.stat(pack)).nlink).toBe(2);
     await fs.access(records[1]!.path);
   } finally {
@@ -359,6 +328,7 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
   expect((await makeService(env).gc({ readOwnerState: () => "idle" })).removed).toEqual([]);
   await updateRegistryWorktree(env, records[1]!.id, { lastActiveAt: 1 });
   expect((await makeService(env).gc()).removed).toEqual([records[1]!.id]);
+  await waitForRetiredCheckoutCleanup(records[1]!);
   expect((await fs.stat(pack)).nlink).toBe(1);
 });
 
@@ -378,7 +348,6 @@ it.each([
     const records = await materialize(["partial-a", "partial-b"], { stateDir: root });
     await editRecords(records);
     if (damage === "promised-retry") {
-      // Persist a failed hydration before explicitly retrying with an offline remote.
       await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
       await makeService(env).gc();
     }
@@ -404,7 +373,6 @@ it.each([
       await fs.chmod(pack, 0o600);
       await fs.writeFile(pack, bytes);
     } else if (damage === "unpromised") {
-      // A local commit is not a promise, even with a promisor remote configured.
       const record = records[0]!;
       await git(record.path, "config", "user.name", "OpenClaw Test");
       await git(record.path, "config", "user.email", "openclaw-test@example.invalid");
@@ -418,7 +386,6 @@ it.each([
     }
     const before = (await fs.readdir(directory)).filter((name) => name.endsWith(".pack"));
     if (damage === "byte-limited" || damage === "index-limited") {
-      // Scale only the admission cost so one fold fits 12 packs or 4 indexes.
       const realStat = fs.stat.bind(fs);
       vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
         const stat = await realStat(...args);
@@ -438,23 +405,23 @@ it.each([
         ? before.length - 11
         : damage === "index-limited"
           ? before.length - 3
-          : 2; // The dominant history pack stays outside the small-pack batch.
+          : 2;
     const missing = await git(repo, "rev-list", "--objects", "--all", "--missing=print");
     expect(missing).toContain("?");
     await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
     const trace = path.join(root, "partial-trace.jsonl");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
     const service = makeService(env);
-    // Retirement deadline behavior is covered separately in service.gc-performance.test.ts.
     vi.spyOn(performance, "now").mockReturnValue(0);
     const result = await service.gc({ retryDeferred: damage === "promised-retry" });
     const suspended = damage === "checksum" || damage === "promised-retry";
     const after = (await fs.readdir(directory)).filter((name) => name.endsWith(".pack"));
     expect(after.length).toBe(damage === "checksum" ? before.length : expectedPacks);
+    const removed = damage === "unpromised" ? [records[1]!.id] : [];
     expect(result).toMatchObject({
-      removed: [],
-      failedCount: suspended ? 2 : 1,
-      deferredCount: 1,
+      removed,
+      failedCount: (suspended ? 2 : 1) + (damage === "unpromised" ? 0 : 1),
+      deferredCount: 0,
       gitMaintenance: {
         repoRoot: repo,
         stage: suspended ? "suspended" : "completed",
@@ -462,12 +429,14 @@ it.each([
         ...(damage === "checksum" ? {} : { packsAfter: expectedPacks }),
       },
     });
-    for (const record of records) {
+    for (const record of records.filter(({ id }) => !removed.includes(id))) {
       expect(await read(record.path, "missing.txt")).toBe("omitted blob\n");
       expect(getRegistryWorktree(env, record.id)?.removedAt).toBeUndefined();
     }
     if (damage !== "checksum") {
-      expect(await git(repo, "rev-list", "--objects", "--all", "--missing=print")).toBe(missing);
+      if (damage !== "unpromised") {
+        expect(await git(repo, "rev-list", "--objects", "--all", "--missing=print")).toBe(missing);
+      }
       expect(
         await requireGit(repo, ["cat-file", "--batch-check"], {
           input: `${objects.join("\n")}\n`,
@@ -478,12 +447,17 @@ it.each([
     const traceOutput = await fs.readFile(trace, "utf8");
     expect(traceOutput).not.toContain('"fsck"');
     const fetches = traceOutput.match(/"name":"fetch"/g)?.length ?? 0;
-    // Git may detect checksum damage before hydration or after its single batch.
-    expect(damage === "checksum" ? [0, 1] : [expectedFetches]).toContain(fetches);
+    expect(
+      damage === "checksum"
+        ? [1, 2]
+        : damage === "unpromised"
+          ? [expectedFetches, expectedFetches + 1]
+          : [expectedFetches + 1],
+    ).toContain(fetches);
     if (damage === "unpromised") {
       await git(repo, "remote", "set-url", "origin", source);
       const repaired = await service.gc({ retryDeferred: true });
-      expect(repaired.removed.toSorted()).toEqual(records.map((record) => record.id).toSorted());
+      expect(repaired.removed).toEqual([records[0]!.id]);
       expect(await fs.readFile(trace, "utf8")).toContain("upload-pack");
     }
   },

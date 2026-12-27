@@ -12,7 +12,6 @@ import type { WizardPrompter } from "../wizard/prompts.js";
 import { readSetupConfigFileSnapshot, writeWizardConfigFile } from "../wizard/setup.shared.js";
 import { loadSetupInferencePluginGeneration } from "./setup-inference-turn.js";
 
-/** Enable an installed runtime without selecting a model or running inference. */
 export async function setupNativeRuntime(params: {
   agentId: string;
   runtimeId: string;
@@ -34,8 +33,6 @@ export async function setupNativeRuntime(params: {
   }
   const config = snapshot.exists ? snapshot.sourceConfig : {};
   resolveConfiguredAgentId(config, params.agentId);
-  // Only the runtime owner's plugin configuration may change. In particular this
-  // request cannot grant consent itself or change model/runtime defaults.
   const plugins = params.configPatch.plugins;
   const entries = isPlainObject(plugins) ? plugins.entries : undefined;
   if (
@@ -101,7 +98,6 @@ export async function setupNativeRuntime(params: {
       assertCurrent: assertOwnerCurrent,
     });
     assertOwnerCurrent();
-    // Sign-in comes before the enablement write: that write locks cancellation.
     await registration.harness.signIn?.({
       openUrl: async (url) => {
         assertOwnerCurrent();

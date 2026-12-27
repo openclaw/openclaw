@@ -1,4 +1,3 @@
-// MTS declarations preserve the source extension before runner preparation.
 export const scriptModuleEntrypoints = {
   crabboxWrapper: {
     currentModuleUrl: import.meta.url,

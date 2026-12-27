@@ -10,7 +10,6 @@ export type CodexSandboxPolicy =
       excludeSlashTmp: boolean;
     };
 
-/** Bounded, sandboxed argv execution over the existing app-server connection. */
 export type CodexCommandExecParams = {
   command: string[];
   cwd?: string | null;

@@ -47,8 +47,6 @@ describeControlUiE2e("plugin install button progress", () => {
       "plugins.list",
       inventory([...initialInventory.plugins, installed], 1),
     );
-    // Catalog pages come from ClawHub and can settle seconds after the local install.
-    // Hold every follow-up read so only the final install result can settle the card.
     await gateway.deferNext("plugins.catalog.browse");
     await gateway.deferNext("config.get");
     const lists = (await gateway.getRequests("plugins.list")).length;
@@ -96,10 +94,10 @@ describeControlUiE2e("plugin install button progress", () => {
     if (captureUiProof) {
       await page.screenshot({ path: `${evidence}/featured-view-all.png` });
     }
-    // The fresh page has no remembered install. Its local inventory still takes precedence.
     await page.reload();
-    await featured.getByText("Installed", { exact: true }).waitFor();
-    expect(await featured.getByRole("button", { name: /Install/iu }).count()).toBe(0);
+    const calendarCard = results.locator(cards);
+    await calendarCard.getByText("Installed", { exact: true }).waitFor();
+    expect(await calendarCard.getByRole("button", { name: /Install/iu }).count()).toBe(0);
   });
 
   it.each([
@@ -148,7 +146,6 @@ describeControlUiE2e("plugin install button progress", () => {
       if (captureUiProof) {
         await page.screenshot({ path: `${evidence}/after-install.png` });
       }
-      // An installed plugin without its account is not ready: no card may read as Installed.
       await expect.poll(() => signIn.count()).toBe(await cards.count());
       expect(await status.count()).toBe(0);
 
@@ -403,7 +400,6 @@ describeControlUiE2e("plugin install button progress", () => {
         await expectTick();
         await publishInstalled();
         await gateway.deferNext("config.get");
-        // Final success changes actions before the unrelated config refresh can finish.
         await resolveInstall();
         await expectText(page.locator(".plugin-catalog-detail__actions"), "Ask OpenClaw");
         expect(await page.locator(".plugin-install-action__button").count()).toBe(0);

@@ -136,8 +136,6 @@ function resolveGraphActionTarget(
   const currentChannelTarget = currentChannelId?.trim();
   const currentGraphTarget = currentGraphChannelId?.trim();
   if (explicitTarget) {
-    // Current-conversation aliases need the prepared Graph route, including
-    // targets materialized by core before plugin dispatch.
     if (
       currentChatType === "channel" &&
       currentGraphTarget &&
@@ -176,8 +174,6 @@ function resolveMSTeamsActionMessage(
       })
     : (normalizeOptionalString(ctx.params.messageId) ?? "");
   const messageId = resolved == null ? "" : String(resolved).trim();
-  // Graph addresses a channel reply only beneath its thread root. Carry the root for
-  // the current message; never infer one for another explicit message id.
   const currentMessageId = ctx.toolContext?.currentMessageId;
   const threadRootId =
     canUseCurrentMessageId &&
@@ -463,7 +459,6 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount, ProbeMSTeamsRe
             return jsonMSTeamsConversationResult(result.conversationId);
           }
 
-          // Normal message-tool search/member-info use channelId as their conversation filter.
           const graphParams =
             ctx.action === "search" || ctx.action === "member-info"
               ? {
@@ -709,7 +704,6 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount, ProbeMSTeamsRe
             return jsonMSTeamsOkActionResult("renameGroup", result);
           }
 
-          // Return null to fall through to default handler
           return null as never;
         }),
       },
@@ -824,8 +818,6 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount, ProbeMSTeamsRe
           context.MessageThreadId != null
             ? normalizeOptionalString(String(context.MessageThreadId))
             : undefined;
-        // Prefer MessageThreadId (root). ReplyToId fallback is channel-only — DM/group
-        // quote replies must not inherit ambient thread metadata for dedupe.
         const currentThreadTs =
           messageThreadId ?? (isChannel ? normalizeOptionalString(context.ReplyToId) : undefined);
         return {

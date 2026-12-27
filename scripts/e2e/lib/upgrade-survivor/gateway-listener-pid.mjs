@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-// Workers under the same launcher can have private fd tables. Verify the reported
-// Gateway PID against the process tree and the kernel's listeners on the fixture port.
 export function gatewayListenerPid(supervisorPid, port, pid, previousPid) {
   assert(Number.isSafeInteger(pid) && pid > 1, "the serving Gateway must report its PID");
   let ancestor = pid;
@@ -36,7 +34,6 @@ export function gatewayListenerPid(supervisorPid, port, pid, previousPid) {
           sockets.add(socket);
         }
       } catch (error) {
-        // A descriptor can close between listing it and reading its link.
         if (error.code !== "ENOENT") {
           throw error;
         }

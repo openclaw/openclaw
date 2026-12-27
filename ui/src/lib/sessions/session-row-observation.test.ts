@@ -11,6 +11,7 @@ import {
   sessionsResult,
 } from "./session-capability.test-support.ts";
 import type { SessionRowEventListener } from "./session-capability.ts";
+import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const frame = (event: string, payload: unknown, seq?: number): GatewayEventFrame => ({
   type: "event",
@@ -161,7 +162,6 @@ async function descriptorOwner(
     }
     await Promise.all(pending);
     vi.useRealTimers();
-    // Request errors can be handled by the capability; still fail the fixture.
     expect(requestErrors).toEqual([]);
     expect(replies).toEqual([]);
   });
@@ -252,7 +252,6 @@ describe("session row observations", () => {
     const fresh = h.holdDescribe();
     h.changed.mockClear();
 
-    // List summaries omit the members supplied by the detailed descriptor read.
     const listed = {
       ...initial,
       swarm: {
@@ -413,14 +412,12 @@ describe("session row observations", () => {
         updatedAt: 200,
       };
       let listed: GatewaySessionRow[] = [];
-      const request = vi.fn(async (method: string) => {
-        if (method === "sessions.list") {
-          return sessionsResult(listed, 200);
-        }
-        throw new Error(`Unexpected Gateway request: ${method}`);
-      });
-      const { gateway, emitEvent } = createGatewayHarness(createTestGatewayClient(request));
-      const sessions = createTestSessionCapability(gateway);
+      const { sessions, emitEvent } = sessionRpcHarness(
+        {
+          "sessions.list": () => sessionsResult(listed, 200),
+        },
+        createTestGatewayClient,
+      );
       const query = { agentId: "main", search: "child", limit: 1 };
       const managed =
         source === "managed" ? sessions.observeList(query, () => undefined) : undefined;
@@ -444,7 +441,6 @@ describe("session row observations", () => {
       const target = { key: initial.key, agentId: "main" };
       const changed = vi.fn<(row: GatewaySessionRow | null) => void>();
       const observation = sessions.observeRow(target, changed);
-      // This observer stays attached: retirement must not require consumer disposal.
       const captured = sessions.observeRow(target, () => undefined, { onEvent: delivered });
       onTestFinished(observation.dispose);
       onTestFinished(captured.dispose);

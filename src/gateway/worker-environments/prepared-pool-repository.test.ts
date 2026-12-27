@@ -44,7 +44,6 @@ describe("repository prepared worker reserves", () => {
       expect(options).toEqual({
         projectRepository: repository,
         executionMode: "worker-turn",
-        // This fixture has no executable recipe to authorize.
         setupAuthorized: false,
         runSetupScript,
         signal: fixture.abort.signal,
@@ -76,8 +75,6 @@ describe("repository prepared worker reserves", () => {
     expect(prepareIntent).toHaveBeenCalledTimes(1);
     expect(fixture.store.get(reserve.environmentId)).toEqual(reserve);
     expect(reconcile.mock.lastCall?.[0]).toMatchObject({ environmentId: reserve.environmentId });
-    // Provider cleanup frees capacity without granting a session access to
-    // retained private contents. Replacement still requires fresh admission.
     await fixture.destroy(fixture.store.get(reserve.environmentId)!);
     await fixture.schedule(fixture.pool({ prepareIntent, reconcile }));
     expect(prepareIntent).toHaveBeenCalledTimes(2);
@@ -153,8 +150,6 @@ describe("repository prepared worker reserves", () => {
             : "refresh",
         );
         await fixture.attach(candidate, "provisioning");
-        // The claimed worker has not refreshed or activated. Refill uses the new
-        // admitted commit, without advancing this session's still-pinned source.
         await owner.maintain(candidate.environmentId, intent);
         expect(fixture.store.get(candidate.environmentId)?.profileSnapshot).toEqual(
           candidate.profileSnapshot,

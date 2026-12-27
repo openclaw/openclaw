@@ -74,7 +74,6 @@ function mountApps(
     sessionKey: options.sessionKey ?? "agent:main:one",
     hello: gatewayHelloForMethods(["mcp.app.discover"]),
   });
-  // The fixture supplies the discovery, navigation and selection capabilities used here.
   const context = {
     gateway,
     navigate: vi.fn(),
@@ -162,6 +161,26 @@ it("loads app view and conversation alongside discovery, retries errors, and ret
   await waitForSolid(() => expect(pane.mcpAppLaunch?.deepLink).toBe("/updated"));
   expect(container.querySelector("openclaw-chat-pane")).toBe(pane);
   expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("does not suggest sign-in when no session was available for discovery", async () => {
+  const mounted = mountApps(Promise.resolve(), { sessionKey: "" });
+  mounted.setSearch("?plugin=issues&tool=show");
+  await waitForSolid(() => expect(mounted.getByRole("alert").textContent).not.toContain("sign in"));
+  expect(mounted.request).not.toHaveBeenCalled();
+});
+
+it("offers sign-in recovery for a missing app but not for a bad link to an available app", async () => {
+  const mounted = mountApps(Promise.resolve());
+  mounted.setSearch("?plugin=issues&tool=show");
+  await waitForSolid(() => expect(mounted.getByRole("alert").textContent).toContain("new chat"));
+  expect(mounted.container.querySelector("openclaw-chat-pane")).toBeNull();
+  mounted.setSearch("?server=parts&tool=unknown");
+  await waitForSolid(() =>
+    expect(mounted.getByRole("alert").textContent).toBe(
+      "OpenClaw couldn’t open an app from this link.",
+    ),
+  );
 });
 
 it("discovers the session's agent while selection is switching", async () => {

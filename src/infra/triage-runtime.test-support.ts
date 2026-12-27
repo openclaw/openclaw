@@ -1,7 +1,5 @@
-// Real child imports share the invocation build before readiness budgets begin.
 const currentModuleUrl = import.meta.url;
 
-// These owners must share one graph, with a native-mockable service edge.
 export const triageMaintenanceRuntimeEntrypoints = {
   service: {
     currentModuleUrl,

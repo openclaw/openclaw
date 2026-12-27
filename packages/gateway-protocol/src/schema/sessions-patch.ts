@@ -23,15 +23,11 @@ const ExpectedMarkedUnreadAt = Type.Optional(
 
 const SessionsPatchMutationProperties = {
   label: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
-  /** Automatic device name, separate from explicit user renames; null clears it. */
   autoLabel: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
   icon: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-  /** Named sidebar tint from SESSION_COLOR_IDS; null clears it. */
   color: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-  /** User-defined organization bucket ("category", not chat-group); null clears it. */
   category: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
   boardFace: Type.Optional(stringLiteralUnion(["chat", "dashboard"])),
-  /** Shared dashboard default; null restores the built-in split view. */
   boardPresentation: Type.Optional(
     Type.Union([Type.Literal("split"), Type.Literal("expanded"), Type.Null()]),
   ),
@@ -47,7 +43,6 @@ const SessionsPatchMutationProperties = {
   archived: Type.Optional(Type.Boolean()),
   requestArchiveUndo: Type.Optional(Type.Literal(true)),
   pinned: Type.Optional(Type.Boolean()),
-  /** Independent sidebar placement without changing origin or execution ownership. */
   sidebarRoot: Type.Optional(Type.Boolean()),
   snoozedUntil: Type.Optional(
     Type.Union([Type.Integer({ minimum: 1 }), Type.Null()], {
@@ -73,25 +68,20 @@ const SessionsPatchMutationProperties = {
       Type.Literal("off"),
       Type.Literal("tokens"),
       Type.Literal("full"),
-      // Backward compat with older clients/stores.
       Type.Literal("on"),
       Type.Null(),
     ]),
   ),
   elevatedLevel: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   execHost: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  // Retired v4 fields stay wire-valid so the applier can explain their replacement.
-  // Remove them only with the next owner-approved protocol version bump.
   execSecurity: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   execAsk: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   execNode: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   permissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   communication: Type.Optional(Type.Union([SessionCommunicationPatchSchema, Type.Null()])),
-  /** Null restores configured containment; required session isolation cannot be relaxed. */
   sandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   nativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   model: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  /** Explicit runtime for the selected model; null follows configured routing. */
   agentRuntime: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   completionOwnerSessionKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   inheritedToolPolicyVersion: Type.Optional(Type.Union([Type.Literal(1), Type.Null()])),
@@ -103,28 +93,33 @@ const SessionsPatchMutationProperties = {
   ),
 };
 
+const ExpectedSidebarParent = Type.Optional(
+  Type.Union([
+    NonEmptyString,
+    Type.Null(),
+    closedObject({ hiddenAt: Type.Number({ minimum: 0 }) }),
+  ]),
+);
+
 const SessionSidebarAncestorExpectationSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: NonEmptyString,
   expectedSidebarRoot: Type.Boolean(),
+  expectedSidebarParentKey: ExpectedSidebarParent,
   expectedCategory: Type.Union([SessionLabelString, Type.Null()]),
 });
 
 const SessionOrganizationExpectations = {
-  /** False also matches an absent promotion flag. */
   expectedSidebarRoot: Type.Optional(Type.Boolean()),
-  /** Null asserts no organization bucket. */
+  expectedSidebarParentKey: ExpectedSidebarParent,
   expectedCategory: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
-  /** Compare archive state before any cancellation or mutation. */
   expectedArchived: Type.Optional(Type.Boolean()),
-  /** Nearest persistent parent first through the tree root; all intervening ancestors must remain unarchived. */
   expectedSidebarAncestors: Type.Optional(
     Type.Array(SessionSidebarAncestorExpectationSchema, { maxItems: 128 }),
   ),
 };
 
-/** Complete wire shape permitted by the target-bound permission-narrowing operation. */
 export const SessionPermissionNarrowingPatchFields = [
   "key",
   "agentId",
@@ -134,16 +129,13 @@ export const SessionPermissionNarrowingPatchFields = [
   "permissionMode",
 ] as const satisfies readonly (keyof Static<typeof SessionsPatchParamsSchema>)[];
 
-/** Mutable per-session preferences and routing metadata. */
 export const SessionsPatchParamsSchema = closedObject({
+  sidebarParentKey: Type.Optional(NonEmptyString),
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  /** Ordinary single Restore may compare the archived occurrence before recreating a checkout. */
   expectedArchivedAt: Type.Optional(Type.Integer({ minimum: 0 })),
-  /** Reject the mutation if the session was reset or replaced before it commits. */
   expectedSessionId: Type.Optional(NonEmptyString),
-  /** null asserts a legacy row with no recorded lifecycle revision. */
   expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
@@ -170,7 +162,6 @@ export const SessionsPatchManyTargetSchema = closedObject({
   ...SessionOrganizationExpectations,
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
-  /** null asserts a legacy row with no recorded lifecycle revision. */
   expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),

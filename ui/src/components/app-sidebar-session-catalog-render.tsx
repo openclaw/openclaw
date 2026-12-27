@@ -37,12 +37,7 @@ import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
-import {
-  SessionGlyph,
-  SessionRowBadges,
-  sessionRunVisibility,
-} from "./solid/session-presentation.tsx";
-// Rendering and applying a cursor page share the catalog's lazy entry. Its data owner stays usable on its own.
+import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
@@ -50,8 +45,6 @@ export {
 } from "./app-sidebar-session-catalog-row.ts";
 
 export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
-  // Adopted rows use canonical local labels and title snapshots; native catalog
-  // refreshes must not rename them or replace the regular session presentation.
   return renderCatalogGroup(
     () => params.catalog,
     () => params.snapshot.projectedRows,
@@ -236,13 +229,7 @@ function renderCatalogHostGroup(
             }
           >
             <span class="sidebar-session-indicator">
-              {running() ? (
-                <SessionGlyph
-                  content={undefined}
-                  running={running()}
-                  runVisibility={sessionRunVisibility}
-                />
-              ) : undefined}
+              {running() ? <SessionGlyph content={undefined} running={running()} /> : undefined}
             </span>
             <span class="sidebar-recent-session__text">
               <span class="sidebar-recent-session__title-row"> {marqueeLabel} </span>
@@ -347,7 +334,6 @@ function renderCatalogHostGroup(
   }
   const flatSessions = createMemo(() => projectGroups()?.ungrouped ?? readHost().sessions);
   const flatSectionId = () => catalogSection(params, readHost().hostId).id;
-  // Gateway errors stay on the catalog header; node headings remain so remote rows keep their owner.
   const showHostHeading = createMemo(() => readHost().kind !== "gateway");
   return (
     <section class="sidebar-session-catalog-host" data-session-catalog-host={readHost().hostId}>
@@ -466,7 +452,6 @@ function renderCatalogGroup(
     if (!hosts[0]?.nextCursor) {
       return false;
     }
-    // Only a single displayed list can duplicate the catalog-wide action.
     const host = visibleHosts[0];
     if (!host || host.sessions.length <= CATALOG_SESSION_GROUP_LIMIT) {
       return true;

@@ -159,7 +159,6 @@ function commitsMentioning(range, references) {
       .split("\0")
       .map((value) => value.trim())
       .filter(Boolean)) {
-      // Seven-character or longer whole tokens are evidence, not dependency closure.
       if (
         isSha &&
         ![...commitBody(sha).matchAll(/\b[a-f0-9]{7,40}\b/giu)].some((match) =>

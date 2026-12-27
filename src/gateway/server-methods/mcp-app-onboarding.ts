@@ -14,7 +14,6 @@ const schema = z.object({
   idempotencyKey: z.string().min(1),
   expectedLeafEntryId: z.string().nullable().optional(),
 });
-/** Installation only publishes metadata. This endpoint requires an explicit user click. */
 export const mcpAppOnboardingHandlers: GatewayRequestHandlers = {
   "mcp.app.onboard": async (options) => {
     try {
@@ -52,8 +51,6 @@ export const mcpAppOnboardingHandlers: GatewayRequestHandlers = {
       if (getGatewayPluginMetadataSnapshot() !== metadata || find() !== plugin) {
         throw new Error("Plugin onboarding availability changed");
       }
-      // The user chooses this packaged skill. Its contents remain ordinary plugin
-      // instructions inside a user turn; they never become host/system authority.
       const result = await dispatchGatewayMethodInProcessRaw(
         "chat.send",
         {
@@ -72,8 +69,6 @@ export const mcpAppOnboardingHandlers: GatewayRequestHandlers = {
           requireScopedClient: true,
           signal: options.signal,
           hasCurrentClientAuthority: options.hasCurrentClientAuthority,
-          // The nested router binds chat's own session authority before this final
-          // admission check. Detached chat work must not retain our invocation hold.
           prepareDispatchCurrent: async () => {
             requestAuthority.assertCurrent();
             access.assertCurrent();

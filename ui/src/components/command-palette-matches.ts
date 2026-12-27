@@ -3,14 +3,14 @@ import { getLocale, i18nRevision } from "../lib/reactive/i18n.ts";
 import {
   filterCommandPaletteItems,
   getStaticCommandPaletteCatalogItems,
-  type CommandPaletteItem,
+  mergeCommandPaletteItems,
 } from "./command-palette-catalog-search.ts";
-import type { CommandPaletteState, PaletteFilter } from "./command-palette-state.ts";
+import { matchesFilter, type PaletteFilter } from "./command-palette-contract.ts";
+import { ARCHIVED_SESSION_RESULT_LIMIT } from "./command-palette-session-search.ts";
+import type { CommandPaletteState } from "./command-palette-state.ts";
 
 type Snapshot = ReturnType<CommandPaletteState["readProps"]>;
 
-// Keyboard events read the synchronous owner, including a query just flushed by Enter.
-// Share its last derivations with rendering without waiting for a Solid publication.
 function prepare<Inputs extends readonly unknown[], Result>(
   inputs: (snapshot: Snapshot) => Inputs,
   derive: (inputs: NoInfer<Inputs>) => Result,
@@ -28,12 +28,6 @@ function prepare<Inputs extends readonly unknown[], Result>(
   };
 }
 
-export function matchesFilter(item: CommandPaletteItem, filter: PaletteFilter) {
-  const category = item.category === "archived" ? "chats" : item.category;
-  return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
-}
-
-/** One open palette owns these results; closing drops its catalog and row references. */
 export function createPaletteResults() {
   const catalog = prepare(
     (s) =>
@@ -53,11 +47,10 @@ export function createPaletteResults() {
       ...models,
     ],
   );
-  const matched = prepare(
+  const commands = prepare(
     (s) =>
       [
         s.searchQuery,
-        s.sessionItems,
         catalog(s),
         Boolean(s.onSlashCommand),
         s.desktopAvailable,
@@ -67,7 +60,6 @@ export function createPaletteResults() {
       ] as const,
     ([
       query,
-      sessionItems,
       catalogItems,
       includeSlashCommands,
       desktopAvailable,
@@ -76,10 +68,9 @@ export function createPaletteResults() {
       mode,
     ]) =>
       mode === "compose"
-        ? []
+        ? null
         : filterCommandPaletteItems({
             query,
-            sessionItems,
             catalogItems,
             includeSlashCommands,
             desktopAvailable,
@@ -88,12 +79,33 @@ export function createPaletteResults() {
           }),
   );
   return prepare(
-    (s) => [matched(s), s.filter] as const,
-    ([matches, filter]) => {
-      const visible =
-        filter === "all" ? matches : matches.filter((item) => matchesFilter(item, filter));
+    (s) =>
+      [
+        commands(s),
+        s.sessionItems,
+        s.filter,
+        s.sessionItems.find(
+          (item) => item.id === s.activeId && item.messageHit && item.session?.archived,
+        ),
+      ] as const,
+    ([ranked, sessionItems, filter, selected]) => {
+      const matches = ranked ? mergeCommandPaletteItems(ranked, sessionItems) : [];
+      const shown = new Set(selected ? [selected.action] : []);
+      const all = matches.filter((item) => {
+        if (item === selected || (item.category !== "archived" && !item.session?.archived)) {
+          return true;
+        }
+        if (shown.has(item.action) || shown.size >= ARCHIVED_SESSION_RESULT_LIMIT) {
+          return false;
+        }
+        shown.add(item.action);
+        return true;
+      });
+      const forFilter = (tab: PaletteFilter) =>
+        tab === "all" ? all : matches.filter((item) => matchesFilter(item, tab));
+      const visible = forFilter(filter);
       const grouped = [...Map.groupBy(visible, (item) => item.category)];
-      return { matches, grouped, items: grouped.flatMap(([, entries]) => entries) };
+      return { forFilter, grouped, items: grouped.flatMap(([, entries]) => entries) };
     },
   );
 }

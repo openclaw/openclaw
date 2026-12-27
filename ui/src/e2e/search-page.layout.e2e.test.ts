@@ -1,11 +1,16 @@
 import { expect } from "playwright/test";
 import { it } from "vitest";
+import type { WebSearchStatusResult } from "../../../packages/gateway-protocol/src/schema/web-search.ts";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { createNativeEmbedLayoutMethodResponses } from "./native-embed-fixtures.test-support.ts";
+import {
+  createNativeEmbedLayoutMethodResponses,
+  createNativeEmbedWebSearchStatus,
+} from "./native-embed-fixtures.test-support.ts";
 import { installNativeEmbed } from "./native-nav.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "Search model field layout" });
+const suite = createControlUiE2eSuite({ name: "Search settings layout" });
 suite.define(() => {
   it.each(["web", "embedded"] as const)(
     "aligns both edges of the model and agent fields on a %s phone",
@@ -38,4 +43,50 @@ suite.define(() => {
       );
     },
   );
+
+  it.each([1280, 390])("keeps a long Test provider label in its button at %i px", async (width) => {
+    const phone = width === 390;
+    await suite.withPage(
+      { viewport: { width, height: phone ? 844 : 900 }, hasTouch: phone },
+      async ({ page }) => {
+        const label = "W".repeat(200);
+        const status = createNativeEmbedWebSearchStatus(label);
+        const id = status.route.provider;
+        await installMockGateway(page, {
+          methodResponses: {
+            "config.get": sourceConfigSnapshot({ tools: { web: { search: { provider: id } } } }),
+            "webSearch.status": {
+              ...status,
+              provider: id,
+              testProvider: { id, label },
+            } satisfies WebSearchStatusResult,
+          },
+        });
+        await page.goto(new URL("settings/search", suite.server.baseUrl).href);
+        await page.getByRole("textbox", { name: "Search query" }).fill("Search layout test");
+        const button = page.getByRole("button", { name: `Test ${label}`, exact: true });
+        await expect(button).toBeEnabled();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const contained = await button.evaluate((element) => {
+          const control = element.parentElement?.getBoundingClientRect();
+          if (!control) {
+            throw new Error("Expected a Search Health control slot");
+          }
+          const bounds = element.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const text = range.getBoundingClientRect();
+          return {
+            buttonInControl: bounds.left >= control.left - 1 && bounds.right <= control.right + 1,
+            textInButton:
+              text.left >= bounds.left - 1 &&
+              text.right <= bounds.right + 1 &&
+              text.top >= bounds.top - 1 &&
+              text.bottom <= bounds.bottom + 1,
+          };
+        });
+        expect(contained).toEqual({ buttonInControl: true, textInButton: true });
+      },
+    );
+  });
 });

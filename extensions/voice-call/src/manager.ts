@@ -22,6 +22,7 @@ import {
 } from "./manager/outbound.js";
 import { copyCallRecord } from "./manager/state.js";
 import {
+  canOpenCallRecordStore,
   findCallInStore,
   getCallHistoryFromStore,
   loadActiveCallsFromStore,
@@ -96,7 +97,6 @@ export class CallManager {
     return pending;
   }
 
-  /** Stop is owned by runtime shutdown, after webhook and stream producers have closed. */
   stop(): Promise<void> {
     if (this.stopPromise) {
       return this.stopPromise;
@@ -134,7 +134,6 @@ export class CallManager {
     return this.stopPromise;
   }
 
-  /** Serialize realtime metadata; persisted steering commits before bridge effects. */
   updateCallMetadata(
     call: CallRecord,
     update: (metadata: CallRecord["metadata"]) => CallRecord["metadata"],
@@ -166,6 +165,7 @@ export class CallManager {
   onCallUpdated: CallManagerContext["onCallUpdated"];
   beforeCallEnd: CallManagerContext["beforeCallEnd"];
   playRealtimeVoicemail: CallManagerContext["playRealtimeVoicemail"];
+  getRealtimeConversationUnavailableReason: CallManagerContext["getRealtimeConversationUnavailableReason"];
   beforeCarrierPlayback: CallManagerContext["beforeCarrierPlayback"];
 
   private publishCallUpdate = (call: CallRecord): void => {
@@ -175,7 +175,6 @@ export class CallManager {
     }
   };
 
-  /** Accepted notification work may settle its status after terminal removal or shutdown admission. */
   persistDeliveryStatus(snapshot: CallRecord): Promise<void> {
     const work = this.mutationQueue.enqueue("state", async () => {
       const current =
@@ -200,11 +199,6 @@ export class CallManager {
     return work;
   }
 
-  /**
-   * Carrier-side stream session issuer. Wired by the runtime when realtime is
-   * enabled so the manager can pre-issue stream URLs for providers (e.g.
-   * Telnyx) that attach Media Streaming at dial or answer time.
-   */
   streamSessionIssuer: StreamSessionIssuer | undefined;
 
   constructor(
@@ -212,6 +206,7 @@ export class CallManager {
     storePath?: string,
     private readonly coreSession?: VoiceCallCoreSessionConfig,
     private readonly stateRuntime?: VoiceCallStateRuntime["state"],
+    private readonly whenPublished?: () => Promise<void>,
   ) {
     const rawOverride = storePath?.trim() || config.store?.trim();
     this.storePath = rawOverride ? resolveUserPath(rawOverride) : resolveDefaultVoiceCallStoreDir();
@@ -244,6 +239,12 @@ export class CallManager {
 
     fs.mkdirSync(this.storePath, { recursive: true });
 
+    if (this.whenPublished && !canOpenCallRecordStore(this.storePath, this.stateRuntime)) {
+      await this.whenPublished();
+      if (this.closing) {
+        return;
+      }
+    }
     const persisted = await loadActiveCallsFromStore(this.storePath, this.stateRuntime);
     if (this.closing) {
       return;
@@ -290,8 +291,6 @@ export class CallManager {
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
         if (call.answeredAt === undefined) {
-          // Twilio streams can restore directly in speaking/listening without an
-          // answered webhook; anchoring at startedAt preserves bounded duration.
           call.answeredAt = maxDurationAnchor;
           await persistCallRecord(this.storePath, call, this.stateRuntime);
         }
@@ -301,7 +300,6 @@ export class CallManager {
         timers.push({ callId, deadline: maxDurationAnchor + maxDurationMs });
       }
     }
-    // Publish one restored view after every required write has completed.
     this.activeCalls = verified;
     this.providerCallIdMap = new Map();
     for (const [callId, call] of verified) {
@@ -324,12 +322,6 @@ export class CallManager {
     }
   }
 
-  /**
-   * Verify persisted calls with the provider before restoring.
-   * Calls without providerCallId, older than maxDurationSeconds or no longer
-   * admitted by the current inbound policy are skipped.
-   * Transient provider errors keep the call (rely on timer fallback).
-   */
   private async verifyRestoredCalls(
     provider: VoiceCallProvider,
     candidates: Map<CallId, CallRecord>,
@@ -367,7 +359,6 @@ export class CallManager {
           continue;
         }
 
-        // Skip calls older than maxDurationSeconds (time-based fallback) or no longer admitted.
         const maxAgeMs = resolveVoiceCallSecondsTimerDelayMs(
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
@@ -428,12 +419,10 @@ export class CallManager {
             }
           },
           () => {
-            // A failed provider check keeps the call; failed persistence still rejects restore.
             keptVerificationFailures += 1;
             verified.set(callId, call);
           },
         );
-        // Later calls can await carrier work before the final drain observes this task.
         void task.catch(() => {});
         verifyTasks.push(task);
       }
@@ -532,6 +521,7 @@ export class CallManager {
       onCallUpdated: this.publishCallUpdate,
       beforeCallEnd: this.beforeCallEnd,
       playRealtimeVoicemail: this.playRealtimeVoicemail,
+      getRealtimeConversationUnavailableReason: this.getRealtimeConversationUnavailableReason,
       beforeCarrierPlayback: this.beforeCarrierPlayback,
       onCallerSpeech: (call) => this.invalidateAutoResponse(call),
       onCallAnswered: (call) => this.maybeSpeakInitialMessageOnAnswered(call),
@@ -544,8 +534,6 @@ export class CallManager {
   }
 
   createAutoResponseGuard(call: CallRecord): { isCurrent: () => boolean; release: () => void } {
-    // Call identity fences restored/replaced records; generation identity fences
-    // newer speech without cancelling agent work that was already accepted.
     const owner = Symbol("automatic response");
     this.autoResponseOwners.set(call, owner);
     return {
@@ -573,9 +561,6 @@ export class CallManager {
       return;
     }
 
-    // Notify mode should speak as soon as the provider reports "answered".
-    // Conversation mode should defer only when the Twilio stream-connect path
-    // is actually available; otherwise speak immediately on answered.
     const mode = call.metadata?.mode ?? "conversation";
     if (mode === "conversation") {
       if (
@@ -603,12 +588,10 @@ export class CallManager {
     return this.activeCalls.get(callId);
   }
 
-  /** True while the call's initial message is being synthesized or played. */
   isInitialMessageInFlight(callId: CallId): boolean {
     return this.initialMessageInFlight.has(callId);
   }
 
-  /** Await admitted identity updates before resolving a token-bound stream's active call. */
   getCallForStream(callId: CallId): Promise<CallRecord | undefined> {
     return this.runOperation(() =>
       this.mutationQueue.enqueue("state", async () =>
@@ -629,7 +612,6 @@ export class CallManager {
     return Array.from(this.activeCalls.values());
   }
 
-  /** Resolve a status record from active state or the retained event store. */
   async getCallFromMemoryOrStore(callId: CallId): Promise<CallRecord | undefined> {
     const active = this.getCall(callId) ?? this.getCallByProviderCallId(callId);
     if (active) {

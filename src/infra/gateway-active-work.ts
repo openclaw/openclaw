@@ -2,7 +2,6 @@ import type {
   GatewaySuspendBlocker,
   GatewayWriteCustody,
 } from "../../packages/gateway-protocol/src/schema/gateway-suspend.js";
-// Collects process activity shared by restart and host-suspension decisions.
 import { getActiveAcpTurnCount } from "../acp/control-plane/active-turns.js";
 import { getActiveBackgroundExecSessionCount } from "../agents/bash-process-registry.js";
 import { getActiveMediaGenerationRunCount } from "../agents/media-generation-activity.js";
@@ -59,7 +58,14 @@ function normalizeCount(value: number): number {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
-/** Cheap projection for status; suspension still uses the complete snapshot below. */
+export function readGatewayRunWork(inspectors: Partial<GatewayActiveWorkInspectors>) {
+  return {
+    agentRuns: normalizeCount((inspectors.getAgentRuns ?? defaultInspectors.getAgentRuns)()),
+    chatRuns: normalizeCount((inspectors.getChatRuns ?? defaultInspectors.getChatRuns)()),
+    queuedTurns: normalizeCount((inspectors.getQueuedTurns ?? defaultInspectors.getQueuedTurns)()),
+  };
+}
+
 export function readGatewayMaintenanceWork(inspectors: Partial<GatewayActiveWorkInspectors> = {}) {
   const resolved = { ...defaultInspectors, ...inspectors };
   const writeCustody: GatewayWriteCustody = readLifecycleWriteCustody();
@@ -100,7 +106,6 @@ export function createGatewayActiveWorkSnapshot(
     queuedTurns: normalizeCount(resolved.getQueuedTurns()),
     terminalSessions: normalizeCount(resolved.getTerminalSessions()),
     ...maintenance.counts,
-    /** Compatibility aggregate. Categories can overlap; use individual counts for diagnostics. */
     totalActive: 0,
   };
   counts.totalActive =
@@ -185,7 +190,6 @@ export function createGatewayActiveWorkSnapshot(
 
 const GATEWAY_ACTIVE_WORK_POLL_MS = 250;
 
-/** Waits for the complete process-wide active-work inventory to become idle. */
 export async function waitForGatewayActiveWork(
   timeoutMs?: number,
   options: { onSnapshot?: (snapshot: GatewayActiveWorkSnapshot) => void } = {},

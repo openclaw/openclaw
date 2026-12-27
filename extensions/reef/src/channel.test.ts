@@ -6,7 +6,8 @@ import { defaultRuntime } from "openclaw/plugin-sdk/runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
-import { generateIdentity, seal, signReceipt } from "../protocol/index.js";
+import { generateIdentity, openClaimed, seal, signReceipt } from "../protocol/index.js";
+import { MemoryReplayStore } from "../protocol/memory-stores.test-support.js";
 import { runReefChannelLifecycle } from "./channel-lifecycle.js";
 import { reefPlugin } from "./channel.js";
 import { handleReefCommand } from "./commands.js";
@@ -207,7 +208,6 @@ describe("Reef gateway account ownership", () => {
     setReefRuntime(runtime);
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Reef relay request"));
     vi.spyOn(ReefTransportClient.prototype, "listFriends").mockResolvedValue({ friendships: [] });
-    // Startup reconciliation polls REST before the mocked inbox loop starts.
     vi.spyOn(ReefTransportClient.prototype, "pull").mockResolvedValue({ entries: [], cursor: 0 });
     vi.spyOn(ReefInboxConnection.prototype, "start").mockImplementation(function (
       this: ReefInboxConnection,
@@ -230,7 +230,6 @@ describe("Reef gateway account ownership", () => {
     }
     inboxConnections.splice(0);
     await Promise.allSettled(accounts.splice(0).map(({ task }) => task));
-    // Count only: failed assertions must not dump signed request headers.
     const relayRequests = vi.mocked(fetch).mock.calls.length;
     vi.unstubAllEnvs();
     activeReefSlot.clearRuntime();
@@ -303,6 +302,50 @@ describe("Reef gateway account ownership", () => {
     await expect(sendOutbound(text)).rejects.toThrow("Reef channel is not running");
     await expect(friendList()).rejects.toThrow("Reef channel is not running");
   };
+
+  it("sends the exact held message once on approval even during a manual retry", async () => {
+    const { flow, peer } = await trustedAccount();
+    const classify = vi.spyOn(flow.options.guard, "classify").mockResolvedValue({
+      ...allow,
+      decision: "review",
+    });
+    const body = {
+      text: "  Meeting moved to noon.  ",
+      thread: "01JZ0000000000000000000171",
+      replyTo: "01JZ0000000000000000000172",
+    };
+    const submit = () => flow.send("molty", body.text, body);
+    await expect(submit()).rejects.toMatchObject({ reviewOutcome: "pending" });
+    const [review] = await getActiveReef().reviews.list();
+    const retry = await submit().catch((error: unknown) => error);
+    classify.mockResolvedValue(allow);
+    const send = vi
+      .spyOn(flow.options.transport, "sendEnvelope")
+      .mockImplementationOnce(async (_peer, envelope) => {
+        await expect(submit()).rejects.toThrow("already sending");
+        return { id: envelope.id, status: "queued" };
+      });
+    const result = await handleReefCommand({
+      args: `review approve ${review!.approvalDigest}`,
+      senderIsOwner: true,
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(retry).toMatchObject({ approvalDigest: review!.approvalDigest });
+    expect(classify).toHaveBeenCalledTimes(2);
+    expect(result.text).toBe("Reef sent the message.");
+    const [recipient, envelope] = send.mock.calls[0]!;
+    expect(recipient).toBe("molty");
+    expect(envelope.id).toBe(review!.id);
+    const opened = await openClaimed({
+      envelope,
+      self: "molty#1",
+      recipientEncryptionSecretKey: peer.encryption.secretKey,
+      senderSigningPublicKey: flow.options.keys.signing.publicKey,
+      replayStore: new MemoryReplayStore(),
+    });
+    expect(opened.body).toEqual(body);
+    expect(await getActiveReef().reviews.list()).toEqual([]);
+  });
 
   it.each([false, true])(
     "rejects inbound trust revocation after delivered lookup before dispatch (revoked=%s)",
@@ -480,7 +523,6 @@ describe("Reef gateway account ownership", () => {
       const account = startAccount();
       await account.ready;
       expect(relay.mock.calls.length).toBe(1);
-      // Teardown checks for any unaccounted relay requests without printing signed headers.
       relay.mockClear();
       expect(account.log?.error).toHaveBeenCalledExactlyOnceWith(
         `reef friend reconcile failed: ReefRelayUnavailableError: fetch failed${suffix}`,
@@ -573,7 +615,6 @@ describe("Reef channel lifecycle", () => {
         vi.useFakeTimers();
       }
       let reconciles = 0;
-      // Capture startup failures before periodic reconciliation can run.
       let atActivation: number[] = [];
       const lifecycle = run({
         reconcile: async () => {
@@ -591,7 +632,6 @@ describe("Reef channel lifecycle", () => {
       });
       await inbox.started;
       if (phase === "startup") {
-        // Retrying startup must not amplify relay rate limiting via account restarts.
         expect(atActivation).toEqual([1, 1]);
       } else {
         await vi.advanceTimersByTimeAsync(60_000);

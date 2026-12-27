@@ -1,5 +1,3 @@
-// Provider policy artifacts load eagerly; keep Claude identity and thinking
-// helpers on their leaf owners so policy resolution does not load transports.
 export {
   rejectsClaudeAssistantPrefill,
   requiresClaudeMandatoryAdaptiveThinking,
@@ -9,9 +7,11 @@ export {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   supportsClaudeAdaptiveThinking,
   supportsClaudeFastMode,
 } from "@openclaw/llm-core/model-contracts/anthropic";
+export { isOfficialAnthropicMessagesEndpoint } from "../../packages/ai/src/transports/anthropic-endpoint.js";
 export { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";

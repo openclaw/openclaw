@@ -49,7 +49,7 @@ enum OpenClawChatOutboxMoveResult: Equatable, Sendable {
 /// the stored attachments it carried.
 struct OpenClawChatComposerDraftConsumption: Equatable, Sendable {
     let draftKey: String
-    let revision: UInt64
+    let revision: UInt64?
     let attachmentPositions: [Int]
 }
 
@@ -79,22 +79,24 @@ extension OpenClawChatSQLiteTranscriptCache {
 
     /// Quick Chat edits text independently of the full composer's text and attachments.
     /// Both use the same gateway-scoped draft table and ordered writes.
-    private nonisolated static func quickChatDraftKey(_ target: OpenClawChatSessionTarget) -> String {
-        "quick-chat\u{0}\(target.agentID ?? "")\u{0}\(target.sessionKey)"
+    private nonisolated static func quickChatDraftKey(_ target: OpenClawChatSessionTarget?) -> String {
+        guard let target else { return "quick-chat\u{0}" }
+        return "quick-chat\u{0}\(target.agentID ?? "")\u{0}\(target.sessionKey)"
     }
 
     public nonisolated func flushComposerDraftWrites() async {
         await self.databases.composerDraftWrites.tail?.value
     }
 
-    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget) async -> String? {
+    public nonisolated func quickChatDraft(for target: OpenClawChatSessionTarget?) async -> String? {
         await self.flushComposerDraftWrites()
         return await self.loadComposerDraft(key: Self.quickChatDraftKey(target))?.text
     }
 
     public nonisolated func saveQuickChatDraft(
         _ text: String,
-        for target: OpenClawChatSessionTarget,
+        for target: OpenClawChatSessionTarget?,
+        resolvingDefault: Bool = false,
         completion: @escaping @MainActor @Sendable (Bool) -> Void)
     {
         let key = Self.quickChatDraftKey(target)
@@ -103,10 +105,15 @@ extension OpenClawChatSQLiteTranscriptCache {
                 completion(false)
                 return
             }
-            if text.utf8.elementsEqual(draft.text.utf8) {
+            let moving = resolvingDefault && target != nil
+            if !moving, text.utf8.elementsEqual(draft.text.utf8) {
                 completion(true)
             } else {
-                await completion(self.saveComposerDraftText(key: key, text: text, revision: draft.revision &+ 1))
+                await completion(self.saveComposerDraftText(
+                    key: key,
+                    text: text,
+                    revision: draft.revision &+ 1,
+                    movingFrom: moving ? (Self.quickChatDraftKey(nil), []) : nil))
             }
         }
     }
@@ -155,11 +162,13 @@ extension OpenClawChatSQLiteTranscriptCache {
         }
     }
 
-    /// Touches `composer_drafts` only; attachment blobs are never rewritten.
-    /// Two composers on one key (macOS windows) are last writer wins.
-    /// False means the row was not written, so the caller still owns the text.
     @discardableResult
-    func saveComposerDraftText(key: String, text: String, revision: UInt64) async -> Bool {
+    func saveComposerDraftText(
+        key: String,
+        text: String,
+        revision: UInt64,
+        movingFrom source: (key: String, positions: [Int])? = nil) async -> Bool
+    {
         await self.writeComposerDraft("text save") { db, gatewayID in
             try db.execute(
                 sql: """
@@ -171,6 +180,31 @@ extension OpenClawChatSQLiteTranscriptCache {
                     updated_at = excluded.updated_at
                 """,
                 arguments: [gatewayID, key, text, Int64(bitPattern: revision), Date().timeIntervalSince1970])
+            if let source {
+                for position in source.positions {
+                    try db.execute(
+                        sql: """
+                        UPDATE composer_draft_attachments SET draft_key = ?
+                        WHERE gateway_id = ? AND draft_key = ? AND position = ?
+                        """,
+                        arguments: [key, gatewayID, source.key, position])
+                }
+                try db.execute(
+                    sql: "DELETE FROM composer_drafts WHERE gateway_id = ? AND draft_key = ?",
+                    arguments: [gatewayID, source.key])
+            }
+            try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
+        }
+    }
+
+    func retireSubmittedDraftText(_ text: String, key: String, revision: UInt64) async {
+        await self.writeComposerDraft("retire submitted text") { db, gatewayID in
+            try db.execute(
+                sql: """
+                UPDATE composer_drafts SET text = '', updated_at = ?
+                WHERE gateway_id = ? AND draft_key = ? AND revision = ? AND text = ?
+                """,
+                arguments: [Date().timeIntervalSince1970, gatewayID, key, Int64(bitPattern: revision), text])
             try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
         }
     }
@@ -246,10 +280,14 @@ extension OpenClawChatSQLiteTranscriptCache {
                     // Same as cancel: the delivered row leaves as confirmed.
                     return try Self.deleteRemovableCommand(db, gatewayID: gatewayID, id: id) ? .confirmed : .missing
                 }
-                guard let text = try String.fetchOne(
+                guard let command = try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT text FROM outbox_commands
+                    SELECT text, (
+                        SELECT COALESCE(SUM(length(payload)), 0) FROM outbox_attachments
+                        WHERE gateway_id = c.gateway_id AND command_id = c.client_uuid
+                    ) AS bytes
+                    FROM outbox_commands c
                     WHERE gateway_id = ? AND client_uuid = ? AND status IN ('queued', 'failed')
                       AND last_error NOT IN (?, ?) AND instr(last_error, char(10) || '# branch-park:') = 0
                       AND (? IS NULL OR (
@@ -267,21 +305,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         Self.outboxExpiredError,
                     ])
                 else { return .missing }
-                let attachments = try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT type, mime_type, file_name, payload, duration_seconds FROM outbox_attachments
-                    WHERE gateway_id = ? AND command_id = ? ORDER BY position
-                    """,
-                    arguments: [gatewayID, id]).map { row in
-                    OpenClawChatOutboxAttachment(
-                        type: row["type"],
-                        mimeType: row["mime_type"],
-                        fileName: row["file_name"],
-                        data: row["payload"],
-                        durationSeconds: row["duration_seconds"])
-                }
-                let bytes = attachments.reduce(0) { $0 + $1.data.count }
+                let text: String = command["text"]
+                let bytes: Int = command["bytes"]
                 if bytes > 0 {
                     let draftBytes = try Self.composerDraftAttachmentBytes(db, gatewayID: gatewayID, key: key)
                     guard draftBytes <= Self.maxComposerDraftAttachmentBytes - bytes else { return .draftFull }
@@ -299,6 +324,20 @@ extension OpenClawChatSQLiteTranscriptCache {
                         guard storedBytes <= Self.maxComposerDraftsAttachmentBytes - bytes else { return .draftFull }
                     }
                 }
+                let attachments = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT type, mime_type, file_name, payload, duration_seconds FROM outbox_attachments
+                    WHERE gateway_id = ? AND command_id = ? ORDER BY position
+                    """,
+                    arguments: [gatewayID, id]).map { row in
+                    OpenClawChatOutboxAttachment(
+                        type: row["type"],
+                        mimeType: row["mime_type"],
+                        fileName: row["file_name"],
+                        data: row["payload"],
+                        durationSeconds: row["duration_seconds"])
+                }
                 let stored = try String.fetchOne(
                     db,
                     sql: "SELECT text FROM composer_drafts WHERE gateway_id = ? AND draft_key = ?",
@@ -314,10 +353,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                         updated_at = excluded.updated_at
                     """,
                     arguments: [gatewayID, key, merged, Int64(bitPattern: revision), Date().timeIntervalSince1970])
-                let moved = try Self.appendComposerDraftAttachments(attachments, db, gatewayID: gatewayID, key: key)
                 try db.execute(
                     sql: "DELETE FROM outbox_commands WHERE gateway_id = ? AND client_uuid = ?",
                     arguments: [gatewayID, id])
+                let moved = try Self.appendComposerDraftAttachments(attachments, db, gatewayID: gatewayID, key: key)
                 try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
                 return .moved(attachments: moved)
             }
@@ -352,17 +391,14 @@ extension OpenClawChatSQLiteTranscriptCache {
                 """,
                 arguments: [gatewayID, consumption.draftKey, position])
         }
-        try db.execute(
-            sql: """
-            UPDATE composer_drafts SET text = '', updated_at = ?
-            WHERE gateway_id = ? AND draft_key = ? AND revision <= ?
-            """,
-            arguments: [
-                Date().timeIntervalSince1970,
-                gatewayID,
-                consumption.draftKey,
-                Int64(bitPattern: consumption.revision),
-            ])
+        if let revision = consumption.revision {
+            try db.execute(
+                sql: """
+                UPDATE composer_drafts SET text = '', updated_at = ?
+                WHERE gateway_id = ? AND draft_key = ? AND revision <= ?
+                """,
+                arguments: [Date().timeIntervalSince1970, gatewayID, consumption.draftKey, Int64(bitPattern: revision)])
+        }
         try self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: consumption.draftKey)
     }
 

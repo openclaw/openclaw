@@ -17,19 +17,11 @@ import {
 import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 
-// The real adapters must never open native storage or allocate database workers.
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory parent fork opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory parent fork allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory parent fork opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory parent fork allocated a worker"));
 
 const parentKey = "agent:main:dashboard:incognito-parent-fork";
 const env = { OPENCLAW_STATE_DIR: "/synthetic/memory-parent-fork" };
@@ -140,7 +132,7 @@ it("publishes memory replacements after projection without exposing private fact
       ...scope,
       facts: {
         kind: "replacement",
-        communicationBinding: JSON.stringify([entry.sessionId, ...Array(14).fill(null)]),
+        communicationBinding: JSON.stringify([entry.sessionId, ...Array(16).fill(null)]),
         membership: [scope.sessionKey, null, [], {}, entry.sessionId],
         lifecycleChanged: false,
       },

@@ -4,7 +4,6 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 
-/** A completed named conversation whose transcript survives deletion of its live row. */
 export async function seedDeletedSessionTranscript(
   scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
   content: string,

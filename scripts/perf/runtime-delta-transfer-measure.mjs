@@ -1,15 +1,3 @@
-/**
- * Run real generated guest installers over the grant-authorized artifact route, sharing a
- * throttled loopback uplink. Inputs are two adjacent real builds, the older build's
- * credential-free offline setup JSON, and before/after generated online setup JSON.
- * Setup URLs use http://127.0.0.1:1/node and /worker; only origins/tokens are substituted.
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-delta-transfer-measure.mjs \
- *   --artifacts /absolute/builds --before /absolute/before.json --after /absolute/after.json \
- *   --seed /absolute/seed.json --output /absolute/new-results
- * Default: one warm-up pair, five measured pairs, serial ABAB, 1,400,000 bytes/s shared.
- * Acceptance: at least 75% fewer response bytes and lower median wall time, with identical
- * target manifest pins and worker archive hashes. This excludes cloud boot/lazy EBS reads.
- */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -163,7 +151,6 @@ const samples = [];
 try {
   const seedHome = path.join(output, "seed-home");
   if (values["seed-home"]) {
-    // A credential-free npm snapshot also retains the package manager's existing cache.
     await copyTree(values["seed-home"], seedHome);
   } else {
     await fs.mkdir(seedHome);

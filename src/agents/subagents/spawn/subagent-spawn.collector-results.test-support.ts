@@ -28,14 +28,12 @@ import {
 
 type Bound = Awaited<ReturnType<NativePluginSpawnTestOptions["createBoundParent"]>>;
 
-/** A report whose tail is unique, so a 4,096-character preview cannot pass for it. */
 function report(name: string, chars: number) {
   const tail = `\nEND OF ${name} REPORT`;
   const line = `${name}: finding with evidence and file:line pointers.\n`;
   return `${line.repeat(Math.ceil(chars / line.length)).slice(0, chars - tail.length)}${tail}`;
 }
 
-/** The embedded runner's own terminal evidence: a bounded preview of the reply. */
 function producerResult(text: string): EmbeddedAgentRunResult {
   return {
     payloads: [{ text }],
@@ -81,7 +79,6 @@ export function registerCollectorResultSpawnCases(options: NativePluginSpawnTest
         ),
         "collector task",
       );
-      // The unrecorded child loses its transcript answer, as retention cleanup can.
       if (name !== "unrecorded") {
         await recordFinal(bound, params, answers[name]);
       }
@@ -94,14 +91,12 @@ export function registerCollectorResultSpawnCases(options: NativePluginSpawnTest
         runIds.push((await spawnCollector(bound, `${name} task`)).runId);
       }
       const [complete, unrecorded, oversized] = runIds;
-      // Plugin runtime collection validates the same output before returning it.
       const collected = readNativeSubagentCollection((await waitForResults(bound, runIds)).details);
       const result = (runId: string | undefined) =>
         expectDefined(
           collected.completed.find((item) => item.runId === runId),
           `collected ${runId}`,
         );
-      // The producer's bounded evidence remains the fallback after payloads leave resident memory.
       const preview = prepareAgentRunTerminalReply({ rawText: answers.unrecorded }).terminalReply;
       if (preview?.disposition !== "visible") {
         throw new Error("Missing unrecorded child's lifecycle preview");
@@ -115,7 +110,6 @@ export function registerCollectorResultSpawnCases(options: NativePluginSpawnTest
       });
       const bounded = result(oversized);
       expect(bounded.resultTruncated).toBe(true);
-      // The frozen-output cap is covered at the registry owner; retain reader propagation here.
       expect(bounded.result).toContain("[truncated: frozen completion output exceeded 100KB");
     } catch (error) {
       failures.push(error);
@@ -128,9 +122,7 @@ export function registerCollectorResultSpawnCases(options: NativePluginSpawnTest
   it("refuses to continue a timed-out collector child with an actionable error and no model call", async () => {
     const bound = await options.createBoundParent();
     const { context, runtime } = await options.createBoundGateway(bound);
-    // sessions_send resolves its target through the Gateway's session projection.
     await materializeSessionProjection(bound, context);
-    // A controlled clock that still runs at real pace, so Gateway work is not starved.
     vi.useFakeTimers({
       toFake: ["Date", "setTimeout", "clearTimeout"],
       shouldAdvanceTime: true,
@@ -142,14 +134,12 @@ export function registerCollectorResultSpawnCases(options: NativePluginSpawnTest
       delay?: number,
       ...args: unknown[]
     ) => {
-      // The registry holds a timed-out run for one retry grace before settling it.
       if (delay === AGENT_RUN_TERMINAL_RETRY_GRACE_MS) {
         graceArmed.resolve();
       }
       return fakeSetTimeout(handler, delay, ...args);
     }) as typeof setTimeout);
     options.runEmbeddedAgent.mockImplementation(async () => {
-      // The child outlives its 60-second run budget, like the reported 180 s and 480 s children.
       vi.setSystemTime(Date.now() + 61_000);
       return { payloads: [], meta: { durationMs: 61_000, aborted: false } };
     });

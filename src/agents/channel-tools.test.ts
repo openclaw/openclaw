@@ -4,7 +4,13 @@ import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
-import { listChannelSupportedActionsSteps } from "./channel-tools.js";
+import {
+  listChannelAgentTools,
+  listChannelSupportedActionsSteps,
+  resolveChannelMessageToolHints,
+  resolveChannelPromptCapabilities,
+  resolveChannelReactionGuidance,
+} from "./channel-tools.js";
 
 const EMPTY_PREPARED_MESSAGE_TOOL_CATALOG = {
   version: 0,
@@ -62,6 +68,40 @@ describe("channel tools", () => {
       },
     });
     expect(await discover("polltest")).toStrictEqual([]);
+  });
+
+  it("skips disabled channel tools and prompt guidance even through an alias", () => {
+    const agentTools = vi.fn(() => []);
+    const hints = vi.fn(() => ["hint"]);
+    registerPlugin(
+      "example",
+      {
+        agentTools,
+        agentPrompt: {
+          messageToolHints: hints,
+          messageToolCapabilities: () => ["capability"],
+          reactionGuidance: () => ({ level: "minimal" }),
+        },
+      },
+      ["example-alias"],
+    );
+    const disabled = {
+      cfg: { channels: { example: { enabled: false } } },
+      channel: "example-alias",
+    };
+    listChannelAgentTools(disabled);
+    expect(agentTools).not.toHaveBeenCalled();
+    expect(resolveChannelMessageToolHints(disabled)).toEqual([]);
+    expect(resolveChannelPromptCapabilities(disabled)).toEqual([]);
+    expect(resolveChannelReactionGuidance(disabled)).toBeUndefined();
+    expect(hints).not.toHaveBeenCalled();
+
+    const restored = { cfg: {}, channel: disabled.channel };
+    listChannelAgentTools(restored);
+    expect(agentTools).toHaveBeenCalledOnce();
+    expect(resolveChannelMessageToolHints(restored)).toEqual(["hint"]);
+    expect(resolveChannelPromptCapabilities(restored)).toEqual(["capability"]);
+    expect(resolveChannelReactionGuidance(restored)?.level).toBe("minimal");
   });
 
   it("normalizes channel aliases before listing supported actions", async () => {

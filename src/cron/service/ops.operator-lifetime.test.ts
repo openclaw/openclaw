@@ -1,4 +1,3 @@
-// Accepted cron work must not borrow the initiating request's shorter-lived tool authority.
 import { expect, it, vi } from "vitest";
 import {
   createCronRegressionState,
@@ -115,7 +114,6 @@ it.each(["manual", "manual-rpc", "timer"] as const)(
           );
         },
       );
-      // Keep the source through admission, then finish the initiating turn before its payload tool read.
       if (source) {
         await awaitGateBeforeSettlement(
           payloadEntered.promise,

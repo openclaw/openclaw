@@ -9,15 +9,12 @@ import {
 } from "../../components/session-placement-action.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { t } from "../../i18n/index.ts";
-import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
 import { registerSessionPlacementEnglish } from "../../i18n/locales/en-session-placement.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { ChatComposerDisabledBanner } from "./components/chat-composer-types.ts";
 
 registerSessionOrganizationSharedEnglish();
-
-registerNewSessionRuntimeEnglish();
 
 registerSessionPlacementEnglish();
 
@@ -96,8 +93,6 @@ function resolvePlacementComposerState(params: {
           : {}),
       };
     default:
-      // Local, active, and reclaimed placements can all accept a turn. Reclaimed
-      // placements intentionally redispatch when the next turn is admitted.
       return { kind: "ready" };
   }
 }
@@ -117,7 +112,6 @@ export function resolvePlacementComposer(params: {
   onRetryMove: () => void;
 }) {
   const controls = resolveChatPanePlacement(params);
-  // Sync status does not reopen admission closed by Stop, Restart, or a local/durable Move.
   const canSendDuringWorkspaceSync =
     params.workspaceResultReconciling &&
     params.row?.placement?.state === "active" &&
@@ -172,7 +166,7 @@ export function resolvePlacementComposer(params: {
   }
   if (state.kind === "move-failed") {
     const banner: ChatComposerDisabledBanner = {
-      kind: "above-composer",
+      kind: "conversation",
       title: t("sessionsView.moveSessionFailed"),
       text: state.message,
       icon: "warning",
@@ -198,7 +192,7 @@ export function resolvePlacementComposer(params: {
   return {
     ...common,
     disabledBanner: {
-      kind: "above-composer",
+      kind: "conversation",
       title: t(
         dispatchRequired
           ? "sessionsView.repositoryWorkerRequiredTitle"
@@ -231,9 +225,6 @@ export function resolveChatPaneWorkerPresentation(
   startup: Pick<ApplicationPlacementStartupStatus, "phase" | "targetKind"> | null | undefined,
 ) {
   const placement = session.placement;
-  // Active ownership wins even when cloud placements omit runner. Failed startup
-  // intent is retained for retry, not evidence of a later placement's target;
-  // only a live initial handoff can identify a not-yet-active worker.
   let targetKind = startup?.phase !== "failed" ? startup?.targetKind : undefined;
   if (placement?.state === "active") {
     targetKind = placement.runner?.kind === "device" ? "device" : "profile";

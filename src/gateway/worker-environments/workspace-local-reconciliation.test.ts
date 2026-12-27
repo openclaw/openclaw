@@ -193,7 +193,6 @@ describe("unchanged local workspace reconciliation", () => {
         stagingRoot: worker,
         manifestRef: () => remoteRef,
         publishAcceptedManifest: async (accepted) => {
-          // Synthetic transport copies real accepted fixture bytes to the worker.
           for (const entry of accepted.manifest.entries) {
             if (entry.type !== "file") {
               throw new Error("Diagnostic fixture expects regular files");
@@ -225,7 +224,6 @@ describe("unchanged local workspace reconciliation", () => {
     );
     await fs.writeFile(path.join(root, "unpublished.txt"), "later host bytes\n");
     await requireGit(root, ["add", "--", "unpublished.txt"]);
-    // Match the already-accepted pending-result production call, without admitting a new index.
     const replay = await applyStagedWorkerWorkspaceResult({
       root,
       stagedResultRef: ref,
@@ -240,8 +238,6 @@ describe("unchanged local workspace reconciliation", () => {
     await fs.rm(path.join(worker, "published.txt"));
     const deleted = await captureWorkspaceManifest({ root: worker, baseCommit });
     remoteRef = deleted.manifestRef;
-    // The next worker result resolves the placement's durable digest, not the
-    // recovery helper's diagnostic snapshot, from its retained manifest registry.
     const nextBase = {
       manifestRef: committedRef,
       manifest: parseWorkerWorkspaceManifest(manifests.get(committedRef)!, committedRef),

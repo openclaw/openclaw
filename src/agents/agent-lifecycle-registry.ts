@@ -112,7 +112,6 @@ type AgentDeletionCallback<T> = (
   ) => Promise<AgentDeletionOperation>,
 ) => Promise<T>;
 
-/** Acquire before the config lock and retain ownership through cleanup and recovery. */
 export function withAgentDeletion<T>(
   agentId: string,
   run: AgentDeletionCallback<T>,
@@ -134,7 +133,6 @@ export function withAgentDeletion<T>(
     path: statePath,
     env: { ...(options.env ?? process.env) },
   });
-  // Same-process duplicates wait for complete cleanup without polling their own lease.
   return runQueuedStoreWrite({
     queues: deletionQueues,
     storePath: context.admission.identity.key,
@@ -365,7 +363,6 @@ function runAgentDeletionWithLease<T>(
             };
             const assertCurrentFinal = () => {
               assertCurrentHost();
-              // Begin validates the install, whose writers refuse the pending journal.
               currentJournal.assertCurrent(operationId);
             };
             const operation: AgentDeletionOperation = {
@@ -510,7 +507,6 @@ function runAgentDeletionWithLease<T>(
   );
 }
 
-/** Host effects consume worker-prepared facts; unknown authority never admits new work. */
 export function prepareAgentDeletionBlocked(
   agentId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -525,7 +521,6 @@ export function prepareAgentDeletionBlocked(
   };
 }
 
-/** One-shot callers retain transaction-local and unknown-status refusal. */
 export function isAgentDeletionBlocked(
   agentId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -538,7 +533,6 @@ export function isAgentDeletionBlocked(
   const opened = openClawStateDatabaseCache.getCachedOpenClawStateDatabase(statePath, {
     readOnly: true,
   });
-  // Native writers publish transaction-local facts before their committed receipt exists.
   if (opened?.db.isTransaction) {
     return getAgentDeletionJournalStatus(opened.db, agentId) !== "absent";
   }

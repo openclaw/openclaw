@@ -17,6 +17,10 @@ function renderStep(
   return renderWizard(wizardStep(step, { busy }), { textValue, multiselectValues: ["alpha"] });
 }
 
+function renderChoices(id: string, type: "select" | "multiselect", message: string) {
+  return renderStep({ id, type, message, options: choices });
+}
+
 function expectBusyButton(container: HTMLElement, status: string) {
   const button = container.querySelector<HTMLButtonElement>('button[aria-busy="true"]');
   expect(button?.disabled).toBe(true);
@@ -81,12 +85,7 @@ describe("ChannelWizard busy controls", () => {
   });
 
   it("disables select choices while a step is running", async () => {
-    const select = renderStep({
-      id: "select",
-      type: "select",
-      message: "Pick one",
-      options: choices,
-    });
+    const select = renderChoices("select", "select", "Pick one");
     await updatePickers(select.container);
     const group = select.container.querySelector("openclaw-select-picker .picker-select__trigger");
     expect(group?.hasAttribute("disabled")).toBe(true);
@@ -94,12 +93,7 @@ describe("ChannelWizard busy controls", () => {
   });
 
   it("disables multiselect choices and submission while a step is running", () => {
-    const multiselect = renderStep({
-      id: "multi",
-      type: "multiselect",
-      message: "Pick several",
-      options: choices,
-    });
+    const multiselect = renderChoices("multi", "multiselect", "Pick several");
     const buttons = Array.from(
       multiselect.container.querySelectorAll<HTMLButtonElement>("button:not(.oc-dialog__close)"),
     );

@@ -1,4 +1,3 @@
-// The shared fixture installs registry mocks before these consumers are evaluated.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -340,7 +339,6 @@ it.each([
         updatedAt: Date.now(),
       });
     }
-    // A timeout without producer reply metadata must read this child's own transcript.
     terminal.resolve({
       status: "timeout",
       startedAt: entry.createdAt,

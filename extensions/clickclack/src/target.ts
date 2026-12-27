@@ -1,8 +1,5 @@
 import type { ClickClackTarget } from "./types.js";
 
-/**
- * Parses `channel:name`, `thread:msg_id`, `dm:usr_id`, or a bare channel name.
- */
 export function parseClickClackTarget(raw: string): ClickClackTarget {
   const value = raw.trim();
   if (!value) {

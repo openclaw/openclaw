@@ -1,5 +1,3 @@
-// Exercise real Ollama registration, HTTP transport and a persisted memory index.
-// Only filesystem observations are controlled; provider and identity decisions are real.
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -150,7 +148,6 @@ it("reports an Ollama tags outage, preserves the index, and recovers without rei
     tagsStatus = 200;
     const callsBeforeRecovery = embeddings.length;
     expect(await search()).toMatchObject(hit);
-    // Only the query is embedded; the existing documents are not rebuilt.
     expect(embeddings.slice(callsBeforeRecovery)).toHaveLength(1);
     await closeManagers();
     expect(readMeta()).toBe(indexedMeta);

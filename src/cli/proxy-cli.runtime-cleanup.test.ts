@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { AsyncDebugProxyCaptureStore } from "../proxy-capture/store.types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { waitForSignalExitBarriers } from "./signal-exit-barrier.js";
@@ -67,6 +67,7 @@ vi.mock("../proxy-capture/env.js", () => ({
   applyDebugProxyEnv: () => ({}),
 }));
 
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { runDebugProxyRunCommand, runDebugProxyStartCommand } from "./proxy-cli.runtime.js";
 
 const savedExitCode = process.exitCode;
@@ -192,9 +193,9 @@ describe("proxy command cleanup errors", () => {
   ])(
     "retains child close and capture custody after parent-only $signal",
     async ({ signal, exitCode }) => {
-      const launched = createDeferred();
+      const launched = createTestCheckpoint();
       const closed = createDeferred<{ signal: NodeJS.Signals; failed: boolean }>();
-      const releasing = createDeferred();
+      const releasing = createTestCheckpoint();
       const retired = createDeferred();
       const previousListeners = process.listeners(signal);
       const before = new Set(previousListeners);
@@ -229,7 +230,7 @@ describe("proxy command cleanup errors", () => {
       const command = runDebugProxyRunCommand({ commandArgs: ["synthetic-child"] });
       let onSignal: (typeof previousListeners)[number] | undefined;
       try {
-        await awaitGateBeforeSettlement(launched.promise, command, "Proxy child was not launched");
+        await launched.waitBefore(command, "Proxy child was not launched");
         onSignal = process.listeners(signal).find((listener) => !before.has(listener));
         expect(onSignal).toBeDefined();
         onSignal?.(signal);
@@ -245,11 +246,7 @@ describe("proxy command cleanup errors", () => {
           }),
         );
         closed.resolve({ signal, failed: true });
-        await awaitGateBeforeSettlement(
-          releasing.promise,
-          command,
-          "Capture lease was not released",
-        );
+        await releasing.waitBefore(command, "Capture lease was not released");
         expect(order).toEqual(["signal", "stop", "session", "release"]);
         expect(process.listeners(signal)).toContain(onSignal);
         onSignal?.(signal);
@@ -267,7 +264,7 @@ describe("proxy command cleanup errors", () => {
   it.each(["capture", "command"] as const)(
     "joins the child before capture cleanup when the %s owner cancels",
     async (owner) => {
-      const launched = createDeferred<AbortSignal>();
+      const launched = createTestCheckpoint<AbortSignal>();
       const closed = createDeferred<{ signal: NodeJS.Signals; failed: boolean }>();
       const work = new AsyncWorkScope();
       const endSession = vi.fn(async () => {});
@@ -288,11 +285,7 @@ describe("proxy command cleanup errors", () => {
       );
       let drain: Promise<void> | undefined;
       try {
-        const signal = await awaitGateBeforeSettlement(
-          launched.promise,
-          command,
-          "Proxy child was not launched",
-        );
+        const signal = await launched.waitBefore(command, "Proxy child was not launched");
         if (owner === "capture") {
           drain = waitForSignalExitBarriers();
         } else {

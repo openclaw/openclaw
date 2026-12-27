@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { SearchSchema } from "./contract.js";
 import { postgresSearchSql } from "./postgres-search-schema.js";
 
-// Dimensions can come from stored schema metadata, not only from admitPostgresSearch.
 const vectorSchema = (dimensions: unknown): SearchSchema => ({
   vector: {
     notes: {

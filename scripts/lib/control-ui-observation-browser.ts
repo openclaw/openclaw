@@ -31,7 +31,6 @@ export async function launchControlUiObservationBrowser(options: {
   const close = async () => {
     let closeError: Error | undefined;
     try {
-      // Retire this sample's browser outside the measurement interval.
       await server.close();
     } catch (error) {
       closeError = toErrorObject(error, "Failed to close observation Chromium");

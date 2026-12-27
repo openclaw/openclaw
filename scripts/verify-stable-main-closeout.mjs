@@ -135,7 +135,6 @@ function main() {
     );
   }
   const result = verifyStableMainCloseout({
-    // Replay reads the current main feed, so its withdrawal marker lives on main too.
     findAppcastWithdrawal: (withdrawnVersion) =>
       findAppcastWithdrawal(
         JSON.parse(

@@ -29,13 +29,11 @@ it.each([
   { endpoint: "/v1/chat/completions", input: { messages: [{ role: "user", content: "hi" }] } },
   { endpoint: "/v1/responses", input: { input: "hi" } },
 ])("$endpoint reaches the model step for an uppercase session key", async ({ endpoint, input }) => {
-  // Keep the HTTP fixture's server, but execute real command preparation and admission.
   agentCommandMock.mockImplementationOnce(async (...args) =>
     agentCommandFromGatewayIngress(...(args as Parameters<typeof agentCommandFromGatewayIngress>)),
   );
   const timeout = new AbortController();
   try {
-    // A nested session claim that waits on its own outer turn never answers the request.
     const response = await Promise.race([
       fetch(`http://127.0.0.1:${started.port}${endpoint}`, {
         method: "POST",
@@ -51,8 +49,6 @@ it.each([
         throw new Error(`${endpoint} did not answer`);
       }),
     ]);
-    // The fixture configures no provider, so a turn that got past session admission ends at
-    // model selection; a rejection before admission would carry a different error.
     expect(await response.text()).toContain("Unknown model");
   } finally {
     timeout.abort();

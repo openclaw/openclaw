@@ -53,7 +53,6 @@ export function createPluginsMutationPresentation(options: {
             }
           });
         }
-        // Runtime status, versions, and removed rows come from the owner's accepted response.
         affects(options.catalog);
       }
       yield Promise.race([mutation.result, retired]);
@@ -73,7 +72,6 @@ export function createPluginsMutationPresentation(options: {
     present: async (mutation: PluginMutationPresentation) => {
       const view = mutationPresentation();
       const retired = options.lifetime();
-      // The plain owner's synchronous busy publication precedes the action transition.
       await Promise.resolve();
       await presentMutation(view, mutation, retired);
     },
