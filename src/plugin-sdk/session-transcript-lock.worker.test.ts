@@ -334,9 +334,8 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         isRecord(event) && isRecord(event.message) ? [event.message.content] : [],
       );
     const updates: unknown[] = [];
-    const off = onInternalSessionTranscriptUpdate((update) =>
-      updates.push(isRecord(update.message) && update.message.content),
-    );
+    let joinOrder: string[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) => updates.push(update.sessionKey));
     const whileWaiting = async (start: () => Promise<unknown>[], onJoined?: () => void) => {
       const held = createDeferred();
       const holder = runOpenClawAgentWriteAdmission(
@@ -351,6 +350,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(outcomes.length + 1));
         onJoined?.();
       } finally {
+        joinOrder = joined.mock.calls.map(([, request]) => request.plan.sessionKey);
         joined.mockRestore();
         commits = 0;
         held.resolve();
@@ -373,7 +373,8 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         { status: "fulfilled", value: false },
       ]);
       expect(commits).toBe(2);
-      expect(updates.slice(-3)).toEqual(["a1", "b1", "c1"]);
+      expect(updates).toEqual(joinOrder.filter((key) => key !== chats.d.sessionKey));
+      expect(updates).toHaveLength(4);
 
       let retired = false;
       const isolated = await whileWaiting(
