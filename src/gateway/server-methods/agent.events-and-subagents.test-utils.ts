@@ -156,16 +156,24 @@ describe("gateway agent handler", () => {
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
       replyOwnedByPeerSession: false,
+      peerRunJoinable: false,
     });
   });
 
   it.each([
+    { source: "agent:main:peer", owned: true, oneWay: true, joinable: true },
     { source: "agent:main:peer", owned: true },
+    { source: "agent:main:peer", owned: true, oneWay: true, posts: true },
+    { source: "agent:main:peer", owned: true, oneWay: true, spawnedBy: "agent:main:peer" },
     { source: "agent:main:main", owned: false },
-  ])("records whether a sessions_send run answers $source", async ({ source, owned }) => {
+  ])("records who a sessions_send run answers: %o", async (testCase) => {
+    const { source, owned, oneWay, joinable = false, posts, spawnedBy } = testCase;
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+    if (spawnedBy) {
+      mockMainSessionEntry({ spawnedBy });
+    }
     mocks.registerAgentRunContext.mockClear();
-    const runId = `test-peer-delivery-${owned}`;
+    const runId = `test-peer-delivery-${owned}-${oneWay}-${posts}-${spawnedBy}`;
     await withSessionSendDelivery(
       {
         delivery: {
@@ -179,15 +187,22 @@ describe("gateway agent handler", () => {
           },
           sandboxed: false,
           message: "peer task",
+          oneWay,
         },
       },
-      () => invokeAgent(mainAgentParams("peer task", runId), { reqId: runId }),
+      () =>
+        invokeAgent(
+          {
+            ...mainAgentParams("peer task", runId),
+            ...(posts ? { deliver: true, channel: "telegram", to: "123" } : {}),
+          },
+          { reqId: runId },
+        ),
     );
     await waitForAgentCommandCall();
-    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
-      runId,
-      expect.objectContaining({ replyOwnedByPeerSession: owned }),
-    );
+    const recorded = mocks.registerAgentRunContext.mock.calls.find(([id]) => id === runId)?.[1];
+    expect(recorded?.replyOwnedByPeerSession).toBe(owned);
+    expect(recorded?.peerRunJoinable).toBe(joinable);
   });
 
   it("allows backend internal runs without a persisted session row", async () => {

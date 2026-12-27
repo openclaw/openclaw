@@ -164,6 +164,7 @@ export function registerAgentRunContext(
     "projectSessionMessages",
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
+    "peerRunJoinable",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];

@@ -179,6 +179,46 @@ it("keeps a person's message out of a run another session started", async () => 
   expect(queue).not.toHaveBeenCalled();
 });
 
+it.each([
+  { mayJoinPeerRun: true, supportsUserReplyPromotion: true, joinable: true, status: "accepted" },
+  {
+    mayJoinPeerRun: true,
+    supportsUserReplyPromotion: true,
+    joinable: false,
+    status: "rejected",
+  },
+  {
+    mayJoinPeerRun: true,
+    supportsUserReplyPromotion: undefined,
+    joinable: true,
+    status: "rejected",
+  },
+  {
+    mayJoinPeerRun: undefined,
+    supportsUserReplyPromotion: true,
+    joinable: true,
+    status: "rejected",
+  },
+] as const)(
+  "joins a one-way task from another session only when the input may join: %o",
+  async ({ mayJoinPeerRun, supportsUserReplyPromotion, joinable, status }) => {
+    const { operation, queue } = questionRun(
+      {},
+      { runId: hiddenRunId, supportsUserReplyPromotion },
+      undefined,
+      false,
+    );
+    registerAgentRunContext(hiddenRunId, {
+      replyOwnedByPeerSession: true,
+      peerRunJoinable: joinable,
+    });
+    await expect(inboundOutcome(operation, { mayJoinPeerRun })).resolves.toMatchObject({
+      status,
+    });
+    expect(queue).toHaveBeenCalledTimes(status === "accepted" ? 1 : 0);
+  },
+);
+
 it("lets a person steer a reused run id admitted again for their own chat", async () => {
   const { operation, queue } = questionRun({}, { runId: hiddenRunId }, undefined, false);
   registerAgentRunContext(hiddenRunId, { replyOwnedByPeerSession: true });

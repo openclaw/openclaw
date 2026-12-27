@@ -464,6 +464,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(isChatWindowClient(params.request.clientInfo)
             ? { fromChatWindow: true as const }
             : {}),
+          ...(ctx.MayJoinPeerRun ? { mayJoinPeerRun: true as const } : {}),
           userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         },
       };
