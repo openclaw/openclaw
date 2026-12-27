@@ -121,6 +121,21 @@ function observeResendFloor(apiKey: string, retryAfterMs: number) {
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
 
+  it.each([200, 400])("reports the responding endpoint after a redirect (%i)", async (status) => {
+    const finalUrl = "https://answer.example.test/v1/responses";
+    fetchWithSsrFGuardMock.mockResolvedValue({
+      response: new Response("ok", { status }),
+      finalUrl,
+      release: async () => {},
+    });
+    const onEndpoint = vi.fn();
+    const response = await withModelTransportContext({ requestId: "redirect", onEndpoint }, () =>
+      request(),
+    );
+    expect(await response.text()).toBe("ok");
+    expect(onEndpoint).toHaveBeenLastCalledWith(finalUrl);
+  });
+
   it.each([
     { limit: "retry-cap", maxRetryDelayMs: 50_000, timeoutMs: undefined, fetchTimeout: undefined },
     { limit: "SDK-timeout", maxRetryDelayMs: 0, timeoutMs: 30_000, fetchTimeout: undefined },

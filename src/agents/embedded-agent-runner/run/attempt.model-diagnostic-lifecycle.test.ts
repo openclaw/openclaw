@@ -1627,6 +1627,25 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each([false, true])(
+    "excludes tool-start timing metadata from response bytes (buffered=%s)",
+    async (buffered) => {
+      const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+      const start = { type: "toolcall_start", contentIndex: 0 } as const;
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+        source.push({ ...start, partial, ...(buffered ? { buffered: true as const } : {}) });
+        source.end(partial);
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({
+        responseStreamBytes: Buffer.byteLength(JSON.stringify(start), "utf8"),
+      });
+    },
+  );
+
   it.each(["stop", "error"] as const)(
     "preserves exact byte and usage statistics for a metrics-only %s listener",
     async (stopReason) => {

@@ -30,10 +30,10 @@ import {
   notifyLlmRequestActivity,
   notifyProviderHttpResponse,
   parseTerminalToolCallArguments,
+  providerRequestObservation,
   recordSuppressedReasoning,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-stream-shared";
-import { providerRequestObservation } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
@@ -594,8 +594,10 @@ function createRawOllamaStreamFn(
           body: serializedBody,
           exactModel,
           shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
-          onResponse: (received) =>
-            notifyProviderHttpResponse({ options, response: received, model }),
+          onResponse: (received, finalUrl) => {
+            requestObservation?.onEndpoint?.(finalUrl || chatUrl);
+            return notifyProviderHttpResponse({ options, response: received, model });
+          },
         }).catch((error: unknown) => {
           localServiceLease?.release();
           if (

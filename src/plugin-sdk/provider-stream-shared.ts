@@ -70,6 +70,7 @@ export {
   extractToolResultText,
   formatToolResultText,
   isImageWithMediaPayload,
+  providerRequestObservation,
   sortPromptCacheToolsByName,
   splitSystemPromptRelocatableBoundary,
   stripSystemPromptCacheBoundary,

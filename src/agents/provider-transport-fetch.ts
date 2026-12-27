@@ -424,6 +424,9 @@ export function buildGuardedModelFetch(
       localServiceLease?.release();
       throw remediatedError;
     }
+    if (result.finalUrl && result.finalUrl !== url) {
+      getModelTransportContext()?.onEndpoint?.(result.finalUrl);
+    }
     let response = result.response;
     if (localServiceLease && !response.ok) {
       response = await withLocalServiceResponseDiagnostics(

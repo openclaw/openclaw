@@ -239,6 +239,45 @@ it.each([
   expect(send).toHaveBeenCalledOnce();
 });
 
+it.each([false, true])(
+  "attributes a redirected Ollama request to the final response host (retry=%s)",
+  async (retry) => {
+    const target = {
+      ...model("ollama", "ollama-fast", "ollama/qwen2.5:0.5b"),
+      baseUrl: "https://initial.example.test",
+    };
+    if (retry) {
+      upstream.guardedFetch.mockResolvedValueOnce({
+        response: Response.json(
+          { error: "model 'ollama/qwen2.5:0.5b' not found" },
+          { status: 404 },
+        ),
+        finalUrl: "https://fallback.example.test/api/chat",
+        release: async () => {},
+      });
+    }
+    upstream.guardedFetch.mockResolvedValue({
+      response: new Response(
+        JSON.stringify({
+          model: target.id,
+          message: { role: "assistant", content: "ok" },
+          done: true,
+          done_reason: "stop",
+        }),
+      ),
+      finalUrl: retry
+        ? "https://initial.example.test/api/chat"
+        : "https://answer.example.test:8443/api/chat?route=private",
+      release: async () => {},
+    });
+    await expectRequestAddress(
+      target,
+      createOllamaStreamFn(target.baseUrl),
+      retry ? "initial.example.test" : "answer.example.test",
+    );
+  },
+);
+
 it("attributes the Azure address to the selected request endpoint rather than the catalog", async () => {
   const target = model("azure-openai-responses", "azure-openai-responses");
   const provider = registry.getApiProvider(target.api);

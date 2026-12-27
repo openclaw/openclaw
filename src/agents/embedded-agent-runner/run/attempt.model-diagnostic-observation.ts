@@ -124,10 +124,10 @@ function responseStreamChunkByteLength(chunk: unknown): number | undefined {
     ) {
       return Buffer.byteLength(chunk.delta, "utf8");
     }
-    if (!("partial" in chunk)) {
+    if (!("partial" in chunk) && !("buffered" in chunk)) {
       return jsonLength(chunk, true);
     }
-    const { partial: _partial, ...snapshotlessChunk } = chunk;
+    const { partial: _partial, buffered: _buffered, ...snapshotlessChunk } = chunk;
     return jsonLength(snapshotlessChunk, true);
   } catch {
     return undefined;
