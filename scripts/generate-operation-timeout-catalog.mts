@@ -41,7 +41,7 @@ type Surface =
 type Entry = { surface: Surface; key: string; unit: Unit; fallback: Fallback; locations: string[] };
 type Add = (surface: Surface, key: string, unit: Unit, fallback: Fallback, line: number) => void;
 const KEYED_CALL =
-  /^(?:resolve(?:Package(?:Lifecycle)?|Ui)?Timeout(?:Ms|Seconds)|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
+  /^(?:resolve(?:Package(?:Lifecycle)?|Ui(?:Request)?)?Timeout(?:Ms|Seconds)|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
 const runtime = "runtime-dependent";
 const delegated = "set by caller or enclosing policy";
 
