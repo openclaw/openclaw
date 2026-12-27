@@ -28,6 +28,30 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "parameter-alias",
+      "function send(input) { const opts = input; opts.timeout = 5000; return axios.get(url, opts); }",
+      true,
+    ],
+    [
+      "ts",
+      "exhaustive-write",
+      "const o={}; o.timeout=5000; if(flag){o.timeout=a;} else {o.timeout=b;} axios.get(url,o);",
+      false,
+    ],
+    [
+      "ts",
+      "exhaustive-inline",
+      "const o={timeout:5000}; if(flag)o.timeout=a; else o.timeout=b; request(o);",
+      false,
+    ],
+    [
+      "ts",
+      "selective-write",
+      "const o={};o.timeout=5000;if(flag){o.timeout=a;}else{o.headers=b;}request(o);",
+      true,
+    ],
+    [
+      "ts",
       "option-identity",
       "const opts={};opts.timeout=5000;const alias=opts;opts.timeout=cfg.timeout;axios.get(url,alias)",
       null,
