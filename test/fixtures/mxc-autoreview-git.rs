@@ -168,6 +168,39 @@ fn external(path: &Path, root: &Path) -> bool {
             .is_some_and(|p| !p.starts_with(root))
 }
 
+fn git_temp_dir(root: &Path) -> io::Result<PathBuf> {
+    let supplied = env::temp_dir();
+    if !supplied.is_absolute() {
+        return Err(io::Error::other("temporary root must be absolute"));
+    }
+    let resolved = supplied.canonicalize()?;
+    if !external(&resolved, root) {
+        return Err(io::Error::other("invalid temporary root"));
+    }
+    #[cfg(windows)]
+    {
+        let raw = resolved
+            .to_str()
+            .ok_or_else(|| io::Error::other("invalid temporary path"))?;
+        let plain = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{unc}"))
+        } else if let Some(drive) = raw
+            .strip_prefix(r"\\?\")
+            .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+        {
+            PathBuf::from(drive)
+        } else {
+            resolved.clone()
+        };
+        if plain.canonicalize()? != resolved {
+            return Err(io::Error::other("ambiguous Windows temporary path"));
+        }
+        Ok(plain)
+    }
+    #[cfg(not(windows))]
+    Ok(resolved)
+}
+
 fn hardened(git: &Path, root: &Path, home: &Path) -> io::Result<Command> {
     let dirs = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute() && !p.starts_with(root))
@@ -324,8 +357,8 @@ fn run() -> io::Result<()> {
         return Ok(());
     }
     let git = PathBuf::from(arg).canonicalize()?;
-    let temp = env::temp_dir().canonicalize()?;
-    if !external(&git, &root) || !external(&temp, &root) {
+    let temp = git_temp_dir(&root)?;
+    if !external(&git, &root) {
         return Err(io::Error::other("invalid fixture location"));
     }
     let storage = temp.join("git-review-storage");
