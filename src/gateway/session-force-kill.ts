@@ -110,11 +110,17 @@ export async function forceKillSession(params: {
     sessionKey: params.sessionKey,
     snapshot: live,
   });
-  if (result.receipt.found) {
-    result.receipt.failures.unshift(
-      `The session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s, so force-kill acted on the session's running turn instead.`,
+  if (!result.receipt.found) {
+    throw new SessionForceKillReadError(
+      params.sessionKey,
+      new Error(
+        `the session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s and the session had nothing running`,
+      ),
     );
   }
+  result.receipt.failures.unshift(
+    `The session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s, so force-kill acted on the session's running turn instead.`,
+  );
   return result;
 }
 
