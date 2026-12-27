@@ -9,6 +9,7 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -150,7 +151,7 @@ export function armAbortedPartialFallback(params: {
     if (fired) {
       return;
     }
-    if (!isAgentRunDirectAbortReason(reason)) {
+    if (!isAgentRunDirectAbortReason(reason) && !(reason instanceof SessionWatchdogError)) {
       return;
     }
     fired = true;
