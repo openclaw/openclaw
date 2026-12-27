@@ -3806,6 +3806,24 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       };
     }),
     {
+      name: "before one letter of a code quoted in a wrapped HTTP 400",
+      chunks: [
+        `\n⚠ ${quotedCode.slice(0, quotedCode.lastIndexOf(" RESOURCE"))}`,
+        " R",
+        "ESOURCE_EXHAUSTED (code 429): quota",
+      ],
+      message: "INVALID_ARGUMENT (code 400): Example",
+    },
+    {
+      name: "before the words that lead to a quoted code",
+      chunks: [
+        `\n⚠ ${quotedCode.slice(0, quotedCode.lastIndexOf("ample:"))}`,
+        "ample:",
+        " RESOURCE_EXHAUSTED (code 429): quota",
+      ],
+      message: "INVALID_ARGUMENT (code 400): Example",
+    },
+    {
       name: "after a space inside a wrapped HTTP 400",
       chunks: [
         "\n⚠ " + wrappedInvalidArgument.replace(/contains an invalid argument\.$/, ""),
@@ -3969,6 +3987,21 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       chunks: ["⚠ WARNING", " (see the docs) Try another model."],
       reply: "⚠ WARNING\n\n (see the docs) Try another model.",
     },
+    ...[
+      quotedCode.slice(0, quotedCode.indexOf(" RESOURCE")),
+      wrappedInvalidArgument.slice(0, wrappedInvalidArgument.indexOf(" contains")),
+      "PERMISSION",
+      "agent executor",
+    ].flatMap((start) =>
+      [
+        ["OK", ", the tests pass."],
+        ["OK", ", the tests pass.\nSo", " merge it."],
+      ].map((chunks) => ({
+        name: `a reply sent as ${JSON.stringify(chunks)} after "${start.slice(-20)}"`,
+        chunks: [`⚠ ${start}`, ...chunks],
+        reply: `⚠ ${start}\n\n${chunks.join("")}`,
+      })),
+    ),
     {
       name: "a sentence on the line of a quoted warning",
       chunks: [`⚠ ${wrappedInvalidArgument} Try another model.`],
@@ -3979,6 +4012,18 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(terminal).toEqual({ kind: "ok" });
     expect(assistantTexts).toEqual([reply]);
   });
+
+  it.each(["IGNORE_NO_REPLY", "NO_REPLY", "<think>"])(
+    "keeps %s at the end of an error's own message",
+    async (word) => {
+      const text = `PERMISSION_DENIED (code 403): Unsupported identifier ${word}`;
+      const { terminal } = await runMessage([`⚠ ${text}`]);
+      expect(terminal).toMatchObject({
+        kind: "failed",
+        error: { message: `Fixture ACP backend error: ${text}` },
+      });
+    },
+  );
 
   it("keeps text that ends in an ordinary tag before a tool call", async () => {
     streamMock.consume.mockImplementation(
