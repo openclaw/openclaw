@@ -185,14 +185,21 @@ async function runBrowserDoctor(
     isLoopbackHost(new URL(status.cdpUrl).hostname)
       ? status.detectError
       : undefined;
+  // Status never attaches to an existing browser, so only a live check can tell whether it would work.
+  const unattached = usesChromeMcpTransport(status) && !status.running;
   checks.push({
     name: "browser",
-    ok: status.running,
+    ok: status.running || unattached,
+    info: unattached,
     detail: status.running
       ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
-      : executableFailure
-        ? `not running; Chromium executable: ${executableFailure}`
-        : "not running; run `openclaw browser start`",
+      : unattached
+        ? deep
+          ? "was not attached; testing the connection"
+          : `not attached; run \`openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep\` to test the connection`
+        : executableFailure
+          ? `not running; Chromium executable: ${executableFailure}`
+          : "not running; run `openclaw browser start`",
   });
   const extensionVersionCheck = report.checks.find((check) => check.id === "extension-version");
   if (extensionVersionCheck) {
@@ -225,7 +232,8 @@ async function runBrowserDoctor(
     };
   });
 
-  if (status.running) {
+  const canProbe = status.running || (deep && unattached);
+  if (canProbe) {
     await probe("tabs", async () => {
       const result = await fetchBrowserManagement<{ running: boolean; tabs: BrowserTab[] }>(
         command,
@@ -241,7 +249,7 @@ async function runBrowserDoctor(
     });
   }
 
-  if (deep && status.running) {
+  if (deep && canProbe) {
     await probe("live-snapshot", async () => {
       const result = await callBrowserRequest<
         | { ok: true; format: "aria"; nodes?: unknown[] }

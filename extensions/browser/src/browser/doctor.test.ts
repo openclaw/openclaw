@@ -32,10 +32,13 @@ function check(report: ReturnType<typeof buildBrowserDoctorReport>, id: string) 
   return report.checks.find((entry) => entry.id === id);
 }
 
-it("fails readiness when the Chrome MCP target is unavailable", () => {
-  const report = reportFor({ transport: "chrome-mcp" });
-  expect(report.ok).toBe(false);
-  expect(check(report, "attach-target")?.status).toBe("fail");
+it("reports an unattached Chrome MCP profile as untested, not failed", () => {
+  const report = reportFor({ transport: "chrome-mcp", profile: "chrome-live" });
+  expect(report.ok).toBe(true);
+  expect(check(report, "attach-target")).toMatchObject({
+    status: "info",
+    fixHint: expect.stringContaining("--browser-profile chrome-live doctor --deep"),
+  });
   expect(check(report, "extension-version")).toBeUndefined();
 });
 

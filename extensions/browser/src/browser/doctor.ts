@@ -58,18 +58,18 @@ export function buildBrowserDoctorReport(params: {
   });
 
   if (transport === "chrome-mcp") {
+    // Status reads the last attach and never makes one, so "not running" is not a failed attach.
     checks.push({
       id: "attach-target",
       label: "Existing browser attach",
-      status: status.running ? "pass" : "fail",
+      status: status.running ? "pass" : "info",
       summary: status.running
         ? "Chrome MCP target is reachable"
-        : "Chrome MCP target is not reachable",
+        : "Not attached; this check does not contact the browser",
       ...(status.running
         ? {}
         : {
-            fixHint:
-              "Keep the matching Chromium browser running, enable remote debugging in chrome://inspect, and accept the attach prompt.",
+            fixHint: `Run openclaw browser --browser-profile ${status.profile ?? "user"} doctor --deep to test the connection.`,
           }),
     });
   } else if (transport === "extension") {

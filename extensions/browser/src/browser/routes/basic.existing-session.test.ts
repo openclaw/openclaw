@@ -210,6 +210,40 @@ describe("basic browser routes", () => {
     expect(ensureTabAvailable).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["reachable", true],
+    ["closed", false],
+  ])(
+    "deep doctor reports the attach it just tested when Chrome is %s",
+    async (_name, reachable) => {
+      const state = existingState({ ready: false });
+      let attached = false;
+      const report = await callRoute({
+        state,
+        forProfile: () => ({
+          ...state.forProfile(),
+          isTransportAvailable: async () => attached,
+          ensureTabAvailable: async () => {
+            if (!reachable) {
+              throw new Error("Could not connect to Chrome");
+            }
+            attached = true;
+            return { targetId: "7", url: "https://example.com" };
+          },
+        }),
+        route: "/doctor",
+        query: { profile: "chrome-live", deep: "true" },
+      });
+      expect(report.ok).toBe(reachable);
+      expect(report.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "attach-target", status: reachable ? "pass" : "info" }),
+          expect.objectContaining({ id: "live-snapshot", status: reachable ? "pass" : "fail" }),
+        ]),
+      );
+    },
+  );
+
   it("discovers registered engines and reports the selected lightpanda contract", async () => {
     const response = await callRoute({
       state: makeState({ engine: "lightpanda", attachOnly: true }),

@@ -246,7 +246,9 @@ async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSign
       label: "Live snapshot",
       status: "fail" as const,
       summary: String(err),
-      fixHint: "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
+      fixHint: capabilities.usesChromeMcp
+        ? "Keep the matching Chromium browser running, enable remote debugging in chrome://inspect, and accept the attach prompt."
+        : "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
     };
   }
 }
@@ -294,11 +296,16 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
             const live =
               route === "/doctor" &&
               (toBoolean(req.query.deep) === true || toBoolean(req.query.live) === true);
+            const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
+            // Status never attaches Chrome MCP, so the live probe has to come first for it to be current.
+            const attachProbe =
+              live && capabilities.usesChromeMcp
+                ? await runBrowserLiveProbe(profileCtx, signal)
+                : undefined;
             const status = await buildBrowserStatus(ctx, profileCtx, signal, live);
             if (route === "/") {
               return status;
             }
-            const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
             if (capabilities.browserFilesystemLocal && status.detectedExecutablePath) {
               status.detectError = await getBrowserExecutableError(
                 status.detectedExecutablePath,
@@ -316,7 +323,7 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
                 status.transport === "extension" ? identity?.extensionVersion : undefined,
             });
             if (live) {
-              report.checks.push(await runBrowserLiveProbe(profileCtx, signal));
+              report.checks.push(attachProbe ?? (await runBrowserLiveProbe(profileCtx, signal)));
               report.ok = report.checks.every((check) => check.status !== "fail");
             }
             return report;
