@@ -131,6 +131,52 @@ describe("telegram message cache", () => {
     expect((await get("9000"))?.resolvedMedia).toBeUndefined();
   });
 
+  it("retires a precisely identified message from the live map and persisted store", async () => {
+    await record(message(1, "Ada"));
+    await record(message(2, "Ada"));
+
+    expect(await cache.retireMessage({ accountId: "default", chatId: 7, messageId: 1 })).toBe(true);
+    expect(await get("1")).toBeNull();
+    expect((await get("2"))?.messageId).toBe("2");
+    expect(await store.lookup(key("1"))).toBeUndefined();
+    expect(await store.lookup(key("2"))).toBeDefined();
+
+    expect(await reloadGet("1")).toBeNull();
+    expect((await reloadGet("2"))?.messageId).toBe("2");
+
+    expect(await cache.retireMessage({ accountId: "default", chatId: 7, messageId: 1 })).toBe(
+      false,
+    );
+  });
+
+  it("does not rehydrate a retired embedded reply", async () => {
+    const preview = message(17, "Preview");
+    await record(reply(18, "Answer", preview), { historyEligible: true });
+
+    expect(await cache.retireMessage({ accountId: "default", chatId: 7, messageId: 17 })).toBe(
+      true,
+    );
+    expect(await get("17")).toBeNull();
+
+    reopen();
+    expect(await get("17")).toBeNull();
+    expect(
+      (await cache.recentBefore({ accountId, chatId, messageId: "19", limit: 10 })).map(
+        (node) => node.messageId,
+      ),
+    ).toEqual(["18"]);
+  });
+
+  it("retires a message given a numeric message id and leaves other chats untouched", async () => {
+    const group = { id: -1001, type: "supergroup" as const, title: "Local group" };
+    await record(message(5, "Ada"));
+    await record(message(5, "Ada", { chat: group }), { chatId: group.id });
+
+    expect(await cache.retireMessage({ accountId: "default", chatId: 7, messageId: 5 })).toBe(true);
+    expect(await get("5")).toBeNull();
+    expect((await cache.get({ accountId, chatId: group.id, messageId: "5" }))?.messageId).toBe("5");
+  });
+
   it("resolves external reply references only from the same chat without inventing message bodies", async () => {
     const chat = { id: -1001, type: "supergroup", title: "Local group" };
     await record(message(9, "Ada", { chat, text: "Local body" }), { chatId: chat.id });
