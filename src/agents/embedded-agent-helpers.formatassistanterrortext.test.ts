@@ -963,6 +963,34 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["detail", "body"])(
+    "checks upstream attempts in %s before treating the headline as a field rejection",
+    (key) => {
+      const message = 'Invalid request: "ultra". Supported values are: low.';
+      const rejected = { status: 422, details: { param: "mode", message } };
+      const outage = { status: 503, details: { message: "upstream returned an empty response" } };
+      for (const [inner, retry] of [
+        [{ attempts: [rejected, outage] }, true],
+        [{ attempts: [outage, rejected] }, false],
+        [outage.details, false],
+      ] as const) {
+        for (const value of [inner, JSON.stringify(inner)]) {
+          const diagnostic = { message, param: "mode", [key]: value };
+          const nested = { attempts: [{ status: 503, details: diagnostic }] };
+          const error = new APIError(503, nested, undefined, new Headers());
+          for (const signal of [
+            { status: 503, message: JSON.stringify(diagnostic) },
+            buildAssistantFailoverSignal(makeAssistantMessageFixture(projectProviderError(error))),
+          ]) {
+            const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+            expect(classification).toMatchObject({ reason: retry ? "server_error" : "format" });
+            expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+          }
+        }
+      }
+    },
+  );
+
   it("keeps a field across an encoded detail only within the same attempt", () => {
     const detail = 'Invalid request: "HTTP 503". Supported values are: low.';
     for (const [body, retry] of [

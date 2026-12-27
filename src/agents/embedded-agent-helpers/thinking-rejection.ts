@@ -355,52 +355,56 @@ const REJECTED_PARAMETER =
 function rejectedInputKind(raw: string, text: string) {
   const prose: string[] = [];
   let innerStatus: number | undefined;
+  let selectedDepth = 0;
 
   function rejectsField(
     diagnostic: Record<string, unknown>,
     namesField: boolean,
     depth = 0,
   ): boolean {
-    if (namesField && Object.hasOwn(diagnostic, "received") && isValidationRecord(diagnostic)) {
-      return true;
-    }
-    // A field can apply to error.body.detail, but never to a trace or a
-    // superseded attempt inside a serialized upstream response.
-    return ["message", "error", "detail", "body"].some((key) => {
+    let rejected =
+      namesField && Object.hasOwn(diagnostic, "received") && isValidationRecord(diagnostic);
+    // A field in the headline is provisional. The body may contain the
+    // actual upstream attempts, even when the headline names a parameter.
+    for (const key of ["message", "error", "detail", "body"]) {
       const value = diagnostic[key];
-      if (isRecord(value)) {
-        return (
-          depth < MAX_PROVIDER_ERROR_DEPTH &&
-          rejectsField(value, namesField || hasNonEmptyString(value.param), depth + 1)
-        );
-      }
-      if (typeof value !== "string") {
-        return false;
-      }
-      if (value.includes("{")) {
+      if (isRecord(value) || (typeof value === "string" && value.includes("{"))) {
         if (depth >= MAX_PROVIDER_ERROR_DEPTH) {
-          return false;
+          continue;
         }
-        const content = extractErrorHttpStatus(value, "rejection")?.rest ?? value;
-        const inner = parseApiErrorInfo(
-          readValidationContent(content, "detail"),
-          "rejection",
-          // Serializing a detail does not start a new attempt. Selecting a
-          // proxy attempt does, so it must supply its own field.
-          (record, field, source) =>
-            rejectsField(record, field || (source === "payload" && namesField), depth + 1),
-        );
+        const content =
+          typeof value === "string"
+            ? readValidationContent(
+                extractErrorHttpStatus(value, "rejection")?.rest ?? value,
+                "detail",
+              )
+            : value;
+        const inner = parseApiErrorInfo(content, "rejection", (record, field, source) => {
+          // Ordinary details share their parent's field. A selected attempt
+          // owns all the rejection evidence, including the diagnostic text.
+          if (source === "attempt") {
+            selectedDepth = depth + 1;
+            prose.length = 0;
+            innerStatus = undefined;
+          }
+          return rejectsField(record, field || (source === "payload" && namesField), depth + 1);
+        });
         if (inner) {
-          // Keep only the selected attempt. Testing the whole string again
-          // would let an old 422 suppress recovery from a final 503.
           innerStatus ??= nonValidationStatus(inner.upstreamStatus, inner.message);
-          return inner.hasRejectionField;
+          if (selectedDepth > depth) {
+            return inner.hasRejectionField === true;
+          }
+          rejected ||= inner.hasRejectionField === true;
+          continue;
         }
       }
-      const cleaned = withoutRejectedInput(value);
-      prose.push(cleaned);
-      return (namesField && cleaned !== value) || REJECTED_PARAMETER.test(cleaned);
-    });
+      if (typeof value === "string") {
+        const cleaned = withoutRejectedInput(value);
+        prose.push(cleaned);
+        rejected ||= (namesField && cleaned !== value) || REJECTED_PARAMETER.test(cleaned);
+      }
+    }
+    return rejected;
   }
 
   const selected = parseApiErrorInfo(raw, "rejection", (record, field) =>

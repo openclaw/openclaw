@@ -112,10 +112,14 @@ type RejectedAttempt = (
 ) => boolean;
 
 export function parseApiErrorInfo(
-  raw?: string,
+  raw?: string | ErrorPayload,
   purpose: ErrorDetailPurpose = "display",
   rejectedAttempt?: RejectedAttempt,
 ) {
+  // A proxy can return the same body as a record or a JSON string.
+  if (raw && typeof raw === "object") {
+    return apiErrorInfo(raw, undefined, purpose, rejectedAttempt);
+  }
   const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
     return null;
