@@ -509,7 +509,9 @@ it.each([false, true])(
 
 it("updates rail geometry for size changes without measuring streamed content or retired transcripts", async () => {
   const flushFrames = stubAnimationFrames();
-  const transcript = createTestTranscript();
+  const transcript = createChatTranscript(() => "rail-geometry", {
+    deferInitialReveal: () => true,
+  });
   const region = transcriptContainer();
   region.className = "chat-main__conversation";
   let regionHeight = 600;
@@ -559,17 +561,15 @@ it("updates rail geometry for size changes without measuring streamed content or
   };
   try {
     renderTranscript();
-    expect(region.querySelector(".chat-transcript-positioning")).not.toBeNull();
-    transcript.start();
-    transcript.update();
-    flush();
-    await flushDeferredRowPrune();
+    await waitForSolid(() =>
+      expect(region.querySelector(".chat-transcript-positioning")).not.toBeNull(),
+    );
     const viewport = expectDefined(transcript.scrollElement, "rail viewport");
     const inner = requireElement(viewport, ".chat-thread-inner");
-    flushFrames();
-    await waitForSolid(() =>
-      expect(inner.querySelector(".chat-transcript-positioning")).toBeNull(),
-    );
+    await waitForSolid(() => {
+      flushFrames();
+      expect(inner.querySelector(".chat-transcript-positioning")).toBeNull();
+    });
     const column = requireElement(inner, ":scope > :first-child");
     resizeRail(viewport);
     expect(railState(viewport)).toEqual({ gutter: true, height: "600px", width: "768px" });
