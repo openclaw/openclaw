@@ -12,6 +12,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareDoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
 import { beginDoctorMaintenance } from "../commands/doctor-maintenance.js";
 import { prepareDoctorDatabaseMigrations } from "../commands/doctor-schema-migrations.js";
+import { readClosedTranscriptTurnInDatabase } from "../config/sessions/session-accessor.transcript-range.worker.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
 import type { TranscriptTurnBoundary } from "../config/sessions/transcript-entry-anchor.js";
 import {
@@ -646,6 +647,8 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     } = owners;
     const target = await createSession("postgres-transcript");
     const paths = "src/index.ts\0README.md\0";
+    const answer = `Matching files: ${paths}`;
+    const maxBytes = 100_000;
     const boundaries: TranscriptTurnBoundary[] = [];
     let parentId: string | undefined;
     for (const [index, key] of ["z-first", "a-second", "m-third"].entries()) {
@@ -654,22 +657,30 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
         parentId,
         now: index * 3 + 1,
       });
-      const intermediate =
-        index === 0
-          ? await appendTranscriptMessage(target, {
-              message: { role: "toolResult", content: paths, __openclaw: { runId: key } },
-              parentId: user?.messageId,
-              now: index * 3 + 2,
-            })
-          : undefined;
+      parentId = user?.messageId;
+      if (index === 0) {
+        for (const message of [
+          { role: "toolResult", content: paths, __openclaw: { runId: key } },
+          { role: "user", content: "Which files changed today?" },
+          {
+            role: "toolResult",
+            content: "x".repeat(maxBytes) + "\0",
+            __openclaw: { runId: "other" },
+          },
+        ]) {
+          parentId = (
+            await appendTranscriptMessage(target, { message, parentId, now: index * 3 + 2 })
+          )?.messageId;
+        }
+      }
       const reply = await appendTranscriptMessage(target, {
         message: {
           role: "assistant",
-          content: `${key} reply`,
+          content: index === 0 ? answer : `${key} reply`,
           __openclaw: { runId: key },
-          ...(intermediate && { openclawDelivery: { replyToId: user?.messageId } }),
+          ...(index === 0 && { openclawDelivery: { replyToId: user?.messageId } }),
         },
-        parentId: intermediate?.messageId ?? user?.messageId,
+        parentId,
         now: index * 3 + 3,
       });
       assert(user?.anchor && reply?.anchor);
@@ -702,10 +713,28 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
        WHERE facts.session_id = $1 ORDER BY facts.seq`,
       [target.sessionId],
     );
-    expect(activeFacts).toHaveLength(7);
+    expect(activeFacts).toHaveLength(9);
     for (const row of activeFacts) {
       expect(Number(row.serialized_bytes)).toBe(Buffer.byteLength(row.event_json, "utf8") + 1);
       expect(row.dependency_navigation_json).toBe("{}");
+    }
+    {
+      using query = vi.spyOn(database.db, "query");
+      const turn = admit(() =>
+        readClosedTranscriptTurnInDatabase(database.db, {
+          boundary: boundaries[0]!,
+          maxBytes,
+          maxEvents: 10,
+        }),
+      );
+      expect(turn.kind).toBe("ok");
+      const transferred = query.mock.results.reduce(
+        (bytes, result) =>
+          bytes +
+          (result.type === "return" ? Buffer.byteLength(JSON.stringify(result.value.rows)) : 0),
+        0,
+      );
+      expect.soft(transferred, "PostgreSQL worker read excluded output").toBeLessThan(maxBytes);
     }
     const pendingTarget = await createSession("postgres-pending-facts");
     await appendTranscriptMessage(pendingTarget, {
@@ -739,9 +768,9 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
       store.enqueueIntent({ ...filter, admission: boundary.admission });
     const publish = async (boundary: TranscriptTurnBoundary) => {
       await store.acceptIntent({ ...filter, boundary });
-      expect(
-        await store.publishClosedTurn({ ...filter, boundary, maxBytes: 100_000, maxEvents: 10 }),
-      ).toBe("ok");
+      expect(await store.publishClosedTurn({ ...filter, boundary, maxBytes, maxEvents: 10 })).toBe(
+        "ok",
+      );
     };
     await enqueue(boundaries[0]!);
     await enqueue(boundaries[1]!);
@@ -768,13 +797,16 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
       compact: async () => ({ ok: true, compacted: false }),
       commitTurn: async ({ advancementKey, messages }) => {
         committed.push(advancementKey);
-        expect(messages.map((message) => message.role)).toEqual(
-          advancementKey === "z-first"
-            ? ["user", "toolResult", "assistant"]
-            : ["user", "assistant"],
-        );
+        expect
+          .soft(messages.map((message) => message.role))
+          .toEqual(
+            advancementKey === "z-first"
+              ? ["user", "toolResult", "assistant"]
+              : ["user", "assistant"],
+          );
         if (advancementKey === "z-first") {
           expect(messages[1]).toMatchObject({ content: paths });
+          expect(messages.at(-1)).toMatchObject({ content: answer });
         }
         return { status: "committed" };
       },

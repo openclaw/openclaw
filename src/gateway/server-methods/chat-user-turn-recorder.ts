@@ -8,10 +8,7 @@ import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
-import {
-  projectChatWorkContextForDisplay,
-  readMessageWorkContext,
-} from "../../chat/work-context.js";
+import { readMessageWorkContext } from "../../chat/work-context.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -249,10 +246,7 @@ export function createGatewayChatUserTurnController(params: {
       admission.sourceRef.adapter.backgroundInput = (operation) => {
         const anchor = lastCommittedSteeredInput(operation)?.getAdmissionReceipt();
         const questions = [commit.message, ...readCommittedSteeredInputs(operation)].map(
-          (message) =>
-            projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
-              flattenMarkdown: true,
-            })?.text,
+          (message) => projectSessionDisplayMessage(message, { flattenMarkdown: true })?.text,
         );
         return {
           messageId: anchor?.entryId ?? commit.anchor.entryId,

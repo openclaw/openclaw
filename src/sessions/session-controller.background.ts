@@ -30,12 +30,13 @@ export function getBackgroundSessionOperation(operation?: ReplyOperation) {
   return operation && background.get(operation)?.run;
 }
 
-export function backgroundRequestRunIds(operation: ReplyOperation) {
-  const moved = background.get(operation);
-  if (!moved?.live) {
+export function backgroundRequestRunIds(operation?: ReplyOperation) {
+  const moved = operation && background.get(operation);
+  if (!moved) {
     return [];
   }
-  return moved.live.backendRunId ? [moved.run.runId, moved.live.backendRunId] : [moved.run.runId];
+  const backend = moved.live?.backendRunId;
+  return backend ? [moved.run.runId, backend] : [moved.run.runId];
 }
 
 export function* otherBackgroundRequests(operation?: ReplyOperation) {

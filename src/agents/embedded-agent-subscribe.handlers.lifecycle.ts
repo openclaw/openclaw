@@ -150,10 +150,7 @@ export function handleCompactionEnd(
     ctx.incrementCompactionCount();
     ctx.noteCompactionTokensAfter(outcome.tokensAfter);
     const observedCompactionCount = ctx.getCompactionCount();
-    const persist =
-      ctx.params.sessionPersistence !== "detached" &&
-      (ctx.params.session.sessionManager?.isPersisted?.() ?? true);
-    if (persist) {
+    if (ctx.params.sessionPersistence !== "detached") {
       recording = recordSessionCompacted({
         sessionKey: ctx.params.sessionKey,
         operationId: `${ctx.params.runId}:${observedCompactionCount}`,
@@ -170,7 +167,10 @@ export function handleCompactionEnd(
       compactionCount: observedCompactionCount,
       consoleMessage: `embedded run ${kind} complete: runId=${ctx.params.runId} reason=${reason} compactionCount=${observedCompactionCount} willRetry=${willRetry}`,
     });
-    if (persist && ctx.params.compactionCountOwner !== "caller") {
+    if (
+      ctx.params.compactionCountOwner !== "caller" &&
+      ctx.params.sessionPersistence !== "detached"
+    ) {
       void import("./embedded-agent-subscribe.handlers.compaction.runtime.js")
         .then(({ default: reconcile }) =>
           reconcile({

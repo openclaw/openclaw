@@ -6,8 +6,8 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
+  backgroundRequestRunIds,
   getBackgroundSessionOperation,
-  getBackgroundSessionOwner,
 } from "../../sessions/session-controller.background.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -74,20 +74,11 @@ export function prepareChatSessionAbort(
     agentId: params.agentId,
     defaultAgentId: params.defaultAgentId,
   }).filter(({ entry }) => matchesGateway(entry.input));
-  const backgroundIds = new Set<string>();
-  if (params.preserveBackground) {
-    for (const { entry } of sources) {
-      const operation = entry.input.claim?.operation;
-      const run = getBackgroundSessionOperation(operation);
-      if (operation && run) {
-        backgroundIds.add(run.runId);
-        const backend = getBackgroundSessionOwner(operation)?.backendRunId;
-        if (backend) {
-          backgroundIds.add(backend);
-        }
-      }
-    }
-  }
+  const backgroundIds = new Set(
+    params.preserveBackground
+      ? sources.flatMap(({ entry }) => backgroundRequestRunIds(entry.input.claim?.operation))
+      : [],
+  );
   const sourceStores = new Set(
     sources.flatMap(({ entry }) => (entry.input.target ? [entry.input.target.storeScope] : [])),
   );

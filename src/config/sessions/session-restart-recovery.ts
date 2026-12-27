@@ -16,6 +16,7 @@ import {
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
 import { derivePersistedSessionLifecyclePatch } from "./session-run-lifecycle-projection.js";
+import { findTranscriptEvent } from "./session-transcript-match.js";
 import type { InternalSessionEntry } from "./types.js";
 type Target = { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
 type Marker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
@@ -191,33 +192,44 @@ export async function recordInterruptedShellNotice(
       prepared.assertCurrent();
     };
     check();
-    const { appendAssistantMessageToSessionTranscript } = await import("./transcript.js");
-    const saved = await appendAssistantMessageToSessionTranscript({
-      ...target,
-      expectedSessionId: entry.sessionId,
-      expectedLifecycleRevision: entry.lifecycleRevision ?? null,
-      text: run.calls.length
-        ? params.text
-        : "A restart interrupted the reply. Ask me to check the result before trying again.",
-      runId: params.chatRunId,
-      beforeMessageWrite: run.replyToId
-        ? ({ message }) =>
-            message.role === "assistant"
-              ? {
-                  ...message,
-                  openclawDelivery: { ...message.openclawDelivery, replyToId: run.replyToId },
-                }
-              : message
-        : undefined,
-      idempotencyKey,
-      assertCurrent: check,
-    });
-    if (!saved.ok) {
-      throw new Error(saved.reason);
-    }
-    const route = marker && !params.chatRunId && resolveInterruptedShellNoticeRoute(run, marker);
-    if (route) {
-      await params.deliver?.(route, idempotencyKey, check);
+    const answered =
+      run.background &&
+      !run.calls.length &&
+      (await findTranscriptEvent(
+        { ...target, sessionId: entry.sessionId },
+        { kind: "visible-final", runId },
+        undefined,
+        "background-result",
+      ));
+    if (!answered) {
+      const { appendAssistantMessageToSessionTranscript } = await import("./transcript.js");
+      const saved = await appendAssistantMessageToSessionTranscript({
+        ...target,
+        expectedSessionId: entry.sessionId,
+        expectedLifecycleRevision: entry.lifecycleRevision ?? null,
+        text: run.calls.length
+          ? params.text
+          : "A restart interrupted the reply. Ask me to check the result before trying again.",
+        runId: params.chatRunId,
+        beforeMessageWrite: run.replyToId
+          ? ({ message }) =>
+              message.role === "assistant"
+                ? {
+                    ...message,
+                    openclawDelivery: { ...message.openclawDelivery, replyToId: run.replyToId },
+                  }
+                : message
+          : undefined,
+        idempotencyKey,
+        assertCurrent: check,
+      });
+      if (!saved.ok) {
+        throw new Error(saved.reason);
+      }
+      const route = marker && !params.chatRunId && resolveInterruptedShellNoticeRoute(run, marker);
+      if (route) {
+        await params.deliver?.(route, idempotencyKey, check);
+      }
     }
     check();
     const acknowledged = await applySessionEntryOperation(

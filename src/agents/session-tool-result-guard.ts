@@ -357,11 +357,9 @@ export function installSessionToolResultGuard(
     }
     acknowledgeInternalToolResult(acknowledgementSource);
     if (assistantSource && appended) {
-      if (sessionTarget) {
-        assistantSource.committedMessageId = entryId;
-        assistantSource.committedMessageSeq =
-          messageSeq ?? (anchor ? anchor.activeMessagePosition + 1 : null);
-      }
+      assistantSource.committedMessageId = entryId;
+      assistantSource.committedMessageSeq =
+        messageSeq ?? (anchor ? anchor.activeMessagePosition + 1 : null);
       bindAgentAssistantSource(persistedMessage, assistantSource);
     }
     recordPendingReceipt(entryId, persistedMessage, viewWasSuperseded === true);
