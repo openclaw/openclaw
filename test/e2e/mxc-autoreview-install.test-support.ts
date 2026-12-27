@@ -12,7 +12,8 @@ import { readArchiveEntry } from "../../src/infra/archive.js";
 import { isPathInside } from "../../src/infra/path-guards.js";
 import { buildPluginCapabilitySummary } from "../../src/plugins/capability-summary.js";
 import { resolvePluginNpmProjectsDir } from "../../src/plugins/install-paths.js";
-import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../src/plugins/installed-plugin-index-records.js";
+import { readCurrentInstalledPluginIndex } from "../../src/plugins/installed-plugin-index-store.js";
+import { createInstalledPluginOwnershipResolver } from "../../src/plugins/installed-plugin-package-ownership.js";
 import { loadPluginManifest, PLUGIN_MANIFEST_FILENAME } from "../../src/plugins/manifest.js";
 
 const run = promisify(execFile);
@@ -120,8 +121,16 @@ export async function installMxcCandidate(
     signal,
   );
   const readbackStart = performance.now();
-  const record = (await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir }))?.mxc;
-  assert.ok(record?.installPath, "Missing managed MXC installation");
+  const index = await readCurrentInstalledPluginIndex({ stateDir, requireValidIfPresent: true });
+  assert.ok(index, "Missing installed plugin index");
+  const ownership = createInstalledPluginOwnershipResolver(index).resolvePackage("mxc");
+  if (!ownership.ok) {
+    throw new Error(ownership.error);
+  }
+  assert.equal(ownership.value.installOwner, "mxc");
+  assert.deepEqual(ownership.value.pluginIds, ["mxc"]);
+  const record = ownership.value.installRecord;
+  assert.ok(record.installPath, "Missing managed MXC installation");
   assert.equal(record.source, "npm");
   assert.equal(record.artifactKind, "npm-pack");
   assert.equal(record.sourcePath, archive);
@@ -130,6 +139,9 @@ export async function installMxcCandidate(
   assert.equal(record.npmIntegrity, integrity);
   assert.deepEqual(record.acceptedSurface, declared);
   const installDir = await fs.realpath(record.installPath);
+  const selected = index.plugins.find((plugin) => plugin.pluginId === "mxc");
+  assert.equal(selected?.origin, "global");
+  assert.ok(selected && isPathInside(installDir, await fs.realpath(selected.rootDir)));
   assert.ok(
     isPathInside(
       await fs.realpath(resolvePluginNpmProjectsDir(path.join(stateDir, "npm"))),
@@ -151,6 +163,6 @@ export async function installMxcCandidate(
   assert.equal(sdk.version, mxcPackage.dependencies["@microsoft/mxc-sdk"]);
   signal.throwIfAborted();
   console.info(
-    `[mxc-autoreview] managed install receipt, archive integrity, capability consent and installed SDK verified in ${Math.round(performance.now() - readbackStart)} ms`,
+    `[mxc-autoreview] managed install receipt, archive integrity, capability consent, package owner and installed SDK verified in ${Math.round(performance.now() - readbackStart)} ms`,
   );
 }
