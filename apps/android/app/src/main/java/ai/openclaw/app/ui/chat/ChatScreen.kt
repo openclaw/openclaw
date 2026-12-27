@@ -2832,24 +2832,30 @@ private fun ToolActivityDisclosure(
   sessionKey: String,
   waitingForApproval: Boolean,
 ) {
+  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
   val tools = item.tools.map { it.activity }
   val summaryTools =
     item.tools.groupBy { it.identity }.map { (identity, rows) ->
-      val liveOutcome = item.liveTools[identity]?.activity?.status
-      when (liveOutcome) {
-        "failed", "blocked", "skipped" -> rows.first()
-        else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
-      }.activity
+      val live = item.liveTools[identity]
+      val tool =
+        when (live?.activity?.status) {
+          "failed", "blocked", "skipped" -> rows.first()
+          else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
+        }.activity
+      if (tool.activity?.status == "running" && live?.isRunning() == false) {
+        tool.copy(activity = tool.activity.copy(phase = "end", status = null))
+      } else {
+        tool
+      }
     }
   val summary = completedToolGroupSummary(summaryTools)
-  if (summary.isEmpty()) return
+  if (summary.isEmpty() && tools.none { completedToolKind(it.name) != CompletedToolKind.Progress && completedToolResultPresentation(it).expandable }) return
   val stableKey = "$sessionKey:${item.disclosureKey}"
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
 
-  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
   val running = item.liveTools.values.any { it.isRunning() }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space

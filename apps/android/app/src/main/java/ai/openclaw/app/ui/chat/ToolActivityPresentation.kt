@@ -50,7 +50,7 @@ internal fun completedToolGroupSummary(tools: List<ChatToolActivity>): String {
     items.partition { tool ->
       when (completedToolKind(normalizedToolName(tool.name))) {
         CompletedToolKind.Other, CompletedToolKind.Progress -> false
-        else -> tool.activity?.let { it.status == "completed" || it.status == "running" } ?: !tool.isError
+        else -> tool.activity?.status?.let { it == "completed" || it == "running" } ?: !tool.isError
       }
     }
   val groups =

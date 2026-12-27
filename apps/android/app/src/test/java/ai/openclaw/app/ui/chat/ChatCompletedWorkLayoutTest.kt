@@ -338,11 +338,40 @@ class ChatCompletedWorkLayoutTest {
       .assertIsDisplayed()
       .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText("pnpm test", useUnmergedTree = true).assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:live-exec","kind":"tool","phase":"start","title":"Run tests","toolCallId":"live-exec","name":"exec","status":"running"}}""",
+      )
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "live-exec" && it.activity?.status == "running" } } }
     val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    group.assert(hasText("File reads, Running commands"))
     group.performClick()
     val command = composeRule.onNode(hasText("pnpm test") and hasClickAction())
     command.performClick()
     capture("live-tools-expanded")
+    showToolResults(listOf(toolResult("settled-live-exec", "exec", "All tests passed", false, toolCallId = "live-exec")))
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"read","toolCallId":"live-read","args":{"path":"README.md"}}}""",
+      )
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"live-exec","args":{"command":"pnpm test"}}}""",
+      )
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:live-exec","kind":"tool","phase":"update","title":"Run tests","toolCallId":"live-exec","name":"exec","status":"running"}}""",
+      )
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "live-exec" && it.activity?.status == "running" } } }
+    capture("settled-before-terminal-activity")
+    group.assert(hasText("File reads, Commands"))
+    group.assert(hasText("Running commands").not())
+    command.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
+    composeRule.onNodeWithText("All tests passed").assertIsDisplayed()
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"live-exec"}}""")
     }
@@ -726,6 +755,21 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     group.performClick()
+    showToolResults(
+      listOf(toolResult("quiet-poll", "process", "Process finished with useful output.", isError = false)),
+      activity = Json.parseToJsonElement("""[{"messageId":"quiet-poll","items":[]}]""").jsonArray,
+    )
+    val quiet = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    capture("quiet-poll-collapsed")
+    quiet.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+    quiet.assert(hasText(nativeString("Tool error")).not())
+    quiet.performClick()
+    val poll = composeRule.onNode(hasText("Process") and hasClickAction())
+    poll.performClick()
+    composeRule.onNodeWithText("Process finished with useful output.").assertIsDisplayed()
+    capture("quiet-poll-output")
+    poll.performClick()
+    quiet.performClick()
     for ((prefix, secondRun, visible) in listOf(Triple("same", "read-run", false), Triple("cross", "other-run", true), Triple("live", null, true))) {
       val firstRun = if (prefix == "live") null else "read-run"
       showToolResults(
@@ -759,7 +803,9 @@ class ChatCompletedWorkLayoutTest {
       if (visible) {
         composeRule.onNode(hasClickAction() and hasText(if (prefix == "live") "File reads" else "Read files")).assertIsDisplayed()
       } else {
-        composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+        composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assertIsDisplayed()
+        composeRule.onNodeWithText("Read files").assertDoesNotExist()
+        composeRule.onNodeWithText("File reads").assertDoesNotExist()
       }
       if (prefix == "live") {
         for ((index, hidden) in listOf(true, false, true).withIndex()) {
@@ -774,18 +820,24 @@ class ChatCompletedWorkLayoutTest {
           }
           capture("duplicate-live-visibility-$index")
           if (hidden) {
-            composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+            composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assertIsDisplayed()
             composeRule.onNodeWithText("File reads").assertDoesNotExist()
             composeRule.onNodeWithText("Reading files").assertDoesNotExist()
           } else {
-            composeRule.onNode(hasClickAction() and hasText("Reading files")).assertIsDisplayed()
+            composeRule.onNode(hasClickAction() and hasText("File reads")).assertIsDisplayed()
+            composeRule.onNodeWithText("Reading files").assertDoesNotExist()
           }
         }
       }
     }
     showToolResults(
-      listOf(toolResult("hidden-command", "exec", "Wrapper result", isError = false)),
+      listOf(toolResult("hidden-command", "exec", " \n\t", isError = false)),
       activity = Json.parseToJsonElement("""[{"messageId":"hidden-command","items":[]}]""").jsonArray,
+    )
+    composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    showToolResults(
+      listOf(toolResult("hidden-progress", "progress_card", "Receipt acknowledged", isError = false)),
+      activity = Json.parseToJsonElement("""[{"messageId":"hidden-progress","items":[]}]""").jsonArray,
     )
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
   }

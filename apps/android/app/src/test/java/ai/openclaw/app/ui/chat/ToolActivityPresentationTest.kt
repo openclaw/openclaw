@@ -60,6 +60,8 @@ class ToolActivityPresentationTest {
     val cached = tool("exec").copy(toolCallId = "cached-command")
     val completed = cached.copy(toolCallId = "completed-command", activity = ChatAgentActivity("done", "tool", "end", "Run command", toolCallId = "completed-command", status = "completed"), activityPrepared = true, isError = true)
     val running = cached.copy(toolCallId = "running-command", activity = ChatAgentActivity("running", "tool", "start", "Run command", toolCallId = "running-command", status = "running"), activityPrepared = true)
+    val unsettled = cached.copy(activity = ChatAgentActivity("retired", "tool", "end", "Run command"), activityPrepared = true)
+    assertEquals("Commands", completedToolGroupSummary(listOf(unsettled)))
     assertEquals("Commands", completedToolGroupSummary(listOf(cached, cached)))
     assertEquals("Ran commands", completedToolGroupSummary(listOf(cached, completed)))
     assertEquals("Running commands", completedToolGroupSummary(listOf(completed, cached, running)))
