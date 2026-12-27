@@ -523,7 +523,11 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     f.select([{ ...alex, access: "read" }, pasted]);
     await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
     expect(f.raw()).toBe("Ask @Alex and @Bob @Bob");
-    expect(f.mentions()).toEqual([{ ...alex, access: "read" }, pasted, bob]);
+    expect(f.mentions()).toEqual([
+      { ...alex, access: "read" },
+      { ...pasted, access: "suggest" },
+      bob,
+    ]);
   });
 
   it("copies and cuts plain raw @Name, pastes raw text and keeps offsets unchanged", async () => {

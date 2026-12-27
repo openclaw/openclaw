@@ -169,8 +169,9 @@ function withCurrentAccess(
 ): HumanMention[] {
   const mentions: HumanMention[] = [];
   for (const mention of restored) {
-    const access = current.find(
-      (entry) => entry.profileId === mention.profileId && entry.access,
+    const access = (
+      current.find((entry) => entry.profileId === mention.profileId && entry.access) ??
+      restored.find((entry) => entry.profileId === mention.profileId && entry.access)
     )?.access;
     mentions.push(access ? { ...mention, access } : mention);
   }
@@ -463,7 +464,13 @@ export function mountMentionComposerEditor(
         .flatMap((transaction) => transaction.effects)
         .findLast((effect) => effect.is(restoreMentions));
       if (update.docChanged || historical) {
-        const restored = historical && withCurrentAccess(historical.value, mentions());
+        const replayed = update.transactions.some(
+          (transaction) => transaction.isUserEvent("undo") || transaction.isUserEvent("redo"),
+        );
+        const restored =
+          historical && replayed
+            ? withCurrentAccess(historical.value, mentions())
+            : historical?.value;
         publish((edit, emit, next) => withHumanMentionEdit(next, restored, edit, emit));
       }
     },
