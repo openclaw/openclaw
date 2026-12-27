@@ -483,6 +483,10 @@ export function buildEmbeddedRunPayloads(params: {
   };
   let textStart = 0;
   for (const segment of params.answerSegments ?? []) {
+    if (segment.replyRetained) {
+      textStart = segment.textEnd;
+      continue;
+    }
     const replyStart = replyItems.length;
     appendSegmentAnswer({
       assistantTexts: params.assistantTexts.slice(textStart, segment.textEnd),
@@ -493,10 +497,7 @@ export function buildEmbeddedRunPayloads(params: {
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
     });
     for (const reply of replyItems.slice(replyStart)) {
-      setReplyPayloadMetadata(reply, {
-        precedingInputAnswer: true,
-        precedingInputSends: segment.precedingInputSends,
-      });
+      setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
     }
     textStart = segment.textEnd;
   }

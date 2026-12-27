@@ -340,7 +340,6 @@ export function prepareEmbeddedRunTerminal(input: {
       : mergeToolMedia(
           {
             payloads,
-            answerSegments: attempt.answerSegments,
             toolMediaUrls: attempt.toolMediaUrls,
             toolVoiceMediaUrls: attempt.toolVoiceMediaUrls,
             hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,

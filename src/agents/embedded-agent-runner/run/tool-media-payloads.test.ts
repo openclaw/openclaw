@@ -151,6 +151,16 @@ describe("mergeAttemptToolMediaPayloads", () => {
     ]);
   });
 
+  it.each([{ generated: [] }, { generated: [imageUrl] }])(
+    "keeps a separate explicit file outside tool trust ($generated)",
+    ({ generated }) => {
+      const [reply] = merge(generated, [media("/tmp/explicit.png", { text: "Ready." })], {
+        toolTrustedLocalMedia: true,
+      });
+      expect(reply?.trustedLocalMedia).toBeFalsy();
+    },
+  );
+
   it("keeps unmatched local Markdown visible without selecting it", () => {
     const input = "Caption\n\n![not tool media](/tmp/unrelated.png)";
 

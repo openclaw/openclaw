@@ -13,7 +13,6 @@ import {
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
-import { resolveOutboundMediaUrls } from "../../infra/outbound/reply-payload-parts.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import {
@@ -32,6 +31,7 @@ import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
 import { hasCommittedMessagingToolDeliveryEvidence } from "./delivery-evidence.js";
 import {
   copyAttemptDeliveryState,
+  copyMessagingToolHistory,
   type AttemptDeliveryState,
 } from "./run/attempt-delivery-state.js";
 import type { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
@@ -118,7 +118,9 @@ function splitInputSends(state: InputDelivery) {
       counts?.sourceReplies,
     ),
   });
-  const current = take(sends);
+  // Counts belong to the unfiltered history. Removing a deleted progress
+  // post before the split would move another input's send across the boundary.
+  const current = copyMessagingToolHistory(take(sends));
   const previous = [first];
   for (let i = segments.length - 1; i > 0; i--) {
     previous[i] = take(segments[i - 1]?.followingInputSends);
@@ -174,19 +176,7 @@ function attachCompletedMedia(
   if (!payloads.length || !carry.hasMedia) {
     return payloads;
   }
-  // The input owns all batches admitted up to this boundary, including any
-  // from before a refresh. An explicit attachment outside them gains no trust.
-  const media = carry.takeForAnswer();
-  const owned = new Set(media.toolMediaUrls);
-  return (
-    mergeAttemptToolMediaPayloads({
-      payloads,
-      ...media,
-      toolTrustedLocalMedia:
-        media.toolTrustedLocalMedia &&
-        payloads.flatMap(resolveOutboundMediaUrls).every((url) => owned.has(url)),
-    }) ?? payloads
-  );
+  return mergeAttemptToolMediaPayloads({ payloads, ...carry.takeForAnswer() }) ?? payloads;
 }
 
 function currentInputSends(
@@ -194,18 +184,21 @@ function currentInputSends(
   precedingReplies: ReplyPayload[],
   params: RunEmbeddedAgentParamsWithSessionFile,
   pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>,
+  inherited?: AttemptDeliveryState,
 ) {
   const segments = state.answerSegments ?? [];
   const { previous, current } = splitInputSends(state);
   const automatic = params.sourceReplyDeliveryMode !== "message_tool_only";
   const inputMedia = splitInputMedia(state);
   let start = 0;
-  for (const [i, receipts] of previous.entries()) {
+  for (const [i, raw] of previous.entries()) {
     const segment = segments[i];
-    if (!segment && !receipts.messagingToolSourceReplyPayloads.length) {
+    const end = segment?.textEnd ?? start;
+    if (segment?.replyRetained || (!segment && !raw.messagingToolSourceReplyPayloads.length)) {
+      start = end;
       continue;
     }
-    const end = segment?.textEnd ?? start;
+    const receipts = copyMessagingToolHistory(raw, i === 0 ? inherited : undefined);
     const answer = buildEmbeddedRunPayloads({
       assistantTexts: state.assistantTexts?.slice(start, end) ?? [],
       lastAssistant: segment?.lastAssistant,
@@ -228,11 +221,14 @@ function currentInputSends(
       }
     }
     const completed = automatic ? attachCompletedMedia(answer, pendingToolMedia) : answer;
-    const precedingInputSends = automatic
-      ? (segment?.precedingInputSends ?? captureInputSends(receipts))
-      : undefined;
+    const precedingInputSends = automatic ? captureInputSends(receipts) : undefined;
+    if (segment && inherited) {
+      // Terminal preparation still needs the segment offsets. Only its
+      // rendering moved here with its tool replies and original send history.
+      segment.replyRetained = true;
+    }
     if (automatic && pendingToolMedia.hasMedia) {
-      pendingToolMedia.retainSends(receipts);
+      pendingToolMedia.retainSends(receipts, segment?.followingInputMediaUrls);
     }
     for (const item of completed) {
       const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
@@ -242,6 +238,13 @@ function currentInputSends(
   }
   if (automatic && segments.length) {
     const files = inputMedia(segments.length).toolMediaUrls;
+    if (inherited) {
+      return {
+        ...current,
+        toolMediaUrls: files,
+        ...(!files.length ? { toolAudioAsVoice: undefined, toolTrustedLocalMedia: undefined } : {}),
+      };
+    }
     if (files.length) {
       pendingToolMedia.capture(state, files);
     }
@@ -424,58 +427,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     continueAfterAttempt,
     continueAfterSupersededRuntime,
     retainAttempt,
-    mergeToolMedia: (params: Parameters<typeof pendingToolMedia.merge>[0], instance?: object) => {
-      const segments = params.answerSegments;
-      if (!segments?.some((segment) => segment.precedingInputSends)) {
-        return pendingToolMedia.merge(params, instance);
-      }
-      // The first completed answer still owns media from before this retry.
-      // Newer files belong to the input that produced them, even on success.
-      const output: ReplyPayload[] = [];
-      const inputMedia = splitInputMedia(params);
-      let merge = pendingToolMedia.merge;
-      for (const [i, segment] of segments.entries()) {
-        const sends = segment.precedingInputSends;
-        if (!sends) {
-          continue;
-        }
-        const payloads = params.payloads?.filter(
-          (reply) => getReplyPayloadMetadata(reply)?.precedingInputSends === sends,
-        );
-        const media = inputMedia(i);
-        if (!payloads?.length && !media.toolMediaUrls.length) {
-          continue;
-        }
-        for (const reply of merge({ payloads, ...media }, instance) ?? []) {
-          output.push(
-            setReplyPayloadMetadata(reply, {
-              precedingInputAnswer: true,
-              precedingInputSends: sends,
-            }),
-          );
-        }
-        merge = mergeAttemptToolMediaPayloads;
-      }
-      const payloads = params.payloads?.filter(
-        (reply) => !getReplyPayloadMetadata(reply)?.precedingInputSends,
-      );
-      const current = inputMedia(segments.length);
-      output.push(
-        ...(merge(
-          {
-            ...params,
-            payloads,
-            toolMediaUrls: current.toolMediaUrls,
-            toolAudioAsVoice: current.toolMediaUrls.length ? params.toolAudioAsVoice : undefined,
-            toolTrustedLocalMedia: current.toolMediaUrls.length
-              ? params.toolTrustedLocalMedia
-              : undefined,
-          },
-          instance,
-        ) ?? []),
-      );
-      return output;
-    },
+    mergeToolMedia: pendingToolMedia.merge,
     applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,
     ): T => {
@@ -486,22 +438,20 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       if (!sameInput() || normalized.answerSegments?.length) {
         const automatic = callbacks.sourceReplyDeliveryMode !== "message_tool_only";
         if (automatic && normalized.answerSegments?.length) {
-          // The retry answered before it accepted new input. Its first segment
-          // still owns the inherited sends, even if this attempt ends successfully.
-          const { previous, current } = splitInputSends({
-            ...normalized,
-            ...copyAttemptDeliveryState(normalized, delivered),
+          // Seal completed inputs once, whether this attempt succeeds, fails
+          // over or refreshes again. The terminal answer owns only the tail.
+          const current = currentInputSends(
+            normalized,
+            precedingReplies,
+            callbacks,
+            pendingToolMedia,
+            delivered,
+          );
+          return Object.assign(attempt, copyAttemptDeliveryState(normalized, delivered), current, {
+            sourceReplyDeliveryState: normalized.sourceReplyDeliveryState,
           });
-          for (const [index, segment] of normalized.answerSegments.entries()) {
-            segment.precedingInputSends ??= captureInputSends(previous[index]!);
-          }
-          // Files can be split from the answer. Retain sends committed both
-          // before the retry and during it, up to the first input boundary.
-          pendingToolMedia.retainSends(previous[0]!);
-          // Earlier sends now belong to their sealed answers. Leaving them
-          // on the final input would suppress an explicitly repeated request.
-          Object.assign(normalized, current);
-        } else if (automatic && pendingToolMedia.hasMedia) {
+        }
+        if (automatic && pendingToolMedia.hasMedia) {
           pendingToolMedia.retainSends(delivered);
         }
         delivered = {

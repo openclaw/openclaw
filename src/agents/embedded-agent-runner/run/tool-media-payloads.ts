@@ -14,7 +14,6 @@ import {
   getCoreTtsAttemptResultMediaUrls,
 } from "../../tools/tts-tool-result-provenance.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
-import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 
 type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number];
 
@@ -30,7 +29,6 @@ type ToolMediaBatch = {
 };
 
 type ToolMediaMergeParams = ToolMediaBatch & {
-  answerSegments?: EmbeddedRunAttemptWithReceiptEvidence["answerSegments"];
   payloads?: EmbeddedRunPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
@@ -163,22 +161,32 @@ function mergeSelectedToolMedia(
     const mergedMediaUrls = Array.from(
       new Set([...(payload.mediaUrls ?? []), ...mergeableMediaUrls]),
     );
+    const explicit = new Set([
+      ...(payload.mediaUrls ?? []),
+      ...(payload.mediaUrl ? [payload.mediaUrl] : []),
+    ]);
+    // Trust covers the entire payload. Combining an explicit file with a
+    // generated one cannot extend either source's trust to unrelated files.
+    const combined = new Set([...explicit, ...mergeableMediaUrls]);
+    const trusted =
+      combined.size > 0 &&
+      [...combined].every(
+        (url) =>
+          (payload.trustedLocalMedia && explicit.has(url)) ||
+          (params.toolTrustedLocalMedia && mediaUrlSet.has(url)),
+      );
     payloads[payloadIndex] = copyReplyPayloadMetadata(payload, {
       ...payload,
       mediaUrls: mergedMediaUrls.length ? mergedMediaUrls : undefined,
       mediaUrl: payload.mediaUrl ?? mergedMediaUrls[0],
       audioAsVoice: payload.audioAsVoice || voiceFor(mergedMediaUrls) || undefined,
-      trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
+      trustedLocalMedia: trusted || undefined,
     });
     markToolMedia(
       payloads[payloadIndex],
       !payload.audioAsVoice && Boolean(voiceFor(mergedMediaUrls)),
     );
     if (params.inspectedImageUrls?.length) {
-      const explicit = new Set([
-        ...(payload.mediaUrls ?? []),
-        ...(payload.mediaUrl ? [payload.mediaUrl] : []),
-      ]);
       const inspected = mergeableMediaUrls.filter(
         (url) => params.inspectedImageUrls?.includes(url) && !explicit.has(url),
       );
@@ -236,7 +244,27 @@ export function createPendingToolMediaCarry() {
         NonNullable<ReplyPayloadMetadata["carriedMediaSends"]>[number],
         "messagingToolSentTargets" | "messagingToolSentMediaUrls"
       >,
+      regenerated?: ReadonlySet<string>,
     ) {
+      // A new generation owns its URL even if the earlier answer had no
+      // text to consume its pending batch. Drop both the old file and receipt.
+      if (regenerated?.size) {
+        for (let i = batches.length - 1; i >= 0; i--) {
+          const batch = batches[i]!;
+          const urls = batch.toolMediaUrls?.filter((url) => !regenerated.has(url));
+          if (urls?.length === batch.toolMediaUrls?.length) {
+            continue;
+          }
+          if (!urls?.length) {
+            batches.splice(i, 1);
+            continue;
+          }
+          batch.toolMediaUrls = urls;
+          batch.carriedMediaSends = batch.carriedMediaSends?.map((send) =>
+            Object.assign({}, send, { sources: urls }),
+          );
+        }
+      }
       const { messagingToolSentTargets, messagingToolSentMediaUrls } = receipts;
       if (
         !messagingToolSentMediaUrls.length &&

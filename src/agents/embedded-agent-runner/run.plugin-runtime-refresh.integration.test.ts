@@ -1299,81 +1299,93 @@ it.each([
   },
 );
 
-it.each(["mixed", "same thread", "other thread", "remaining audio", "requested again"] as const)(
-  "settles each input's media at delivery (%s)",
+it.each(["tool reply", "mixed files", "deleted progress"] as const)(
+  "preserves a completed answer during a successful retry (%s)",
   async (scenario) => {
     const { buildEmbeddedRunPayloads } =
       await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
     buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
-    const samePath = scenario === "same thread" || scenario === "other thread";
-    const mixed = scenario === "mixed";
-    const again = scenario === "requested again";
-    const recording = "https://example.test/recording.mp3";
-    const voice = "https://example.test/voice.opus";
+    const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const { progressPostKey } = await import("../embedded-agent-helpers/messaging-dedupe.js");
+    const tool = scenario === "tool reply";
+    const mixed = scenario === "mixed files";
+    const removed = scenario === "deleted progress";
     const chart = "https://example.test/chart.png";
-    const summary = "https://example.test/summary.pdf";
-    const sent = samePath ? path.join(state.workspaceDir, "report.txt") : voice;
-    const receipt = delivered({ text: "Sending the file.", mediaUrls: [sent] });
-    Object.assign(receipt.messagingToolSentTargets[0]!, {
-      threadId: scenario === "other thread" ? "55" : "22",
+    const report = "https://example.test/report.pdf";
+    const reply = "The result is 42.";
+    const first = tool
+      ? buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "tool-reply", name: "report", arguments: {} }],
+        })
+      : assistant(mixed ? `Ready.\nMEDIA:${report}` : "Ready.");
+    const latest = assistant(reply);
+    const sends = delivered({ text: reply });
+    if (removed) {
+      const post = delivered({ text: "Working." });
+      Object.assign(post.messagingToolSentTargets[0]!, {
+        [progressPostKey]: {
+          channel: "telegram",
+          text: "",
+          normalized: "",
+          messageIds: ["progress"],
+        },
+      });
+      sends.messagingToolSentTargets.push(...post.messagingToolSentTargets);
+      sends.messagingToolSentTexts.push(...post.messagingToolSentTexts);
+    }
+    await queueAccountRetry("Starting.", {
+      ...delivered({ text: "Starting." }),
+      sourceReplyDeliveryState: "missing",
     });
-    const visible = mixed ? `Ready.\n\n![chart](${chart})` : "Ready.";
-    const raw = mixed
-      ? `${visible}\nMEDIA:${summary}`
-      : samePath
-        ? "Ready.\nMEDIA:./report.txt"
-        : visible;
-    const files = mixed
-      ? [chart, "https://example.test/other.png"]
-      : samePath
-        ? []
-        : again
-          ? [voice]
-          : [voice, recording];
-    await queueAccountRetry(
-      "Sending the file.",
-      {
-        ...(mixed ? {} : receipt),
-        assistantTexts: [visible],
-        lastAssistant: assistant(raw),
-        sourceReplyDeliveryState: "missing",
-        toolMediaUrls: files,
-        toolAudioAsVoice: scenario === "remaining audio",
-        toolVoiceMediaUrls: scenario === "remaining audio" ? [voice] : [],
-        toolTrustedLocalMedia: mixed,
-      },
-      "Check again.",
-      again ? { audio: voice } : "read",
-    );
-    const last = assistant("Checked.");
     attempt.mockResolvedValueOnce(
       makeAttemptResult({
+        ...(removed ? sends : {}),
+        messagingToolSourceReplyPayloads: tool
+          ? [
+              {
+                text: "Ready.",
+                toolAuthored: true,
+                toolAuthoredForToolCallId: "tool-reply",
+                sourceReplyFinal: true,
+                idempotencyKey: "report:one",
+              },
+            ]
+          : [],
+        assistantTexts: tool ? [reply] : ["Ready.", reply],
         sourceReplyDeliveryState: "missing",
-        assistantTexts: ["Checked."],
-        lastAssistant: last,
-        currentAttemptAssistant: last,
-        lastAssistantTextMessageIndex: 1,
+        toolMediaUrls: mixed ? [chart] : [],
+        toolTrustedLocalMedia: mixed,
+        answerSegments: [
+          {
+            textEnd: tool ? 0 : 1,
+            messageEnd: 1,
+            finalMessageStart: 1,
+            lastAssistant: first,
+            sourceReplyDeliveryState: "missing",
+            pendingToolMedia: mixed ? { mediaUrls: [chart], trustedLocalMedia: true } : undefined,
+            followingInputSends: {
+              texts: removed ? 1 : 0,
+              targets: removed ? 1 : 0,
+              media: 0,
+              sourceReplies: 0,
+            },
+          },
+        ],
+        lastAssistant: latest,
+        currentAttemptAssistant: latest,
+        lastAssistantTextMessageIndex: 2,
       }),
     );
     const result = await run({
-      sessionKey: "agent:main:telegram:123:topic:22",
+      sessionKey: "agent:main:telegram:123",
       modelFallbacksOverride: ["fixture-provider/backup"],
       isFinalFallbackAttempt: false,
       messageChannel: "telegram",
       messageTo: "telegram:123",
-      messageThreadId: "22",
       sourceReplyDeliveryMode: "automatic",
     });
     expect(attempt).toHaveBeenCalledTimes(2);
-    const { createReplyMediaPathNormalizer } =
-      await import("../../auto-reply/reply/reply-media-paths.js");
-    if (samePath) {
-      const { writeFile } = await import("node:fs/promises");
-      await writeFile(sent, "report");
-    }
-    const normalizeMediaPaths = samePath
-      ? createReplyMediaPathNormalizer({ cfg: {}, workspaceDir: state.workspaceDir })
-      : undefined;
     const { replyPayloads } = await buildReplyPayloads({
       payloads: result.payloads ?? [],
       messagingToolSentTexts: result.messagingToolSentTexts,
@@ -1381,30 +1393,140 @@ it.each(["mixed", "same thread", "other thread", "remaining audio", "requested a
       messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
       messageProvider: "telegram",
       originatingTo: "telegram:123",
-      originatingThreadId: "22",
       blockStreamingEnabled: false,
       blockReplyPipeline: null,
       replyToMode: "off",
-      normalizeMediaPaths,
     });
-    expect(replyPayloads.map((payload) => payload.text)).toEqual(["Ready.", "Checked."]);
-    const [first, second] = replyPayloads;
-    expect(second?.mediaUrls ?? []).toEqual(again ? [voice] : []);
-    if (scenario === "other thread") {
-      const prepared = await normalizeMediaPaths!({ mediaUrls: [sent] });
-      expect(prepared.mediaUrls).toHaveLength(1);
-      expect(first?.mediaUrls).toEqual(prepared.mediaUrls);
-    } else {
-      expect(first?.mediaUrls ?? []).toEqual(
-        mixed ? [summary, chart] : scenario === "remaining audio" ? [recording] : [],
+    expect(replyPayloads.map((item) => item.text)).toEqual(["Ready.", reply]);
+    const prior = replyPayloads[0]!;
+    if (tool) {
+      expect(getReplyPayloadMetadata(prior)?.sourceReplyTranscriptMirror?.idempotencyKey).toBe(
+        "report:one",
       );
     }
-    expect(first?.audioAsVoice).toBeFalsy();
     if (mixed) {
-      expect(first?.trustedLocalMedia).toBeFalsy();
+      expect(prior.mediaUrls).toEqual([report, chart]);
+      expect(prior.trustedLocalMedia).toBeFalsy();
     }
   },
 );
+
+it.each([
+  "mixed",
+  "same thread",
+  "other thread",
+  "remaining audio",
+  "requested again",
+  "sent without prose",
+] as const)("settles each input's media at delivery (%s)", async (scenario) => {
+  const { buildEmbeddedRunPayloads } =
+    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+  const samePath = scenario === "same thread" || scenario === "other thread";
+  const mixed = scenario === "mixed";
+  const noProse = scenario === "sent without prose";
+  const again = scenario === "requested again" || noProse;
+  const recording = "https://example.test/recording.mp3";
+  const voice = "https://example.test/voice.opus";
+  const chart = "https://example.test/chart.png";
+  const summary = "https://example.test/summary.pdf";
+  const sent = samePath ? path.join(state.workspaceDir, "report.txt") : voice;
+  const receipt = delivered({ text: "Sending the file.", mediaUrls: [sent] });
+  Object.assign(receipt.messagingToolSentTargets[0]!, {
+    threadId: scenario === "other thread" ? "55" : "22",
+  });
+  const visible = mixed ? `Ready.\n\n![chart](${chart})` : "Ready.";
+  const raw = mixed
+    ? `${visible}\nMEDIA:${summary}`
+    : samePath
+      ? "Ready.\nMEDIA:./report.txt"
+      : visible;
+  const files = mixed
+    ? [chart, "https://example.test/other.png"]
+    : samePath
+      ? []
+      : again
+        ? [voice]
+        : [voice, recording];
+  await queueAccountRetry(
+    "Sending the file.",
+    {
+      ...(mixed ? {} : receipt),
+      assistantTexts: noProse ? [] : [visible],
+      lastAssistant: noProse ? undefined : assistant(raw),
+      sourceReplyDeliveryState: "missing",
+      toolMediaUrls: files,
+      toolAudioAsVoice: scenario === "remaining audio",
+      toolVoiceMediaUrls: scenario === "remaining audio" ? [voice] : [],
+      toolTrustedLocalMedia: mixed,
+    },
+    "Check again.",
+    again ? { audio: voice } : "read",
+  );
+  const last = assistant("Checked.");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      sourceReplyDeliveryState: "missing",
+      assistantTexts: ["Checked."],
+      lastAssistant: last,
+      currentAttemptAssistant: last,
+      lastAssistantTextMessageIndex: 1,
+    }),
+  );
+  const result = await run({
+    sessionKey: "agent:main:telegram:123:topic:22",
+    modelFallbacksOverride: ["fixture-provider/backup"],
+    isFinalFallbackAttempt: false,
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    messageThreadId: "22",
+    sourceReplyDeliveryMode: "automatic",
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+  const { createReplyMediaPathNormalizer } =
+    await import("../../auto-reply/reply/reply-media-paths.js");
+  if (samePath) {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(sent, "report");
+  }
+  const normalizeMediaPaths = samePath
+    ? createReplyMediaPathNormalizer({ cfg: {}, workspaceDir: state.workspaceDir })
+    : undefined;
+  const { replyPayloads } = await buildReplyPayloads({
+    payloads: result.payloads ?? [],
+    messagingToolSentTexts: result.messagingToolSentTexts,
+    messagingToolSentTargets: result.messagingToolSentTargets,
+    messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+    messageProvider: "telegram",
+    originatingTo: "telegram:123",
+    originatingThreadId: "22",
+    blockStreamingEnabled: false,
+    blockReplyPipeline: null,
+    replyToMode: "off",
+    normalizeMediaPaths,
+  });
+  if (noProse) {
+    expect(replyPayloads.map((payload) => payload.text)).toEqual(["Checked."]);
+    expect(replyPayloads[0]?.mediaUrls).toEqual([voice]);
+    return;
+  }
+  expect(replyPayloads.map((payload) => payload.text)).toEqual(["Ready.", "Checked."]);
+  const [first, second] = replyPayloads;
+  expect(second?.mediaUrls ?? []).toEqual(again ? [voice] : []);
+  if (scenario === "other thread") {
+    const prepared = await normalizeMediaPaths!({ mediaUrls: [sent] });
+    expect(prepared.mediaUrls).toHaveLength(1);
+    expect(first?.mediaUrls).toEqual(prepared.mediaUrls);
+  } else {
+    expect(first?.mediaUrls ?? []).toEqual(
+      mixed ? [summary, chart] : scenario === "remaining audio" ? [recording] : [],
+    );
+  }
+  expect(first?.audioAsVoice).toBeFalsy();
+  if (mixed) {
+    expect(first?.trustedLocalMedia).toBeFalsy();
+  }
+});
 
 it.each(["quota", "billing"] as const)(
   "keeps the pending tool reply and its delivery identity across a steer and %s failure",
