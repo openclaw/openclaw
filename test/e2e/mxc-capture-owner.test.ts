@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { createPluginSourceCaptureRoot } from "../../src/plugins/plugin-source-capture-directory.js";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
@@ -29,6 +29,38 @@ describe("sandbox state removal after runtime owner retirement", () => {
     const observation = await inspectFixtureCaptureRoots(state.root);
     expect(observation.pairs).toHaveLength(1);
     journal = observation.pairs[0]?.[1];
+  });
+});
+
+describe("sandbox state retention after a failed runtime hook", () => {
+  const ownerFailure = "fixture runtime owner did not retire";
+  let errors: string[] = [];
+  let removalStarted = false;
+  afterEach(() => {
+    throw new Error(ownerFailure);
+  });
+  const state = useSandboxRegistryState("mxc-owner-failure-", undefined, {
+    async afterRuntimeTeardown() {
+      removalStarted = true;
+    },
+  });
+  it.fails("keeps the original owner error and the case's recovery state", async ({
+    onTestFinished,
+    task,
+  }) => {
+    await fs.writeFile(path.join(state.root, "recovery"), "recoverable");
+    onTestFinished(() => {
+      errors = task.result?.errors?.map((error) => error.message) ?? [];
+    });
+  });
+  afterAll(async () => {
+    try {
+      expect(errors).toEqual([ownerFailure]);
+      expect(removalStarted).toBe(false);
+      expect(await fs.readFile(path.join(state.root, "recovery"), "utf8")).toBe("recoverable");
+    } finally {
+      await fs.rm(state.root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -43,8 +43,13 @@ export function useSandboxRegistryState(
       }
     };
     if (removal) {
-      beforeEach(({ onTestFinished }) => {
+      beforeEach(({ onTestFinished, task }) => {
         onTestFinished(async () => {
+          // Vitest still runs this callback if an owner hook failed. Keep the
+          // original failure and its state until the owner can finish recovery.
+          if (task.result?.hooks?.afterEach !== "pass") {
+            return;
+          }
           await removal.afterRuntimeTeardown();
           remove();
         });
