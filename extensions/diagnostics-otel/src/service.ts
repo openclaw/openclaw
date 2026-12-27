@@ -557,7 +557,12 @@ export function createDiagnosticsOtelService(
       const tracer = active.traceProvider
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
-      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
+      const dispatchSpans = createRpcDispatchSpans();
+      const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
+        dispatchSpans,
+        captureContent,
+        sdkPreloaded,
+      });
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
@@ -595,7 +600,6 @@ export function createDiagnosticsOtelService(
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
-      const dispatchSpans = createRpcDispatchSpans();
       active.stopActiveTrustedSpans = () => {
         dispatchSpans.endAll(Date.now());
         diagnosticsTrace.stopActiveTrustedSpans();
@@ -668,6 +672,7 @@ export function createDiagnosticsOtelService(
               };
             },
             postgresTraceComment: otel.postgresTraceComment === true,
+            startGatewayHttpSpan: diagnosticsTrace.startGatewayHttpSpan,
             shouldPrepareEvent(event) {
               return (
                 event.type === "model.call.started" ||
@@ -695,11 +700,11 @@ export function createDiagnosticsOtelService(
                 (dispatch && trace.getSpanContext(dispatch)) ??
                 diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
                 (retained && trace.getSpanContext(retained)) ??
-                (purpose === "postgres" && traceContext.parentSpanId
-                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext({
-                      traceId: traceContext.traceId,
-                      spanId: traceContext.parentSpanId,
-                    })
+                (purpose === "postgres" && !traceContext.httpRequest && traceContext.parentSpanId
+                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(
+                      traceContext,
+                      "parent",
+                    )
                   : undefined);
               return spanContext
                 ? {
@@ -709,8 +714,8 @@ export function createDiagnosticsOtelService(
                     exportEligible:
                       spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&
-                      diagnosticsTrace.activeTrustedSpans
-                        .get(traceContext.spanId)
+                      diagnosticsTrace
+                        .activeExportedSpan(traceContext.spanId, traceContext.httpRequest)
                         ?.isRecording() === true,
                   }
                 : undefined;

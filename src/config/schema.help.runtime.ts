@@ -475,6 +475,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Opt-in OTEL span content capture. Defaults to off; true captures non-system message and tool content.",
   "diagnostics.otel.captureModelServerAddress":
     "Include the configured model endpoint hostname or IP address in request spans (default: false). This can reveal private network addresses to trace readers. Independent of content capture.",
+  "diagnostics.otel.httpTraceparentProxies":
+    "IP addresses or CIDRs of proxies that sanitize and supply W3C traceparent headers. The direct peer must also match gateway.trustedProxies. Leave unset to start local traces.",
   "diagnostics.otel.postgresTraceComment":
     "Prefix traced PostgreSQL store queries with a traceparent SQL comment (default: false). This exposes trace IDs in database logs and bypasses prepared statement reuse for these queries.",
   "diagnostics.otel.controlUi":
