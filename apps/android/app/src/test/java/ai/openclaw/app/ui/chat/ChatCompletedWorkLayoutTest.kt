@@ -724,10 +724,13 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
-    for ((prefix, secondRun, expected) in listOf(Triple("same", "read-run", "1 file read"), Triple("cross", "other-run", "2 file reads"))) {
+    composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
+    group.performClick()
+    for ((prefix, secondRun, expected) in listOf(Triple("same", "read-run", "1 file read"), Triple("cross", "other-run", "2 file reads"), Triple("live", null, "1 file read"))) {
+      val firstRun = if (prefix == "live") null else "read-run"
       showToolResults(
         listOf(
-          toolResult("$prefix-first", "read", "First read detail", false, toolCallId = "shared-read", runId = "read-run"),
+          toolResult("$prefix-first", "read", "First read detail", false, toolCallId = "shared-read", runId = firstRun),
           buildJsonObject {
             put("role", "assistant")
             put("content", "Checking the read again")
@@ -737,7 +740,7 @@ class ChatCompletedWorkLayoutTest {
               "__openclaw",
               buildJsonObject {
                 put("id", "$prefix-commentary")
-                put("runId", "read-run")
+                firstRun?.let { put("runId", it) }
               },
             )
           },
@@ -745,6 +748,26 @@ class ChatCompletedWorkLayoutTest {
         ),
       )
       composeRule.onNode(hasClickAction() and hasText(expected)).assertIsDisplayed()
+      if (prefix == "live") {
+        for ((index, hidden) in listOf(true, false, true).withIndex()) {
+          composeRule.runOnIdle {
+            controller.handleGatewayEvent(
+              "agent",
+              """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:shared-read","kind":"tool","phase":"update","title":"Read project","toolCallId":"shared-read","name":"read","status":"running","hideFromChannelProgress":$hidden}}""",
+            )
+          }
+          composeRule.waitUntil {
+            composeRule.runOnIdle { model.chatToolActivities.value.any { it.toolCallId == "shared-read" && it.activity?.hideFromChannelProgress == hidden } }
+          }
+          capture("duplicate-live-visibility-$index")
+          if (hidden) {
+            composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+            composeRule.onNodeWithText("1 file read").assertDoesNotExist()
+          } else {
+            composeRule.onNode(hasClickAction() and hasText("1 file read")).assertIsDisplayed()
+          }
+        }
+      }
     }
     showToolResults(
       listOf(toolResult("hidden-command", "exec", "Wrapper result", isError = false)),
