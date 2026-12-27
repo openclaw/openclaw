@@ -206,24 +206,55 @@ export function writeTranscriptArchive(params: {
   throw new Error(`Could not create SQLite transcript archive for ${params.sessionId}`);
 }
 
+function removeArchiveStage(sourcePath: string, expected: fs.BigIntStats) {
+  const inspect = () => fs.lstatSync(sourcePath, { bigint: true, throwIfNoEntry: false });
+  const opaque = (stat: fs.BigIntStats) =>
+    process.platform === "win32" && (stat.dev === 0n || stat.ino === 0n);
+  const matches = (stat: fs.BigIntStats | undefined) => {
+    if (!stat?.isFile()) {
+      return false;
+    }
+    if (opaque(expected) || opaque(stat)) {
+      throw new Error("Cannot verify SQLite archive staging file identity");
+    }
+    return stat.dev === expected.dev && stat.ino === expected.ino;
+  };
+  const current = inspect();
+  if (current?.isFile() && opaque(current)) {
+    // A Windows indexer can obscure path IDs while the hard link still owns both names.
+    // Reject known differences, then pin the file and require exact IDs again at unlink.
+    if (
+      (current.dev !== 0n && current.dev !== expected.dev) ||
+      (current.ino !== 0n && current.ino !== expected.ino)
+    ) {
+      return;
+    }
+    const fd = fs.openSync(sourcePath, "r");
+    try {
+      if (matches(fs.fstatSync(fd, { bigint: true })) && matches(inspect())) {
+        fs.unlinkSync(sourcePath);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else if (matches(current)) {
+    fs.unlinkSync(sourcePath);
+  }
+}
+
 function stageArchive(targetPath: string, bytes: Uint8Array) {
   const sourcePath = `${targetPath}.${randomUUID()}.tmp`;
   const fd = fs.openSync(sourcePath, "wx", 0o600);
   let identity: fs.BigIntStats | undefined;
   const cleanup = () => {
-    // A no-replace rename consumes the staging name. Only unlink our own file.
-    // Windows can report unknown (zero) IDs under contention.
-    const current = fs.lstatSync(sourcePath, { bigint: true, throwIfNoEntry: false });
-    if (
-      current?.isFile() &&
-      identity &&
-      identity.dev === current.dev &&
-      identity.ino === current.ino &&
-      (process.platform !== "win32" || (current.dev !== 0n && current.ino !== 0n))
-    ) {
-      fs.unlinkSync(sourcePath);
+    try {
+      if (identity) {
+        removeArchiveStage(sourcePath, identity);
+      }
+    } finally {
+      // A move can consume the stage. The parent must not delete a new occupant by name.
+      trackSqliteArchiveTemporaryFile(sourcePath, false);
     }
-    trackSqliteArchiveTemporaryFile(sourcePath, false);
   };
   try {
     try {
