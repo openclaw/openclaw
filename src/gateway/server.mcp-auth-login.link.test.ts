@@ -183,6 +183,70 @@ describe("registered mcp.authLogin shared links", () => {
     expect(await readMcpOAuthCredentialsStatus(identity())).toMatchObject({ state: "authorized" });
   });
 
+  it("enforces strictScope in status, Settings sign-in, and the shared callback", async () => {
+    await suite.configure({
+      ...suite.config,
+      oauth: { scope: "docs.read", strictScope: true },
+    });
+    suite.effects.endpoint = (request, response) => {
+      if (request.url !== "/token") {
+        return false;
+      }
+      response.end(
+        JSON.stringify({
+          access_token: "wide-access",
+          token_type: "Bearer",
+          scope: "docs.read docs.write",
+        }),
+      );
+      return true;
+    };
+    seedMcpOAuthStoreForTest(identity().storeKey, {
+      tokens: {
+        access_token: "saved-access",
+        token_type: "Bearer",
+        issuer: "https://auth.example.test",
+        scope: "docs.read docs.write",
+      },
+    });
+    try {
+      expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
+        servers: [{ serverName: "docs", state: "requires-authorization" }],
+      });
+      const settings = await begin();
+      expect(settings.opened.searchParams.get("scope")).toBe("docs.read");
+      expect((await callback(settings.state)).status).toBe(200);
+      const refusal = 'granted OAuth scope "docs.write", which `oauth.strictScope` does not allow';
+      expect(await terminal(settings.sessionId)).toMatchObject({
+        status: "error",
+        error: expect.stringContaining(refusal),
+      });
+
+      const link = (
+        await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", { serverName: "docs" })
+      ).payload;
+      if (link?.status !== "redirect") {
+        throw new Error("Expected a sign-in link");
+      }
+      const authorization = new URL(link.authorizationUrl).searchParams;
+      expect(authorization.get("scope")).toBe("docs.read");
+      const redirect = new URL(link.redirectUrl);
+      redirect.searchParams.set(
+        "state",
+        expectDefined(authorization.get("state") ?? undefined, "OAuth state"),
+      );
+      redirect.searchParams.set("code", "fixture-code");
+      const page = await fetch(redirect);
+      expect(page.status).toBe(400);
+      expect(await page.text()).toContain("granted OAuth scope &quot;docs.write&quot;");
+      expect((await store()).tokens?.access_token).toBe("saved-access");
+    } finally {
+      suite.effects.endpoint = undefined;
+      await suite.configure();
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
   it("rejects a browser-bound Settings state at the shared callback", async () => {
     await clearMcpOAuthCredentials(identity());
     const started = await begin();

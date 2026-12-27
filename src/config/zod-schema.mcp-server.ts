@@ -1,5 +1,6 @@
 import { isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { z } from "zod";
+import { findMcpStrictScopeIssue } from "./mcp-strict-scope.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 
 const HttpUrlSchema = z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL");
@@ -42,6 +43,7 @@ export const McpServerSchema = z
         identity: z.enum(["shared", "per-requester"]).optional(),
         authProfileId: z.string().trim().min(1).optional(),
         scope: z.string().trim().min(1).optional(),
+        strictScope: z.boolean().optional(),
         redirectUrl: HttpUrlSchema.optional(),
         clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
       })
@@ -135,6 +137,14 @@ export const McpServerSchema = z
           path: ["oauth", "identity"],
         });
       }
+    }
+    const strictScopeIssue = findMcpStrictScopeIssue(data);
+    if (strictScopeIssue) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: strictScopeIssue,
+        path: ["oauth", "strictScope"],
+      });
     }
     if (
       data.transport === "stdio" &&

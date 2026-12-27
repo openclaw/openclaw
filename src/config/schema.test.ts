@@ -246,6 +246,35 @@ describe("config schema", () => {
     }
   });
 
+  it("limits strictScope to URL servers with their own OAuth scope list", () => {
+    const strict = { url: mcpUrl, auth: "oauth", oauth: { scope: "docs.read", strictScope: true } };
+    expect(accepts(mcpConfig(strict))).toBe(true);
+    expect(accepts(mcpConfig({ command: "docs-mcp", oauth: { strictScope: false } }))).toBe(true);
+    const nodeHost = (server: object) => ({ nodeHost: { mcp: { servers: { docs: server } } } });
+    expect(accepts(nodeHost({ ...strict, oauth: { scope: "docs.read" } }))).toBe(true);
+
+    const docs = ["mcp", "servers", "docs", "oauth", "strictScope"];
+    const oauth = strict.oauth;
+    for (const [config, message, path] of [
+      [mcpConfig({ url: mcpUrl, oauth }), 'requires auth: "oauth"', docs],
+      [mcpConfig({ ...strict, oauth: { strictScope: true } }), "requires oauth.scope", docs],
+      [
+        mcpConfig({ ...strict, oauth: { ...oauth, authProfileId: "docs:mcp" } }),
+        "cannot be used with oauth.authProfileId",
+        docs,
+      ],
+      [mcpConfig({ auth: "oauth", oauth }), "requires an HTTP server URL", docs],
+      [mcpConfig({ ...strict, command: "docs-mcp" }), "cannot be combined with a command", docs],
+      [mcpConfig({ ...strict, transport: "stdio" }), "cannot be combined with a command", docs],
+      [nodeHost(strict), "not supported for node host MCP servers", ["nodeHost", ...docs]],
+    ] as const) {
+      expect(OpenClawSchema.safeParse(config).error?.issues).toContainEqual(
+        expect.objectContaining({ message: expect.stringContaining(message), path }),
+      );
+    }
+    expect(accepts(mcpConfig({ ...strict, oauth: { ...oauth, strictScope: "yes" } }))).toBe(false);
+  });
+
   it("requires a bare HTTPS Gateway public origin except on loopback", () => {
     for (const publicOrigin of [
       "https://gateway.example.com",

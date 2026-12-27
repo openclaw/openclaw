@@ -226,6 +226,52 @@ it("keeps per-requester list, status, and doctor probes read only", async () => 
   });
 });
 
+it("reports a saved grant outside strictScope as needing sign-in", async () => {
+  await withTempHome(`openclaw-mcp-strict-status-${randomUUID()}-`, async () => {
+    const json: unknown[] = [];
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => json.push(value));
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    const url = "https://mcp.example.com/rpc";
+    const oauth = { scope: "docs.read", strictScope: true };
+    const { run, set } = createCli();
+    await set(oauthServer(url, oauth));
+    const seed = (scope: string) =>
+      seedMcpOAuthStoreForTest(operatorMcpOAuthIdentity("fixture", url).storeKey, {
+        tokens: { ...oauthTokens("fixture-access"), scope },
+      });
+    seed("docs.read docs.write");
+    await run("status", "--json");
+    expect(json.at(-1)).toMatchObject({
+      servers: [
+        {
+          authStatus: {
+            hasTokens: true,
+            requiresAuthorization: true,
+            state: "requires-authorization",
+          },
+        },
+      ],
+    });
+    await run("doctor", "--json");
+    expect(json.at(-1)).toMatchObject({
+      servers: [
+        {
+          issues: [
+            {
+              message: expect.stringContaining(
+                "OAuth credentials require additional authorization",
+              ),
+            },
+          ],
+        },
+      ],
+    });
+    seed("docs.read");
+    await run("status", "--json");
+    expect(json.at(-1)).toMatchObject({ servers: [{ authStatus: { state: "authorized" } }] });
+  });
+});
+
 it("clears requester credentials when the same URL changes to shared OAuth", async () => {
   await withTempHome(`openclaw-mcp-identity-flip-${randomUUID()}-`, async () => {
     const serverUrl = "https://mcp.example.com/rpc";
