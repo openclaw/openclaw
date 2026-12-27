@@ -45,6 +45,12 @@ export function readMcpTaskHandle(result: CallToolResult): McpTask | undefined {
   return result.resultType === "task" ? mcpTaskSchema.parse(result) : undefined;
 }
 
+function taskFailure(task: McpTask): Error {
+  return new Error(
+    `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
+  );
+}
+
 async function readCompletedTask(
   value: unknown,
   validateResult: ((result: CallToolResult) => void) | undefined,
@@ -93,7 +99,19 @@ export function createFollowedMcpTask(params: {
       throw new Error("the server did not report in time that the job ended");
     }
   };
-  const cancel = () => runInDetachedAsyncContext(stop);
+  const cancel = async (): Promise<CallToolResult | undefined> => {
+    await runInDetachedAsyncContext(stop);
+    if (task.status === "completed") {
+      return await readCompletedTask(task.result, params.validateResult).catch(() => undefined);
+    }
+    if (task.status === "failed") {
+      return {
+        isError: true,
+        content: [{ type: "text", text: redactMcpDiagnosticError(taskFailure(task)) }],
+      };
+    }
+    return undefined;
+  };
   const stopAndFail = async (error: unknown): Promise<never> => {
     try {
       await cancel();
@@ -133,9 +151,7 @@ export function createFollowedMcpTask(params: {
           case "completed":
             return await readCompletedTask(task.result, params.validateResult);
           case "failed":
-            throw new Error(
-              `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
-            );
+            throw taskFailure(task);
           case "cancelled":
             throw new Error("The MCP task was cancelled on the server");
           case "input_required":

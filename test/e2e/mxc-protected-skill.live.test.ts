@@ -13,7 +13,10 @@ import {
   acquireOwner,
   createConfig,
 } from "../../src/agents/sandbox/context-custody.test-support.js";
-import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
+import {
+  resolveSandboxContext,
+  resolveSandboxContextBeforeStart,
+} from "../../src/agents/sandbox/context.js";
 import { attestInstalledSkills } from "../../src/agents/sandbox/installed-skills.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
@@ -65,6 +68,27 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
       "-o",
       path.join(install, program),
     ]);
+    const installNames = [name];
+    const reference = Buffer.alloc(11 * 1024, "x");
+    for (let index = 1; index < 52; index++) {
+      const sibling = `catalog-skill-${index}`;
+      const dir = path.join(state.root, "skills", sibling);
+      await writeSkill({ dir, name: sibling, description: "Catalog measurement fixture" });
+      if (index <= 31) {
+        await fs.writeFile(path.join(dir, "reference.txt"), reference);
+      }
+      installNames.push(sibling);
+    }
+    let sourceBytes = 0;
+    let files = 0;
+    for (const skill of installNames) {
+      const directory = path.join(state.root, "skills", skill);
+      for (const file of await fs.readdir(directory)) {
+        sourceBytes += (await fs.stat(path.join(directory, file))).size;
+        files++;
+      }
+    }
+    expect(files).toBe(85);
     const config = createConfig(
       {
         backend: "mxc",
@@ -76,7 +100,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
     );
     const skillsSnapshot = await buildSkillSnapshot(workspace, {
       config,
-      skillFilter: [name, projectOnly],
+      skillFilter: [...installNames, projectOnly],
     });
     const sandboxParams = {
       config,
@@ -84,8 +108,8 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
       sessionKey: "agent:probe:protected",
       skillsSnapshot,
     };
-    async function openTurn() {
-      const sandbox = await resolveSandboxContext(sandboxParams);
+    async function openTurn(resolve = resolveSandboxContext) {
+      const sandbox = await resolve(sandboxParams);
       if (!sandbox) {
         throw new Error("MXC sandbox was not created");
       }
@@ -113,15 +137,33 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
       expect(await fs.readFile(marker, "utf8")).toBe("readonly fixture");
       return { run: () => command.run({ argv }), marker };
     }
-    const sandbox = await openTurn();
+    const firstSetupStarted = performance.now();
+    const firstTurn = await openTurn();
+    const firstSetupMs = performance.now() - firstSetupStarted;
     try {
+      expect(firstTurn.attestedSkills).toHaveLength(installNames.length);
+    } finally {
+      firstTurn[Symbol.dispose]?.();
+    }
+    const warmSetupStarted = performance.now();
+    const sandbox = await openTurn(resolveSandboxContextBeforeStart);
+    const warmSetupMs = performance.now() - warmSetupStarted;
+    try {
+      expect(sandbox.attestedSkills).toHaveLength(installNames.length);
       const start = performance.now();
       const installations = await attestInstalledSkills(sandbox, skillsSnapshot);
       const elapsedMs = performance.now() - start;
-      expect(installations.map((entry) => entry.name)).toEqual([name]);
+      expect(installations.map((entry) => entry.name).toSorted()).toEqual(installNames.toSorted());
       console.info(
         "mxc-protected-skill-registration",
-        JSON.stringify({ installations: installations.length, elapsedMs }),
+        JSON.stringify({
+          installations: installations.length,
+          files,
+          sourceBytes,
+          firstSetupMs,
+          warmSetupMs,
+          elapsedMs,
+        }),
       );
       const { run, marker } = await readMarker(sandbox);
       await fs.writeFile(marker, "operator replacement");
@@ -134,7 +176,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
     }
     const preserved = path.join(state.root, "previous-synchronized-skills");
     await fs.rename(path.join(sandbox.workspaceDir, "skills"), preserved);
-    const recovered = await openTurn();
+    const recovered = await openTurn(resolveSandboxContextBeforeStart);
     try {
       await readMarker(recovered);
       expect(await fs.readFile(path.join(preserved, name, "marker.txt"), "utf8")).toBe(
