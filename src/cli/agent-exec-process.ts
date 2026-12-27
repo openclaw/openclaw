@@ -407,8 +407,12 @@ export async function runSupervisedAgentExec(
       throw failure;
     }
     if (result.code === 0 && reportedCode === undefined) {
+      const recovery =
+        state && state.disposition !== "retained"
+          ? `Inspect this state directory if present before retrying: ${state.directory}`
+          : "Inspect the run before retrying.";
       throw expectedCliError(
-        "Agent exec worker exited before confirming completion. Check the output destination and inspect the run before retrying.",
+        `Agent exec worker exited before confirming completion. Check the output destination. ${recovery}`,
       );
     }
     return (
