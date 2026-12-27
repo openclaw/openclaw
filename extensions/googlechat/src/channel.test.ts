@@ -80,7 +80,7 @@ function createGoogleChatCfg(): OpenClawConfig {
 }
 
 describe("googlechatPlugin outbound", () => {
-  it("declares durable text and thread delivery with receipt proofs", async () => {
+  it("declares durable text, replyTo, and thread delivery with receipt proofs", async () => {
     sendGoogleChatMessageMock.mockResolvedValue({
       messageName: "spaces/AAA/messages/msg-1",
     });
@@ -99,6 +99,21 @@ describe("googlechatPlugin outbound", () => {
           });
           expect(result?.receipt.parts[0]?.kind).toBe("text");
           expect(result?.receipt.platformMessageIds).toEqual(["spaces/AAA/messages/msg-1"]);
+        },
+        replyTo: async () => {
+          sendGoogleChatMessageMock.mockClear();
+          await googlechatMessageAdapter.send?.text?.({
+            cfg,
+            to: "spaces/AAA",
+            text: "reply",
+            replyToId: "spaces/AAA/threads/thread-1",
+          });
+          expect(sendGoogleChatMessageMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+              space: "spaces/AAA",
+              thread: "spaces/AAA/threads/thread-1",
+            }),
+          );
         },
         thread: async () => {
           sendGoogleChatMessageMock.mockClear();
@@ -139,7 +154,7 @@ describe("googlechatPlugin outbound", () => {
       },
     });
     expect(proofs.filter(({ status }) => status === "verified")).toStrictEqual(
-      ["text", "media", "thread", "messageSendingHooks"].map((capability) => ({
+      ["text", "media", "replyTo", "thread", "messageSendingHooks"].map((capability) => ({
         capability,
         status: "verified",
       })),

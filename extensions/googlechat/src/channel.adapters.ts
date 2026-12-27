@@ -259,6 +259,7 @@ export const googlechatMessageAdapter = defineChannelMessageAdapter({
     capabilities: {
       text: true,
       media: true,
+      replyTo: true,
       thread: true,
       messageSendingHooks: true,
     },
