@@ -312,7 +312,13 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const stateBusy = errors.some(
     (error) => error instanceof Error && error.name === "GatewayStateOwnerContentionError",
   );
-  const unconfirmedOwner = findUnconfirmedStateOwnerError(options.error);
+  const unconfirmedOwner =
+    errors.find(
+      (error): error is Error =>
+        error instanceof Error &&
+        error.name === "DoctorMaintenanceRefusalError" &&
+        findUnconfirmedStateOwnerError(error) !== undefined,
+    ) ?? findUnconfirmedStateOwnerError(options.error);
   const credentialBusy = errors.some(
     (error) => error instanceof Error && error.name === "ClientCredentialBusyError",
   );

@@ -22,7 +22,6 @@ import {
   findUnconfirmedStateOwnerError,
 } from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { DoctorUnreadableStateDatabaseError } from "../infra/state-repair-message.js";
@@ -563,30 +562,26 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
               return { error };
             }
             let servingOwner: Awaited<ReturnType<typeof readDoctorGatewayOwnerLease>>;
+            let legacyGatewayLock: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
             try {
               servingOwner = await readDoctorGatewayOwnerLease(state.env, observationSignal);
-            } catch (leaseError) {
-              observationSignal.throwIfAborted();
-              if (
-                !findUnconfirmedStateOwnerError(error) ||
-                leaseError instanceof SqliteSnapshotCleanupError ||
-                hasCommandProcessCleanupError(leaseError)
-              ) {
-                throw leaseError;
+              legacyGatewayLock = servingOwner
+                ? undefined
+                : await readActiveGatewayLockIdentity({
+                    env: inspection.serviceEnv ?? env,
+                    requireInspection: true,
+                  });
+            } catch (observationError) {
+              const unconfirmed = findUnconfirmedStateOwnerError(error);
+              if (!unconfirmed || observationSignal.aborted) {
+                throw observationError;
               }
-              return { error };
+              throw new AggregateError(
+                [observationError, error],
+                `${unconfirmed.message} Doctor also could not check the current Gateway: ${formatErrorMessage(observationError)}`,
+                { cause: observationError },
+              );
             }
-            const legacyGatewayLock = servingOwner
-              ? undefined
-              : await readActiveGatewayLockIdentity({
-                  env: inspection.serviceEnv ?? env,
-                  requireInspection: true,
-                }).catch((inspectionError: unknown) => {
-                  const unconfirmed = findUnconfirmedStateOwnerError(error);
-                  throw unconfirmed && !hasCommandProcessCleanupError(inspectionError)
-                    ? new GatewayLockError(unconfirmed.message, error)
-                    : inspectionError;
-                });
             observationSignal.throwIfAborted();
             assertCallerCurrent?.();
             try {

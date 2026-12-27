@@ -25,9 +25,8 @@ describe("update config failure guidance", () => {
     );
     const error = new Error("maintenance lock", { cause: new Error("lock", { cause: owner }) });
 
-    expect(String(updateMaintenanceError(error))).toBe(
-      "Error: OpenClaw state database is busy at /synthetic/openclaw.sqlite. recovery steps",
-    );
+    expect(updateMaintenanceError(owner)).toBe(owner);
+    expect(updateMaintenanceError(error)).toBe(error);
     expect(resolveUpdateOwnershipFailure(error)?.message).toBe(
       "Update refused: Gateway ownership could not be verified. See https://docs.openclaw.ai/gateway/gateway-lock#recovering-an-older-legacy-record, then retry.",
     );

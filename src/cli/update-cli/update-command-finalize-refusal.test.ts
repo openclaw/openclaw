@@ -14,6 +14,7 @@ import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../infra/gateway-shutdown-bu
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as ports from "../../infra/ports-inspect.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import * as updateCheck from "../../infra/update-check.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import {
@@ -23,11 +24,16 @@ import {
   getUpdateRun,
   listUpdateRuns,
 } from "../../infra/update-run-ledger.js";
+import {
+  CommandProcessCleanupError,
+  hasCommandProcessCleanupError,
+} from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import * as utils from "../../utils.js";
 import * as restartHealth from "../daemon-cli/restart-health.js";
+import { formatCliFailureLines } from "../failure-output.js";
 import * as shared from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 import * as recovery from "./update-command-failure-recovery.js";
@@ -396,15 +402,38 @@ function refuseUnconfirmedHolder() {
   );
 }
 
-it("keeps the unconfirmed refusal when Doctor cannot read the Gateway owner lease", async () => {
+it.each([
+  ["read failure", Object.assign(new Error("permission denied"), { code: "EACCES" })],
+  ["snapshot cleanup failure", new Error("snapshot cleanup did not finish")],
+  [
+    "read and snapshot cleanup failure",
+    new AggregateError(
+      [new Error("permission denied"), new SqliteSnapshotCleanupError("snapshot is busy")],
+      "Shared-state read and cleanup failed",
+    ),
+  ],
+])("reports the unconfirmed holder and the owner lease %s", async (_name, leaseError) => {
   refuseUnconfirmedHolder();
-  native.leaseError = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  native.leaseError = leaseError;
 
   await expect(updateRepairCommand(repairOptions)).rejects.toEqual(new ExitError(2));
 
   expect(native.stopped).toBe(false);
   expect(printedOutput()).toContain("recovery steps");
+  expect(printedOutput()).toContain(leaseError.message);
   expect(printedOutput()).not.toMatch(/gateway stop|stop the gateway/iu);
+});
+
+it("keeps an unsettled process cleanup unsafe beside an unconfirmed holder", async () => {
+  refuseUnconfirmedHolder();
+  const cleanup = new CommandProcessCleanupError();
+  native.leaseError = cleanup;
+
+  const error = await updateRepairCommand(repairOptions).catch((cause: unknown) => cause);
+
+  expect(error).not.toEqual(new ExitError(2));
+  expect(hasCommandProcessCleanupError(error)).toBe(true);
+  expect(native.stopped).toBe(false);
 });
 
 it("keeps the unconfirmed refusal when Doctor cannot reread the Gateway lock", async () => {
@@ -415,14 +444,16 @@ it("keeps the unconfirmed refusal when Doctor cannot reread the Gateway lock", a
     .mockRejectedValue(new gatewayLock.GatewayLockError("identity could not be verified"));
 
   const error = await updateRepairCommand(repairOptions).catch((cause: unknown) => cause);
-  const output = `${String(error)}\n${printedOutput()}`;
+  const lines = formatCliFailureLines({ title: "The CLI command failed.", error });
+  const output = [...lines, printedOutput()].join("\n");
 
   expect(error).toMatchObject({
-    cause: { refusal: { kind: "data-at-risk", reason: "gateway-state-unverified" } },
+    refusal: { kind: "data-at-risk", reason: "gateway-state-unverified" },
   });
   expect(reread).toHaveBeenCalled();
   expect(native.stopped).toBe(false);
   expect(output).toContain("recovery steps");
+  expect(output).toContain("identity could not be verified");
   expect(output).not.toMatch(/gateway stop|stop the gateway/iu);
 });
 

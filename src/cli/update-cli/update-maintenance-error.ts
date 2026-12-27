@@ -4,9 +4,8 @@ import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owne
 import { formatCliCommand } from "../command-format.js";
 
 export function updateMaintenanceError(error: unknown): unknown {
-  const unconfirmedOwner = findUnconfirmedStateOwnerError(error);
-  if (unconfirmedOwner) {
-    return new Error(unconfirmedOwner.message, { cause: error });
+  if (findUnconfirmedStateOwnerError(error)) {
+    return error;
   }
   const message = `Stop the Gateway first (${formatCliCommand("openclaw gateway stop --force")}), then retry.`;
   return error instanceof GatewayStateOwnerContentionError ||
