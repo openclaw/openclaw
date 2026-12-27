@@ -251,7 +251,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     let diagnostics: GatewayRpcDiagnostics | undefined;
     let dispatchOutcome: "returned" | "threw" = "returned";
     let writeHandshakeResponse: ((response: ResponseFrame) => Promise<void>) | undefined;
-    let handshakeFailureLogged = false;
     let rejectionWrite: Promise<void> | undefined;
     let connectPhase: string | undefined;
     let connectFailureCause: string | undefined;
@@ -366,14 +365,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             ok,
             bytes,
             sendMs,
-            ...(!ok
-              ? {
-                  errorCode,
-                  failureLogged: handshakeFailureLogged,
-                  failurePhase: connectPhase,
-                  failureCause: connectFailureCause,
-                }
-              : {}),
+            ...(!ok ? { failurePhase: connectPhase, failureCause: connectFailureCause } : {}),
             ...attachTimes,
             pairingLockWait: pairingWait.longestWait,
             authMs: phaseTimes.auth_validated,
@@ -563,7 +555,6 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       connectFailureCause ??= "handler-error";
       await releasePendingNodePairingCleanup();
       logGateway.error(`frame handler failed conn=${connId}: ${formatForLog(err)}`);
-      handshakeFailureLogged = true;
       logWs("out", "handler-error", {
         connId,
         failurePhase: connectPhase,
@@ -648,14 +639,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         ),
       });
       diagnostics?.response("error", bytes, { errorCode: ErrorCodes.UNAVAILABLE });
-      logWs("out", "res", {
-        connId,
-        id,
-        method: "connect",
-        ok: false,
-        errorCode: ErrorCodes.UNAVAILABLE,
-        bytes,
-      });
+      logWs("out", "res", { connId, id, method: "connect", ok: false, bytes });
     } catch {
       diagnostics?.response("unavailable");
     } finally {

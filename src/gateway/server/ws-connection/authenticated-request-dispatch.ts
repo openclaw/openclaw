@@ -382,7 +382,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           )
         : undefined;
     let handlerStarted = false;
-    let failureLogged = false;
     const responseOutcome = (failure: ErrorShape) => {
       if (
         handlerStarted &&
@@ -429,7 +428,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           let responseOk = ok;
           let responseError = error;
-          let responseFailureLogged = failureLogged;
           const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
           let sendResult =
             observeWrite && ok && sendResponse === send && clients.has(client)
@@ -438,7 +436,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);
-            responseFailureLogged = true;
             responseOk = false;
             responseError = errorShape(ErrorCodes.UNAVAILABLE, "response serialization failed");
             sendResult = sendResponse({
@@ -493,7 +490,6 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             method: req.method,
             errorCode: responseError?.code,
             errorMessage: responseError?.message,
-            failureLogged: responseFailureLogged,
             ...logMeta,
             ...(req.method === "sessions.list" ? summarizeSessionListForWsLog(req.params) : {}),
             bytes: sendResult.kind === "sent" ? sendResult.bytes : undefined,
@@ -656,10 +652,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             logGateway.debug(
               `request handler failed after disconnect: ${formatRequestHandlerErrorForLog(err)}`,
             );
-            failureLogged = true;
           } else if (!startTimedOut) {
             logGateway.error(`request handler failed: ${formatRequestHandlerErrorForLog(err)}`);
-            failureLogged = true;
           }
           const staleInstall = classifyGatewayStaleInstall(err);
           respond(
