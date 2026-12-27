@@ -7,10 +7,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { resolveAgentDir } from "../agents/agent-scope.js";
-import {
-  resolveConfiguredMemorySearchProvider,
-  resolveMemorySearchConfig,
-} from "../agents/memory-search.js";
+import { resolveMemorySearchConfig } from "../agents/memory-search.js";
 import { createConfiguredProviderLocalServiceAcquirer } from "../agents/provider-local-service.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -209,9 +206,8 @@ export async function handleOpenAiEmbeddingsHttpRequest(
     return true;
   }
   const agentDir = resolveAgentDir(cfg, agentId);
-  const memorySearch = resolveMemorySearchConfig(cfg, agentId);
-  const configuredProvider =
-    (resolveConfiguredMemorySearchProvider(cfg, agentId) && memorySearch?.provider) || "openai";
+  const memorySearch = resolveMemorySearchConfig(cfg, agentId, { unsetProvider: "openai" });
+  const configuredProvider = memorySearch?.provider ?? "openai";
   const overrideModel =
     normalizeOptionalString(getHeader(req, "x-openclaw-model")) ||
     normalizeOptionalString(memorySearch?.model) ||

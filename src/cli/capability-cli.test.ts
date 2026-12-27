@@ -1870,6 +1870,15 @@ describe("capability cli", () => {
     ]);
   });
 
+  it("resolves an unset memory provider as OpenAI with saved settings for explicit embedding", async () => {
+    await runCapability("embedding", "create", "--text", "hello", "--json");
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      { unsetProvider: "openai" },
+    );
+  });
+
   it("uses the selected agent's configured embedding width only with its memory provider", async () => {
     vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
       provider: "gemini",

@@ -110,6 +110,18 @@ describe("memory search config", () => {
     expect(resolved?.providerChosen).toBeUndefined();
   });
 
+  it("keeps saved remote settings when an explicit request reads an unset provider as OpenAI", () => {
+    const cfg = asConfig({
+      meta: { migrations: { explicitMemoryProvider: true } },
+      memory: { search: { remote: { baseUrl: "https://embeddings.example.test/v1" } } },
+    });
+    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe("none");
+    const explicit = resolveMemorySearchConfig(cfg, "main", { unsetProvider: "openai" });
+    expect(explicit?.provider).toBe("openai");
+    expect(explicit?.remote?.baseUrl).toBe("https://embeddings.example.test/v1");
+    expect(explicit?.providerChosen).toBeUndefined();
+  });
+
   it.each([
     ["openai", true],
     ["auto", true],

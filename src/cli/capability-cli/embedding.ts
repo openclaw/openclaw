@@ -56,7 +56,13 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         const explicitProvider = flagProvider ?? modelRef?.provider;
         const memory = explicitProvider
           ? undefined
-          : (await import("../../agents/memory-search.js")).resolveMemorySearchConfig(cfg, agentId);
+          : (await import("../../agents/memory-search.js")).resolveMemorySearchConfig(
+              cfg,
+              agentId,
+              {
+                unsetProvider: "openai",
+              },
+            );
         const configuredMemory = memory?.provider === "none" ? undefined : memory;
         const result = await createEmbeddingProvider({
           config: cfg,

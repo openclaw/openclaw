@@ -494,3 +494,27 @@ it("pins the previous adapter default model and absence of a remote endpoint", a
     remote: { baseUrl: "", apiKey: "***", headers: {} },
   });
 });
+
+it("never saves a derived keyword-only provider onto an agent", async () => {
+  const config: OpenClawConfig = {
+    meta: { migrations: { explicitMemoryProvider: true } },
+    agents: {
+      entries: {
+        worker: { memory: { search: { remote: { baseUrl: "https://agent.example/v1" } } } },
+      },
+    },
+  };
+  const result = await runMemorySetupFlow(config, prompter());
+  expect(result).not.toBe(config);
+  expect(result.agents?.entries?.worker?.memory?.search?.provider).toBe("openai");
+});
+
+it.each([
+  ["a keyword-only index", { migrations: { explicitMemoryProvider: true as const } }, false],
+  ["an existing embedding index", { lastTouchedVersion: "2026.12.21" }, true],
+])("names the manual rebuild only for %s", async (_name, meta, mentioned) => {
+  const prompt = prompter();
+  await runMemorySetupFlow({ meta }, prompt);
+  const ready = vi.mocked(prompt.note).mock.calls.find(([, title]) => title === "Ready to save");
+  expect(ready?.[0].includes("openclaw memory index --force")).toBe(mentioned);
+});

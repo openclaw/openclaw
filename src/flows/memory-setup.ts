@@ -249,6 +249,7 @@ export async function runMemorySetupFlow(
             },
           },
           agentId,
+          { unsetProvider: "openai" },
         );
         if (!effective) {
           continue;
@@ -405,6 +406,10 @@ export async function runMemorySetupFlow(
   }
   await prompter.note(
     `Embedding readiness passed in this CLI session. The Gateway daemon must also be able to resolve any environment-based SecretRef. This changes shared memory defaults. On a provider change, agents with remote overrides retain their previous embedding destination and model.${
+      previousProvider === "none"
+        ? ""
+        : " If the provider or model changes for an existing embedding index, rebuild it with `openclaw memory index --force` before vector search resumes."
+    }${
       skippedMedia.length
         ? ` For agents whose embedding model does not support ${skippedMedia.join(" or ")} files, memory will skip those files. See each agent’s memory status for details.`
         : ""

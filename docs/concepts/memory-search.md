@@ -46,6 +46,7 @@ To move off Ollama, [llmman](/providers/llmman#advanced-configuration) serves th
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Unset in an earlier config, `"auto"`, or `"local"` | Search falls back to keywords. `debug.embeddingBootstrap` in the result gives the reason.                                          |
 | `"none"`, or unset in a new config                 | Keyword search only. Status shows `fts-only`.                                                                                      |
+| Unset in a new config on a PostgreSQL agent store  | As in an earlier config. Set `provider: "none"` for keyword search only.                                                           |
 | Any other named provider                           | `memory_search` reports that memory is unavailable. Fix the provider or its sign-in, or set `provider: "none"` for keyword search. |
 
 With `provider` unset in an earlier config, or `"auto"`, embeddings go to the OpenAI provider's endpoint, which can be a custom `models.providers.openai.baseUrl`. If that endpoint answers its first embedding request with 404, 405, or 501, OpenClaw logs one warning and uses keyword search from then on. `openclaw memory status` shows the reason on its `Embeddings` line. To check the endpoint again, run `openclaw memory status --index`, or change the endpoint or model. Setting `memory.search.fallback` uses the fallback provider instead.

@@ -200,7 +200,13 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
   };
 }
 
-function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
+type MemorySearchResolveOptions = { unsetProvider?: "openai" };
+
+function produceMemorySearchConfig(
+  cfg: OpenClawConfig,
+  agentId: string,
+  options: MemorySearchResolveOptions = {},
+) {
   const indexConfig = resolveMemorySearchIndexConfig(cfg, agentId);
   if (!indexConfig) {
     return null;
@@ -209,7 +215,8 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const configuredProvider = resolveConfiguredMemorySearchProvider(cfg, agentId);
   const provider =
-    configuredProvider === undefined && usesImplicitMemoryEmbeddings(cfg)
+    configuredProvider === undefined &&
+    (options.unsetProvider === "openai" || usesImplicitMemoryEmbeddings(cfg))
       ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
       : resolveMemorySearchProviderId(configuredProvider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
@@ -331,8 +338,9 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
 export function resolveMemorySearchConfig(
   cfg: OpenClawConfig,
   agentId: string,
+  options?: MemorySearchResolveOptions,
 ): ResolvedMemorySearchConfig | null {
-  return produceMemorySearchConfig(cfg, agentId);
+  return produceMemorySearchConfig(cfg, agentId, options);
 }
 
 function resolveSyncConfig() {
