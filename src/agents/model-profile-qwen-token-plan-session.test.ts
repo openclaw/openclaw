@@ -709,6 +709,76 @@ it.each([false, true])(
   },
 );
 
+it.each(["getter", "locked"])(
+  "leaves a %s template installed by a switch intact",
+  async (style) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      provider: "deepseek",
+      id: "deepseek-v4-pro",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const template = { language: "en" };
+    const stream = configuredTransport(model, "high", {
+      extra_body: { chat_template_kwargs: template, enable_thinking: true, reasoning_effort: null },
+    });
+    const sent = await captureCompletion(model, "high").send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return {
+        ...input,
+        chat_template_kwargs: { ...template },
+        set enable_thinking(enabled: boolean) {
+          const value = { ...template, enabled };
+          Object.defineProperty(this, "chat_template_kwargs", {
+            configurable: true,
+            enumerable: true,
+            ...(style === "getter" ? { get: () => value } : { value, writable: false }),
+          });
+        },
+      };
+    });
+    expect(sent).toMatchObject({
+      reasoning_effort: null,
+      chat_template_kwargs: { language: "en", enabled: true },
+    });
+  },
+);
+
+it.each([false, true])(
+  "serializes hidden effort on the actual receiver with supportsTools %s",
+  async (supportsTools) => {
+    const { send } = captureConfiguredClear(
+      "deepseek",
+      "deepseek-v4-pro",
+      "high",
+      {},
+      { supportsTools },
+    );
+    const sent = await send((input) => {
+      assert(input && typeof input === "object");
+      return Object.defineProperty(
+        {
+          ...input,
+          get toJSON() {
+            return function (this: Record<string, unknown>) {
+              return { ...this, serialized: true, reasoning_effort: this.reasoning_effort };
+            };
+          },
+        },
+        "reasoning_effort",
+        { value: null, enumerable: false, writable: true, configurable: true },
+      );
+    });
+    expect(sent).toMatchObject({ serialized: true });
+    if (supportsTools) {
+      expect(sent).toHaveProperty("reasoning_effort", "high");
+    } else {
+      expect(sent).not.toHaveProperty("reasoning_effort");
+    }
+  },
+);
+
 it.each(["inherited", "own", "snapshot"])(
   "resolves the %s serializer getter only at encoding",
   async (style) => {

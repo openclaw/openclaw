@@ -165,6 +165,13 @@ function captureCopiedEdits(
   const returnedThinking = thinking && copiedRecord(merged, "thinking");
   const returnedReasoning = configuredReasoning && copiedRecord(merged, "reasoning");
 
+  // Applying a later switch can replace an earlier option with a getter
+  // or lock it. Only a writable data field can still receive detached edits.
+  const writableRecord = (key: string) => {
+    const field = Object.getOwnPropertyDescriptor(merged, key);
+    return field?.writable ? asOptionalRecord(field.value) : undefined;
+  };
+
   // Capture the returned fields before reapplying extra_body. Prepare their
   // detached edits once, before a provider validates the merged request.
   return () => {
@@ -174,7 +181,7 @@ function captureCopiedEdits(
       thinking &&
       saved &&
       issued &&
-      merged.thinking === issued &&
+      writableRecord("thinking") === issued &&
       returnedThinking &&
       returnedThinking !== issued
     ) {
@@ -191,7 +198,7 @@ function captureCopiedEdits(
       reasoning &&
       configuredReasoning &&
       returnedReasoning &&
-      merged.reasoning === reasoning &&
+      writableRecord("reasoning") === reasoning &&
       reasoning !== returnedReasoning &&
       retainsConfiguredKeys(configuredReasoning, returnedReasoning)
     ) {
@@ -204,7 +211,7 @@ function captureCopiedEdits(
       return;
     }
     const prior = copiedRecord(original, "chat_template_kwargs");
-    const mergedTemplate = asOptionalRecord(merged.chat_template_kwargs);
+    const mergedTemplate = writableRecord("chat_template_kwargs");
     if (prior && mergedTemplate && input !== prior && retainsConfiguredKeys(configured, input)) {
       // The configured option wins on replacement. A clone has no usable
       // identity, so it must keep all configured keys to carry nested edits.

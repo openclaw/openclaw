@@ -184,10 +184,10 @@ export function copyWithClearedEffort(
       }
       return function (this: unknown, ...args: unknown[]): unknown {
         // A transport can copy an enumerable serializer while removing tools.
-        // Restore only its validated effort on that copy. Binding the original
-        // instance here would also bring the removed tools back.
+        // Update only a field that survived the copy. A spread drops hidden
+        // effort, and binding the original instance would bring tools back.
         const copy = original && this !== receiver && asOptionalObjectRecord(this);
-        if (!applied || (copy && !commit(validated, copy))) {
+        if (!applied || (copy && Object.hasOwn(copy, effort) && !commit(validated, copy))) {
           throw new TypeError(
             "The custom serializer cannot apply reasoning_effort. Return a plain object from the payload hook.",
           );
