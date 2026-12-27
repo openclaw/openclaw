@@ -1690,6 +1690,25 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("uses the later writer return after a person clears an independent ready hold", async () => {
+    const h = harness(requestedChanges(RECENT, DECISION));
+    h.state.timeline.push(
+      { ...statusEvent(READY, "2026-10-05T00:00:00Z"), actor: human },
+      { ...statusEvent(READY, "2026-10-10T00:00:00Z", "unlabeled"), actor: human },
+    );
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(NOW)).task, "proof decision");
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(due).toISOString());
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(DECISION, new Date(NOW).toISOString(), "unlabeled"));
+    assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    assert.equal((await scan(due)).action, "warn");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("checks a manual ready hold removed inside a proof interval", async () => {
     const h = harness(handOff(snapshot(), DECISION, firstProof));
     const marker = h.state.comments.at(-1);

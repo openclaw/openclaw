@@ -804,9 +804,7 @@ function removedInterval(
   }
   if (
     humanReadyRemoval &&
-    (marker.state === "needs-changes" ||
-      marker.ownership === "unassigned" ||
-      (marker.state === "ready" && (marker.at < applied || marker.at > removed))) &&
+    (marker.state !== "ready" || marker.at < applied || marker.at > removed) &&
     marker.head === snapshot.pr.head.sha &&
     (!marker.previousHeadAt || marker.previousHeadAt < applied) &&
     !assignedInInterval(snapshot, marker, status, applied, removed) &&
