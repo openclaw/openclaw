@@ -1,4 +1,6 @@
 import type { AcceptedSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { listOwnedYieldWaits } from "../../agents/bash-process-registry.js";
+import { adoptExecProgressDraft } from "../../agents/exec-progress-draft.js";
 import { adoptMediaGenerationProgressDraft } from "../../agents/media-generation-activity.js";
 import { isRequiredReplyExpectation, type ReplyCompletion } from "../../agents/reply-completion.js";
 import {
@@ -17,6 +19,8 @@ import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
 const STEERED_INPUT_WAITING_STATUS_TEXT =
   "Got your message. Still working on it; the result will follow.";
+const COMMAND_WAITING_STATUS_TEXT =
+  "A command is still running in the background; I’ll reply when it finishes.";
 
 export function buildWaitingStatusPayload(params: {
   completion: ReplyCompletion;
@@ -24,6 +28,7 @@ export function buildWaitingStatusPayload(params: {
   mediaContinuation?: boolean;
   yieldAcknowledgment?: string;
   yielded?: boolean;
+  runId: string;
   hasVisibleMessageDelivery: boolean;
   steeredInputUnanswered?: boolean;
 }): ReplyPayload | undefined {
@@ -33,7 +38,9 @@ export function buildWaitingStatusPayload(params: {
       ? "I’m continuing this work and will send the result when it is ready."
       : params.steeredInputUnanswered
         ? STEERED_INPUT_WAITING_STATUS_TEXT
-        : undefined);
+        : params.yielded && listOwnedYieldWaits(params.runId).length > 0
+          ? COMMAND_WAITING_STATUS_TEXT
+          : undefined);
   if (
     !isRequiredReplyExpectation(params.completion.expectation) ||
     params.completion.outcome !== "pending" ||
@@ -54,6 +61,7 @@ export function buildWaitingStatusPayload(params: {
 
 export async function attachWaitingStatusProgressContinuation(params: {
   payload: ReplyPayload;
+  runId: string;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   mediaRequester?: { sessionKey: string; agentId?: string };
   operation: ReplyOperation;
@@ -67,6 +75,8 @@ export async function attachWaitingStatusProgressContinuation(params: {
     const { adoptSubagentProgressDraft } =
       await import("../../agents/subagents/registry/subagent-progress-draft.js");
     adoptDraft = (draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft);
+  } else if (listOwnedYieldWaits(params.runId).length > 0) {
+    adoptDraft = (draft) => adoptExecProgressDraft(params.runId, draft);
   } else {
     return;
   }
@@ -118,6 +128,7 @@ export async function prepareWaitingStatusContinuation(params: {
   if (payload) {
     await attachWaitingStatusProgressContinuation({
       payload,
+      runId,
       acceptedSessionSpawns,
       mediaRequester: mediaSessionKey
         ? { sessionKey: mediaSessionKey, agentId: followupRun.run.agentId }

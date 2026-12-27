@@ -435,6 +435,19 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
   return undefined;
 }
 
+export function listOwnedYieldWaits(runId: string): ProcessSession[] {
+  return [...(yieldWaiters.get(runId)?.keys() ?? [])].filter(
+    (session) => session.resumeOwnerRunId === runId && !session.independentService,
+  );
+}
+
+export function onYieldWaitReleased(
+  session: ProcessSession,
+  listener: (adopted: boolean) => void,
+): void {
+  (session.yieldWakeListeners ??= new Set()).add(listener);
+}
+
 export function retireExecExitWakes(sessions: readonly ProcessSession[]) {
   const writes: Promise<void>[] = [];
   for (const session of sessions) {

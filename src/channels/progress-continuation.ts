@@ -17,7 +17,7 @@ export type ProgressContinuationState = {
 
 export type ProgressContinuationDraft = {
   push: (item: ItemProgressPayload) => void;
-  retire: () => void;
+  retire: (outcome?: "failed") => void;
 };
 
 export type ProgressContinuationCapability = {

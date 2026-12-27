@@ -338,8 +338,17 @@ export function createDiscordDraftPreviewController(params: {
               }
               await retainedCompositor.pushItemEvent(item);
             }),
-          retire: () => {
+          retire: (outcome) => {
             if (retired) {
+              return;
+            }
+            if (outcome === "failed") {
+              enqueue(async () => {
+                await stream.flush();
+                await stream.stop();
+                retired = true;
+                retainedCompositor.markFinalReplyStarted();
+              });
               return;
             }
             retired = true;

@@ -7,6 +7,7 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
@@ -60,6 +61,7 @@ import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
@@ -367,6 +369,7 @@ export function enqueueSessionEventForHost(
     assertCurrent();
   };
   let stopRestartTyping: (() => void) | undefined;
+  let waitProgress: ExecWakeProgress | undefined;
   const start = (runId?: string, source?: "cli") => {
     if (startedAtMs !== undefined) {
       return;
@@ -443,6 +446,9 @@ export function enqueueSessionEventForHost(
     }
   };
   const onStarted = (runId: string) => {
+    if (options.source === "exec" && options.resumesRunId) {
+      waitProgress ??= joinExecWakeProgress(options.resumesRunId, runId);
+    }
     if (!beforeNoticeExposure) {
       start(runId);
     }
@@ -544,10 +550,12 @@ export function enqueueSessionEventForHost(
         );
       }
       if (readmittedReceipt) {
+        waitProgress?.leave();
         resolve(readmittedReceipt.settled);
         return;
       }
       const { status } = terminal;
+      waitProgress?.leave(status === "failed" ? "failed" : undefined);
       if (
         options.scheduledAutomation &&
         status === "failed" &&
@@ -629,7 +637,12 @@ export function enqueueSessionEventForHost(
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const deliver = delivery.deliver;
+  const deliver: typeof delivery.deliver = async (payload, kind) => {
+    if (getReplyPayloadMetadata(payload)?.continuationStatus && waitProgress?.carry()) {
+      return;
+    }
+    await delivery.deliver(payload, kind);
+  };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);

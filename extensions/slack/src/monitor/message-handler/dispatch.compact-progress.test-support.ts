@@ -261,6 +261,11 @@ export function createDraftStreamStub() {
     stop: vi.fn(noop),
     forceNewMessage: vi.fn(),
     dropDetachedMessages: vi.fn(noopAsync),
+    retainMessage: vi.fn((_external?: { channelId: string; messageId: string }) => ({
+      edit: vi.fn(noopAsync),
+      remove: vi.fn(noopAsync),
+      release: vi.fn(noop),
+    })),
     finalizeMessage: vi.fn(async (_messageId: string, editFinal: () => Promise<void>) => {
       await editFinal();
       return true;

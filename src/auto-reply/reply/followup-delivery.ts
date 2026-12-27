@@ -318,6 +318,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
     yielded: result.meta?.yielded === true,
     yieldAcknowledgment: result.meta?.yieldAcknowledgment,
+    runId: execution.runId,
     hasVisibleMessageDelivery:
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
@@ -327,9 +328,10 @@ export async function resolveFollowupDeliveryDecision(params: {
   const waitingStatusPayload = terminalRunFailed
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
-  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
+  if (waitingStatusPayload) {
     await attachWaitingStatusProgressContinuation({
       payload: waitingStatusPayload,
+      runId: execution.runId,
       acceptedSessionSpawns: result.acceptedSessionSpawns,
       operation: turn.operation,
     });
