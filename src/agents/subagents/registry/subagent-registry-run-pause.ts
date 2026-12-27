@@ -24,7 +24,7 @@ import {
   isSameSubagentRunOwner,
   latestSubagentRun,
 } from "./subagent-run-generation.js";
-import { isRequesterSettleMemberReady, isYieldedSubagentRun } from "./subagent-run-liveness.js";
+import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 const COLLECTOR_YIELD_ERROR =
@@ -39,31 +39,29 @@ export function hasRequesterFollowupForMessageWait(
   entry: SubagentRunRecord,
   childSessionRuns: Iterable<SubagentRunRecord>,
 ): boolean {
-  return entry.waitForMessage === true && hasRequesterFollowup(entry, childSessionRuns);
+  return (
+    entry.waitForMessage === true &&
+    findLatestRequesterFollowup(entry, childSessionRuns) !== undefined
+  );
 }
 
-export function hasRequesterFollowup(
+export function findLatestRequesterFollowup(
   entry: SubagentRunRecord,
   childSessionRuns: Iterable<SubagentRunRecord>,
-  ended = false,
-): boolean {
+): SubagentRunRecord | undefined {
   if (!isSubagentPausedByYield(entry)) {
-    return false;
+    return undefined;
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
-  for (const candidate of childSessionRuns) {
-    if (
-      (!ended || isRequesterSettleMemberReady(candidate)) &&
+  return latestSubagentRun(
+    childSessionRuns,
+    (candidate) =>
       matchesSubagentChildSessionOwner(candidate, entry.childSessionKey, childAgentId) &&
       candidate.expectsCompletionMessage === true &&
       candidate.requesterSessionKey === entry.requesterSessionKey &&
       candidate.requesterAgentId === entry.requesterAgentId &&
-      compareSubagentRunGeneration(candidate, entry) > 0
-    ) {
-      return true;
-    }
-  }
-  return false;
+      compareSubagentRunGeneration(candidate, entry) > 0,
+  );
 }
 
 export function resolveYieldedRunContinuation(

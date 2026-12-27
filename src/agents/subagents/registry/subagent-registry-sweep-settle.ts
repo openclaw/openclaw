@@ -37,8 +37,8 @@ import {
   resolveYieldWaitingChild,
 } from "./subagent-registry-read.js";
 import {
+  findLatestRequesterFollowup,
   getHeldSubagentReply,
-  hasRequesterFollowup,
   hasRequesterFollowupForMessageWait,
   plainReplyPauses,
   resolveYieldedRunContinuation,
@@ -48,6 +48,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import {
   hasSubagentRunEnded,
+  isRequesterSettleMemberReady,
   isSubagentRunLive,
   isSubagentRunQueued,
   isYieldedSubagentRun,
@@ -131,12 +132,20 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       error: "Descendant completion can no longer continue this yielded requester.",
     };
   }
-  if (continuation?.state === "continuable" && (await isSupersededWait(entry))) {
+  const supersededBy =
+    continuation?.state === "continuable" ? await resolveSupersedingFollowup(entry) : undefined;
+  if (supersededBy?.execution.outcome?.status === "ok") {
     if (getHeldSubagentReply(entry) === undefined) {
       return settleAnsweredWait(params);
     }
     await completeSilently(params, "sweeper-superseded-wait");
     return true;
+  }
+  if (supersededBy) {
+    continuation = {
+      state: "unreachable",
+      error: "The follow-up that took over this wait did not finish.",
+    };
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
   if (
@@ -203,28 +212,31 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   return true;
 }
 
-async function isSupersededWait(entry: SubagentRunRecord): Promise<boolean> {
+async function resolveSupersedingFollowup(
+  entry: SubagentRunRecord,
+): Promise<SubagentRunRecord | undefined> {
   const childAgentId = resolveSubagentChildAgentId(entry);
+  if (!childAgentId || entry.waitForMessage || entry.collect) {
+    return undefined;
+  }
+  const followup = findLatestRequesterFollowup(
+    entry,
+    getSubagentRunsForChildSession(entry.childSessionKey, childAgentId),
+  );
   if (
-    !childAgentId ||
-    entry.waitForMessage ||
-    entry.collect ||
-    !hasRequesterFollowup(
-      entry,
-      getSubagentRunsForChildSession(entry.childSessionKey, childAgentId),
-      true,
-    ) ||
+    !followup ||
+    !isRequesterSettleMemberReady(followup) ||
     resolveSubagentYieldWaitSource(entry)
   ) {
-    return false;
+    return undefined;
   }
   const scope = { agentId: childAgentId, sessionKey: entry.childSessionKey };
   const storePath = resolveSessionStorePathForScope(scope, getRuntimeConfig());
-  return (
-    !(await shouldWake(chatRef({ ...scope, storePath }))) &&
+  return !(await shouldWake(chatRef({ ...scope, storePath }))) &&
     !(await hasStartupRecoveryCustody(entry)) &&
     !resolveSubagentYieldWaitSource(entry)
-  );
+    ? followup
+    : undefined;
 }
 
 function completeSilently(

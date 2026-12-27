@@ -30,11 +30,19 @@ const scenarios = [
     status: "Still running.",
     last: "",
   },
+  { name: "a follow-up that fails", yields: true, followup: true, fails: true, last: "" },
   {
     name: "an early reply, then a follow-up",
     yields: true,
     lateFollowup: true,
     last: "Nothing new.",
+  },
+  {
+    name: "an early reply, then a follow-up that fails",
+    yields: true,
+    lateFollowup: true,
+    fails: true,
+    last: "",
   },
 ].map(
   (scenario: {
@@ -47,6 +55,7 @@ const scenarios = [
     followup?: boolean;
     status?: string;
     lateFollowup?: boolean;
+    fails?: boolean;
   }) => {
     const nonce = randomUUID();
     return Object.assign(scenario, {
@@ -149,6 +158,15 @@ it.skipIf(process.platform === "win32")(
               writeToolCall(response, "sessions_yield", {});
               return undefined;
             }
+            if (child.fails && child.childCalls > (child.followup ? 3 : 5)) {
+              response.writeHead(400, { "content-type": "application/json" });
+              response.end(
+                JSON.stringify({
+                  error: { type: "invalid_request_error", message: "Fixture request refused" },
+                }),
+              );
+              return undefined;
+            }
             if (child.childCalls <= 2) {
               writeToolCall(response, "exec", {
                 command: waitFor(child.nonce, child.childCalls === 1 ? "FIRST" : "SECOND"),
@@ -223,14 +241,23 @@ it.skipIf(process.platform === "win32")(
                 await testing.sweepOnceForTests();
                 expect(waits(), "a sweep closed a wait whose command still runs").toBe(open);
               };
-              const settleWaits = () =>
-                settle(async () => {
+              const settleWaits = async () => {
+                await settle(async () => {
                   await testing.sweepOnceForTests();
                   expect(waits()).toBe(0);
                 });
+                expect(
+                  new Set(childRuns().map((entry) => entry.execution.outcome?.status)),
+                ).toEqual(new Set([scenario.fails ? "error" : "ok"]));
+              };
               if (scenario.followup) {
                 await askAgain();
                 writeFileSync(release(nonce, "FIRST"), "");
+                if (scenario.fails) {
+                  await settleWaits();
+                  await settle(() => expect(scenario.parentReport).toContain("did not finish"));
+                  return;
+                }
                 await settle(() => expect(scenario.parentReport).toContain(scenario.early));
                 await settleWaits();
                 if (scenario.status) {
@@ -254,8 +281,8 @@ it.skipIf(process.platform === "win32")(
               if (scenario.lateFollowup) {
                 await askAgain();
                 writeFileSync(release(nonce, "SECOND"), "");
-                await settle(() => expect(scenario.parentReport).toContain(scenario.last));
                 await settleWaits();
+                await settle(() => expect(scenario.parentReport).toContain(scenario.last));
                 await settle(() => expect(scenario.parentReport).toContain(scenario.early));
                 return;
               }
