@@ -102,6 +102,7 @@ export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceip
     isGroup?: boolean;
     groupId?: string;
   };
+  expectedRouteKey?: string;
   session?: OutboundSessionContext;
   gatewayClientScopes?: readonly string[];
   preparedMessageId?: string;

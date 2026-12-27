@@ -23,6 +23,7 @@ type SessionEventDeliveryParams = Pick<
   | "replyKind"
   | "abortSignal"
   | "beforeDeliver"
+  | "expectedRouteKey"
   | "assertCurrent"
 >;
 
@@ -206,6 +207,7 @@ export function createSessionEventReplyDelivery(params: {
         sessionKey: params.sessionKey,
         payload: deliveryPayload,
         replyKind: kind,
+        ...(saved?.reportRoute ? { expectedRouteKey: saved.reportRoute } : {}),
         abortSignal: params.signal,
         beforeDeliver: async () => {
           await params.options.scheduledAutomation?.beforeDeliver?.();

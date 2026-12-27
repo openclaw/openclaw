@@ -4,6 +4,7 @@ import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import * as loadedChannels from "../../channels/plugins/registry-loaded.js";
 import {
   getConversationDeliveryOperation,
   markConversationDeliveryRejected,
@@ -16,6 +17,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
+import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import {
@@ -547,6 +549,42 @@ describe("delivery-queue recovery", () => {
       await closeStateDatabaseForTest();
       expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
       expect(auditEvents).toHaveLength(1);
+    },
+  );
+  it.each(["unchanged", "replacement", "legacy"])(
+    "recovers a queued final with sender binding %s",
+    async (scenario) => {
+      const route = { channel: "telegram", to: "-100001", accountId: "work", threadId: "42" };
+      let bot = "original";
+      const plugin = createChannelTestPluginBase({
+        id: "telegram",
+        config: { listAccountIds: () => ["work"], resolveOutboundSenderId: () => bot },
+      });
+      using loaded = vi
+        .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
+        .mockReturnValue(plugin);
+      const key = JSON.stringify([
+        JSON.stringify(["telegram", "-100001", "work", "42"]),
+        null,
+        "original",
+      ]);
+      const expectedRouteKey = scenario === "legacy" ? undefined : key;
+      const id = await enqueue({ ...route, expectedRouteKey });
+      const [saved] = await loadPendingDeliveries(tmpDir());
+      if (scenario !== "unchanged") {
+        bot = "different";
+      }
+      const { result } = await recover({ deliver });
+      expect(deliver).toHaveBeenCalledTimes(scenario === "replacement" ? 0 : 1);
+      expect(saved?.expectedRouteKey).toBe(expectedRouteKey);
+      expect(saved?.id).toBe(id);
+      if (scenario === "replacement") {
+        expect(result).toEqual(RECOVERY_SUMMARY.failed);
+      }
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      if (scenario !== "legacy") {
+        expect(loaded).toHaveBeenCalledWith(route.channel);
+      }
     },
   );
   it("lets the channel stop a previous failure before replaying a queued send", async () => {

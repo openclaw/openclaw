@@ -1,8 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
+import { outboundRouteBinding } from "../../infra/outbound/route-binding.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
-import { resolveChannelAccountKey } from "../../routing/account-lookup.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
@@ -47,33 +47,6 @@ function bindReportAccount(route: DeliveryContext | undefined): DeliveryContext 
   return accountId?.trim() ? { ...route, accountId } : undefined;
 }
 
-function reportRouteKey(route: DeliveryContext | undefined): string {
-  if (!route?.channel || !route.accountId) {
-    return "";
-  }
-  const cfg = getSessionEventRuntimeConfig();
-  const channel = asOptionalRecord(cfg.channels?.[route.channel]);
-  const sender = resolveChannelAccountKey(
-    asOptionalRecord(channel?.accounts),
-    route.accountId,
-    route.channel,
-  );
-  const adapter = getLoadedChannelPluginForRead(route.channel)?.config;
-  const binding = [channelRouteDedupeKey(route), sender];
-  if (adapter?.resolveOutboundSenderId) {
-    try {
-      const id = adapter.resolveOutboundSenderId(cfg, route.accountId);
-      if (!id) {
-        return "";
-      }
-      binding.push(id);
-    } catch {
-      return "";
-    }
-  }
-  return JSON.stringify(binding);
-}
-
 export function captureExecExitDelivery(
   target: SessionEventTarget,
   route: DeliveryContext | undefined,
@@ -89,7 +62,7 @@ export function captureExecExitDelivery(
     return { visibility: "private" };
   }
   const original = bindReportAccount(target.deliveryContext);
-  const routeKey = reportRouteKey(original);
+  const routeKey = outboundRouteBinding(getSessionEventRuntimeConfig(), original);
   const reportRoute =
     original &&
     (!route || channelRouteDedupeKey(bindReportAccount(route)) === channelRouteDedupeKey(original))
@@ -130,7 +103,7 @@ export function resolveExecExitDelivery(
     (!restricted || parent) &&
     Boolean(saved.reportRoute) &&
     destination !== undefined &&
-    reportRouteKey(destination) === saved.reportRoute &&
+    outboundRouteBinding(getSessionEventRuntimeConfig(), destination) === saved.reportRoute &&
     channelRouteDedupeKey(bindReportAccount(target.deliveryContext)) ===
       channelRouteDedupeKey(destination);
   return { parent, restricted, marked, report, destination: report ? destination : undefined };
@@ -161,7 +134,7 @@ export async function checkExecReportRoute(
   if (
     !route?.channel ||
     !route.accountId ||
-    reportRouteKey(route) !== key ||
+    outboundRouteBinding(cfg, route) !== key ||
     !(await allowsExecReport(cfg, sessionKey, entry))
   ) {
     return false;

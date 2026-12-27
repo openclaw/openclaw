@@ -228,6 +228,7 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   onDeliveryAttempt?: () => Promise<void>;
   /** @internal Caller preflight explicitly required provider unknown-send reconciliation. */
   requireUnknownSendReconciliation?: boolean;
+  expectedRouteKey?: string;
   session?: OutboundSessionContext;
   transcriptRoute?: OutboundSessionRoute | null;
   /** @internal Stable delivery identity, independent of provider reconciliation markers. */

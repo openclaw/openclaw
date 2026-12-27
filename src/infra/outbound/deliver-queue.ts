@@ -322,6 +322,8 @@ async function runOutboundDeliveryWithQueue(
         },
         {
           agentId: params.session?.agentId,
+          expectedRouteKey: params.expectedRouteKey,
+          threadId: params.threadId,
           assertCurrent: assertDeliveryCurrent,
         },
       );

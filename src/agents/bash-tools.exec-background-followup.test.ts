@@ -940,6 +940,7 @@ test("reports only the marked command after a private parent turn closes", async
   expect(routeFinal).toHaveBeenCalledOnce();
   const [call] = expectDefined(routeFinal.mock.calls[0], "requested reply");
   expect(call).toMatchObject(route);
+  expect(call.expectedRouteKey).toBeTruthy();
   expect(JSON.stringify(call.plan)).toContain("requested answer");
   expect(JSON.stringify(call.plan)).not.toMatch(/interim|WAITER_DONE|internal answer/);
 });
