@@ -243,7 +243,6 @@ export function AgentModelSettings(props: Props) {
           resolveModelFallbacks(config().entry?.model) !== null ||
           config().entry?.subagents?.model !== undefined ||
           utility() !== undefined ||
-          config().entry?.voice !== undefined ||
           config().entry?.decisionModel !== undefined
         }
         fallback={fallback}
