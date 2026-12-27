@@ -320,6 +320,25 @@ it("keeps a plugin frame when the connection drops again during its access check
   expect(page.querySelector("iframe")).toBe(frame);
 });
 
+it("keeps a plugin frame past its grant expiry while disconnected", async () => {
+  vi.useFakeTimers({ now: 0 });
+  const { page, snapshot, notify } = createExternalPluginPage();
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  const frame = page.querySelector("iframe");
+  expect(frame).not.toBeNull();
+  snapshot.phase = "reconnecting";
+  notify();
+  await vi.advanceTimersByTimeAsync(CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS);
+  flush();
+  expect(page.querySelector("iframe")).toBe(frame);
+  snapshot.phase = "connected";
+  notify();
+  await vi.advanceTimersByTimeAsync(1_000);
+  flush();
+  expect(page.querySelector("iframe")).toBe(frame);
+});
+
 it.each(["expiry", "resume"] as const)("serially replaces a hung renewal on %s", async (mode) => {
   vi.useFakeTimers({ now: 0 });
   const { refresh, maxActiveRefreshes } = createHungRenewal();
@@ -340,8 +359,6 @@ it.each(["expiry", "resume"] as const)("serially replaces a hung renewal on %s",
     flush();
     expect(refresh.mock.calls.length).toBeGreaterThan(2);
   }
-  await vi.advanceTimersByTimeAsync(10_000);
-  flush();
   expect(page.querySelector("iframe")).toBeNull();
   expect(maxActiveRefreshes()).toBe(1);
 });

@@ -118,6 +118,7 @@ export class PluginPageOwner {
       return;
     }
     if (Date.now() - this.externalAuthRefreshedAt >= CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS) {
+      this.expireConnectedExternalTabAuth();
       this.requestExternalTabAuthRestart(this.externalAuthTargetKey);
       return;
     }
@@ -447,6 +448,17 @@ export class PluginPageOwner {
     this.notify();
   }
 
+  private expireConnectedExternalTabAuth() {
+    if (!this.gatewayConnected) {
+      return;
+    }
+    this.externalAuthReadyKey = null;
+    this.externalAuthRefreshedAt = 0;
+    this.pluginFrameGeneration = {};
+    this.clearExternalTabAuthTimers();
+    this.notify();
+  }
+
   private cancelExternalTabAuthProbe() {
     const abortController = this.externalAuthProbeAbortController;
     this.externalAuthProbeAbortController = null;
@@ -487,6 +499,7 @@ export class PluginPageOwner {
       if (this.externalAuthTargetKey !== targetKey || this.externalAuthReadyKey !== targetKey) {
         return;
       }
+      this.expireConnectedExternalTabAuth();
       this.requestExternalTabAuthRestart(targetKey);
     }, delay);
   }
