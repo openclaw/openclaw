@@ -715,21 +715,27 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
-  it("does not resubmit a message-only rejection as an empty response", async () => {
-    const fixture = await recoverAfterTransportDrop({
-      errorMessage: `Invalid value for 'mode': "too many requests"`,
-      noTools: true,
-      replaySafe: true,
-      diagnostics: [],
-      content: [],
-    });
-    expectNoContinuation(fixture);
-    await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
-      reason: "format",
-    });
-    expect(sleepWithAbort).not.toHaveBeenCalled();
-    expectNoProfileFailure(fixture);
-  });
+  it.each([
+    `Invalid value for 'mode': "too many requests"`,
+    `503 Invalid value for 'mode': "ultra"`,
+  ])(
+    "does not resubmit a message-only rejection as an empty response: %s",
+    async (errorMessage) => {
+      const fixture = await recoverAfterTransportDrop({
+        errorMessage,
+        noTools: true,
+        replaySafe: true,
+        diagnostics: [],
+        content: [],
+      });
+      expectNoContinuation(fixture);
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        reason: "format",
+      });
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+      expectNoProfileFailure(fixture);
+    },
+  );
 
   it.each([
     [400, { detail: `Invalid value for 'mode': "too many requests"` }],
@@ -793,6 +799,13 @@ describe("recoverEmbeddedRunAttempt", () => {
         attempts: [finalOutage.attempts[0], { details: "503 upstream returned an empty response" }],
       },
     ],
+    [
+      422,
+      {
+        ...finalOutage,
+        attempts: [finalOutage.attempts[0], { message: "503 upstream returned an empty response" }],
+      },
+    ],
   ] as const)(
     "honors a final 503 and retry floor behind HTTP %i with %j",
     async (status, response) => {
@@ -816,6 +829,40 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
       expectNoProfileFailure(fixture);
+    },
+  );
+
+  it.each(["assistant", "prompt", "daily quota"] as const)(
+    "schedules a selected 429 using only the real quota evidence (%s)",
+    async (source) => {
+      const message = `Invalid value for 'mode': "daily"`;
+      const details = source === "daily quota" ? message + ". Daily limit reached." : message;
+      const error = new APIError(
+        503,
+        { attempts: [{ status: 429, details }] },
+        undefined,
+        new Headers({ "retry-after": "2" }),
+      );
+      const original = error.message;
+      const fixture = await recoverAfterTransportDrop({
+        ...(source === "prompt" ? promptError(error) : projectProviderError(error)),
+        noTools: true,
+        replaySafe: true,
+        content: [],
+        diagnostics: [],
+      });
+      expect(error.message).toBe(original);
+      if (source === "daily quota") {
+        expectNoContinuation(fixture);
+        expect(sleepWithAbort).not.toHaveBeenCalled();
+        return;
+      }
+      expect(fixture.recovery).toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "rate_limit",
+      });
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
     },
   );
 

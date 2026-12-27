@@ -218,13 +218,19 @@ const QUOTED_INPUT = new RegExp(
   "giu",
 );
 
-function isRejectedValue(prefix: string, suffix: string): boolean {
-  return (
-    REJECTED_VALUE.test(prefix) ||
-    (REJECTED_REQUEST.test(prefix) && /^\s*(?:[.,;]\s*)?supported values(?: are)?:/iu.test(suffix))
-  );
+function rejectedValueKind(prefix: string, suffix: string) {
+  const match = REJECTED_VALUE.exec(prefix);
+  if (match) {
+    // An unquoted field captures the empty string. An unnamed value has no capture.
+    return match.groups?.fieldQuote !== undefined ? "field" : "value";
+  }
+  return REJECTED_REQUEST.test(prefix) &&
+    /^\s*(?:[.,;]\s*)?supported values(?: are)?:/iu.test(suffix)
+    ? "request"
+    : undefined;
 }
 
+type RejectedText = { text: string; field: boolean };
 type RejectionPurpose = "classification" | "detail" | "selected";
 
 function omitRejectedValue(source: string, purpose: RejectionPurpose, asJson = false) {
@@ -234,7 +240,7 @@ function omitRejectedValue(source: string, purpose: RejectionPurpose, asJson = f
   return /[\r\n\u2028\u2029]/u.test(source) ? marker + "\n" : marker;
 }
 
-function cleanProse(prose: string, purpose: RejectionPurpose): string {
+function cleanProse(prose: string, purpose: RejectionPurpose, result: RejectedText): string {
   return prose.replace(
     QUOTED_INPUT,
     (
@@ -243,12 +249,14 @@ function cleanProse(prose: string, purpose: RejectionPurpose): string {
       _fieldQuote: string | undefined,
       quoted: string,
       start: number,
-    ) =>
-      prefix !== undefined &&
-      isRejectedValue(prefix, prose.slice(start + match.length)) &&
-      typeof safeParseJson(quoted) === "string"
-        ? prefix + omitRejectedValue(quoted, purpose)
-        : match,
+    ) => {
+      const kind = prefix && rejectedValueKind(prefix, prose.slice(start + match.length));
+      if (!kind || typeof safeParseJson(quoted) !== "string") {
+        return match;
+      }
+      result.field ||= kind === "field";
+      return prefix + omitRejectedValue(quoted, purpose);
+    },
   );
 }
 
@@ -263,9 +271,10 @@ function isValidationRecord(parent: Record<string, unknown> | undefined) {
 
 function cleanDiagnostic(
   json: string,
-  echoed: boolean,
+  echoed: ReturnType<typeof rejectedValueKind>,
   purpose: RejectionPurpose,
   depth: number,
+  result: RejectedText,
 ): string {
   const envelope = safeParseJson(json);
   if (envelope === undefined) {
@@ -277,6 +286,7 @@ function cleanDiagnostic(
       (item) => isRecord(item) && isFailureFragment(item, "retry"),
     )
   ) {
+    result.field ||= echoed === "field";
     return omitRejectedValue(json, purpose);
   }
   const fields = /(?:("(?:[^"\\]|\\.)*")\s*:\s*)?("(?:[^"\\]|\\.)*"|[{}[\]]|[^\s{}[\]",:]+)/gu;
@@ -323,7 +333,7 @@ function cleanDiagnostic(
       typeof value === "string" &&
       (key === "details" || (typeof key === "string" && FAILOVER_DETAIL_KEYS.includes(key)))
     ) {
-      const cleaned = withoutRejectedInput(value, purpose, depth + 1);
+      const cleaned = scanRejectedInput(value, purpose, depth + 1).text;
       if (cleaned !== value) {
         kept += json.slice(offset, start) + JSON.stringify(cleaned);
         offset = start + raw.length;
@@ -336,14 +346,22 @@ function cleanDiagnostic(
 export function withoutRejectedInput(
   raw: string,
   purpose: RejectionPurpose = "classification",
-  depth = 0,
 ): string {
+  return scanRejectedInput(raw, purpose).text;
+}
+
+function scanRejectedInput(
+  raw: string,
+  purpose: RejectionPurpose = "classification",
+  depth = 0,
+): RejectedText {
+  const result = { text: raw, field: false };
   if (
     depth > MAX_PROVIDER_ERROR_DEPTH ||
     !raw.includes('"') ||
     !/\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(raw)
   ) {
-    return raw;
+    return result;
   }
   let text = "";
   let offset = 0;
@@ -354,11 +372,13 @@ export function withoutRejectedInput(
       continue;
     }
     const prefix = raw.slice(offset, startIndex);
-    const echoed = isRejectedValue(prefix, raw.slice(endIndex + 1));
-    text += cleanProse(prefix, purpose) + cleanDiagnostic(json, echoed, purpose, depth);
+    const echoed = rejectedValueKind(prefix, raw.slice(endIndex + 1));
+    text +=
+      cleanProse(prefix, purpose, result) + cleanDiagnostic(json, echoed, purpose, depth, result);
     offset = endIndex + 1;
   }
-  return text + cleanProse(raw.slice(offset), purpose);
+  result.text = text + cleanProse(raw.slice(offset), purpose, result);
+  return result;
 }
 
 // The same named rejection may appear in prose or a serialized SDK detail.
@@ -374,7 +394,7 @@ function canUseUpstreamStatus(outer: number | undefined, upstream: number | unde
   );
 }
 
-function rejectedInputKind(raw: string, text: string) {
+function rejectedInputKind(raw: string, { text, field: proseField }: RejectedText) {
   const prose: string[] = [];
   let innerStatus: number | undefined;
   let selectedDepth = 0;
@@ -436,9 +456,12 @@ function rejectedInputKind(raw: string, text: string) {
         }
       }
       if (typeof value === "string") {
-        const cleaned = withoutRejectedInput(value);
-        prose.push(cleaned);
-        rejected ||= (namesField && cleaned !== value) || REJECTED_PARAMETER.test(cleaned);
+        const cleaned = scanRejectedInput(value);
+        prose.push(cleaned.text);
+        rejected ||=
+          cleaned.field ||
+          (namesField && cleaned.text !== value) ||
+          REJECTED_PARAMETER.test(cleaned.text);
       }
     }
     return rejected;
@@ -456,7 +479,7 @@ function rejectedInputKind(raw: string, text: string) {
   const status = isNonValidationClientStatus(innerStatus)
     ? innerStatus
     : (wrapper ?? innerStatus ?? selected?.upstreamStatus);
-  if (selected?.hasRejectionField || (!selected && REJECTED_PARAMETER.test(text))) {
+  if (selected?.hasRejectionField || (!selected && (proseField || REJECTED_PARAMETER.test(text)))) {
     return { kind: "field", status } as const;
   }
   const specific =
@@ -519,9 +542,10 @@ function withoutRepeatedPreview(detail: string, raw: string) {
 export function resolveFailoverEvidence(input: FailoverSignal) {
   let rejection: ReturnType<typeof rejectedInputKind> | undefined;
   function clean(text: string) {
-    const filtered = withoutRejectedInput(text);
+    const result = scanRejectedInput(text);
+    const filtered = result.text;
     if (filtered !== text && rejection?.status === undefined) {
-      const candidate = rejectedInputKind(text, filtered);
+      const candidate = rejectedInputKind(text, result);
       if (candidate.status !== undefined || !rejection || rejection.kind === "request") {
         rejection = candidate;
       }

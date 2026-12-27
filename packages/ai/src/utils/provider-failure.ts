@@ -174,6 +174,14 @@ export function apiErrorInfo(
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
     if (purpose === "rejection") {
       statuses.push(...rejectionStatuses(finalAttempt));
+      // A proxy can put the status directly in its last message. Reading the
+      // whole attempt as details would also invent a new effort offer.
+      if (details == null && typeof finalAttempt.message === "string") {
+        const direct = extractErrorHttpStatus(finalAttempt.message, "rejection")?.code;
+        if (isNonValidationStatus(direct)) {
+          statuses.push(direct);
+        }
+      }
     } else {
       statuses.push(finalAttempt.status);
     }

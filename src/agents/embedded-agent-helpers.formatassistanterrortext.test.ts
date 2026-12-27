@@ -27,7 +27,13 @@ import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js"
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
 import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
 import { classifyFailoverSignal } from "./failover/classify.js";
-import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
+import {
+  classifyRateLimitWindow,
+  hasLongWindowRateLimitEvidence,
+  hasOrganizationTpmRateLimitEvidence,
+  hasSharedRateLimitEvidence,
+  shouldRetryFailoverSignal,
+} from "./failover/retry-evidence.js";
 import {
   formatBillingErrorMessage,
   getApiErrorPayloadFingerprint,
@@ -1321,7 +1327,11 @@ describe("formatAssistantErrorText", () => {
       [invalid, outage, "server_error"],
       [outage, invalid, "format"],
       [invalid, text, "server_error"],
+      [invalid, { message: text.details }, "server_error"],
+      [invalid, { message: text.details, details: null }, "server_error"],
       [text, invalid, "format"],
+      [{ message: text.details }, invalid, "format"],
+      [invalid, { ...invalid, message: text.details }, "format"],
     ] as const) {
       const error = { type: errorType, message: "Invalid request", attempts: [first, last] };
       const body = JSON.stringify({ error });
@@ -1455,6 +1465,84 @@ describe("formatAssistantErrorText", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).not.toContain("HTTP 429");
     expect(signal.message).toContain("HTTP 429");
+  });
+
+  it.each([
+    `Invalid value for 'mode': "ultra"`,
+    'Invalid choice for mode: "daily"',
+    'Unsupported value for "settings.mode": {"text":"HTTP 503"}',
+  ])("recognizes a named field in untyped rejection prose: %s", (message) => {
+    for (const signal of [
+      { message: "503 " + message },
+      { status: 503, message },
+      { status: 503, message: JSON.stringify({ attempts: [{ message }] }) },
+      { status: 503, message: JSON.stringify({ error: { detail: message } }) },
+      { status: 503, details: [message] },
+    ]) {
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    }
+  });
+
+  it("uses only the diagnostic retained by the SDK for a field rejection", () => {
+    for (const [message, reason] of [
+      [`Invalid value for 'mode': "ultra"`, "format"],
+      ['Invalid choice for mode: "daily"', "format"],
+      ['Unsupported value for settings.mode: {"text":"HTTP 503"}', "format"],
+      // A quoted key and colon can look like malformed JSON to the redactor.
+      ['Unsupported value for "settings.mode": {"text":"HTTP 503"}', "server_error"],
+    ] as const) {
+      const error = new APIError(503, { message }, undefined, new Headers());
+      const projected = projectProviderError(error);
+      if (reason === "server_error") {
+        expect(projected.errorMessage).toContain("[Malformed diagnostic JSON redacted]");
+      }
+      const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "server_error");
+    }
+  });
+
+  it("does not promote a direct status diagnostic to an effort offer", () => {
+    const offer = {
+      param: "reasoning.effort",
+      message: `Invalid value for 'reasoning.effort': "high". Supported values are: low.`,
+    };
+    for (const [attempt, expected] of [
+      [offer, undefined],
+      [{ error: offer }, undefined],
+      [{ details: offer }, "low"],
+    ] as const) {
+      const sdk = new APIError(
+        422,
+        { message: "Invalid request", attempts: [{ status: 422, ...attempt }] },
+        undefined,
+        new Headers(),
+      );
+      const projected = projectProviderError(sdk);
+      const failure = captureApiRejection(projected.errorMessage, sdk, projected);
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+        expected,
+      );
+    }
+  });
+
+  it("keeps quota window and scope labels out of rejected inputs", () => {
+    const scope = "Rate limit reached in organization example on tokens per minute";
+    const field = (value: string) => `Invalid value for 'mode': ${JSON.stringify(value)}`;
+    expect(hasOrganizationTpmRateLimitEvidence(scope)).toBe(true);
+    expect(hasSharedRateLimitEvidence(scope)).toBe(true);
+    expect(hasOrganizationTpmRateLimitEvidence(field(scope))).toBe(false);
+    expect(hasSharedRateLimitEvidence(field(scope))).toBe(false);
+    expect(hasSharedRateLimitEvidence(field("project quota"))).toBe(false);
+    expect(hasLongWindowRateLimitEvidence(field("daily"))).toBe(false);
+    expect(classifyRateLimitWindow(field("daily")).kind).toBe("unknown");
+    const actual = field("requests per minute") + ". Daily limit reached.";
+    expect(hasLongWindowRateLimitEvidence(actual)).toBe(true);
+    expect(classifyRateLimitWindow(actual).kind).toBe("long");
+    expect(hasSharedRateLimitEvidence(field("x") + ". Project quota exceeded.")).toBe(true);
   });
 
   it.each(["ultra", "HTTP 503", "too many requests"])(

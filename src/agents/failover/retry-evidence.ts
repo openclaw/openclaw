@@ -203,7 +203,17 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
   return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
 }
 
-export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
+// The scheduler and profile checks also receive raw diagnostics. A quoted
+// request value cannot establish a quota window or an organization-wide limit.
+function rateLimitText(message: string | undefined) {
+  return message && resolveFailoverEvidence({ message }).signal.message;
+}
+
+export function hasLongWindowRateLimitEvidence(raw: string | undefined): boolean {
+  return isLongWindow(rateLimitText(raw));
+}
+
+function isLongWindow(message: string | undefined): boolean {
   return Boolean(
     message &&
     (LONG_WINDOW_RATE_LIMIT_RE.test(message) || isPeriodicUsageLimitErrorMessage(message)) &&
@@ -215,10 +225,11 @@ const ORGANIZATION_MINUTE_LIMIT =
   /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i;
 
 export function hasOrganizationTpmRateLimitEvidence(message: string | undefined): boolean {
-  return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
+  return rateLimitText(message)?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
 }
 
-export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
+export function hasSharedRateLimitEvidence(raw: string | undefined): boolean {
+  const message = rateLimitText(raw);
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
@@ -235,7 +246,7 @@ export function classifyRateLimitWindow(
   if (typeof message === "object" && message.errorType === "usage_limit_reached") {
     return { kind: "long" };
   }
-  const raw = (typeof message === "object" ? message.message : message)?.trim();
+  const raw = rateLimitText(typeof message === "object" ? message.message : message)?.trim();
   if (!raw) {
     return { kind: "unknown" };
   }
@@ -250,7 +261,7 @@ export function classifyRateLimitWindow(
   if (RETRY_AFTER_VALUE_RE.test(raw) && !hasShortRateLimitUnit) {
     return { kind: "long" };
   }
-  if (hasLongWindowRateLimitEvidence(raw)) {
+  if (isLongWindow(raw)) {
     return { kind: "long" };
   }
   if (SHORT_WINDOW_RATE_LIMIT_RE.test(raw) || extractLeadingHttpStatus(raw)?.code === 429) {
