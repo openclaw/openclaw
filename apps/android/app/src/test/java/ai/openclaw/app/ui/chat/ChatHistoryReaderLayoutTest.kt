@@ -268,7 +268,15 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun manuallyChosenCachedImageMessageKeepsItsPlaceWhenLiveRowsAndNewRepliesArrive() {
+  fun manuallyChosenCachedImageMessageKeepsItsPlaceWhenLiveRowsAndNewRepliesArrive() = checkManualMediaRestore(0, false)
+
+  @Test
+  fun manuallyChosenCachedTextSurvivesATallImageOnTheNextPage() = checkManualMediaRestore(390, true)
+
+  private fun checkManualMediaRestore(
+    imageHeight: Int,
+    needsOlderPage: Boolean,
+  ) {
     val original = (1..30).map { row(it) }
     val cached = original.map { it.copy(id = "cache-" + it.id, entryId = null) }
     val full =
@@ -278,6 +286,7 @@ class ChatHistoryReaderLayoutTest {
       }
     val loaded = reconcileMessageIds(cached, full)
     assertTrue(loaded[24].id != cached[24].id)
+    var loads by mutableStateOf(0)
     var restarted = false
     var live by mutableStateOf(false)
     val restoration = StateRestorationTester(composeRule)
@@ -285,17 +294,29 @@ class ChatHistoryReaderLayoutTest {
       val page =
         when {
           !restarted -> original
-          live -> loaded
-          else -> cached
+          !live -> cached
+          needsOlderPage && loads == 0 -> loaded.takeLast(10)
+          else -> loaded
         }
       val history = timeline(page)
-      reader = rememberChatReaderScrollController("gateway|agent|session", history, historyLoading = false, historyFromCache = restarted && !live)
+      reader =
+        rememberChatReaderScrollController(
+          "gateway|agent|session",
+          history,
+          historyLoading = false,
+          historyFromCache = restarted && !live,
+          olderPagesLoaded = loads,
+          onRestoreOlderHistory = if (live && needsOlderPage && loads == 0) ({ loads++ }) else null,
+        )
       readerScope = rememberCoroutineScope()
       LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
         items(history.items, key = ::chatTimelineItemKey) { item ->
           check(item is ChatTimelineItem.Message)
           val content = item.message.content
-          Text(checkNotNull(content.first().text), modifier = Modifier.height(60.dp))
+          androidx.compose.foundation.layout.Column {
+            Text(checkNotNull(content.first().text), modifier = Modifier.height(60.dp))
+            if (imageHeight > 0 && content.any { it.type == "image" }) Text("Inline image", modifier = Modifier.height(imageHeight.dp))
+          }
         }
       }
     }
@@ -311,7 +332,9 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
     val after = composeRule.onNodeWithText("Message 25").assertIsDisplayed().getUnclippedBoundsInRoot()
     assertEquals(before.top.value, after.top.value, 1f)
-    assertEquals(19, reader.listState.firstVisibleItemScrollOffset)
+    assertEquals(if (needsOlderPage) 1 else 0, loads)
+    val addedPixels = with(composeRule.density) { imageHeight.dp.roundToPx() }
+    assertEquals(19 + addedPixels, reader.listState.firstVisibleItemScrollOffset)
   }
 
   @Test
@@ -560,6 +583,27 @@ class ChatHistoryReaderLayoutTest {
     val original = (1..18).map { row(it) } + row(19, "user") + work + tail
     val summary = timeline(original).items.single { it is ChatTimelineItem.WorkedSummary }
     checkCollapsedHistoryRestore(original, listOf(tail, original), chatTimelineItemKey(summary))
+  }
+
+  @Test
+  fun identicalCachedWorkSummariesStillOpenIndependently() {
+    val messages =
+      listOf(1, 4)
+        .flatMap { index ->
+          listOf(row(index, "user"), row(index + 1).copy(phase = "commentary"), row(index + 2).copy(content = listOf(ChatMessageContent(text = "Done"))))
+        }.map { it.copy(entryId = null, timestampMs = null) }
+    val history = prepareChatHistory(messages, "session", "session")
+    val initial = history.buildTimeline(0, emptyList(), null)
+    val summaries = initial.items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
+    assertEquals(2, summaries.size)
+    assertEquals(chatTimelineItemVersion(summaries[0]), chatTimelineItemVersion(summaries[1]))
+    for (summary in summaries) {
+      val keys = summary.toggleWorkKeys(emptySet())
+      val expanded = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = keys)
+      val opened = expanded.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().single { it.expanded }
+      assertEquals(summary.key, opened.key)
+      assertTrue(opened.toggleWorkKeys(keys).isEmpty())
+    }
   }
 
   @Test

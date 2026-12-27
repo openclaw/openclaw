@@ -5022,7 +5022,9 @@ class ChatController internal constructor(
                   }
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
-                val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
+                val currentWindow = historyWindow?.takeIf { it.owner == windowOwner }
+                val paging = currentWindow?.paging == true
+                val olderPagesLoaded = if (currentWindow != null && currentWindow.history.sessionId == history.sessionId) historyPagingMutable.value.olderPagesLoaded else 0
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
@@ -5030,7 +5032,14 @@ class ChatController internal constructor(
                     window?.mutex ?: Mutex(),
                     paging = paging,
                   )
-                historyPagingMutable.value = ChatHistoryPaging(history.olderCursor != null, history.newerCursor != null, loading = paging, olderComplete = history.olderComplete)
+                historyPagingMutable.value =
+                  ChatHistoryPaging(
+                    hasOlder = history.olderCursor != null,
+                    hasNewer = history.newerCursor != null,
+                    loading = paging,
+                    olderComplete = history.olderComplete,
+                    olderPagesLoaded = olderPagesLoaded,
+                  )
                 _defaultModelRef.value = history.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {
                   historyBranchState?.let { publishedHistoryBranch = PublishedHistoryBranch(branchSnapshot, generation, it) }

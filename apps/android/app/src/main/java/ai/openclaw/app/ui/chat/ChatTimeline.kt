@@ -449,6 +449,15 @@ private fun ChatMessage.readingVersion(): String {
 
 internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = item.readingVersion { it.readingVersion() }
 
+internal fun ChatTimelineItem.WorkedSummary.toggleWorkKeys(keys: Set<String>): Set<String> {
+  val alias = chatTimelineItemVersion(this)
+  return when {
+    expanded -> keys - listOfNotNull(key, alias).toSet()
+    identity.entryId == null && alias != null && (identity.timestampMs != null || !identity.idempotencyKey.isNullOrBlank()) -> keys + key + alias
+    else -> keys + key
+  }
+}
+
 private fun PreparedChatHistory.resolveExpandedWorkKeys(expanded: Set<String>): Set<String> {
   if (expanded.none { it.startsWith("worked:") }) return expanded
   val aliases = workSpans.groupBy { "worked:${it.identity.readingVersion()}" }
@@ -469,9 +478,17 @@ internal fun ChatTimelineItem.ToolActivity.containsSourceVersion(
 
 internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? = item.readingVersion { it.withoutInlineImagesVersion() }
 
+internal fun ChatTimelineItem.Message.hasTrailingInlineImages(): Boolean {
+  if (!message.role.equals("assistant", ignoreCase = true)) return false
+  val text = message.content.indexOfLast { it.type == "text" && !it.text.isNullOrBlank() }
+  return text >= 0 && message.content.indexOfFirst { it.isUncachedInlineImage() } > text
+}
+
+private fun ChatMessageContent.isUncachedInlineImage(): Boolean = type == "image" && url.isNullOrBlank() && !base64.isNullOrEmpty()
+
 private fun ChatMessage.withoutInlineImagesVersion(): String? {
   if (content.none { it.type == "image" }) return null
-  val cached = content.filterNot { it.type == "image" && it.url.isNullOrBlank() && !it.base64.isNullOrEmpty() }
+  val cached = content.filterNot { it.isUncachedInlineImage() }
   if (cached.size == content.size || cached.none { !it.text.isNullOrBlank() }) return null
   return stableMessageVersion(copy(entryId = null, content = cached))
 }

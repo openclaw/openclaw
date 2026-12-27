@@ -55,6 +55,7 @@ internal data class ChatReaderState(
   val readingWindowSize: Int = 0,
   val readingToolLimit: Int = 0,
   val readingToolBoundary: String? = null,
+  val cachedRowHeight: Int = 0,
 )
 
 internal fun createChatReaderStateSaver(
@@ -83,6 +84,7 @@ internal fun createChatReaderStateSaver(
       state.readingWindowSize.takeIf { it > 0 } ?: history?.historyMessageCount ?: 0,
       state.readingToolLimit,
       state.readingToolBoundary.orEmpty(),
+      state.cachedRowHeight,
     )
   },
   restore = { saved ->
@@ -103,6 +105,7 @@ internal fun createChatReaderStateSaver(
         readingWindowSize = (saved.getOrNull(15) as? Int)?.coerceAtLeast(0) ?: 0,
         readingToolLimit = (saved.getOrNull(16) as? Int)?.coerceAtLeast(0) ?: 0,
         readingToolBoundary = (saved.getOrNull(17) as? String)?.takeIf(String::isNotEmpty),
+        cachedRowHeight = (saved.getOrNull(18) as? Int)?.coerceAtLeast(0) ?: 0,
       )
     restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
       ?: ChatReaderState(ownerSessionKey = expectedSessionKey)
@@ -339,22 +342,21 @@ internal fun rememberChatReaderScrollController(
       val limit = readerState.restoredToolLimit(group)
       if (limit > 0 && expandedTools[group]?.limit != limit) group to limit else null
     }
-  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache, olderPagesLoaded, onRestoreOlderHistory != null, olderRestoreFailed, reopenTools) {
-    if (!restoring) {
-      val manual = manualCachePosition ?: return@LaunchedEffect
-      if (historyFromCache || timeline.items.isEmpty()) return@LaunchedEffect
-      manualCachePosition = null
-      if (listState.isScrollInProgress || navigation.isNavigating || readerState.followTarget != null) return@LaunchedEffect
-      val index = timeline.readingIndex(manual)
-      if (index >= 0 && chatTimelineItemKey(timeline.items[index]) != manual.readingItemKey) {
-        navigation.launch(this, automatic = true) { listState.scrollToItem(index + currentItemIndexOffset, manual.readingOffset) }.join()
-      }
-      return@LaunchedEffect
-    }
+  LaunchedEffect(sessionKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, onRestoreOlderHistory != null, olderRestoreFailed, reopenTools) {
     if (historyFromCache) {
       lastRestoreMessageCount = -1
       lastRestorePage = olderPagesLoaded
       unpositionedProbes = 0
+    }
+    if (!restoring) {
+      val manual = manualCachePosition ?: return@LaunchedEffect
+      if (historyFromCache || (timeline.items.isEmpty() && onRestoreOlderHistory == null)) return@LaunchedEffect
+      manualCachePosition = null
+      if (!listState.isScrollInProgress && !navigation.isNavigating && readerState.followTarget == null) {
+        readerState = manual
+        restoring = true
+      }
+      return@LaunchedEffect
     }
     if (timeline.items.isEmpty() && onRestoreOlderHistory == null) return@LaunchedEffect
     if (reopenTools != null) {
@@ -368,12 +370,15 @@ internal fun rememberChatReaderScrollController(
           val target = readingIndex + currentItemIndexOffset
           val offset = readerState.readingOffset
           listState.scrollToItem(target, offset)
-          val group = timeline.items[readingIndex] as? ChatTimelineItem.ToolActivity
+          val row = timeline.items[readingIndex]
           val boundary = readerState.readingToolBoundary
-          if (group != null && boundary != null) {
-            val appended = expandedTools[group]?.heightAfter(group, boundary) ?: 0
-            if (appended > 0) listState.scrollToItem(target, offset + appended)
-          }
+          val extra =
+            when {
+              row is ChatTimelineItem.ToolActivity && boundary != null -> expandedTools[row]?.heightAfter(row, boundary) ?: 0
+              row is ChatTimelineItem.Message && readerState.cachedRowHeight > 0 && row.hasTrailingInlineImages() -> listState.layoutInfo.visibleHeight(target) - readerState.cachedRowHeight
+              else -> 0
+            }
+          if (extra > 0) listState.scrollToItem(target, offset + extra)
         }.join()
       if (!historyFromCache) restoring = false
     } else if (olderRestoreFailed && !historyFromCache && onRestoreOlderHistory != null) {
@@ -425,14 +430,20 @@ internal fun rememberChatReaderScrollController(
       val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset) ?: return
       val group = item as? ChatTimelineItem.ToolActivity
       val limit = group?.let { expandedTools[it]?.limit } ?: 0
-      readerState = readerState.withReadingPosition(item, offset, limit)
-      if (fromCache && !listState.isScrollInProgress) {
-        manualCachePosition =
-          readerState.copy(
-            readingItemVersion = chatTimelineItemVersion(item),
-            readingItemCanonicalVersion = chatTimelineItemCanonicalVersion(item),
-          )
+      val position = readerState.withReadingPosition(item, offset, limit)
+      if (!fromCache || listState.isScrollInProgress) {
+        readerState = position
+        return
       }
+      val cached =
+        position.copy(
+          readingItemVersion = chatTimelineItemVersion(item),
+          readingItemCanonicalVersion = chatTimelineItemCanonicalVersion(item),
+          readingWindowSize = currentTimeline.historyMessageCount,
+          cachedRowHeight = if (item is ChatTimelineItem.Message) listState.layoutInfo.visibleHeight(index) else 0,
+        )
+      readerState = cached
+      manualCachePosition = cached
     }
 
     var previousViewport: ChatReaderViewport? = null
@@ -640,6 +651,8 @@ internal fun ChatReaderState.onViewportChanged(
   )
 }
 
+private fun LazyListLayoutInfo.visibleHeight(index: Int): Int = visibleItemsInfo.firstOrNull { it.index == index }?.size ?: 0
+
 private fun ChatReaderState.restoredToolLimit(group: ChatTimelineItem.ToolActivity): Int {
   if (readingToolLimit == Int.MAX_VALUE) return readingToolLimit
   val boundary = readingToolBoundary ?: return readingToolLimit
@@ -656,6 +669,7 @@ private fun ChatReaderState.withReadingPosition(
   val partial = toolLimit in 1 until tools.size
   return copy(
     readingItemKey = item?.let(::chatTimelineItemKey),
+    cachedRowHeight = 0,
     readingToolLimit = if (!partial && toolLimit > 0) Int.MAX_VALUE else toolLimit,
     readingToolBoundary = tools.getOrNull(minOf(toolLimit, tools.size) - 1)?.key,
     readingOffset = offset,

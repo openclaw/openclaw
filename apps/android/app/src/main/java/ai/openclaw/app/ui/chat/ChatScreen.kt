@@ -2059,13 +2059,7 @@ private fun ChatMessageList(
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
                         readerScroll.navigation.pause()
-                        val alias = chatTimelineItemVersion(item)
-                        expandedWorkKeys =
-                          when {
-                            item.expanded -> expandedWorkKeys - listOfNotNull(item.key, alias).toSet()
-                            item.identity.entryId == null && alias != null -> expandedWorkKeys + alias
-                            else -> expandedWorkKeys + item.key
-                          }
+                        expandedWorkKeys = item.toggleWorkKeys(expandedWorkKeys)
                       }
                     }
 

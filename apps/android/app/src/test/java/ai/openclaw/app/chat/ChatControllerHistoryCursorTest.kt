@@ -527,6 +527,41 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun liveDeltaKeepsTheProgressOfCursorOnlyRestorePages() =
+    runTest {
+      val requests = mutableListOf<String?>()
+      val controller =
+        backgroundScope.createChatController { method, params ->
+          if (method != "chat.history") {
+            emptyChatGatewayResponse(method)
+          } else {
+            val data = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+            val cursor = data["cursor"]?.jsonPrimitive?.content
+            requests += cursor
+            when (cursor) {
+              null -> page(row("tail"), """, "deltaCursor":"d1", "olderCursor":"o1"""")
+              "d1" -> delta("")
+              "o1" -> pageWithOlder("o2")
+              "o2" -> pageWithOlder("o3")
+              else -> error("Unexpected page")
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      controller.loadHistoryPage(older = true, restoring = true)
+      runCurrent()
+      controller.invalidate()
+      runCurrent()
+      assertEquals(1, controller.historyPaging.value.olderPagesLoaded)
+      controller.loadHistoryPage(older = true, restoring = true)
+      runCurrent()
+      assertEquals(listOf(null, "o1", "d1", "o2"), requests)
+      assertEquals(2, controller.historyPaging.value.olderPagesLoaded)
+      assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
   fun disconnectedRowsHaveNoAuthoritativePageBoundaryUntilRefresh() =
     runTest {
       val controller =
