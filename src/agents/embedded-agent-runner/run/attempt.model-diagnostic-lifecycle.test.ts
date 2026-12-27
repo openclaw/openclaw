@@ -1063,6 +1063,25 @@ describe("model diagnostic lifecycle", () => {
           }
           now += tied ? 60 : 40;
           yield {
+            type: "response.output_item.done",
+            output_index: 0,
+            item: {
+              type: "message",
+              id: "answer",
+              role: "assistant",
+              content: [
+                {
+                  type: "output_text",
+                  text:
+                    (prefix === "none" ? "" : "prefix") +
+                    "First." +
+                    (delta === "text" ? "live suffix" : ""),
+                  annotations: [],
+                },
+              ],
+            },
+          };
+          yield {
             type: "response.completed",
             response: { id: "resp", status: "completed", output: [] },
           };

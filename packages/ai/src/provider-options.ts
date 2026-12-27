@@ -71,7 +71,11 @@ export const providerRequestObservation = {
 };
 
 const snapshotTextKey = Symbol.for("openclaw.providerSnapshotText");
-export type SnapshotTextProjection = (text: string, partEnds?: number[]) => string | undefined;
+export type SnapshotTextProjection = (
+  text: string,
+  partEnds?: number[],
+  phase?: "settled",
+) => string | undefined;
 type SnapshotTextCarrier = object & { [snapshotTextKey]?: SnapshotTextProjection };
 
 export const providerSnapshotText = {
@@ -83,9 +87,9 @@ export const providerSnapshotText = {
     return {
       ...owner,
       [snapshotTextKey]: outer
-        ? (text: string, partEnds?: number[]) => {
-            const prefix = project(text, partEnds);
-            return prefix === undefined ? undefined : outer(prefix, partEnds);
+        ? (text: string, partEnds?: number[], phase?: "settled") => {
+            const prefix = project(text, partEnds, phase);
+            return prefix === undefined ? undefined : outer(prefix, partEnds, phase);
           }
         : project,
     };

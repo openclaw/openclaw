@@ -772,7 +772,7 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
       const result = await stream.result();
       expect(result.content).toMatchObject([{ type: "text", text: prefix + "hello" }]);
       expect(observation.snapshot?.kind).toBe(
-        livePrefix ? "subsequent" : prefix ? "initial" : undefined,
+        livePrefix ? "subsequent" : prefix && !recreate ? "initial" : undefined,
       );
       expect(result.diagnostics?.map((entry) => entry.type) ?? []).not.toContain(
         "provider_response_buffered",

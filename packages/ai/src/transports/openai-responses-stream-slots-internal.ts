@@ -1,4 +1,5 @@
 import { recordAssistantEventSnapshot } from "@openclaw/llm-core/event-stream";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";
@@ -56,6 +57,77 @@ export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTrac
 
 export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
+type SnapshotPart = { text: string; index: number; refusal: boolean; itemId?: string };
+function sameIdentity(a: string | null | undefined, b: string | null | undefined) {
+  return !a || !b || a === b;
+}
+type SourceRange = { source: string; start: number; end: number };
+type Snapshot = {
+  timestamp: number;
+  kind: "initial" | "subsequent";
+  confirmed: boolean;
+  part?: SnapshotPart;
+  origin?: SourceRange;
+};
+
+function sourcePart(value: unknown, index: number): SnapshotPart {
+  const refusal = isRecord(value) && value.type === "refusal";
+  const text = !isRecord(value)
+    ? undefined
+    : refusal
+      ? value.refusal
+      : value.type === "output_text" || value.type === "text"
+        ? value.text
+        : undefined;
+  return { index, refusal, text: typeof text === "string" ? text : "" };
+}
+
+function retainedSource(
+  seed: string,
+  origin: SourceRange | undefined,
+  part: string,
+  raw: string,
+  offset: number,
+  project: ResponsesStreamOptions["projectSnapshotText"],
+): boolean {
+  let start = part.indexOf(seed);
+  if (start < 0) {
+    if (!origin || !project || !part) {
+      return false;
+    }
+    const inside = seed.indexOf(part);
+    if (inside < 0) {
+      return false;
+    }
+    const from = origin.start + inside;
+    const ends = [origin.start, from, from + part.length, origin.end];
+    project(origin.source, ends);
+    if (ends[0] !== ends[1] || ends[2] !== ends[3]) {
+      return false;
+    }
+    start = 0;
+  }
+  if (!project) {
+    return true;
+  }
+  const length = Math.min(seed.length, part.length);
+  while (start >= 0) {
+    const ends = [offset + start, offset + start + length, raw.length];
+    const visible = project(raw, ends, "settled");
+    if (visible === undefined) {
+      return true;
+    }
+    if (!visible) {
+      return false;
+    }
+    if (ends[2] !== visible.length || ends[0] !== ends[1]) {
+      return true;
+    }
+    start = part.indexOf(seed, start + length);
+  }
+  return false;
+}
+
 export function createResponsesOutputTracker(
   message: Pick<AssistantMessage, "content">,
   options?: Pick<
@@ -79,17 +151,11 @@ export function createResponsesOutputTracker(
   let providerToolObserved = false;
   let visibleTextEmitted = false;
   let observedOutput = false;
-  type Snapshot = {
-    timestamp: number;
-    kind: "initial" | "subsequent";
-    confirmed: boolean;
-    completedPart?: boolean;
-  };
   let snapshot: Snapshot | undefined;
   let candidates: Set<Snapshot> | undefined;
-  const byItem = new WeakMap<object, Map<string, Snapshot>>();
+  const byItem = new WeakMap<object, Snapshot[]>();
   let hasConfirmedSnapshot = false;
-  let completionParts: WeakMap<object, Map<number, string>> | undefined;
+  let completionParts: WeakMap<object, Map<number, SnapshotPart>> | undefined;
   const selectSnapshot = (next: Snapshot | undefined) => {
     snapshot = next;
     if (next?.confirmed) {
@@ -153,99 +219,83 @@ export function createResponsesOutputTracker(
   };
   return {
     observeTextSnapshot(
-      item: object,
+      item: ResponsesOutputIdentityItem,
       content: readonly unknown[],
-      partText: (part: unknown) => string,
-      update?: { index: number; text: string; completed: boolean },
+      update?: SnapshotPart & { completed: boolean },
     ) {
-      if (hasConfirmedSnapshot || (update && (typeof update.text !== "string" || !update.text))) {
+      if (
+        hasConfirmedSnapshot ||
+        (update && (!update.text || !sameIdentity(item.id, update.itemId)))
+      ) {
         return;
       }
-      const parts = !update || options?.projectSnapshotText ? content.map(partText) : [];
-      const seed = update?.text ?? parts.join("");
-      if (!seed) {
+      if (!options?.projectSnapshotText) {
+        for (const part of update ? [update] : content.map(sourcePart)) {
+          if (part.text) {
+            this.observeSnapshot(item, part);
+          }
+        }
         return;
       }
-      let visible = seed;
-      if (options?.projectSnapshotText) {
-        const completed = completionParts?.get(item);
-        let prefix: string;
-        if (completed || (update && update.index !== parts.length)) {
-          const indexed = new Map(parts.entries());
-          completed?.forEach((text, index) => indexed.set(index, text));
-          if (update) {
-            indexed.set(update.index, update.text);
-          }
-          prefix = [...indexed]
-            .toSorted(([a], [b]) => a - b)
-            .map(([, value]) => value)
-            .join("");
-        } else {
-          prefix = update ? parts.join("") + seed : seed;
-        }
-        let offset = 0;
-        const partEnds =
-          !update && parts.length > 1 ? parts.map((part) => (offset += part.length)) : undefined;
-        const projected = options.projectSnapshotText(prefix, partEnds);
-        if (!prefix || projected === "") {
-          if (update?.completed && parts[update.index] !== update.text) {
-            const overlays = completed ?? new Map<number, string>();
-            overlays.set(update.index, update.text);
-            (completionParts ??= new WeakMap()).set(item, overlays);
-          }
-          return;
-        }
-        if (
-          projected !== undefined &&
-          partEnds &&
-          partEnds.at(-1) === projected.length &&
-          partEnds.every((end, index) => Number.isInteger(end) && end >= (partEnds[index - 1] ?? 0))
-        ) {
-          let start = 0;
-          for (const end of partEnds) {
-            if (end > start) {
-              this.observeSnapshot(item, projected.slice(start, end));
-            }
-            start = end;
-          }
-          return;
-        }
-        if (projected && !projected.includes(seed)) {
-          visible = options.projectSnapshotText(seed) || projected;
+      const indexed = new Map(content.map(sourcePart).entries());
+      completionParts?.get(item)?.forEach((part, index) => indexed.set(index, part));
+      if (update) {
+        indexed.set(update.index, update);
+        if (update.completed) {
+          const overlays = completionParts?.get(item) ?? new Map<number, SnapshotPart>();
+          overlays.set(update.index, update);
+          (completionParts ??= new WeakMap()).set(item, overlays);
         }
       }
-      if (!update && parts.length > 1) {
-        for (const part of parts) {
-          const fragment = options?.projectSnapshotText?.(part) ?? part;
-          if (fragment && visible.includes(fragment)) {
-            this.observeSnapshot(item, fragment);
-          }
+      const parts = [...indexed.values()].toSorted((a, b) => a.index - b.index);
+      const source = parts.map((part) => part.text).join("");
+      if (!source) {
+        return;
+      }
+      let offset = 0;
+      const ends = parts.map((part) => (offset += part.text.length));
+      const projected = options.projectSnapshotText(source, ends);
+      if (projected === "") {
+        return;
+      }
+      const mapped =
+        projected !== undefined &&
+        ends.at(-1) === projected.length &&
+        ends.every((end, index) => Number.isInteger(end) && end >= (ends[index - 1] ?? 0));
+      offset = 0;
+      for (const [position, part] of parts.entries()) {
+        const start = offset;
+        offset += part.text.length;
+        if (!part.text || (update && part.index !== update.index)) {
+          continue;
         }
-        if (visible === seed) {
-          return;
+        const width = mapped ? (ends[position] ?? 0) - (ends[position - 1] ?? 0) : undefined;
+        if (width !== 0) {
+          this.observeSnapshot(
+            item,
+            part,
+            width !== undefined && width < part.text.length
+              ? { source, start, end: offset }
+              : undefined,
+          );
         }
       }
-      this.observeSnapshot(item, visible, update?.completed);
     },
-    observeSnapshot(item?: object, seed?: string, completedPart = false) {
-      if (hasConfirmedSnapshot) {
-        return;
-      }
-      const prior = item && seed ? byItem.get(item)?.get(seed) : undefined;
-      if (prior) {
-        prior.completedPart ||= completedPart;
+    observeSnapshot(item?: ResponsesOutputIdentityItem, part?: SnapshotPart, origin?: SourceRange) {
+      if (hasConfirmedSnapshot || !sameIdentity(item?.id, part?.itemId)) {
         return;
       }
       const candidate: Snapshot = {
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
         confirmed: !item,
-        completedPart,
+        part,
+        origin,
       };
       hasConfirmedSnapshot = candidate.confirmed;
-      if (item && seed) {
-        const entries = byItem.get(item) ?? new Map<string, Snapshot>();
-        entries.set(seed, candidate);
+      if (item) {
+        const entries = byItem.get(item) ?? [];
+        entries.push(candidate);
         byItem.set(item, entries);
       }
       if (item || candidates) {
@@ -258,18 +308,45 @@ export function createResponsesOutputTracker(
     completeSnapshot(
       item: ResponsesOutputIdentityItem,
       completed: ResponsesOutputIdentityItem,
-      text: string,
+      content: readonly unknown[] | string,
     ) {
       const entries = byItem.get(item);
       if (!entries || !candidates) {
         return;
       }
       byItem.delete(item);
-      const sameMessage = !item.id || !completed.id || item.id === completed.id;
-      const visible =
-        item.type === "message" ? (options?.projectSnapshotText?.(text) ?? text) : text;
-      for (const [seed, candidate] of entries) {
-        if (sameMessage && visible.includes(seed)) {
+      const sameMessage = sameIdentity(item.id, completed.id);
+      const reasoning = typeof content === "string";
+      const parts = reasoning
+        ? [{ text: content, index: 0, refusal: false }]
+        : content.map(sourcePart);
+      const raw = parts.map((part) => part.text).join("");
+      const project = reasoning ? undefined : options?.projectSnapshotText;
+      let offset = 0;
+      const offsets = parts.map((part) => {
+        const start = offset;
+        offset += part.text.length;
+        return start;
+      });
+      for (const candidate of entries) {
+        const seed = candidate.part;
+        const index = parts.length === 1 ? 0 : seed?.index;
+        const part = index === undefined ? undefined : parts[index];
+        if (
+          sameMessage &&
+          seed &&
+          sameIdentity(seed.itemId, completed.id) &&
+          part?.text &&
+          part.refusal === seed.refusal &&
+          retainedSource(
+            seed.text,
+            candidate.origin,
+            part.text,
+            raw,
+            offsets[part.index] ?? 0,
+            project,
+          )
+        ) {
           candidate.confirmed = true;
           hasConfirmedSnapshot = true;
         } else {
@@ -280,9 +357,7 @@ export function createResponsesOutputTracker(
     },
     settleSnapshots() {
       if (candidates) {
-        selectSnapshot(
-          [...candidates].find((candidate) => candidate.confirmed || candidate.completedPart),
-        );
+        selectSnapshot([...candidates].find((candidate) => candidate.confirmed));
       }
     },
     trackStream(sink: ResponsesEventSink): ResponsesEventSink {

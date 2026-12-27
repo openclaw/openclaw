@@ -1,0 +1,295 @@
+import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
+import { createAssistantMessageEventStream } from "@openclaw/llm-core/event-stream";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  installRealOtelSdkTestHarness,
+  startOtelService,
+} from "../extensions/diagnostics-otel/test-api.js";
+import { processResponsesStream } from "../packages/ai/src/transports/openai-responses-stream-internal.js";
+import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
+import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
+import type { StreamFn } from "../src/agents/runtime/index.js";
+import { makeAssistantMessageFixture } from "../src/agents/test-helpers/assistant-message-fixtures.js";
+import { makeProviderModelFixture } from "../src/agents/test-helpers/provider-model-fixture.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+} from "../src/infra/diagnostic-events.js";
+import { createDiagnosticTraceContext } from "../src/infra/diagnostic-trace-context.js";
+
+const sdk = installRealOtelSdkTestHarness();
+let enabled: boolean;
+beforeEach(async () => {
+  enabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  await startOtelService({ traces: true });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  setDiagnosticsEnabledForProcess(enabled);
+});
+
+const shared = [
+  { outcome: "retained", raw: "draft", id: "m", bound: 20 },
+  { outcome: "replaced same ID", raw: "final", id: "m", bound: 100 },
+  { outcome: "replaced different ID", raw: "draft", id: "other", bound: 100 },
+  { outcome: "omitted", raw: "", id: "m", live: true },
+  { outcome: "omitted without live output", raw: "", id: "m" },
+  { outcome: "later part retained", raw: "later", id: "m", later: true, bound: 70 },
+  { outcome: "later part replaced", raw: "final", id: "m", later: true, bound: 100 },
+] as const;
+const erase = { from: "draft", to: "" };
+const recreate = { from: "placeholder", to: "draft" };
+const textCases = [
+  {
+    outcome: "prefix inserted after deletion",
+    raw: "draftfinal",
+    id: "m",
+    bound: 100,
+    visible: "Kept.final",
+    transforms: [erase, { from: /^/, to: "Kept." }],
+  },
+  {
+    outcome: "discarded part matches another part",
+    raw: "otherdraft",
+    id: "m",
+    bound: 100,
+    parts: ["other", "draft"],
+  },
+  {
+    outcome: "part kind replaced with refusal",
+    raw: "draft",
+    id: "m",
+    bound: 100,
+    refusal: true,
+  },
+  {
+    outcome: "replacement recreates seed",
+    raw: "placeholder",
+    id: "m",
+    bound: 100,
+    visible: "draft",
+    transforms: [recreate],
+  },
+  {
+    outcome: "surviving seed is hidden",
+    raw: "draftfinal",
+    id: "m",
+    bound: 100,
+    visible: "final",
+    transforms: [erase],
+  },
+  {
+    outcome: "visibility recreated elsewhere",
+    raw: "draftplaceholder",
+    id: "m",
+    bound: 100,
+    visible: "draft",
+    transforms: [erase, recreate],
+  },
+  {
+    outcome: "conditional removal",
+    raw: "draftfinal",
+    id: "m",
+    bound: 100,
+    visible: "final",
+    transforms: [{ from: /draft(?=final)/, to: "" }],
+  },
+  {
+    outcome: "retained raw text is translated",
+    raw: "draft",
+    id: "m",
+    bound: 20,
+    visible: "answer",
+    transforms: [{ from: "draft", to: "answer" }],
+  },
+] as const;
+const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
+  ["output_item.added", kind === "text" ? "output_text.done" : "reasoning_text.done"].flatMap(
+    (seed) =>
+      ["output_item.done", "response.completed"].flatMap((boundary) => {
+        const rows = [
+          ...shared,
+          ...(kind === "text" ? textCases : []),
+          ...(seed.endsWith(".done")
+            ? [{ outcome: "part belongs to another ID", raw: "draft", id: "m", bound: 100 }]
+            : []),
+        ];
+        const signatureOnly = kind === "reasoning" && boundary === "response.completed";
+        return rows.map((row) => ({
+          kind,
+          seed,
+          boundary,
+          outcome: row.outcome,
+          raw: row.raw,
+          finalId: row.id,
+          partId: row.outcome === "part belongs to another ID" ? "other" : "m",
+          parts: "parts" in row ? row.parts : undefined,
+          refusal: "refusal" in row,
+          later: "later" in row,
+          live: "live" in row,
+          transforms: "transforms" in row ? [...row.transforms] : [],
+          delivered: signatureOnly ? "" : "visible" in row ? row.visible : row.raw,
+          bound: !signatureOnly && "bound" in row ? row.bound : undefined,
+        }));
+      }),
+  ),
+);
+
+it.each(matrix)(
+  "Responses settlement: $kind / $seed / $boundary / $outcome",
+  async ({
+    kind,
+    seed,
+    boundary,
+    raw,
+    finalId,
+    partId,
+    live,
+    later,
+    bound,
+    transforms,
+    delivered,
+    parts,
+    refusal,
+  }) => {
+    const start = 1_800_000_000_000;
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const text = kind === "text";
+    const partDone = seed !== "output_item.added";
+    const itemDone = boundary === "output_item.done";
+    const model = makeProviderModelFixture({
+      provider: "synthetic",
+      baseUrl: "https://example.test/v1",
+      id: "test",
+      api: "openai-responses",
+    });
+    const item = (id: string, value: string) =>
+      text
+        ? {
+            type: "message",
+            role: "assistant",
+            id,
+            content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
+          }
+        : { type: "reasoning", id, summary: value ? [{ type: "summary_text", text: value }] : [] };
+    const final =
+      parts || refusal
+        ? {
+            type: "message",
+            role: "assistant",
+            id: finalId,
+            content: refusal
+              ? [{ type: "refusal", refusal: raw }]
+              : parts?.map((value) => ({ type: "output_text", text: value, annotations: [] })),
+          }
+        : item(finalId, raw);
+    async function* wire() {
+      now = start + 20;
+      yield {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: item("m", partDone ? "" : "draft"),
+      };
+      if (partDone) {
+        yield {
+          type: text ? "response.output_text.done" : "response.reasoning_text.done",
+          item_id: partId,
+          output_index: 0,
+          content_index: 0,
+          text: "draft",
+        };
+      }
+      if (live) {
+        now = start + 60;
+        yield {
+          type: "response.output_item.added",
+          output_index: 1,
+          item: text
+            ? { type: "reasoning", id: "live", summary: [] }
+            : { type: "message", id: "live", content: [] },
+        };
+        yield {
+          type: text ? "response.reasoning_text.delta" : "response.output_text.delta",
+          item_id: "live",
+          output_index: 1,
+          delta: "live",
+        };
+      }
+      if (later) {
+        now = start + 70;
+        yield {
+          type: text ? "response.output_text.done" : "response.reasoning_text.done",
+          item_id: "m",
+          output_index: 0,
+          content_index: 0,
+          text: "later",
+        };
+      }
+      now = start + 100;
+      if (itemDone) {
+        yield { type: "response.output_item.done", output_index: 0, item: final };
+      }
+      yield {
+        type: "response.completed",
+        response: { id: "resp", status: "completed", output: raw ? [final] : [] },
+      };
+    }
+    const produce: StreamFn = async (_model, _context, options) => {
+      const source = createAssistantMessageEventStream();
+      const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+      const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+        requestObservation: providerRequestObservation.get(options),
+        projectSnapshotText: providerSnapshotText.get(options),
+      });
+      source.push({ type: "done", reason: "stop", message }, terminalAt);
+      source.end(message);
+      return source;
+    };
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      transforms.length
+        ? wrapStreamFnTextTransforms({
+            streamFn: produce,
+            output: transforms,
+          })
+        : produce,
+      {
+        runId: "settlement",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await invoke(model, { messages: [] });
+    for await (const _ of stream) {
+    }
+    const reply = await stream.result();
+    expect(reply.stopReason).toBe("stop");
+    expect(reply.content).toMatchObject([
+      text ? { type: "text", text: delivered } : { type: "thinking", thinking: delivered },
+      ...(live
+        ? [text ? { type: "thinking", thinking: "live" } : { type: "text", text: "live" }]
+        : []),
+    ]);
+    await waitForDiagnosticEventsDrained();
+    await sdk.provider.forceFlush();
+    const spans = sdk.exporter
+      .getFinishedSpans()
+      .filter((span) => span.name === "openclaw.model.call");
+    expect(spans).toHaveLength(1);
+    const attrs = spans[0]?.attributes;
+    expect({
+      bound: attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"],
+      first: attrs?.["openclaw.model_call.time_to_first_token_ms"],
+      generation: attrs?.["openclaw.model_call.generation_duration_ms"],
+    }).toEqual({
+      bound,
+      first: live ? 60 : undefined,
+      generation: live ? 40 : undefined,
+    });
+  },
+);

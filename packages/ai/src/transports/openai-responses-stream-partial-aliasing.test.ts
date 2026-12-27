@@ -152,7 +152,10 @@ it.each([
   { type: "response.output_text.done", text: "First." },
   { type: "response.refusal.done", refusal: "First." },
 ])("preserves arrival order before text finalization: %j", async (snapshot) => {
-  const answer = wireMessage("answer", "First.");
+  const refusal = snapshot.type === "response.refusal.done" || snapshot.part?.type === "refusal";
+  const answer = refusal
+    ? { ...wireMessage("answer", "First."), content: [{ type: "refusal", refusal: "First." }] }
+    : wireMessage("answer", "First.");
   const thinking = { type: "reasoning", id: "plan", summary: [] };
   const done = { ...snapshot, output_index: 0, item_id: "answer", content_index: 0 };
   const live = {

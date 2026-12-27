@@ -373,11 +373,13 @@ export async function processResponsesStream<TApi extends Api>(
       if (rejectedToolCall && !isResponsesTerminalEventType(event.type) && event.type !== "error") {
         continue;
       }
+      const itemId =
+        "item_id" in event && typeof event.item_id === "string" ? event.item_id : undefined;
       const reasoning = reasoningSnapshot(event);
       if (reasoning) {
         const slot = outputSlots.resolve(event, "thinking");
         if (slot) {
-          outputs.observeSnapshot(slot.item, reasoning);
+          outputs.observeSnapshot(slot.item, { text: reasoning, index: 0, refusal: false, itemId });
         }
       } else if (
         event.type === "response.content_part.done" ||
@@ -392,9 +394,13 @@ export async function processResponsesStream<TApi extends Api>(
               : event.type === "response.refusal.done"
                 ? event.refusal
                 : event.text;
-          outputs.observeTextSnapshot(slot.item, slot.item.content ?? [], snapshotText, {
+          outputs.observeTextSnapshot(slot.item, slot.item.content ?? [], {
+            itemId,
             index: event.content_index ?? Math.max(0, (slot.item.content?.length ?? 0) - 1),
             text,
+            refusal:
+              event.type === "response.refusal.done" ||
+              (event.type === "response.content_part.done" && event.part.type === "refusal"),
             completed: true,
           });
         }
@@ -406,7 +412,7 @@ export async function processResponsesStream<TApi extends Api>(
         const item = event.item;
         if (item.type === "message" && Array.isArray(item.content)) {
           if (item.content.length) {
-            outputs.observeTextSnapshot(item, item.content, snapshotText);
+            outputs.observeTextSnapshot(item, item.content);
           }
         } else if (item.type === "reasoning") {
           for (const parts of [item.summary, item.content]) {
@@ -414,7 +420,7 @@ export async function processResponsesStream<TApi extends Api>(
               for (const part of parts) {
                 const seed = seededReasoning(part);
                 if (seed) {
-                  outputs.observeSnapshot(item, seed);
+                  outputs.observeSnapshot(item, { text: seed, index: 0, refusal: false });
                 }
               }
             }
@@ -492,9 +498,11 @@ export async function processResponsesStream<TApi extends Api>(
         }
         slot.item.content = slot.item.content || [];
         if (isMessagePart(event.part)) {
-          outputs.observeTextSnapshot(slot.item, slot.item.content, snapshotText, {
+          outputs.observeTextSnapshot(slot.item, slot.item.content, {
+            itemId,
             index: event.content_index ?? slot.item.content.length,
             text: snapshotText(event.part),
+            refusal: isRefusalPart(event.part),
             completed: false,
           });
           slot.item.content.push(event.part);
@@ -627,10 +635,10 @@ export async function processResponsesStream<TApi extends Api>(
           (outputSlot.block || outputSlot.pendingText !== null)
         ) {
           const streamedText = outputSlot.pendingText ?? outputSlot.block?.text ?? "";
-          const rendered = renderResponsesMessageText(
-            item.content ?? outputSlot.item.content ?? [{ type: "text", text: streamedText }],
-          );
-          outputs.completeSnapshot(outputSlot.item, item, rendered.text);
+          const content = item.content ??
+            outputSlot.item.content ?? [{ type: "text", text: streamedText }];
+          const rendered = renderResponsesMessageText(content);
+          outputs.completeSnapshot(outputSlot.item, item, content);
           const phase = item.phase ?? undefined;
           const collapse =
             outputSlot.pendingText !== null
