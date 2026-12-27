@@ -178,11 +178,15 @@ it("copies across devices before removing the source", async () => {
       }
       rename(from, to);
     });
-    const sync = vi.spyOn(fs, "fsyncSync");
+    const open = vi.spyOn(fs, "openSync");
     const remove = vi.spyOn(fs, "rmSync");
     await archive(config({ scribe: {} }));
     const removal = remove.mock.calls.findIndex(([target]) => target === path.dirname(former));
-    expect(Math.min(...sync.mock.invocationCallOrder)).toBeLessThan(
+    const copied = open.mock.calls.findIndex(([target]) =>
+      String(target).endsWith(path.join("agent.partial", "openclaw-agent.sqlite")),
+    );
+    expect(copied).toBeGreaterThanOrEqual(0);
+    expect(open.mock.invocationCallOrder[copied]!).toBeLessThan(
       remove.mock.invocationCallOrder[removal]!,
     );
     expect(fs.existsSync(path.dirname(former))).toBe(false);

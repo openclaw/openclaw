@@ -677,6 +677,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     ...(configRepairWarnings.length || configAdvisories.length
       ? { warnings: [...new Set([...configRepairWarnings, ...configAdvisories])] }
       : {}),
+    ...(preflight.updateNotices ? { updateNotices: preflight.updateNotices } : {}),
     ...(shouldWriteConfig && pendingChangePanels.length > 0 ? { pendingChangePanels } : {}),
     sourceConfigValid: snapshot.valid,
     ...(legacyStep.partiallyValid === true ? { skipPluginValidationOnWrite: true } : {}),

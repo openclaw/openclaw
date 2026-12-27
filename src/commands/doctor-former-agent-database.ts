@@ -390,6 +390,9 @@ function fingerprint(root: string, relative = ""): string[] {
 }
 
 function syncFile(pathname: string): void {
+  if (process.platform === "win32" && (fs.statSync(pathname).mode & 0o200) === 0) {
+    return;
+  }
   const file = fs.openSync(pathname, process.platform === "win32" ? "r+" : "r");
   try {
     fs.fsyncSync(file);
@@ -434,6 +437,7 @@ async function moveDirectory(source: string, destination: string): Promise<void>
     if (fingerprint(source).join("\n") !== fingerprint(partial).join("\n")) {
       throw new Error(`the copy of ${source} does not match the original`);
     }
+    await syncTree(partial);
     fs.renameSync(partial, destination);
   }
   await syncTree(destination);
@@ -604,7 +608,11 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       const target = candidate.interrupted ?? createArchiveVersion(env, candidate);
       if (!resumed) {
         await writeManifest(target, { ...manifest, state: "moving" });
-        await syncDirectoryIfSupported(path.dirname(target));
+        for (let parent = path.dirname(target); parent !== resolveStateDir(env);) {
+          await syncDirectoryIfSupported(parent);
+          parent = path.dirname(parent);
+        }
+        await syncDirectoryIfSupported(resolveStateDir(env));
       }
       for (const name of ARCHIVED_DIRECTORIES) {
         await moveDirectory(path.join(agentRoot, name), path.join(target, name));

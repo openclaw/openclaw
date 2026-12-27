@@ -114,6 +114,7 @@ async function runDoctorConfigPreflightOperation(
   let cronStoreSelectionUnresolved = false;
   let stateMigrationUnsettled = false;
   const preflightWarnings: string[] = [];
+  const preflightNotices: string[] = [];
   const cronCodexRuntimePolicyTargets: CronCodexRuntimePolicyTarget[] = [];
   const stateMigrationStepReceipts: LegacyStateMigrationStepReceipt[] = [];
   let postSessionPluginMigration: PreparedPostSessionPluginMigration | undefined;
@@ -299,6 +300,7 @@ async function runDoctorConfigPreflightOperation(
     );
     noteDoctorStateMigrationResult(setAside);
     preflightWarnings.push(...setAside.warnings);
+    preflightNotices.push(...setAside.notices);
   }
   if (
     stateDirMigrations &&
@@ -614,6 +616,7 @@ async function runDoctorConfigPreflightOperation(
     configChanged,
     stateMigrationUnsettled,
     ...(preflightWarnings.length > 0 ? { warnings: preflightWarnings } : {}),
+    ...(preflightNotices.length > 0 ? { updateNotices: preflightNotices } : {}),
     rosterMigrationSource,
     ...(rosterMigrationOwnerId ? { rosterMigrationOwnerId } : {}),
     ...(deferredPluginMigrations.length > 0 ? { deferredPluginMigrations } : {}),
