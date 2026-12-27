@@ -107,17 +107,16 @@ function prepareCopiedClear(
     if (input && configured && validated) {
       const hasSwitch = Object.hasOwn(configured, "enable_thinking");
       const enabled = switches?.get(original);
-      if (input.enable_thinking !== enabled) {
+      // Only restore the pair the hook kept. Restoring a switch alone
+      // after an effort edit can turn thinking back on at a default tier.
+      if (
+        input.enable_thinking !== enabled ||
+        input.reasoning_effort !== configured.reasoning_effort
+      ) {
         return;
       }
-      // Restore an effort only with the switch the hook actually saw.
-      // A provider-supplied switch can rule out an effort on a partial template.
       const output = { ...validated };
-      if (
-        enabled !== undefined &&
-        Object.hasOwn(configured, "reasoning_effort") &&
-        input.reasoning_effort === configured.reasoning_effort
-      ) {
+      if (enabled !== undefined && Object.hasOwn(configured, "reasoning_effort")) {
         output.reasoning_effort = configured.reasoning_effort;
       }
       if (hasSwitch) {

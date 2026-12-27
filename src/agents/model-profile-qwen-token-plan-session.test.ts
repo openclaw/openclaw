@@ -661,6 +661,34 @@ it.each([
   },
 );
 
+it.each(["qwen", "qwen-token-plan"])(
+  "leaves the %s template switch to the provider when a hook edits its effort",
+  async (providerId) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: binaryTemplate,
+    });
+    const template = { enable_thinking: true, reasoning_effort: "high" };
+    const body = { ...clearEffort, chat_template_kwargs: template };
+    const stream = configuredTransport(model, "off", { extra_body: body });
+    const { send } = captureCompletion(model, "off");
+    for (const edit of [{}, { reasoning_effort: "low" }]) {
+      const sent = await send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return { ...input, chat_template_kwargs: { enable_thinking: true, ...edit } };
+      });
+      expect(sent).toMatchObject({ ...clearEffort, ...templateOff });
+      expect(sent).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+    }
+    expect(await send(stream, (input) => structuredClone(input))).toMatchObject(body);
+    expect(await send(stream)).toMatchObject(body);
+  },
+);
+
 it.each([
   ["qwen", "extra_body", "qwen-chat-template"],
   ["qwen-token-plan", "extraBody", "qwen"],
