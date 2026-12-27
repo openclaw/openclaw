@@ -48,6 +48,7 @@ export type ApplicationGatewaySnapshot = {
   lastErrorAuthReason?: string | null;
   lastErrorPairing?: ReturnType<typeof readPairingConnectErrorDetails>;
   selfUser?: AuthenticatedUser | null;
+  selfProfileFailed?: boolean;
 };
 
 export type ApplicationGatewayConnection = {
