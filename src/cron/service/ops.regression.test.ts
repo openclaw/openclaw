@@ -599,6 +599,7 @@ it.each([false, true])(
 it.each([
   {
     label: "natural slot",
+    failedForceBeforeDue: false,
     cron: false,
     quietOffsetMs: 30 * 60_000,
     forceOffsetMs: 59 * 60_000 + 50_000,
@@ -606,6 +607,7 @@ it.each([
   },
   {
     label: "trigger floor",
+    failedForceBeforeDue: false,
     cron: false,
     quietOffsetMs: 59 * 60_000 + 50_000,
     forceOffsetMs: 59 * 60_000 + 55_000,
@@ -613,6 +615,7 @@ it.each([
   },
   {
     label: "cron natural slot",
+    failedForceBeforeDue: false,
     cron: true,
     quietOffsetMs: 30 * 60_000,
     forceOffsetMs: 59 * 60_000 + 50_000,
@@ -620,33 +623,48 @@ it.each([
   },
   {
     label: "cron trigger floor",
+    failedForceBeforeDue: false,
     cron: true,
+    quietOffsetMs: 59 * 60_000 + 50_000,
+    forceOffsetMs: 59 * 60_000 + 55_000,
+    nextOffsetMs: 60 * 60_000 + 20_000,
+  },
+  {
+    label: "previous-error trigger floor",
+    failedForceBeforeDue: true,
+    cron: false,
     quietOffsetMs: 59 * 60_000 + 50_000,
     forceOffsetMs: 59 * 60_000 + 55_000,
     nextOffsetMs: 60 * 60_000 + 20_000,
   },
 ])(
   "keeps the $label after quiet due advances and Run Now crosses the hour",
-  async ({ cron, quietOffsetMs, forceOffsetMs, nextOffsetMs }) => {
+  async ({ cron, failedForceBeforeDue, quietOffsetMs, forceOffsetMs, nextOffsetMs }) => {
     const anchorMs = Date.parse("2026-03-02T09:00:00Z");
     const endedAt = anchorMs + 60 * 60_000 + 10_000;
     let now = anchorMs;
     let quietDue = false;
-    const job = recurringJob(`quiet-due-${cron ? "cron-" : ""}${quietOffsetMs}`, anchorMs, {
-      schedule: cron
-        ? { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 }
-        : { kind: "every", everyMs: 60 * 60_000, anchorMs },
-      trigger: { script: "return { fire: true }" },
-      delivery: { mode: "none" },
+    const job = recurringJob(
+      `quiet-due-${cron ? "cron-" : ""}${quietOffsetMs}${failedForceBeforeDue ? "-failed" : ""}`,
+      anchorMs,
+      {
+        schedule: cron
+          ? { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 }
+          : { kind: "every", everyMs: 60 * 60_000, anchorMs },
+        trigger: { script: "return { fire: true }" },
+        delivery: { mode: "none" },
+      },
+    );
+    const runner = vi.fn().mockResolvedValueOnce({
+      status: "error",
+      error: "429 rate limited",
+      provider: "openai",
+      rateLimitResetAt: anchorMs + 30 * 60_000,
     });
-    const runner = vi
-      .fn()
-      .mockResolvedValueOnce({
-        status: "error",
-        error: "429 rate limited",
-        provider: "openai",
-        rateLimitResetAt: anchorMs + 30 * 60_000,
-      })
+    if (failedForceBeforeDue) {
+      runner.mockResolvedValueOnce({ status: "error", error: "temporary timeout" });
+    }
+    runner
       .mockImplementationOnce(async () => {
         now = endedAt;
         return { status: "ok" };
@@ -661,24 +679,89 @@ it.each([
     await onTimer(state);
     state.deps.cronEnabled = false;
     expect((await saved())?.nextRunAtMs).toBe(anchorMs + 30 * 60_000);
+    if (failedForceBeforeDue) {
+      now = anchorMs + 10 * 60_000;
+      await run(state, job.id, "force");
+      expect(runner).toHaveBeenCalledTimes(2);
+      expect((await saved())?.lastRunAtMs).toBe(now);
+      expect((await saved())?.nextRunAtMs).toBe(anchorMs + 30 * 60_000);
+    }
+    const runsBeforeRecovery = failedForceBeforeDue ? 2 : 1;
     quietDue = true;
     now = anchorMs + quietOffsetMs;
     await run(state, job.id, "due");
     quietDue = false;
-    expect(runner).toHaveBeenCalledTimes(1);
+    expect(runner).toHaveBeenCalledTimes(runsBeforeRecovery);
     expect((await saved())?.nextRunAtMs).toBe(anchorMs + nextOffsetMs);
     now = anchorMs + forceOffsetMs;
     await run(state, job.id, "force");
-    expect(runner).toHaveBeenCalledTimes(2);
+    expect(runner).toHaveBeenCalledTimes(runsBeforeRecovery + 1);
     expect((await saved())?.nextRunAtMs).toBe(anchorMs + nextOffsetMs);
     now = endedAt + 30_000;
     state.deps.cronEnabled = true;
     await onTimer(state);
-    expect(runner).toHaveBeenCalledTimes(3);
+    expect(runner).toHaveBeenCalledTimes(runsBeforeRecovery + 2);
     await onTimer(state);
-    expect(runner).toHaveBeenCalledTimes(3);
+    expect(runner).toHaveBeenCalledTimes(runsBeforeRecovery + 2);
   },
 );
+
+it("cancels a near-slot cron retry after quiet Run Now preserves it", async () => {
+  const anchorMs = Date.parse("2026-03-02T09:00:00Z");
+  const automaticStartedAt = anchorMs + 59 * 60_000 + 50_000;
+  const retry = anchorMs + 60 * 60_000 + 20_000;
+  const endedAt = anchorMs + 60 * 60_000 + 10_000;
+  let now = automaticStartedAt;
+  let quietRunNow = false;
+  const job = recurringJob("near-slot-cron-retry", anchorMs, {
+    schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+    trigger: { script: "return { fire: true }" },
+    delivery: { mode: "none" },
+  });
+  const runner = vi
+    .fn()
+    .mockResolvedValueOnce({
+      status: "error",
+      error: "429 rate limited",
+      provider: "openai",
+      rateLimitResetAt: retry,
+    })
+    .mockImplementationOnce(async () => {
+      now = endedAt;
+      return { status: "ok" };
+    })
+    .mockResolvedValue({ status: "ok" });
+  const state = await prepareJob(job, {
+    nowMs: () => now,
+    evaluateCronTrigger: async () => ({ kind: "evaluated", fire: !quietRunNow }),
+    runIsolatedAgentJob: runner,
+  });
+  const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+  await onTimer(state);
+  state.deps.cronEnabled = false;
+  expect(runner).toHaveBeenCalledTimes(1);
+  expect((await saved())?.lastRunAtMs).toBe(automaticStartedAt);
+  expect((await saved())?.nextRunAtMs).toBe(retry);
+  now = anchorMs + 59 * 60_000 + 55_000;
+  quietRunNow = true;
+  await run(state, job.id, "force");
+  quietRunNow = false;
+  expect(runner).toHaveBeenCalledTimes(1);
+  expect((await saved())?.nextRunAtMs).toBe(retry);
+  now = anchorMs + 60 * 60_000 + 5_000;
+  await run(state, job.id, "force");
+  expect(runner).toHaveBeenCalledTimes(2);
+  expect((await saved())?.nextRunAtMs).toBe(anchorMs + 2 * 60 * 60_000);
+  now = retry + 30_000;
+  state.deps.cronEnabled = true;
+  await onTimer(state);
+  expect(runner).toHaveBeenCalledTimes(2);
+  now = anchorMs + 2 * 60 * 60_000;
+  await onTimer(state);
+  expect(runner).toHaveBeenCalledTimes(3);
+  await onTimer(state);
+  expect(runner).toHaveBeenCalledTimes(3);
+});
 
 it("keeps an aligned retry slot when Run Now finishes after it", async () => {
   const anchorMs = Date.parse("2026-03-02T00:00:00Z");

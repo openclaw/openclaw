@@ -546,6 +546,7 @@ export function applyJobResult(
         result.status === "ok" &&
         completionStatus === "succeeded" &&
         (priorRunFailed || lastRunIncomplete) &&
+        opts.scheduledRetry !== false &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined
@@ -553,6 +554,7 @@ export function applyJobResult(
           : undefined;
       const triggerNaturalNext =
         naturalNext !== undefined &&
+        opts.scheduledRetry === undefined &&
         job.schedule.kind === "cron" &&
         previousScheduleState.pendingTriggerInterval &&
         nextRunAtMs !== undefined

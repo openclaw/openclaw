@@ -18,6 +18,7 @@ import {
   resolveFailureAlert,
 } from "../service/failure-alerts.js";
 import {
+  isRecurringTimeSchedule,
   recomputeSingleJobForMaintenance,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -308,7 +309,7 @@ export function finalizeCronRunsInWorker(
               cronSchedulingInputsEqual(completed.job, job);
             const scheduled =
               completed.request?.preserveCadence &&
-              job.schedule.kind === "every" &&
+              isRecurringTimeSchedule(job.schedule) &&
               checkAt !== undefined &&
               completed.status === "ok" &&
               !quietTrigger
@@ -320,49 +321,52 @@ export function finalizeCronRunsInWorker(
                         "status",
                         "started_at_ms",
                         eb
-                          .exists(
-                            eb
-                              .selectFrom("task_runs")
-                              .select("task_id")
-                              .where("runtime", "=", "cron")
-                              .where("source_id", "=", job.id)
-                              .where("task_runs.status", "in", ["failed", "timed_out"])
-                              .where((row) =>
-                                row(
-                                  jsonExtractText(db, row.ref("detail_json"), "kind"),
-                                  "=",
-                                  "cron-run",
-                                ),
+                          .selectFrom("task_runs")
+                          .select((row) => {
+                            const deadline = row.cast<string | null>(
+                              jsonExtractText(db, row.ref("detail_json"), "nextRunAtMs"),
+                              "text",
+                            );
+                            return row.fn
+                              .max<number | null>(
+                                row
+                                  .case()
+                                  .when(deadline, "=", String(checkAt))
+                                  .then(row.lit(1))
+                                  .when(deadline, "is not", null)
+                                  .then(row.lit(0))
+                                  .end(),
                               )
-                              .where((row) =>
-                                row(
-                                  jsonExtractText(db, row.ref("detail_json"), "storeKey"),
-                                  "=",
-                                  input.storeKey,
-                                ),
-                              )
-                              .where((row) =>
-                                row(
-                                  row.cast<string>(
-                                    jsonExtractText(db, row.ref("detail_json"), "runAtMs"),
-                                    "text",
-                                  ),
-                                  "=",
-                                  row.cast<string>("cron_run_receipts.started_at_ms", "text"),
-                                ),
-                              )
-                              .where((row) =>
-                                row(
-                                  row.cast<string>(
-                                    jsonExtractText(db, row.ref("detail_json"), "nextRunAtMs"),
-                                    "text",
-                                  ),
-                                  "=",
-                                  String(checkAt),
-                                ),
-                              ),
+                              .as("deadline_match");
+                          })
+                          .where("runtime", "=", "cron")
+                          .where("source_id", "=", job.id)
+                          .where("task_runs.status", "in", ["failed", "timed_out"])
+                          .where((row) =>
+                            row(
+                              jsonExtractText(db, row.ref("detail_json"), "kind"),
+                              "=",
+                              "cron-run",
+                            ),
                           )
-                          .as("has_error_history"),
+                          .where((row) =>
+                            row(
+                              jsonExtractText(db, row.ref("detail_json"), "storeKey"),
+                              "=",
+                              input.storeKey,
+                            ),
+                          )
+                          .where((row) =>
+                            row(
+                              row.cast<string>(
+                                jsonExtractText(db, row.ref("detail_json"), "runAtMs"),
+                                "text",
+                              ),
+                              "=",
+                              row.cast<string>("cron_run_receipts.started_at_ms", "text"),
+                            ),
+                          )
+                          .as("retry_deadline_match"),
                       ])
                       .where("store_key", "=", input.storeKey)
                       .where("job_id", "=", job.id)
@@ -399,7 +403,13 @@ export function finalizeCronRunsInWorker(
                       .limit(1),
                   )
                 : undefined;
+            const scheduledRetry =
+              scheduled === undefined ||
+              (scheduled.status === "error" && scheduled.retry_deadline_match === null)
+                ? undefined
+                : scheduled.status === "error" && scheduled.retry_deadline_match === 1;
             if (
+              scheduledRetry === undefined &&
               scheduled?.status === "error" &&
               job.schedule.kind === "every" &&
               job.state.nextRunAtMs !== undefined &&
@@ -424,8 +434,7 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
-                scheduledRetry:
-                  scheduled?.status === "error" && Boolean(scheduled.has_error_history),
+                scheduledRetry,
               },
             );
             const resume = job.state.restartResume;
