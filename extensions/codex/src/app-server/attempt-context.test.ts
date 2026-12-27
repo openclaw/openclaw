@@ -63,7 +63,7 @@ function workspaceContext(
     sessionKey: "agent:main:session-1",
     sessionAgentId: "main",
     tools: memoryTools,
-    nativeFileTools: [],
+    nativeFileTools: ["read", "apply_patch"],
     ringZeroActive: false,
     ...options,
   });
@@ -550,11 +550,12 @@ describe("Codex app-server attempt context", () => {
     await fs.writeFile(path.join(workspace, "AGENTS.md"), "Source operating rules.");
     await fs.writeFile(path.join(sandbox, "AGENTS.md"), "Sandbox decoy rules.");
     for (const restricted of [true, false]) {
-      const context = await workspaceContext(
-        workspace,
-        { effectiveWorkspace: sandbox, sandboxed: true, tools: [] },
-        { pluginHarnessToolPolicyRestricted: restricted },
-      );
+      const context = await workspaceContext(workspace, {
+        effectiveWorkspace: sandbox,
+        sandboxed: true,
+        tools: [],
+        nativeFileTools: restricted ? [] : ["read", "apply_patch"],
+      });
       expect(context.threadDeveloperInstructions ?? "").not.toContain("Sandbox decoy rules.");
       expect(context.promptContext ?? "").not.toContain("Source operating rules.");
       expect(context.threadDeveloperInstructionFiles).toEqual(
@@ -570,29 +571,16 @@ describe("Codex app-server attempt context", () => {
     }
   });
 
-  it("carries workspace AGENTS.md as developer instructions when host execution is required", async () => {
+  it("carries workspace AGENTS.md as developer instructions when Codex has no file tools", async () => {
     const workspaceDir = tempDirs.make("codex-host-exec-agents-");
     const instructions = "Host-execution workspace operating rules.";
     await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), instructions);
 
-    for (const hostExecutionRequired of [true, false]) {
-      const context = await workspaceContext(
-        workspaceDir,
-        {},
-        {
-          hostCapabilities: {
-            preparedEnvironment: () => ({
-              hostExecutionRequired,
-              managedLocalIdentity: hostExecutionRequired,
-              credentialScrubEnv: {},
-              localIdentityEnv: {},
-            }),
-          } as EmbeddedRunAttemptParams["hostCapabilities"],
-        },
-      );
+    for (const nativeFileTools of [[], ["read", "apply_patch"]]) {
+      const context = await workspaceContext(workspaceDir, { nativeFileTools });
 
       expect(context.promptContext ?? "").not.toContain(instructions);
-      if (hostExecutionRequired) {
+      if (nativeFileTools.length === 0) {
         expect(context.threadDeveloperInstructions).toContain(instructions);
         expect(context.threadDeveloperInstructions).toContain(
           "OpenClaw Agent Workspace Instructions",
@@ -654,25 +642,15 @@ describe("Codex app-server attempt context", () => {
       },
     },
   ])(
-    "suppresses host-execution AGENTS.md carrier during $name turns",
+    "keeps AGENTS.md out of $name turns without Codex file tools",
     async ({ ringZeroActive, overrides }) => {
       const workspaceDir = tempDirs.make("codex-host-exec-suppressed-");
       await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Suppressed workspace rules.");
 
       const context = await workspaceContext(
         workspaceDir,
-        { ringZeroActive, tools: [] },
-        {
-          ...overrides,
-          hostCapabilities: {
-            preparedEnvironment: () => ({
-              hostExecutionRequired: true,
-              managedLocalIdentity: true,
-              credentialScrubEnv: {},
-              localIdentityEnv: {},
-            }),
-          } as EmbeddedRunAttemptParams["hostCapabilities"],
-        },
+        { ringZeroActive, tools: [], nativeFileTools: [] },
+        overrides,
       );
 
       expect(context.threadDeveloperInstructions).toBeUndefined();
