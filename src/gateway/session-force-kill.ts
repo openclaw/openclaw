@@ -14,7 +14,10 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
-import { isCurrentSessionControllerOperation } from "../sessions/session-controller.state.js";
+import {
+  findSessionControllerEntries,
+  isCurrentSessionControllerOperation,
+} from "../sessions/session-controller.state.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -61,21 +64,95 @@ export type SessionForceKillResult = {
   cleanup: Promise<void>;
 };
 
+export const FORCE_KILL_SESSION_READ_TIMEOUT_MS = 2_000;
+
 export async function forceKillSession(params: {
   context: GatewayRequestContext;
   sessionKey: string;
   agentId?: string;
+  assertCurrent?: () => void;
 }): Promise<SessionForceKillResult> {
-  const snapshot = await prepareChatAbortSessionSnapshot({
-    cfg: params.context.getRuntimeConfig(),
+  const cfg = params.context.getRuntimeConfig();
+  const read = prepareChatAbortSessionSnapshot({
+    cfg,
     key: params.sessionKey,
     agentId: params.agentId,
   });
-  return forceKillAdmittedSession({
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, FORCE_KILL_SESSION_READ_TIMEOUT_MS, undefined);
+    timer.unref?.();
+  });
+  const snapshot = await Promise.race([read, timedOut]).finally(() => clearTimeout(timer));
+  params.assertCurrent?.();
+  if (snapshot) {
+    return forceKillAdmittedSession({
+      context: params.context,
+      sessionKey: params.sessionKey,
+      snapshot,
+    });
+  }
+  const live = captureLiveSessionSnapshot({
+    cfg,
+    sessionKey: params.sessionKey,
+    agentId: params.agentId,
+  });
+  if (!live) {
+    throw new SessionForceKillReadError(
+      params.sessionKey,
+      new Error(
+        `the session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s and no single running turn was found to act on`,
+      ),
+    );
+  }
+  const result = forceKillAdmittedSession({
     context: params.context,
     sessionKey: params.sessionKey,
-    snapshot,
+    snapshot: live,
   });
+  if (result.receipt.found) {
+    result.receipt.failures.unshift(
+      `The session store didn't answer within ${FORCE_KILL_SESSION_READ_TIMEOUT_MS / 1000} s, so force-kill acted on the session's running turn instead.`,
+    );
+  }
+  return result;
+}
+
+function captureLiveSessionSnapshot(params: {
+  cfg: ReturnType<GatewayRequestContext["getRuntimeConfig"]>;
+  sessionKey: string;
+  agentId?: string;
+}): ChatAbortSessionSnapshot | undefined {
+  const agentId = params.agentId ? normalizeAgentId(params.agentId) : undefined;
+  const owners = findSessionControllerEntries(params.sessionKey).filter(
+    (entry) =>
+      entry.target !== undefined &&
+      (!agentId || !entry.target.agentId || normalizeAgentId(entry.target.agentId) === agentId),
+  );
+  const target = owners[0]?.target;
+  const sessionId = target?.incarnation ?? owners[0]?.active?.sessionId;
+  const ownerAgentId = target?.agentId ?? agentId;
+  if (owners.length !== 1 || !target || !sessionId || !ownerAgentId) {
+    return undefined;
+  }
+  return {
+    ok: true,
+    value: {
+      cfg: params.cfg,
+      storePath: target.storeScope,
+      ...(target.physicalStorePath
+        ? {
+            readSource: {
+              agentId: ownerAgentId,
+              path: target.physicalStorePath,
+            },
+          }
+        : {}),
+      entry: { sessionId, updatedAt: Date.now() },
+      canonicalKey: target.sessionKey,
+      agentId: ownerAgentId,
+    },
+  };
 }
 
 export function forceKillAdmittedSession(params: {
