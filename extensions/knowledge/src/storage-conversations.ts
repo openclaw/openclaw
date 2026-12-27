@@ -153,10 +153,10 @@ function checkpointCursor(
         continue;
       }
       const remaining = line.replaceAll(key, "");
-      if (/\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu.test(remaining)) {
-        continue;
-      }
-      mentioned = true;
+      const unlearned = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu.test(
+        remaining,
+      );
+      mentioned ||= !unlearned;
       if (tokens.some((token) => token.startsWith("agent:") && !matchesKey(token))) {
         continue;
       }
@@ -177,6 +177,11 @@ function checkpointCursor(
         }
       }
       if (!dates) {
+        continue;
+      }
+      // Without a time a skip note holds no progress; with one it might, so ask instead of relearning.
+      mentioned = true;
+      if (unlearned) {
         continue;
       }
       const stamps = new Set(

@@ -431,6 +431,31 @@ it("keeps a legacy cursor when a continuation marks the same session skipped", a
   ).toMatchObject({ pending: [], covered: [{ sessionKey, through }] });
 });
 
+it.each(["{time} (1 tool message skipped)", "1 tool message skipped\n  through: {time}"])(
+  "refuses a checkpoint row with a time and a skip note instead of relearning the chat: %s",
+  async (entry) => {
+    const f = await fixture();
+    const sessionKey = "agent:main:legacy";
+    const through = 1_800_000_000_000;
+    const saved = await f.service.save_page(
+      {
+        title: "Knowledge scribe checkpoint · Learn from conversations",
+        body: `- ${sessionKey} — ${entry.replace("{time}", new Date(through).toISOString())}\n`,
+        type: "note",
+        requestId: randomUUID(),
+      },
+      f.owner,
+    );
+    expect(saved.state).toBe("published");
+    await expect(
+      f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner),
+    ).rejects.toThrow("is ambiguous");
+    await expect(
+      f.service.finish_conversation({ sessionKey, through: through + 1, lessons: [] }, f.owner),
+    ).rejects.toThrow("is ambiguous");
+  },
+);
+
 it("refuses a case-variant root checkpoint in planning and finishing", async () => {
   const f = await fixture();
   const sessionKey = "agent:main:legacy";
