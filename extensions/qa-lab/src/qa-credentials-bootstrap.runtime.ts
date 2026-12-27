@@ -9,7 +9,7 @@ import {
 const runQaConvexCliLookup: QaConvexLookup = async (args, options) =>
   runQaConvexLookup(
     args,
-    options,
+    { ...options, timeoutMs: resolveTimeoutMs("plugin.qa-lab.credential-cli-lookup", 15_000) },
     async (command, argv, execution) => {
       const result = await runUtf8CommandWithTimeout([command, ...argv], {
         cwd: execution.cwd,
@@ -33,7 +33,6 @@ const runQaConvexCliLookup: QaConvexLookup = async (args, options) =>
         timedOut: result.termination === "timeout" || result.termination === "no-output-timeout",
       };
     },
-    (key, fallbackMs) => resolveTimeoutMs(key, fallbackMs),
   );
 
 export async function resolveQaConvexCredentialEnv(

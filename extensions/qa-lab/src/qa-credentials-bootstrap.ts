@@ -79,9 +79,7 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-type LookupTimeoutResolver = (key: string, fallbackMs: number, env: NodeJS.ProcessEnv) => number;
-
-const resolveLaunchTimeout: LookupTimeoutResolver = (key, fallbackMs, env) => {
+function resolveLaunchTimeout(key: string, fallbackMs: number, env: NodeJS.ProcessEnv): number {
   try {
     const settings: unknown = JSON.parse(env.OPENCLAW_TIMEOUTS ?? "{}");
     if (settings && typeof settings === "object" && Object.hasOwn(settings, key)) {
@@ -97,13 +95,12 @@ const resolveLaunchTimeout: LookupTimeoutResolver = (key, fallbackMs, env) => {
     }
   } catch {}
   return fallbackMs;
-};
+}
 
 export async function runQaConvexLookup(
   args: string[],
-  options: QaConvexLookupOptions,
+  options: QaConvexLookupOptions & { timeoutMs?: number },
   execute: QaConvexCommandExecutor,
-  resolveTimeoutMs: LookupTimeoutResolver = resolveLaunchTimeout,
 ): Promise<string> {
   if (!fs.statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) {
     throw Object.assign(new Error("The broker project directory is unavailable."), {
@@ -122,7 +119,9 @@ export async function runQaConvexLookup(
       cwd: options.cwd,
       env,
       signal: options.signal,
-      timeoutMs: resolveTimeoutMs("plugin.qa-lab.credential-cli-lookup", 15_000, options.env),
+      timeoutMs:
+        options.timeoutMs ??
+        resolveLaunchTimeout("plugin.qa-lab.credential-cli-lookup", 15_000, options.env),
     });
   } catch (error) {
     options.signal?.throwIfAborted();
