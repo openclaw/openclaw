@@ -93,6 +93,10 @@ export function resolveStartupEntryPaths(env: GatewayServiceEnv): string[] {
   return uniqueStrings([primaryPath, legacyCmdPath, hiddenLauncherPath]);
 }
 
+export function resolveScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
+  return [resolveTaskScriptPath(env), ...resolveStartupEntryPaths(env)];
+}
+
 export function quoteSchtasksArg(value: string): string {
   if (!/[ \t"]/g.test(value)) {
     return value;
@@ -558,10 +562,7 @@ async function readWindowsTaskCommand(
       (remaining === undefined || remaining > 0) &&
       (await isScheduledTaskDefinitionAbsent({
         taskName: resolveTaskName(env),
-        resolveDefinitionPaths: () => [
-          resolveTaskScriptPath(env),
-          ...resolveStartupEntryPaths(env),
-        ],
+        resolveDefinitionPaths: () => resolveScheduledTaskDefinitionPaths(env),
         deadline,
       }).catch((inspectionError: unknown) => {
         if (inspectionError instanceof ServiceInspectionError) {

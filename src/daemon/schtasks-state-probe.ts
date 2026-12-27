@@ -287,7 +287,10 @@ export async function isScheduledTaskDefinitionAbsent({
           await fs.lstat(pathname);
           return false;
         } catch (error) {
-          return hasErrnoCode(error, "ENOENT");
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return true;
         }
       },
       deadline,

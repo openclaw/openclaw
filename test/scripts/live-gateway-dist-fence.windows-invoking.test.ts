@@ -1,0 +1,176 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
+import * as inventory from "../../src/daemon/inspect.js";
+import { readManagedGatewayBindingState } from "../../src/daemon/managed-gateway-bindings.js";
+import { resolveStartupEntryPath } from "../../src/daemon/schtasks-layout.js";
+import * as service from "../../src/daemon/service.js";
+import * as lock from "../../src/infra/gateway-lock.js";
+import * as roots from "../../src/infra/windows-install-roots.js";
+import { withTestDir } from "../../src/test-helpers/temp-dir.js";
+import { withMockedPlatform } from "../../src/test-utils/vitest-spies.js";
+
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  spawnSync: vi.fn(),
+}));
+
+afterEach(() => vi.restoreAllMocks());
+
+const nativeResult = (status: number, stdout: string) => ({
+  pid: 1,
+  status,
+  stdout,
+  stderr: "",
+  output: [null, stdout, ""],
+  signal: null,
+});
+
+it.each([
+  "absent",
+  "task denied",
+  "launcher denied",
+  "orphan script",
+  "orphan cmd",
+  "orphan vbs",
+  "task appeared",
+  "detached owner",
+  "unreadable owner",
+  "queued sibling",
+] as const)("strict Windows build checks the invoking Gateway: %s", async (scenario) => {
+  await withTestDir({ prefix: "gateway-invoking-" }, async (directory) => {
+    const selected = "Synthetic\\Review";
+    const env = {
+      HOME: directory,
+      USERPROFILE: directory,
+      APPDATA: path.join(directory, "roaming"),
+      OPENCLAW_WINDOWS_TASK_NAME: selected,
+      OPENCLAW_STATE_DIR: path.join(directory, "state"),
+      OPENCLAW_TASK_SCRIPT: path.join(directory, "selected.cmd"),
+    };
+    const native = vi.mocked(spawnSync);
+    native.mockReset();
+    native.mockReturnValue(nativeResult(1, "-2147024894"));
+    if (scenario === "task denied") {
+      native.mockReturnValueOnce(nativeResult(1, "-2147024891"));
+    } else if (scenario === "task appeared") {
+      native
+        .mockReturnValueOnce(nativeResult(1, "-2147024894"))
+        .mockReturnValueOnce(nativeResult(0, JSON.stringify({ taskPath: selected, state: 2 })));
+    }
+    vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+    const lstat = fs.lstat.bind(fs);
+    const paths = vi.spyOn(fs, "lstat").mockImplementation((...args) => {
+      if (scenario === "launcher denied" && args[0] === env.OPENCLAW_TASK_SCRIPT) {
+        return Promise.reject(Object.assign(new Error("unreadable"), { code: "EACCES" }));
+      }
+      return lstat(...args);
+    });
+    const owner = vi.spyOn(lock, "readActiveGatewayLockIdentity");
+    if (scenario === "detached owner") {
+      owner.mockResolvedValue({ pid: 123, port: 18789, createdAt: "2026-01-01T00:00:00Z" });
+    }
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const startupCmd = resolveStartupEntryPath(env, "cmd");
+    const startupVbs = resolveStartupEntryPath(env, "vbs");
+    const orphan =
+      scenario === "orphan script"
+        ? env.OPENCLAW_TASK_SCRIPT
+        : scenario === "orphan cmd"
+          ? startupCmd
+          : scenario === "orphan vbs"
+            ? startupVbs
+            : undefined;
+    if (orphan) {
+      await fs.mkdir(path.dirname(orphan), { recursive: true });
+      await fs.writeFile(orphan, "unknown launcher");
+    }
+    const sibling = "SyntheticSibling";
+    vi.spyOn(inventory, "listManagedOpenClawGatewayServices").mockResolvedValue({
+      services:
+        scenario === "queued sibling"
+          ? [
+              {
+                platform: "win32",
+                scope: "system",
+                label: sibling,
+                detail: "",
+                windowsProfile: "sibling",
+              },
+            ]
+          : [],
+      errors: [],
+    });
+    const entry = path.join(directory, "dist", "index.js");
+    await fs.mkdir(path.dirname(entry));
+    await fs.writeFile(entry, "");
+    await fs.writeFile(path.join(directory, "package.json"), '{"name":"openclaw"}');
+    const full = vi
+      .spyOn(service, "readGatewayServiceState")
+      .mockImplementation(async (_adapter, args = {}) => {
+        const installed =
+          args.env?.OPENCLAW_WINDOWS_TASK_NAME === sibling || scenario === "task appeared";
+        return {
+          installed,
+          running: false,
+          env: args.env ?? {},
+          command: installed ? { programArguments: [process.execPath, entry, "gateway"] } : null,
+          loadState: { status: installed ? "loaded" : "not-loaded" },
+          runtime: installed ? { status: "unknown", state: "Queued" } : { status: "stopped" },
+        };
+      });
+    const result = await withMockedPlatform("win32", async () => {
+      if (scenario === "unreadable owner") {
+        const ownerPath = lock.resolveGatewayLockPaths(env).ownerLockPath;
+        await fs.mkdir(path.dirname(ownerPath), { recursive: true });
+        await fs.writeFile(ownerPath, "invalid");
+      }
+      return resolveLiveManagedGatewayDistFence(directory, { env, requireVerified: true });
+    });
+    expect(result.refuse).toBe(scenario !== "absent");
+    expect(
+      native.mock.calls.every(([, argv]) =>
+        Buffer.from(String(argv?.at(-1)), "base64")
+          .toString("utf16le")
+          .includes(Buffer.from(selected).toString("base64")),
+      ),
+    ).toBe(true);
+    const firstReadOnly =
+      scenario === "task denied" || scenario === "launcher denied" || Boolean(orphan);
+    expect(native).toHaveBeenCalledTimes(firstReadOnly ? 1 : 2);
+    if (scenario === "absent") {
+      expect(paths.mock.calls.map(([pathname]) => pathname)).toEqual(
+        expect.arrayContaining([env.OPENCLAW_TASK_SCRIPT, startupCmd, startupVbs]),
+      );
+      expect(owner).toHaveBeenCalledWith(
+        expect.objectContaining({ env, includeEmbedded: true, requireInspection: true }),
+      );
+    }
+    expect(full).toHaveBeenCalledTimes(
+      orphan || scenario === "queued sibling" || scenario === "task appeared" ? 1 : 0,
+    );
+    if (scenario === "queued sibling" || scenario === "task appeared") {
+      expect(result).toMatchObject({
+        message: expect.stringContaining("still using overlapping build outputs"),
+      });
+    }
+  });
+});
+
+it("keeps an expired invoking proof closed before starting Task Scheduler", async () => {
+  vi.mocked(spawnSync).mockClear();
+  await withMockedPlatform("win32", async () => {
+    await expect(
+      readManagedGatewayBindingState(
+        { env: {} },
+        {
+          verifyWindowsInvokingAbsence: true,
+          timeoutMs: 0,
+        },
+      ),
+    ).rejects.toThrow("timed out");
+  });
+  expect(spawnSync).not.toHaveBeenCalled();
+});

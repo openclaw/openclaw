@@ -347,7 +347,9 @@ export async function resolveLiveManagedGatewayDistFence(
         }
       }
       phase = "read-state";
-      const state = await runtime.readManagedGatewayBindingState(binding);
+      const state = await runtime.readManagedGatewayBindingState(binding, {
+        verifyWindowsInvokingAbsence: options.requireVerified && binding.env === env,
+      });
       phase = "resolve-output";
       const matches = await gatewayServiceCommandOverlapsPhysicalCheckout(
         root,
