@@ -242,9 +242,7 @@ export abstract class MatrixClientBase {
       logger: createMatrixJsSdkClientLogger("MatrixClient"),
       localTimeoutMs: this.localTimeoutMs,
       fetchFn: guardedFetch,
-      scheduler: new MatrixSendScheduler((event) =>
-        this.messageWireDispatchGuards.wasCurrentnessRejected(event.getTxnId()),
-      ),
+      scheduler: new MatrixSendScheduler(this, this.messageWireDispatchGuards),
       store: this.syncStore,
       cryptoCallbacks,
       verificationMethods: [

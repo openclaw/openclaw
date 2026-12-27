@@ -2,7 +2,12 @@ import { ConnectionError } from "matrix-js-sdk/lib/http-api/index.js";
 import { createClient, MatrixEvent, Room } from "matrix-js-sdk/lib/matrix.js";
 import { RustCrypto } from "matrix-js-sdk/lib/rust-crypto/rust-crypto.js";
 import { expect, it, vi } from "vitest";
+import { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import { MatrixSendScheduler } from "./send-scheduler.js";
+
+function createScheduler() {
+  return new MatrixSendScheduler({}, new MatrixMessageWireDispatchGuards());
+}
 
 function message() {
   return new MatrixEvent({
@@ -13,7 +18,7 @@ function message() {
 }
 
 it("does not retry a send when the connection drops", async () => {
-  const scheduler = new MatrixSendScheduler(() => false);
+  const scheduler = createScheduler();
   const disconnected = new ConnectionError("connection lost");
   let attempts = 0;
   scheduler.setProcessFunction(async () => {
@@ -28,7 +33,7 @@ it("does not retry a send when the connection drops", async () => {
 });
 
 it("keeps a reaction in order across rooms when preparing the first message fails", async () => {
-  const scheduler = new MatrixSendScheduler(() => false);
+  const scheduler = createScheduler();
   const first = message();
   const reaction = new MatrixEvent({
     room_id: "!second:example.org",
@@ -69,7 +74,7 @@ it("sends the next room's message when sharing encryption keys fails", async () 
     userId,
     deviceId: "DEVICE",
     accessToken: "test-token",
-    scheduler: new MatrixSendScheduler(() => false),
+    scheduler: createScheduler(),
     fetchFn: async (url) => {
       const href = url instanceof Request ? url.url : url;
       const path = decodeURIComponent(new URL(href).pathname);
