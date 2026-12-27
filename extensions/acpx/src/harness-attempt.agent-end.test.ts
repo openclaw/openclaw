@@ -3845,6 +3845,42 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
+  const quotedQuota = invalid.replace(
+    /Request contains an invalid argument\.$/,
+    "Example: RESOURCE_EXHAUSTED (code 429): quota",
+  );
+
+  it("preserves the wrapped failure through trailing whitespace", async () => {
+    const { result, onPartialReply } = await streamNotice([quotedQuota, " "]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "INVALID_ARGUMENT", status: 400 },
+    });
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
+  it("releases a tentative first word with the rest of a reply", async () => {
+    const { result, onPartialReply } = await streamNotice([quotedQuota, "all", " checks passed."]);
+    expect(result.assistantTexts).toEqual(["all checks passed."]);
+    expect(onPartialReply).toHaveBeenLastCalledWith({ text: "all checks passed." });
+  });
+
+  it("holds tagged silence across a usage update during continuation", async () => {
+    startUnavailableTurn();
+    const { result, onPartialReply } = await streamNotice(["<fin", "al>NO_REPLY</final>"]);
+    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
+    expect(result.replayMetadata?.replaySafe).toBe(true);
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
+  it("publishes tagged progress before a continuation tool handoff", async () => {
+    startUnavailableTurn();
+    const status = "<status>Checking the config</status>";
+    const { result, onPartialReply } = await streamNotice([status, "Done."], undefined, "tool");
+    expect(result.assistantTexts).toEqual(["Done."]);
+    expect(onPartialReply).toHaveBeenCalledWith({ text: status });
+  });
+
   function startUnavailableTurn(read = false) {
     streamMock.consume.mockImplementationOnce(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {

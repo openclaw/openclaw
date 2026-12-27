@@ -66,6 +66,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -641,12 +642,13 @@ export async function runAcpHarnessAttempt(params: {
   };
   let terminalNotice: RegExpExecArray | null = null;
   let heldNotice: { match: RegExpExecArray; messageId?: string; wordOnly?: boolean } | null = null;
+  const tentativeWord = () => heldNotice?.wordOnly && /^[a-z]+[.!?]?\s*$/u.test(segmentText);
   const trailingNotice = (joined: string) => {
     const direct = AGY_NOTICE.exec(joined);
     if (
       !heldNotice ||
       (direct && segmentText.trim()) ||
-      (heldNotice.wordOnly && !/^[a-z]+[.!?]?$/u.test(segmentText))
+      (heldNotice.wordOnly && !tentativeWord())
     ) {
       return direct;
     }
@@ -682,16 +684,16 @@ export async function runAcpHarnessAttempt(params: {
     const visible = joined.slice(0, notice.index).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
   };
+  const isSilentSegment = () =>
+    isSilentReplyText(plainSilentLine(segmentText)) ||
+    (executorFailure &&
+      prepareAgentRunTerminalReply({ rawText: segmentText }).terminalReply.disposition ===
+        "silent");
   const finishSegment = () => {
-    if (
-      isSilentReplyText(plainSilentLine(segmentText)) ||
-      (executorFailure &&
-        prepareAgentRunTerminalReply({ rawText: segmentText }).terminalReply.disposition ===
-          "silent")
-    ) {
+    if (isSilentSegment()) {
       sawSilentSegment = true;
       heldNotice = null;
-    } else if (segmentText.trim() || (segmentText && heldNotice)) {
+    } else if (segmentText.trim() || (segmentText && heldNotice && !heldNotice.wordOnly)) {
       if (segmentText.trim()) {
         text = joinedText();
       }
@@ -1923,11 +1925,15 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentText && !sameIdentifiedSegment) {
               const previousId = segmentMessageId ?? heldNotice?.messageId;
               const changedId = event.messageId && previousId && event.messageId !== previousId;
-              if (changedId || fallbackBoundary) {
+              if (changedId || fallbackBoundary === "message") {
                 finishSegment();
-                if (changedId || fallbackBoundary !== "usage") {
-                  heldNotice = null;
-                }
+                heldNotice = null;
+              } else if (
+                fallbackBoundary === "usage" &&
+                !tentativeWord() &&
+                !(executorFailure && segmentMayBeSilent && !isSilentSegment())
+              ) {
+                finishSegment();
               }
             }
             if (toolBoundaryPending) {
@@ -1949,7 +1955,13 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentMayBeSilent) {
               segmentMayBeSilent =
                 mayBecomeAcpSilentText(segmentText) ||
-                Boolean(executorFailure && segmentText.trimStart().startsWith("<"));
+                Boolean(
+                  executorFailure &&
+                  segmentText.trimStart().startsWith("<") &&
+                  mayBecomeAcpSilentText(
+                    stripReasoningTagsFromText(segmentText).replace(/<[^>]*$/u, ""),
+                  ),
+                );
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
