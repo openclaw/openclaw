@@ -486,16 +486,23 @@ describe("shared model saturation guards", () => {
     await expect(admitted).resolves.toBeUndefined();
   });
   it.each([
-    ["a provider-wide", "managed-shared-limit", "429 Provider-wide rate limit exceeded"],
+    ["a provider-wide", "managed-shared-limit", "429 Provider-wide rate limit exceeded", undefined],
     [
       "an organization",
       "managed-org-limit",
       "429 Too many requests in organization org-example on tokens per minute",
+      undefined,
+    ],
+    [
+      "an organization-header",
+      "managed-org-header-limit",
+      "429 Too Many Requests",
+      { "OpenAI-Organization": "org-example" },
     ],
   ])(
     "keeps the full hold for %s 429 from a provider that manages its own availability",
-    async (_kind, id, errorMessage) => {
-      const model = { id, provider, baseUrl };
+    async (_kind, id, errorMessage, headers) => {
+      const model = { id, provider, baseUrl, headers };
       await asManagedProvider(async () => {
         createProviderRateLimitRequest(model, { apiKey }).observe?.(
           buildEmbeddedRunnerAssistant({

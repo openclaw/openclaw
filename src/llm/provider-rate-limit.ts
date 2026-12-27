@@ -471,7 +471,13 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
     },
     observe:
       key && !inherited
-        ? observeProviderRateLimit.bind(undefined, model.provider, scope, key)
+        ? observeProviderRateLimit.bind(
+            undefined,
+            model.provider,
+            scope,
+            key,
+            Boolean(organization),
+          )
         : undefined,
   };
 }
@@ -480,6 +486,7 @@ function observeProviderRateLimit(
   provider: string,
   scope: string,
   key: string,
+  requestOrganization: boolean,
   message: AssistantMessage,
 ): void {
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
@@ -506,7 +513,11 @@ function observeProviderRateLimit(
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
   const floor =
-    sharedTpm || sharedScope || orgKey || !resolveProviderManagesOwnAvailability(provider)
+    sharedTpm ||
+    sharedScope ||
+    orgKey ||
+    requestOrganization ||
+    !resolveProviderManagesOwnAvailability(provider)
       ? delay
       : 60_000;
   const gate: Gate = existing ?? {
