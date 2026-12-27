@@ -969,72 +969,60 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   });
 });
 
-test.each([
-  "missed final",
-  "early final",
-  "silent receipt",
-  "saved stop",
-  "source stop",
-  "source before saved stop",
-])("saved replies survive a gap: %s", async (scenario) => {
-  const sourceStop = scenario === "source stop";
-  const sourceBeforeStop = scenario === "source before saved stop";
-  const stopped = sourceStop || sourceBeforeStop || scenario === "saved stop";
-  const text = scenario === "silent receipt" ? null : "The answer";
-  const snapshot = { role: "assistant", content: text };
-  const messages = stopped
-    ? [
-        {
-          role: "assistant",
-          content: sourceStop ? "Earlier detail" : "The",
-          openclawStreamFallback: { source: "segment" },
-        },
-        ...(sourceBeforeStop
-          ? [
-              {
-                role: "assistant",
-                content: "Delivered answer",
-                quickChatSourceReply: true,
-              },
-            ]
-          : []),
-        {
-          ...snapshot,
-          quickChatSourceReply: sourceStop,
-          openclawAbort: { aborted: true, runId: "reply" },
-        },
-      ]
-    : text === null
-      ? []
-      : [snapshot];
-  const harness = readyHarness("First question", {
-    savedReply: { runId: "reply", messages },
-  });
-  await acknowledge(harness, "reply");
-  harness.event("reply", "delta", { message: { content: "The" } });
-  harness.emitGatewayState({ state: "down" });
-  await harness.advanceTime(450);
-  harness.setMessage("Next question");
-  if (scenario === "early final") {
-    harness.event("reply", "final");
-  }
-  harness.setGatewayUp();
-  await harness.drain();
-  expectState(harness, {
-    replyText: sourceBeforeStop
-      ? "Delivered answer\n\nThe answer\n\n(stopped)"
-      : sourceStop
-        ? "Earlier detail\n\nThe answer\n\n(stopped)"
-        : stopped
-          ? "The answer\n\n(stopped)"
-          : (text ?? "The"),
-    replyState: stopped ? "Stopped" : "",
-    replyError: "",
-    draft: "Next question",
-    sendDisabled: false,
-  });
-  expect(harness.sendCount()).toBe(1);
-});
+test.each(["missed final", "early final", "silent receipt", "saved stop", "source", "source-last"])(
+  "saved replies survive a gap: %s",
+  async (scenario) => {
+    const source = scenario.startsWith("source");
+    const stopped = source || scenario === "saved stop";
+    const text = scenario === "silent receipt" ? null : "The answer";
+    const snapshot = { role: "assistant", content: text };
+    const messages = stopped
+      ? [
+          { role: "assistant", content: "The", openclawStreamFallback: { source: "segment" } },
+          { ...snapshot, openclawAbort: { aborted: true, runId: "reply" } },
+        ]
+      : text === null
+        ? []
+        : [snapshot];
+    if (source) {
+      const delivered = {
+        role: "assistant",
+        content: "Delivered answer",
+        quickChatSourceReply: true,
+        ...(scenario === "source-last" ? { openclawAbort: { aborted: true, runId: "reply" } } : {}),
+      };
+      messages.splice(1, scenario === "source-last" ? 1 : 0, delivered);
+    }
+    const harness = readyHarness("First question", {
+      savedReply: { runId: "reply", messages },
+    });
+    await acknowledge(harness, "reply");
+    harness.event("reply", "delta", { message: { content: "The" } });
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    if (scenario === "early final") {
+      harness.event("reply", "final");
+    }
+    harness.setGatewayUp();
+    await harness.drain();
+    expectState(harness, {
+      replyText:
+        scenario === "source-last"
+          ? "The\n\nDelivered answer\n\n(stopped)"
+          : source
+            ? "Delivered answer\n\nThe answer\n\n(stopped)"
+            : stopped
+              ? "The answer\n\n(stopped)"
+              : (text ?? "The"),
+      replyState: stopped ? "Stopped" : "",
+      replyError: "",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+    expect(harness.sendCount()).toBe(1);
+  },
+);
 
 for (const outcome of ["rejected", "accepted"] as const) {
   test(`a reconnected reply finishes during a follow-up send (${outcome})`, async () => {

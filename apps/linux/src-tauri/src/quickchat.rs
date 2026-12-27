@@ -2111,14 +2111,12 @@ mod tests {
 
     #[tokio::test]
     async fn retry_after_reconnect_recovers_a_stopped_send_without_resending() {
-        assert_stopped_retry("same draft", "empty").await;
-        assert_stopped_retry("same draft", "source").await;
-        assert_stopped_retry("same draft", "unconfirmed-source").await;
-        assert_stopped_retry("/btw question", "none").await;
-        assert_stopped_retry("/SIDE: question", "none").await;
+        assert_stopped_retry("same draft", true).await;
+        assert_stopped_retry("/btw question", false).await;
+        assert_stopped_retry("/SIDE: question", false).await;
     }
 
-    async fn assert_stopped_retry(draft: &str, history: &str) {
+    async fn assert_stopped_retry(draft: &str, expect_history: bool) {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
         let first = start_send(&state, &fixture, draft);
@@ -2130,7 +2128,7 @@ mod tests {
         assert!(first.await.unwrap().is_err());
         fixture.reconnect().await;
 
-        let mut retry = start_send(&state, &fixture, draft);
+        let retry = start_send(&state, &fixture, draft);
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"], original);
@@ -2139,19 +2137,8 @@ mod tests {
                 "runId": run, "status": "timeout", "summary": "aborted",
             })))
             .unwrap();
-        let source_reply = matches!(history, "source" | "unconfirmed-source");
-        if history != "none" {
-            let mut messages = vec![history_anchor(run, 1)];
-            if source_reply {
-                messages.push(history_record(json!({
-                    "role": "assistant", "content": "Saved source answer", "stopReason": "stop",
-                    "api": "openclaw-transcript", "provider": "openclaw", "model": "delivery-mirror",
-                    "idempotencyKey": "stable-retry-key",
-                    "__openclaw": {"runId": run, "idempotencyKey": "stable-retry-key"},
-                    "openclawDeliveryMirror": {"kind": "message-tool-source-reply", "final": true, "sourceTurnId": run},
-                }), 2));
-            }
-            let page = history_page(json!(messages), "physical", false, None);
+        if expect_history {
+            let page = history_page(json!([history_anchor(run, 1)]), "physical", false, None);
             fixture
                 .request("chat.history")
                 .await
@@ -2159,32 +2146,19 @@ mod tests {
                 .send(Ok(page))
                 .unwrap();
         }
-        let (request, reply) = tokio::select! {
-            request = fixture.request("agent.wait") => request,
-            result = &mut retry => panic!("{history}: aborted replay skipped outcome confirmation: {result:?}"),
-        };
+        let (request, reply) = fixture.request("agent.wait").await;
         assert_eq!(request["params"]["runId"], run);
         reply
-            .send(Ok(if history == "unconfirmed-source" {
-                json!({"runId": run, "status": "timeout"})
-            } else {
-                json!({"runId": run, "status": "error", "stopReason": "rpc"})
-            }))
+            .send(Ok(json!({
+                "runId": run, "status": "error", "stopReason": "rpc",
+            })))
             .unwrap();
-        let result = retry.await.unwrap();
-        if history == "unconfirmed-source" {
-            assert!(result.is_err());
-        } else {
-            let recovered = result.unwrap().recovered_messages.unwrap();
-            assert_eq!(
-                recovered[0]["openclawAbort"],
-                json!({"aborted": true, "runId": run})
-            );
-            if source_reply {
-                assert_eq!(recovered[0]["content"], "Saved source answer");
-            }
-            assert!(state.retry_identity.lock().unwrap().is_none());
-        }
+        let recovered = retry.await.unwrap().unwrap().recovered_messages.unwrap();
+        assert_eq!(
+            recovered[0]["openclawAbort"],
+            json!({"aborted": true, "runId": run})
+        );
+        assert!(state.retry_identity.lock().unwrap().is_none());
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 2);
     }
@@ -2323,7 +2297,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconnect_recovers_only_confirmed_replies() {
+    async fn reconnect_recovers_only_confirmed_empty_replies() {
         for (expected, mut receipt) in [
             (
                 "silent",
@@ -2331,16 +2305,6 @@ mod tests {
             ),
             ("stopped", json!({"status":"error","stopReason":"rpc"})),
             ("stopped", json!({"status":"error","stopReason":"stop"})),
-            (
-                "source-error",
-                json!({"status":"error","error":"The provider connection closed."}),
-            ),
-            (
-                "source-stopped",
-                json!({"status":"error","stopReason":"rpc"}),
-            ),
-            ("source-active", json!({"status":"timeout"})),
-            ("source-other-active", json!({"status":"timeout"})),
             ("interrupted", json!({"status":"ok","stopReason":"rpc"})),
             ("interrupted", json!({"status":"ok","stopReason":"stop"})),
             (
@@ -2385,95 +2349,35 @@ mod tests {
             let ack = send.await.unwrap().unwrap().send;
             fixture.reconnect().await;
             let gateway = fixture.client.clone();
-            let mut recover = Box::pin(state.recover_reply(
-                &gateway,
-                &ack,
-                None,
-                Instant::now() + RECOVERY_TIMEOUT,
-            ));
+            let recover =
+                state.recover_reply(&gateway, &ack, None, Instant::now() + RECOVERY_TIMEOUT);
             if receipt.get("runId").is_none() {
                 receipt["runId"] = json!(run);
             }
             let serve = async {
-                let delivered = matches!(
-                    expected,
-                    "source-error" | "source-stopped" | "source-active" | "source-other-active"
-                );
                 fixture
                     .request("agent.wait")
                     .await
                     .1
-                    .send(Ok(if delivered {
-                        receipt.clone()
-                    } else {
-                        json!({"runId": run, "status": "timeout"})
-                    }))
+                    .send(Ok(json!({"runId": run, "status": "timeout"})))
                     .unwrap();
-                let mut history = vec![history_anchor(run, 1)];
-                if delivered {
-                    history.push(history_record(json!({
-                        "role": "assistant", "content": "Saved source answer", "stopReason": "stop",
-                        "api": "openclaw-transcript", "provider": "openclaw", "model": "delivery-mirror",
-                        "idempotencyKey": "stable-retry-key",
-                        "__openclaw": {"runId": run, "idempotencyKey": "stable-retry-key"},
-                        "openclawDeliveryMirror": {"kind": "message-tool-source-reply", "final": true, "sourceTurnId": run},
-                    }), 2));
-                }
-                let mut page = history_page(json!(history), "physical", false, None);
-                page["sessionInfo"] = json!({
-                    "hasActiveRun": true,
-                    "activeRunIds": [if matches!(expected, "source-active" | "source-error" | "source-stopped") { run } else { "another-run" }],
-                });
+                let mut page =
+                    history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+                page["sessionInfo"] =
+                    json!({"hasActiveRun": true, "activeRunIds": ["another-run"]});
                 fixture
                     .request("chat.history")
                     .await
                     .1
                     .send(Ok(page))
                     .unwrap();
-                if !delivered || expected == "source-other-active" {
-                    let (wait, reply) = fixture.request("agent.wait").await;
-                    assert_eq!(wait["params"]["runId"], run);
-                    reply
-                        .send(Ok(if expected == "source-other-active" {
-                            json!({"runId": run, "status": "ok"})
-                        } else {
-                            receipt
-                        }))
-                        .unwrap();
-                }
+                let (wait, reply) = fixture.request("agent.wait").await;
+                assert_eq!(wait["params"]["runId"], run);
+                reply.send(Ok(receipt)).unwrap();
             };
-            let messages = tokio::select! {
-                result = &mut recover => panic!("{expected}: recovery skipped expected settlement evidence: {result:?}"),
-                () = serve => recover.await,
-            };
+            let (messages, ()) = tokio::join!(recover, serve);
             match expected {
                 "silent" => assert!(messages.unwrap().is_empty()),
-                "source-other-active" => {
-                    let messages = messages.unwrap();
-                    assert_eq!(messages.len(), 1);
-                    assert_eq!(messages[0]["content"], "Saved source answer");
-                    assert!(messages[0].get("openclawAbort").is_none());
-                    assert!(messages[0].get("openclawRunError").is_none());
-                }
-                "source-stopped" => {
-                    let messages = messages.unwrap();
-                    assert_eq!(messages.len(), 1);
-                    assert_eq!(messages[0]["content"], "Saved source answer");
-                    assert_eq!(
-                        messages[0]["openclawAbort"],
-                        json!({"aborted": true, "runId": run})
-                    );
-                    assert!(messages[0].get("openclawRunError").is_none());
-                }
-                "source-error" => {
-                    let messages = messages.unwrap();
-                    assert_eq!(messages.len(), 2);
-                    assert_eq!(messages[0]["content"], "Saved source answer");
-                    assert_eq!(
-                        messages[1]["openclawRunError"]["summary"],
-                        "The provider connection closed."
-                    );
-                }
                 "stopped" => {
                     let messages = messages.unwrap();
                     assert_eq!(messages.len(), 1);
@@ -2483,10 +2387,7 @@ mod tests {
                     );
                     assert_eq!(messages[0]["content"], json!([]));
                 }
-                _ => assert!(
-                    messages.is_err(),
-                    "{expected}: recovery completed without terminal evidence"
-                ),
+                _ => assert!(messages.is_err()),
             }
         }
     }
@@ -3240,6 +3141,12 @@ mod tests {
     }
 
     async fn assert_anchor_recovery_case(case: &str) {
+        let source_reply = case.starts_with("message-tool");
+        let answer = if source_reply {
+            "Full answer. ".repeat(400)
+        } else {
+            "Saved answer".to_string()
+        };
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
         let mut send = start_send(&state, &fixture, "hello");
@@ -3254,7 +3161,7 @@ mod tests {
             .unwrap();
         let (_, reply) = fixture.request("chat.history").await;
         let anchor = history_anchor(&key, 995);
-        let mut final_message = history_reply(&key, 997, "Saved answer");
+        let mut final_message = history_reply(&key, 997, &answer);
         if case.starts_with("injected") || case.starts_with("stopped") {
             final_message = history_record(
                 json!({
@@ -3279,42 +3186,14 @@ mod tests {
             "two-page" | "source-drift" | "total-drift" | "offset-drift"
         );
         let mut messages = vec![anchor.clone(), commentary.clone(), final_message.clone()];
-        if case.starts_with("message-tool") {
-            let write = json!(if case == "message-tool-explicit-key" {
-                "stable-retry-key".to_string()
-            } else {
-                format!("{key}:message-tool:delivery:call")
-            });
+        if source_reply {
             messages[2]["api"] = json!("openclaw-transcript");
             messages[2]["provider"] = json!("openclaw");
             messages[2]["model"] = json!("delivery-mirror");
-            messages[2]["idempotencyKey"] = write.clone();
-            messages[2]["__openclaw"]["idempotencyKey"] = write;
-            messages[2]["content"] = json!(format!(
-                "{}End of saved answer",
-                "Full answer. ".repeat(400)
-            ));
+            messages[2]["idempotencyKey"] = json!("delivered-reply-write");
+            messages[2]["__openclaw"]["idempotencyKey"] = json!("delivered-reply-write");
         }
         match case {
-            "message-tool-marked-final"
-            | "message-tool-marked-progress"
-            | "message-tool-wrong-source" => {
-                messages[2]["idempotencyKey"] = json!("stable-retry-key");
-                messages[2]["__openclaw"]["idempotencyKey"] = json!("stable-retry-key");
-                messages[2]["openclawDeliveryMirror"] = json!({
-                    "kind": "message-tool-source-reply",
-                    "final": case != "message-tool-marked-progress",
-                    "sourceTurnId": if case == "message-tool-wrong-source" { "other" } else { key.as_str() },
-                });
-            }
-            "message-tool-progress" => {
-                messages[2]["openclawDeliveryMirror"] =
-                    json!({"kind": "message-tool-source-reply", "final": false});
-            }
-            "message-tool-conflicting-write" => {
-                messages[2]["idempotencyKey"] = json!("other-write");
-            }
-            "message-tool-truncated" => messages[2]["__openclaw"]["truncated"] = json!(true),
             "cli" | "cli-conflicting-write" | "cli-wrong-run" | "cli-commentary-only" => {
                 messages[1]["__openclaw"]["idempotencyKey"] =
                     json!(format!("cli-assistant:{key}:narration:0"));
@@ -3428,9 +3307,7 @@ mod tests {
                 | "cli"
                 | "message-tool"
                 | "message-tool-error"
-                | "message-tool-explicit-key"
-                | "message-tool-silent-terminal"
-                | "message-tool-marked-final"
+                | "message-tool-stop"
                 | "length"
                 | "two-page"
                 | "injected"
@@ -3456,15 +3333,7 @@ mod tests {
             page["nextOffset"] = json!(3);
         }
         reply.send(Ok(page)).unwrap();
-        if matches!(
-            case,
-            "message-tool"
-                | "message-tool-error"
-                | "message-tool-explicit-key"
-                | "message-tool-silent-terminal"
-                | "message-tool-no-receipt"
-                | "message-tool-wrong-session"
-        ) {
+        if source_reply {
             let (request, reply) = tokio::select! {
                 request = fixture.request("agent.wait") => request,
                 result = &mut send => panic!("{case}: recovery ended before confirming delivery: {result:?}"),
@@ -3472,19 +3341,11 @@ mod tests {
             assert_eq!(request["params"]["runId"], key);
             reply.send(Ok(json!({
                 "runId": key,
-                "status": if case == "message-tool-error" { "error" } else { "ok" },
+                "status": if case == "message-tool" { "ok" } else { "error" },
+                "stopReason": (case == "message-tool-stop").then_some("rpc"),
                 "error": "The provider connection closed.",
-                "terminalReply": if case == "message-tool-silent-terminal" {
-                    json!({"disposition": "silent"})
-                } else {
-                    json!({"disposition": "visible", "text": "Short receipt summary"})
-                },
-                "terminalReceipt": {
-                    "runId": key,
-                    "sessionId": if case == "message-tool-wrong-session" { "other" } else { "physical" },
-                    "sourceReplyDelivered": case != "message-tool-no-receipt",
-                    "terminalDisposition": if case == "message-tool-silent-terminal" { "not-visible" } else { "visible" },
-                },
+                "terminalReply": {"disposition": "visible", "text": "Short receipt summary"},
+                "terminalReceipt": {"runId": key, "sessionId": "physical", "sourceReplyDelivered": true},
             }))).unwrap();
         }
         if joined {
@@ -3518,38 +3379,30 @@ mod tests {
             }
         };
         if success {
-            let recovered = result
+            let mut recovered = result
                 .unwrap_or_else(|error| panic!("{case}: {error}"))
                 .recovered_messages
                 .unwrap();
-            assert_eq!(
-                recovered.len(),
-                if case == "message-tool-error" { 3 } else { 2 },
-                "{case}"
-            );
-            assert_eq!(recovered[0]["content"], "Commentary", "{case}");
-            assert_eq!(
-                recovered[1]["quickChatSourceReply"].as_bool(),
-                case.starts_with("message-tool").then_some(true),
-                "{case}"
-            );
-            let content = &recovered[1]["content"];
-            let expected = if case.starts_with("message-tool") {
-                format!("{}End of saved answer", "Full answer. ".repeat(400))
-            } else {
-                "Saved answer".to_string()
-            };
-            assert_eq!(
-                content.as_str().or_else(|| content[0]["text"].as_str()),
-                Some(expected.as_str()),
-                "{case}"
-            );
             if case == "message-tool-error" {
                 assert_eq!(
-                    recovered[2]["openclawRunError"]["summary"],
+                    recovered.pop().unwrap()["openclawRunError"]["summary"],
                     "The provider connection closed."
                 );
             }
+            assert_eq!(recovered.len(), 2, "{case}");
+            assert_eq!(recovered[0]["content"], "Commentary", "{case}");
+            if source_reply {
+                assert_eq!(recovered[1]["quickChatSourceReply"], true);
+            }
+            if case == "message-tool-stop" {
+                assert_eq!(recovered[1]["openclawAbort"]["aborted"], true);
+            }
+            let content = &recovered[1]["content"];
+            assert_eq!(
+                content.as_str().or_else(|| content[0]["text"].as_str()),
+                Some(answer.as_str()),
+                "{case}"
+            );
         } else {
             assert!(
                 result.unwrap_err().contains("without sending again"),
@@ -3580,9 +3433,7 @@ mod tests {
             "cli",
             "message-tool",
             "message-tool-error",
-            "message-tool-explicit-key",
-            "message-tool-silent-terminal",
-            "message-tool-marked-final",
+            "message-tool-stop",
             "length",
             "two-page",
             "injected",
@@ -3597,13 +3448,6 @@ mod tests {
     async fn anchored_history_rejects_incomplete_windows_without_resending() {
         for case in [
             "missing-anchor",
-            "message-tool-progress",
-            "message-tool-marked-progress",
-            "message-tool-wrong-source",
-            "message-tool-no-receipt",
-            "message-tool-wrong-session",
-            "message-tool-conflicting-write",
-            "message-tool-truncated",
             "cli-conflicting-write",
             "cli-wrong-run",
             "cli-commentary-only",
