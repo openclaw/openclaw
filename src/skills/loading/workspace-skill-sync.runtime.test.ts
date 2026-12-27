@@ -222,24 +222,118 @@ describe("syncWorkspaceSkills", () => {
     }
   });
 
-  it("copies skills without repository internals or dependencies", async () => {
-    const { source, target } = await setupSkills(["demo-skill"]);
-    const workspaceSkillDir = skillPath(source, "demo-skill");
-
-    await writeFiles(workspaceSkillDir, {
-      ".git/config": "gitdir",
-      "node_modules/pkg/index.js": "export {}",
+  it.each([
+    ["standalone", []],
+    ["copy", ["demo-skill"]],
+    ["copy-batch", ["demo-skill", "helper-skill"]],
+  ] as const)("stages only admitted resources with %s copies", async (copyMode, directoryNames) => {
+    const { source, target } = await setupSkills([...directoryNames]);
+    const pluginRoot = path.join(source, "claude-bundle");
+    const reviewer = "---\nname: reviewer\ndescription: Review code\n---\nReview instructions.\n";
+    const declared =
+      "---\nname: declared\ndescription: Declared file\n---\nDeclared instructions.\n";
+    await writeFiles(pluginRoot, {
+      ".claude-plugin/plugin.json": JSON.stringify({
+        name: "skill-sync-fixture",
+        agents: ["./agents", "./declared/SKILL.md"],
+      }),
+      "agents/reviewer.md": reviewer,
+      "agents/other.md": "---\nname: other\ndescription: Not selected\n---\nOther instructions.\n",
+      "agents/reviewer.md.bak": "Private backup",
+      "agents/private.json": "Unrelated configuration",
+      "agents/scripts/private.sh": "Unrelated executable",
+      "declared/SKILL.md": declared,
+      "declared/private.txt": "Not granted by a file selection",
     });
+    for (const name of directoryNames) {
+      await writeFiles(skillPath(source, name), {
+        "references/guide.md": `Support for ${name}`,
+        ".git/config": "gitdir",
+        "node_modules/pkg/index.js": "export {}",
+      });
+    }
+    const flatNames = copyMode === "standalone" ? ["reviewer"] : ["reviewer", "declared"];
+    const options = {
+      config: { ...pluginConfig(pluginRoot), skills: { load: { watch: false } } },
+      pluginSkillsDir: path.join(source, ".plugin-skills"),
+      skillFilter: [...flatNames, ...directoryNames],
+    };
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const copyOperations: string[] = [];
+    const spy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy" || args[0].operation === "copy-batch") {
+          copyOperations.push(args[0].operation);
+        }
+        return filesystem(...args);
+      });
+    try {
+      const usage = await sync(source, target, options);
+      expect(usage.map((entry) => entry.skillName).toSorted()).toEqual(
+        [...flatNames, ...directoryNames].toSorted(),
+      );
+      expect(copyOperations).toEqual(copyMode === "standalone" ? [] : [copyMode]);
+      for (const selected of [
+        { name: "reviewer", file: "agents/reviewer.md", content: reviewer },
+        ...(copyMode === "standalone"
+          ? []
+          : [{ name: "declared", file: "declared/SKILL.md", content: declared }]),
+      ]) {
+        const entry = usage.find((item) => item.skillName === selected.name)!;
+        expect(entry).toMatchObject({
+          sourceFilePath: path.join(pluginRoot, selected.file),
+          skillFile: path.join(pluginRoot, selected.file),
+        });
+        expect(path.basename(entry.readPath)).toBe("SKILL.md");
+        expect(await readText(entry.readPath)).toBe(selected.content);
+        expect(await fs.readdir(path.dirname(entry.readPath))).toEqual(["SKILL.md"]);
+      }
+      for (const name of directoryNames) {
+        const sourceSkill = skillPath(source, name);
+        const targetSkill = skillPath(target, name);
+        expectUsage(
+          usage.filter((entry) => entry.skillName === name),
+          sourceSkill,
+          targetSkill,
+          name,
+        );
+        expect(await readText(targetSkill, "SKILL.md")).toContain(`${name} skill`);
+        expect(await readText(targetSkill, "references/guide.md")).toBe(`Support for ${name}`);
+        expect(await exists(path.join(targetSkill, ".git"))).toBe(false);
+        expect(await exists(path.join(targetSkill, "node_modules"))).toBe(false);
+      }
 
-    const skillUsagePaths = await sync(source, target);
+      const reviewerEntry = usage.find((entry) => entry.skillName === "reviewer")!;
+      await writeFiles(path.dirname(reviewerEntry.readPath), {
+        "other.md": "Previously staged sibling",
+      });
+      await fs.writeFile(path.join(pluginRoot, "agents/reviewer.md"), `${reviewer}Updated.\n`);
+      markSkillsSupportingFilesChanged({ workspaceDir: source });
+      const refreshed = await sync(source, target, options);
+      expect(refreshed).toEqual(usage);
+      expect(await readText(reviewerEntry.readPath)).toBe(`${reviewer}Updated.\n`);
+      expect(await fs.readdir(path.dirname(reviewerEntry.readPath))).toEqual(["SKILL.md"]);
 
-    expectUsage(skillUsagePaths, workspaceSkillDir, skillPath(target, "demo-skill"), "demo-skill");
-
-    expect(await readText(skillPath(target, "demo-skill", "SKILL.md"))).toContain(
-      "demo-skill skill",
-    );
-    expect(await exists(skillPath(target, "demo-skill", ".git"))).toBe(false);
-    expect(await exists(skillPath(target, "demo-skill", "node_modules"))).toBe(false);
+      if (copyMode === "standalone") {
+        const restartedTarget = await newDir("restarted-target");
+        await fs.rename(skillPath(target), skillPath(restartedTarget));
+        await writeFiles(skillPath(restartedTarget, "agents"), {
+          "other.md": "Previously staged sibling",
+        });
+        const restored = await sync(source, restartedTarget, {
+          ...options,
+          readOnlyTarget: true,
+        });
+        expect(restored).toEqual([
+          { ...reviewerEntry, readPath: skillPath(restartedTarget, "agents", "SKILL.md") },
+        ]);
+        expect(await readText(restored[0]!.readPath)).toBe(`${reviewer}Updated.\n`);
+        expect(await fs.readdir(skillPath(restartedTarget, "agents"))).toEqual(["SKILL.md"]);
+      }
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("copies rebuildable skills with mutation-owned custody and without blocking fsync", async () => {

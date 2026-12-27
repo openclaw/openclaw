@@ -24,6 +24,7 @@ import { root } from "../../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { escapeRegExp } from "../../shared/regexp.js";
 import { truncateUtf16WithEllipsis } from "../../shared/text-truncate.js";
 import {
   copyExplicitSkillSelectionFileHost,
@@ -42,7 +43,6 @@ import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
-import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
@@ -83,12 +83,11 @@ export async function resolveExplicitSkillResource(
   const skillDir = path.dirname(selection.path);
   const rootRealPath = await fs.realpath(skillDir);
   const fileName = path.basename(selection.path);
-  const legacy = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === fileName);
   const skill = loadSingleSkillDirectory({
     skillDir,
     rootRealPath,
     fileName,
-    fallbackName: legacy ? undefined : path.basename(fileName, path.extname(fileName)),
+    fallbackName: selection.name,
     source: "openclaw-resources",
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
   })?.skill;
@@ -273,9 +272,7 @@ export async function prepareSkillResourceDelivery(
           "Refresh skill selection and retry.",
       );
     }
-    if (admitted.source?.source) {
-      loaded.source = admitted.source.source;
-    }
+    loaded.resourceScope = admitted.source?.resourceScope;
     candidates.push(loaded);
   }
   const pins = [
@@ -529,7 +526,7 @@ export async function materializeSkillResources(
       );
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
         pathMappings.push([source, filePath, skill.name]);
-        if (path.win32.basename(source) === "SKILL.md" || bundle.files.length > 1) {
+        if (bundle.files.length > 1) {
           pathMappings.push([
             source.slice(0, -path.win32.basename(source).length),
             `${baseDir}${path.sep}`,
@@ -551,9 +548,25 @@ export async function materializeSkillResources(
     scope?.onPhase?.("files-ready");
     assertCurrent();
     pathMappings.sort((left, right) => Number(Boolean(right[2])) - Number(Boolean(left[2])));
+    const pathBoundary = "[\\s\"'`<>()\\[\\]{}=,:;!?]";
     const rewritePaths = (text: string) =>
       pathMappings.reduce(
-        (rewritten, [source, target]) => rewritten.replaceAll(source, target),
+        (rewritten, [source, target, name]) =>
+          name
+            ? rewritten.replaceAll(
+                new RegExp(
+                  "((?:^|" +
+                    pathBoundary +
+                    ")(?:file://)?)" +
+                    escapeRegExp(source) +
+                    "(?=$|" +
+                    pathBoundary +
+                    ")",
+                  "g",
+                ),
+                (_match, prefix: string) => prefix + target,
+              )
+            : rewritten.replaceAll(source, target),
         text,
       );
     const snapshot = {

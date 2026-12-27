@@ -128,7 +128,7 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
     ["tester.md", "---\nname: tester\ndescription: Review tests\n---\nReview the tests.\n"],
     [
       "skill.md",
-      "---\nname: manual-agent\ndescription: Manual review\ndisable-model-invocation: true\n---\nManual instructions.\n",
+      "---\ndescription: Manual review\ndisable-model-invocation: true\n---\nManual instructions.\n",
     ],
   ]);
   await fs.writeFile(path.join(directory, "SKILL.md"), markdown);
@@ -148,7 +148,16 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
       markdown: true,
     }),
   );
-  expect(entries.map(({ skill }) => skill.name)).toEqual(["reviewer", "tester", "manual-agent"]);
+  expect(entries.map(({ skill }) => skill.name)).toEqual(["reviewer", "tester", "skill"]);
+  const declaredDir = await writeSkill("declared-file");
+  await fs.writeFile(path.join(declaredDir, "unselected.txt"), "unselected sibling");
+  entries.push(
+    ...loadSkillRootRecords({
+      dir: path.join(declaredDir, "SKILL.md"),
+      source: "openclaw-extra",
+      markdown: true,
+    }),
+  );
   const snapshot = await buildSkillSnapshot(workspace, { entries });
   const catalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: workspace });
   expect((await readInstalledSkill(catalog, "reviewer")).content).toBe(files.get("reviewer.md"));
@@ -158,23 +167,38 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   expect(prepareSkillReadResources(snapshot, [])?.hostRoots).toEqual([]);
   expect(resolveSkillReadIndex(snapshot).has(path.join(directory, "SKILL.md"))).toBe(false);
   const delivery = (await prepare(snapshot, [
-    { name: "manual-agent", path: path.join(directory, "skill.md") },
+    { name: "skill", path: path.join(directory, "skill.md") },
   ]))!;
   const worker = await materialize(delivery);
   for (const [file, content] of files) {
-    const name = file === "skill.md" ? "manual-agent" : path.basename(file, ".md");
+    const name = path.basename(file, ".md");
     const explicit = await resolveExplicitSkillResource({ name, path: path.join(directory, file) });
     expect(explicit?.name).toBe(name);
     expect(explicit?.filePath).toBe(path.join(directory, file));
     const skill = worker.snapshot.resolvedSkills.find((entry) => entry.name === name)!;
     await expectFile(skill.baseDir, "SKILL.md", content);
     expect(await read(worker.rewriteReferences(path.join(directory, file)))).toBe(content);
+    for (const reference of [
+      path.join(directory, file) + ".bak",
+      path.join(directory, file) + "-notes",
+      "/other" + path.join(directory, file),
+    ]) {
+      expect(worker.rewriteReferences(reference)).toBe(reference);
+    }
     expect(
       delivery.skills.find((entry) => entry.name === name)?.files.map((entry) => entry.path),
     ).toEqual(["SKILL.md"]);
   }
   const unselected = path.join(directory, "unrelated.bin");
   expect(worker.rewriteReferences(unselected)).toBe(unselected);
+  const declared = delivery.skills.find(
+    (entry) => entry.sourcePath === path.join(declaredDir, "SKILL.md"),
+  )!;
+  expect(declared.files.map((entry) => entry.path)).toEqual(["SKILL.md"]);
+  expect(await read(worker.rewriteReferences(path.join(declaredDir, "SKILL.md")))).toBe(markdown);
+  expect(worker.rewriteReferences(path.join(declaredDir, "unselected.txt"))).toBe(
+    path.join(declaredDir, "unselected.txt"),
+  );
 });
 
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
@@ -309,6 +333,10 @@ it("rewrites exact skill locations before directory aliases without choosing bet
   const skills = materialized.snapshot.resolvedSkills!;
   const flat = skills.find((skill) => skill.name === "zz-flat")!;
   expect(materialized.rewriteReferences("/first/agent.md")).toBe(flat.filePath);
+  expect(materialized.rewriteReferences("/first/agent.md.bak")).toBe("/first/agent.md.bak");
+  expect(materialized.rewriteReferences('Read "/first/agent.md" now.')).toBe(
+    'Read "' + flat.filePath + '" now.',
+  );
   const second = skills.find((skill) => skill.displayName === "second")!;
   const workspaceUri = `workspace-skill://workspace/${encodeURIComponent(name.trim())}/SKILL.md`;
   const prompt = formatSkillsCompactForPrompt([
@@ -326,7 +354,8 @@ it("rewrites exact skill locations before directory aliases without choosing bet
 });
 
 it("rewrites catalog locations in a full system prompt that names the catalog tag inline", async () => {
-  await writeSkill("guide");
+  const directory = await writeSkill("guide");
+  await fs.writeFile(path.join(directory, "check.sh"), "echo ready");
   const snapshot = await loadSnapshot();
   const materialized = await materialize((await prepare(snapshot))!);
   const source = snapshot.resolvedSkills![0]!;

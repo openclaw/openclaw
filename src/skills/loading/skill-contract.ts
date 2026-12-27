@@ -13,6 +13,7 @@ export interface Skill {
   readContent?: string;
   contentHash?: string;
   resourceRootIdentity?: SkillResourceRootIdentity | { error: string };
+  resourceScope?: "file";
   filePath: string;
   baseDir: string;
   discoveryRoot?: { path: string; worktree: boolean };
