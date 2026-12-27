@@ -1,3 +1,4 @@
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
   loadDurableComposerStore,
@@ -18,7 +19,10 @@ import {
   resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import {
+  getChatAttachmentDataUrl,
+  releaseChatAttachmentPayloads,
+} from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type {
   ComposerDictationRecoveryTarget,
@@ -85,6 +89,23 @@ function matchesStoredDraft(
     revision === captured.draftRevision &&
     stored?.draft === captured.chatMessage &&
     matchesStoredMetadata(stored, captured.mentions, captured.goalMode, captured.replyTarget)
+  );
+}
+
+function sameRestoredFiles(current: readonly ChatAttachment[], saved: readonly ChatAttachment[]) {
+  return (
+    current.length === saved.length &&
+    current.every((file, index) => {
+      const source = saved[index]!;
+      const bytes = getChatAttachmentDataUrl(file);
+      return (
+        bytes !== null &&
+        bytes === getChatAttachmentDataUrl(source) &&
+        chatAttachmentDraftSignature("", [{ ...file, id: source.id }]) ===
+          chatAttachmentDraftSignature("", [source]) &&
+        JSON.stringify(file.workContext) === JSON.stringify(source.workContext)
+      );
+    })
   );
 }
 
@@ -173,7 +194,7 @@ export class ChatComposerPersistence {
     return this.#latestDraftRevision;
   }
 
-  captureSubmittedDraft() {
+  captureSubmittedDraft(files: readonly ChatAttachment[]) {
     const state = this.#getState();
     const captured = this.#pending ?? this.#lastPersisted;
     if (!this.#ready || !state || !captured || !this.#isUnchanged(state, captured)) {
@@ -186,16 +207,45 @@ export class ChatComposerPersistence {
       storedChatOutboxScopeKey(captured.scope),
       captured.draftRevision,
     );
+    const durable = captured.durable;
+    const matches = (pane: ChatComposerPersistence) => {
+      const live = pane.#getState();
+      const baseline = pane.#lastPersisted;
+      return (
+        durable &&
+        pane.active &&
+        live &&
+        isChatComposerOwnerCurrent(live, captured.owner) &&
+        pane.#latestDraftRevision === captured.draftRevision &&
+        baseline?.durable?.writeId === durable.writeId &&
+        baseline.durable.attachmentVersion === durable.attachmentVersion &&
+        pane.#isUnchanged(live, baseline) &&
+        live.chatMessage === captured.chatMessage &&
+        !submittedChatInputRecall(live) &&
+        sameRestoredFiles(live.chatAttachments ?? [], files)
+      );
+    };
     return {
       current,
-      clearStored: async (sent: { replyTarget: boolean; keepReferences: boolean }) => {
-        const durable = captured.durable;
+      matchesRestored: (pane?: ChatComposerPersistence) => pane && current() && matches(pane),
+      clearStored: async (
+        sent: { replyTarget: boolean; keepReferences: boolean },
+        resolveReplacement: () => ChatComposerPersistence | undefined,
+      ) => {
         if (!durable || captured.incognito) {
           return;
         }
         const store = await loadDurableComposerStore().catch(() => undefined);
         const owned = () => current() && isChatComposerOwnerCurrent(state, captured.owner);
         if (!store || !owned()) {
+          return;
+        }
+        const before = resolveReplacement();
+        if (before) {
+          await before.restoring;
+        }
+        const live = resolveReplacement();
+        if (!owned() || (live && !matches(live))) {
           return;
         }
         const { snapshot: saved, revisions } = loadCapturedChatComposerState(state, captured.scope);
@@ -210,8 +260,24 @@ export class ChatComposerPersistence {
           captured.draftRevision,
           recalled ? sent : undefined,
         );
-        if (cleared && owned()) {
-          persistCapturedChatComposerStateResult(state, captured, cleared);
+        if (!cleared) {
+          return;
+        }
+        const after = resolveReplacement();
+        if (after && after !== live) {
+          await after.restoring;
+        }
+        if (!owned()) {
+          return;
+        }
+        if (persistCapturedChatComposerStateResult(state, captured, cleared) !== "persisted") {
+          return;
+        }
+        const pane = resolveReplacement();
+        if (pane && matches(pane)) {
+          pane.#durablePersistence.resetRestoreScope();
+          pane.#synchronizeDurablePersistence();
+          await pane.restoring;
         }
       },
     };
@@ -331,7 +397,7 @@ export class ChatComposerPersistence {
     return "saved";
   }
 
-  start() {
+  start(stagedRevision?: number) {
     const state = this.#getState();
     if (!state) {
       return;
@@ -343,8 +409,14 @@ export class ChatComposerPersistence {
     this.#pending = null;
     const stored = this.#adoptStoredBaseline(state);
     const draft = chatDraftForPersistence(state);
+    const stagedFiles =
+      state.client?.recoveryScopeReady === true &&
+      stagedRevision !== undefined &&
+      stagedRevision === this.#committedDraftRevision &&
+      Boolean(stored?.attachmentVersion) &&
+      (state.chatAttachments?.length ?? 0) > 0;
     this.#durableRestoreProtected =
-      (state.chatAttachments?.length ?? 0) > 0 ||
+      (!stagedFiles && (state.chatAttachments?.length ?? 0) > 0) ||
       (stored?.draft ?? "") !== draft.chatMessage ||
       !matchesStoredMetadata(
         stored,
@@ -352,7 +424,7 @@ export class ChatComposerPersistence {
         state.chatGoalDraftMode,
         state.chatReplyTarget,
       );
-    this.#synchronizeDurablePersistence();
+    this.#synchronizeDurablePersistence({ stagedFiles });
   }
 
   stop() {
@@ -761,7 +833,14 @@ export class ChatComposerPersistence {
     }
   }
 
-  #synchronizeDurablePersistence({ dictationConflict = false } = {}) {
+  #preserveCurrentDraft(state: DurableChatComposerPersistenceState) {
+    this.#durableRestoreProtected = false;
+    const snapshot = this.#snapshot(state, nextDraftRevision(this.#latestDraftRevision));
+    this.#latestDraftRevision = snapshot.draftRevision;
+    this.#persistSnapshot(state, snapshot);
+  }
+
+  #synchronizeDurablePersistence({ dictationConflict = false, stagedFiles = false } = {}) {
     const state = this.#getState();
     if (!this.#ready || !state || this.#publishing) {
       return;
@@ -825,10 +904,7 @@ export class ChatComposerPersistence {
       this.#onRestored();
     }
     if (this.#durableRestoreProtected) {
-      this.#durableRestoreProtected = false;
-      const snapshot = this.#snapshot(state, nextDraftRevision(this.#latestDraftRevision));
-      this.#latestDraftRevision = snapshot.draftRevision;
-      this.#persistSnapshot(state, snapshot);
+      this.#preserveCurrentDraft(state);
       return;
     }
     this.#durablePersistence.restore(
@@ -841,6 +917,10 @@ export class ChatComposerPersistence {
           attachmentVersion: baseline.durable?.attachmentVersion,
           signature: this.#currentContentSignature(state),
           onCurrentWins: async (storedRevision, storedWriteId) => {
+            if (stagedFiles) {
+              this.#preserveCurrentDraft(state);
+              return;
+            }
             this.#forceDurableOwnerRestore = false;
             const durable = baseline.durable;
             if (!durable) {
@@ -895,6 +975,15 @@ export class ChatComposerPersistence {
         revision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
       }),
       async (draft) => {
+        if (
+          stagedFiles &&
+          (draft.revision !== this.#latestDraftRevision ||
+            draft.attachmentVersion !== this.#lastPersisted?.durable?.attachmentVersion ||
+            !sameRestoredFiles(state.chatAttachments ?? [], draft.attachments))
+        ) {
+          this.#preserveCurrentDraft(state);
+          return;
+        }
         const forceOwnerRestore =
           this.#forceDurableOwnerRestore ||
           (dictationConflict && draft.revision <= this.#latestDraftRevision);

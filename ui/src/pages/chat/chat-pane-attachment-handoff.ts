@@ -140,13 +140,13 @@ export class ChatPaneComposerHandoff {
       return undefined;
     }
     const custody = this.custody;
-    const resolveOwner = () => {
+    const resolveOwner = (includeRestored?: "restored") => {
       const candidates = [this, ...[...this.presentations].toReversed()];
       for (const candidate of candidates) {
         if (
           !this.presentations.has(candidate) ||
           !candidate.ownsComposer ||
-          candidate.custody !== custody
+          (candidate.custody !== custody && !includeRestored)
         ) {
           continue;
         }
@@ -299,10 +299,10 @@ export function restorePaneStagedAttachments(
   paneId: string,
   state: ChatPageHost,
   owner: ChatAttachmentGatewayOwner,
-): void {
+): number | undefined {
   const restored = context.chatAttachmentHandoff.consume(handoffKey(paneId, state, owner));
   if (!restored) {
-    return;
+    return undefined;
   }
   const current =
     restored.draftRevision === undefined ||
@@ -340,6 +340,7 @@ export function restorePaneStagedAttachments(
       ...Object.values(state.chatComposerFallbackByScope).map((fallback) => fallback.attachments),
     ],
   );
+  return current ? restored.draftRevision : undefined;
 }
 
 export function preparePaneStagedAttachments(

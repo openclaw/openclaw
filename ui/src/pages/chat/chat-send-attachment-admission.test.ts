@@ -6,6 +6,10 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { readDurableComposerDraft } from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  openControlUiDatabase,
+  requestResult,
+} from "../../lib/chat/control-ui-database.runtime.ts";
 import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
@@ -66,8 +70,11 @@ import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 import {
+  activeQueuedMessageEdit,
+  beginQueuedMessageEdit,
   QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
+  updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
@@ -1000,6 +1007,120 @@ it.for(["durable text", "file finishes first", "failed first file", "clear after
   },
 );
 
+it.for(["Discard", "Edit"] as const)(
+  "releases only the failed file allocation on %s after its metadata write is refused",
+  async (action, { signal }) => {
+    const { host, attachments, dataUrls, wire } = stopFileFixture("First file", false);
+    let waiting = true;
+    host.hasPendingInitialTurn = () => waiting;
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const firstWrite = holdPayloadWrite();
+    host.chatAttachments = [attachments[0]!];
+    const pending = [handleSendChat(host)];
+    onTestFinished(async () => {
+      firstWrite.release.resolve();
+      await Promise.all(pending);
+    });
+    await enteredBeforeSettling(firstWrite.entered.promise, pending[0]!);
+
+    const cleared = createDeferred();
+    host.composerDraftChanged = () => {
+      if (!host.chatMessage && !host.chatAttachments.length) {
+        cleared.resolve();
+      }
+    };
+    host.chatAttachments = [attachments[1]!];
+    handleChatDraftChange(host, "Second file");
+    pending.push(handleSendChat(host));
+    await withinTest(cleared.promise, signal);
+    const database = await openControlUiDatabase();
+    const keys = () =>
+      requestResult(
+        database
+          .transaction(outboxPayloadStore.OUTBOX_PAYLOAD_STORE)
+          .objectStore(outboxPayloadStore.OUTBOX_PAYLOAD_STORE)
+          .getAllKeys(),
+      );
+    const original = await keys();
+    expect(original).toHaveLength(1);
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    expect(wire()).toEqual([]);
+    const newer = createStagedAttachment("newer-file");
+    host.chatAttachments = [newer];
+    handleChatDraftChange(host, "Newer draft");
+    const target = storageTargetForComposer(host);
+    const write = sessionStorage.setItem.bind(sessionStorage);
+    const fault = vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+      if (key === target.key && value.includes('"text":"Second file"')) {
+        throw new DOMException("Metadata unavailable", "QuotaExceededError");
+      }
+      write(key, value);
+    });
+    firstWrite.release.resolve();
+    expect(await withinTest(Promise.all(pending), signal)).toEqual([true, false]);
+    fault.mockRestore();
+
+    const failed = expectDefined(
+      host.chatQueue.find((row) => row.sendState === "failed"),
+      "row",
+    );
+    expect(failed.text).toBe("Second file");
+    expect(owner.failedDraft(failed.id)?.attachments.map(getChatAttachmentDataUrl)).toEqual([
+      dataUrls[1],
+    ]);
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    expect(stored().map(({ text }) => text)).toEqual(["First file"]);
+    const removals = vi.spyOn(outboxPayloadStore, "removeOutboxPayloads");
+    if (action === "Discard") {
+      expect(removeQueuedMessage(host, failed.id, { discard: true })).toBe("removed");
+    } else {
+      expect(beginQueuedMessageEdit(host, failed.id)).toBe("started");
+      expect(updateQueuedMessageEdit(host, "Corrected file")).toBe(true);
+      const edit = expectDefined(activeQueuedMessageEdit(host), "failed input editor");
+      expect(
+        await handleSendChat(host, edit.draftText, {
+          attachmentsOverride: [...edit.attachments],
+          resumeQueuedMessageEditId: edit.id,
+        }),
+      ).toBe(true);
+      expect(activeQueuedMessageEdit(host)).toBeNull();
+    }
+    expect(owner.hasVolatile(host, failed.id)).toBe(false);
+    expect(owner.failedDraft(failed.id)).toBeUndefined();
+    const rows = stored();
+    const messages = action === "Discard" ? ["First file"] : ["First file", "Corrected file"];
+    expect(rows.map(({ text }) => text)).toEqual(messages);
+    const refs = rows.map((row) => expectDefined(row.attachmentPayload, "retained file").key);
+    expect(refs).not.toContain(original[0]);
+    const settleRetirement = () => Promise.all(removals.mock.results.map(({ value }) => value));
+    await settleRetirement();
+    expect(new Set(await keys())).toEqual(new Set(refs));
+    expect(wire()).toEqual([]);
+
+    waiting = false;
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    expect(wire().map(({ message, idempotencyKey }) => [message, idempotencyKey])).toEqual(
+      rows.map(({ text, sendRunId }) => [text, sendRunId]),
+    );
+    for (const [i, sent] of wire().entries()) {
+      expect(sent.attachments).toMatchObject([
+        {
+          fileName: attachments[i]!.fileName,
+          mimeType: attachments[i]!.mimeType,
+          content: dataUrls[i]!.split(",")[1],
+        },
+      ]);
+    }
+    expect(stored()).toEqual([]);
+    await settleRetirement();
+    expect(await keys()).toEqual([]);
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(host.chatAttachments).toEqual([newer]);
+    expect(getChatAttachmentDataUrl(newer)).toBe(dataUrls[1]);
+  },
+);
+
 it.for([
   ["Resume", "before"],
   ["Resume", "after"],
@@ -1585,6 +1706,11 @@ it.each([
   "evicted matching",
   "mounted keyboard recall",
   "evicted keyboard recall",
+  "returned before admission",
+  "returned before admission with failed write",
+  "returned before admission with retyped caption",
+  "returned before admission with replacement file",
+  "returned before admission with keyboard recall",
   "evicted newer",
   "new caption",
   "retyped caption",
@@ -1595,12 +1721,13 @@ it.each([
 ] as const)(
   "settles only the captured composer after a parked upload finishes offscreen: %s",
   async (outcome) => {
-    const recalled = outcome === "mounted keyboard recall" || outcome === "evicted keyboard recall";
-    const evicted = outcome.startsWith("evicted ");
+    const returnedEarly = outcome.startsWith("returned before admission");
+    const recalled = outcome.endsWith("keyboard recall");
+    const evicted = returnedEarly || outcome.startsWith("evicted ");
     const extraSessions = evicted ? ["agent:main:third", "agent:main:fourth"] : [];
     const { original, elsewhere, context, mountPage, visit, send } = mountedAdmissionFixture(
       extraSessions,
-      recalled,
+      recalled || returnedEarly,
     );
     const page = mountPage(original);
     const { state, pane } = await visit(page, original);
@@ -1632,18 +1759,23 @@ it.each([
         pane.querySelectorAll(".chat-attachments-preview .chat-attachment-thumb"),
       ).toHaveLength(1);
     });
-    const gate = holdPayloadWrite(outcome === "failed write");
+    const failedWrite = outcome.endsWith("failed write");
+    const gate = holdPayloadWrite(failedWrite);
     let sending: ReturnType<typeof state.handleSendChat>;
-    if (recalled) {
+    if (recalled || returnedEarly) {
       state.settings = { ...state.settings, chatFollowUpMode: "queue", chatSendShortcut: "enter" };
-      state.chatMessages = [{ role: "user", content: caption }];
+      if (recalled) {
+        state.chatMessages = [{ role: "user", content: caption }];
+      }
       const textarea = expectDefined(pane.composerElement, "composer textarea");
       const press = (key: string) =>
         textarea.dispatchEvent(
           new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
         );
-      textarea.setSelectionRange(0, 0);
-      expect(press("ArrowUp")).toBe(false);
+      if (recalled) {
+        textarea.setSelectionRange(0, 0);
+        expect(press("ArrowUp")).toBe(false);
+      }
       await vi.waitFor(() => {
         expect(textarea.value).toBe(caption);
         const primary = findPrimaryButton(pane);
@@ -1729,18 +1861,71 @@ it.each([
       });
       restoreWrite = () => spy.mockRestore();
     }
-    const admitted = !rejected && outcome !== "failed write" && outcome !== "account changed";
+    const coldReturn = returnedEarly && outcome !== "returned before admission";
+    if (coldReturn) {
+      const { UI_COMMAND_EVENT } = await import("../../components/panel-toggle-contract.ts");
+      const split = new CustomEvent(UI_COMMAND_EVENT, {
+        cancelable: true,
+        detail: { command: { kind: "split", direction: "right", sessionKey: original } },
+      });
+      expect(window.dispatchEvent(split)).toBe(false);
+    }
+    const early = returnedEarly ? await visit(page, original) : undefined;
+    if (early) {
+      expect(early.state).not.toBe(state);
+      expect(early.pane).not.toBe(pane);
+      const editor = expectDefined(early.pane.composerElement, "returned composer");
+      await vi.waitFor(() => {
+        expect(editor.value).toBe(originalDraft);
+        expect(early.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([bytes]);
+        if (coldReturn) {
+          expect(early.pane.paneId).not.toBe(pane.paneId);
+          expect(early.state.chatAttachments[0]?.id).not.toBe(file.id);
+        }
+      });
+      if (outcome === "returned before admission with retyped caption") {
+        for (const next of [revised, caption]) {
+          editor.value = next;
+          editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+          expect(early.state.chatMessage).toBe(next);
+        }
+      } else if (outcome === "returned before admission with replacement file") {
+        within(early.pane).getByRole("button", { name: "Remove brief.pdf" }).click();
+        const picker = expectDefined(
+          early.pane.querySelector<HTMLInputElement>("input.agent-chat__file-input"),
+          "file picker",
+        );
+        Object.defineProperty(picker, "files", {
+          configurable: true,
+          value: [new File(["%PDF-2.0\n"], "brief.pdf", { type: file.mimeType })],
+        });
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+        await vi.waitFor(() => {
+          expect(early.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+            "data:application/pdf;base64,JVBERi0yLjAK",
+          ]);
+        });
+      }
+    }
+    const admitted = !rejected && !failedWrite && outcome !== "account changed";
     try {
       gate.release.resolve();
       expect(await sending).toBe(admitted);
-      await vi.waitFor(() => expect(other.pane.composerElement?.value).toBe(caption));
+      if (early) {
+        expect(other.state.chatMessage).toBe(caption);
+      } else {
+        await vi.waitFor(() => expect(other.pane.composerElement?.value).toBe(caption));
+      }
       expect(other.state.chatAttachments).toEqual([otherFile]);
       expect(send).not.toHaveBeenCalled();
     } finally {
       restoreWrite?.();
       switched?.mockRestore();
     }
-    const cleared = outcome === "matching" || outcome === "evicted matching";
+    const cleared =
+      outcome === "matching" ||
+      outcome === "evicted matching" ||
+      outcome === "returned before admission";
     const consumedFile = cleared || recalled;
     const expectedText = cleared
       ? ""
@@ -1752,7 +1937,9 @@ it.each([
       const session = Object.values(readStoredOutboxStore(sessionStorage, bucket).sessions).find(
         (entry) => entry.queue?.some((item) => item.id === parked[0]),
       );
-      expect(session?.draft ?? "").toBe(expectedText);
+      if (admitted) {
+        expect(session?.draft ?? "").toBe(expectedText);
+      }
       if (recalled) {
         expect(session?.draftMentions).toEqual(mentions);
       }
@@ -1771,23 +1958,30 @@ it.each([
         }
       });
     }
-    const returned = await visit(page, original);
+    const returned = early ?? (await visit(page, original));
     await vi.waitFor(() => {
       expect(returned.pane.composerElement?.value).toBe(expectedText);
       expect(
         returned.pane.querySelectorAll(".chat-attachments-preview .chat-attachment-thumb"),
       ).toHaveLength(consumedFile ? 0 : 1);
     });
-    expect(returned.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
-      consumedFile ? [] : [outcome === "new file" ? newBytes : bytes],
-    );
+    const expectedFiles = consumedFile
+      ? []
+      : [
+          outcome === "new file"
+            ? newBytes
+            : outcome === "returned before admission with replacement file"
+              ? "data:application/pdf;base64,JVBERi0yLjAK"
+              : bytes,
+        ];
+    expect(returned.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expectedFiles);
     if (recalled) {
       expect(returned.state.chatMentions).toEqual(mentions);
     }
     const rows = listStoredChatOutboxes(returned.state).flatMap(({ queue }) => queue);
     expect(rows.map(({ id }) => id)).toEqual(admitted ? parked : []);
     if (!admitted) {
-      if (outcome === "failed write" || rejected) {
+      if (failedWrite || rejected) {
         expect(chatOutboxOwner(returned.state).allItems(returned.state)).toEqual([]);
         expect(parkedChatQueueRows(returned.state)).toBeUndefined();
       }
@@ -1826,7 +2020,7 @@ it.each([
     }
     expect(listStoredChatOutboxes(returned.state)).toEqual([]);
     expect(returned.pane.composerElement?.value).toBe(expectedText);
-    if (consumedFile) {
+    if (consumedFile || returnedEarly) {
       await vi.waitFor(async () => {
         const saved = await readDurableComposerDraft(scope);
         if (recalled) {
@@ -1834,8 +2028,11 @@ it.each([
             status: "found",
             draft: { text: originalDraft, mentions, attachments: [] },
           });
-        } else {
+        } else if (consumedFile) {
           expect(saved.status).toBe("not-found");
+        } else {
+          expect(saved.status === "found" && saved.draft.text).toBe(expectedText);
+          expect(saved.status === "found" && saved.draft.attachments.length).toBe(1);
         }
       });
       page.remove();
@@ -1845,7 +2042,7 @@ it.each([
       if (recalled) {
         expect(reloaded.state.chatMentions).toEqual(mentions);
       }
-      expect(reloaded.state.chatAttachments).toEqual([]);
+      expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expectedFiles);
       expect(reloaded.state.chatQueue).toEqual([]);
       expect(send).toHaveBeenCalledTimes(1);
     }

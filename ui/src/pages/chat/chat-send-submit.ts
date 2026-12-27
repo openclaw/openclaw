@@ -761,9 +761,18 @@ async function submitChat(
       );
     const submittedFileDraft = fromComposer && reservation && attachments;
     const original = submittedFileDraft ? host.captureComposerRecoveryOwner?.() : undefined;
-    const savedDraft = original && host.captureSubmittedDraft?.();
-    const matchingOwner = () => {
+    const savedDraft =
+      original && host.getComposerPersistence?.()?.captureSubmittedDraft(attachmentsToSend);
+    const restoredOwner = () =>
+      accountIsCurrent() ? original?.resolveOwner("restored") : undefined;
+    const matchingOwner = (includeRestored = false) => {
       const target = original ? original.resolveOwner() : host;
+      if (!target && includeRestored) {
+        const replacement = restoredOwner();
+        return savedDraft?.matchesRestored(replacement?.getComposerPersistence?.())
+          ? replacement
+          : undefined;
+      }
       return target &&
         target.canRestoreComposer?.() !== false &&
         accountIsCurrent() &&
@@ -777,7 +786,7 @@ async function submitChat(
       reservation.isParked = isParked;
       reservation.parkable ||= directRun;
       if (attachments && !earlier) {
-        reservation.displaced = () => !matchingOwner();
+        reservation.displaced = () => !matchingOwner(true);
       }
       reservation.discard = () => {
         if (isParked()) {
@@ -824,7 +833,7 @@ async function submitChat(
       const composerWithInput =
         !stopped &&
         (submittedFileDraft && !composer && (!foreground() || isParked())
-          ? matchingOwner()
+          ? matchingOwner(true)
           : accountIsCurrent() &&
             !isParked() &&
             (composer
@@ -943,10 +952,10 @@ async function submitChat(
             previousGoalDraftMode,
           };
         } else if (original && !original.resolveOwner() && accountIsCurrent()) {
-          clearingStored = savedDraft?.clearStored({
-            replyTarget: Boolean(replyTarget),
-            keepReferences: keepsReference,
-          });
+          clearingStored = savedDraft?.clearStored(
+            { replyTarget: Boolean(replyTarget), keepReferences: keepsReference },
+            () => restoredOwner()?.getComposerPersistence?.(),
+          );
         }
       }
       if (clearingStored) {

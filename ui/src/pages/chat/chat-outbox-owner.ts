@@ -585,6 +585,9 @@ class ChatOutboxGatewayOwner {
         this.replaceStage(current, volatile.item);
         volatile.owner = host;
       } else {
+        if (volatile.draft && this.staged.get(current)?.active) {
+          retireOutboxPayload(current);
+        }
         this.replaceStage(current);
         this.volatile.delete(id);
       }
