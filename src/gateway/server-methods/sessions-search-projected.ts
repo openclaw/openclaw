@@ -8,6 +8,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../../agents/agent-scope-config.js";
 import { captureLifecycleDatabaseScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { takeSessionSpreadSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import { transcriptSearchLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionStoreTarget } from "../../config/sessions/targets.js";
@@ -158,7 +159,7 @@ export async function searchProjectedSessionTranscripts(params: {
         continue;
       }
       const hits = matchingHits(current, pages);
-      const matches = hits.slice(0, limit);
+      const matches = takeSessionSpreadSearchHits(hits, limit, ({ row }) => row);
       const matchedRows = new Set(matches.map(({ row }) => row));
       type HitRow = (typeof matches)[number]["row"];
       const untitledByStore = new Map<SessionStoreTarget, HitRow[]>();
