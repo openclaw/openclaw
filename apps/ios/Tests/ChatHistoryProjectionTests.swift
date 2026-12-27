@@ -493,7 +493,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
           {"role":"user","content":"Check the trail map.","__openclaw":{"runId":"r",
            "senderIdentity":{"type":"profile","id":"alex"},"senderName":"Alex"}},
           {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
-           "__openclaw":{"runId":"r"},"content":[
+           "__openclaw":{"id":"narration","runId":"r"},"content":[
             {"type":"text","text":"I’ll stop the watcher first."},
             {"type":"thinking","thinking":"The map may be stale."},
             {"type":"toolCall","id":"stop","name":"process","arguments":{"action":"kill","sessionId":"sample"}},
@@ -520,7 +520,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
             {"type":"toolCall","id":"card","name":"progress_card","arguments":{"markdown":"Checked"}}]},
           {"role":"toolResult","toolCallId":"card","toolName":"progress_card","content":"Saved",
            "__openclaw":{"runId":"r"}},
-          {"role":"user","content":"Is it ready?","__openclaw":{"runId":"next",
+          {"role":"user","content":"Is it ready?","__openclaw":{"runId":"next","replyToId":"narration",
+           "replyToPreview":{"text":"I’ll stop the watcher first.","senderLabel":"Assistant"},
            "senderIdentity":{"type":"profile","id":"blair"},"senderName":"Blair"}}
         ]
         """#.utf8))
@@ -534,6 +535,10 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(
             transcript.replyLines[narration.presentationID],
             ChatReplyLine(name: "Alex", targetID: transcript.rows.first?.workMessage?.presentationID))
+        let question = try XCTUnwrap(transcript.rows.last?.workMessage)
+        let original = try XCTUnwrap(transcript.replyLines[question.presentationID]?.targetID)
+        XCTAssertEqual(
+            ChatReplyAttribution.displayedRow(for: original, in: transcript.rows), narration.presentationID)
         guard case let .completedWork(work)? = transcript.rows.dropFirst(2).first else {
             return XCTFail("Expected one activity group after the narration")
         }

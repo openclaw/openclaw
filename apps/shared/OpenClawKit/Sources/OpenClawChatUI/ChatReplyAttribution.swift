@@ -70,6 +70,12 @@ enum ChatReplyAttribution {
         return lines
     }
 
+    /// The row that now shows a message's text; a message split around its tool calls has several rows.
+    static func displayedRow(for messageID: UUID, in rows: [ChatTranscriptRow]) -> UUID {
+        rows.lazy.compactMap(\.workMessage)
+            .first { $0.id == messageID && ChatMessageVisibleText.hasVisibleText(in: $0) }?.presentationID ?? messageID
+    }
+
     private static func explicitLine(
         for message: OpenClawChatMessage,
         original: OpenClawChatMessage?) -> ChatReplyLine?
