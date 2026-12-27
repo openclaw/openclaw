@@ -50,10 +50,14 @@ export function supportsBedrockNativeMaxEffort(
 export function resolveBedrockNativeThinkingLevelMap(
   modelId: string,
   params?: Record<string, unknown>,
+  reasoning?: boolean,
 ): ProviderRuntimeModel["thinkingLevelMap"] | undefined {
   const modelRef = { id: modelId, params };
   if (isAmazonErgoModel(modelRef)) {
     return { off: null, minimal: null, xhigh: "xhigh", max: "max" };
+  }
+  if (reasoning && resolveOpenAiGptConverseModel(modelId, params)) {
+    return { xhigh: "xhigh", max: "max" };
   }
   if (resolveClaudeFable5ModelIdentity(modelRef) || resolveClaudeMythos5ModelIdentity(modelRef)) {
     return { off: "low", minimal: "low", xhigh: "xhigh", max: "max" };
@@ -67,7 +71,7 @@ export function resolveBedrockNativeThinkingLevelMap(
   return resolveClaudeNativeThinkingLevelMap(modelRef);
 }
 
-const ergoLevels = [
+const nativeEffortLevels = [
   { id: "low" },
   { id: "medium" },
   { id: "high" },
@@ -75,12 +79,53 @@ const ergoLevels = [
   { id: "max" },
 ] as const;
 
+const openAiGptOffEfforts = new Map<string, "low" | "none">([
+  ["openai.gpt-5.6-sol", "none"],
+  ["openai.gpt-6-luna", "none"],
+  ["openai.gpt-6-sol", "none"],
+  ["openai.gpt-6.1-sol", "low"],
+  ["openai.gpt-6.2-sol", "low"],
+]);
+
+function resolveOpenAiGptConverseModel(modelId: string, params?: Record<string, unknown>) {
+  const canonical = params?.canonicalModelId;
+  const id = (typeof canonical === "string" ? canonical : modelId)
+    .trim()
+    .toLowerCase()
+    .split("/")
+    .at(-1)
+    ?.replace(/^(?:us|us-gov|eu|apac|jp|au|ca|in|global)\./, "")
+    .replace(/-v\d+:\d+$/, "");
+  return id ? openAiGptOffEfforts.get(id) : undefined;
+}
+
+export function resolveBedrockGptEffort(
+  model: Pick<ProviderRuntimeModel, "id" | "params" | "reasoning">,
+  level?: string,
+): string | undefined {
+  const offEffort = model.reasoning
+    ? resolveOpenAiGptConverseModel(model.id, model.params)
+    : undefined;
+  if (!offEffort) {
+    return undefined;
+  }
+  if (level === "off") {
+    return offEffort;
+  }
+  if (level === "minimal") {
+    return "low";
+  }
+  return nativeEffortLevels.find(({ id }) => id === level)?.id;
+}
+
 export function resolveBedrockThinkingProfile(
   ctx: ProviderDefaultThinkingPolicyContext,
 ): ProviderThinkingProfile {
   const { modelId, params } = ctx;
   if (isAmazonErgoModel({ id: modelId, params })) {
-    const requested = ergoLevels.find(({ id }) => id === ctx.modelProfileDefaultThinkingLevel)?.id;
+    const requested = nativeEffortLevels.find(
+      ({ id }) => id === ctx.modelProfileDefaultThinkingLevel,
+    )?.id;
     // Keep the catalog's existing omission rule when a custom ladder removes the
     // requested effort. Reintroducing it as a request would change admission.
     const admitted =
@@ -94,11 +139,18 @@ export function resolveBedrockThinkingProfile(
       // cannot use its backing's effort until model normalization enables reasoning.
       (ctx.reasoning === true || isAmazonErgoModel({ id: modelId }));
     return {
-      levels: ergoLevels,
+      levels: nativeEffortLevels,
       defaultLevel: AMAZON_BEDROCK_ERGO_DEFAULT_THINKING_LEVEL,
       ...(admitted ? { requestedDefaultLevel: requested } : {}),
       preserveWhenCatalogReasoningFalse: true,
     };
+  }
+  if (
+    ctx.reasoning !== false &&
+    (ctx.api == null || ctx.api === "bedrock-converse-stream") &&
+    resolveOpenAiGptConverseModel(modelId, params)
+  ) {
+    return { levels: [{ id: "off" }, { id: "minimal" }, ...nativeEffortLevels] };
   }
   return resolveClaudeThinkingProfile(modelId.trim(), params, { includeNativeMax: true });
 }

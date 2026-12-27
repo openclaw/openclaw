@@ -299,7 +299,11 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
     },
     resolveConfigApiKey: ({ env }) => resolveAwsSdkEnvVarName(env),
     normalizeResolvedModel: ({ modelId, model }) => {
-      const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(modelId, model.params);
+      const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(
+        modelId,
+        model.params,
+        model.reasoning,
+      );
       if (!thinkingLevelMap) {
         return undefined;
       }
