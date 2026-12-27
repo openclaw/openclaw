@@ -234,7 +234,7 @@ describe("remote sandbox fs bridge", () => {
           expectedPolicyPath: admitted,
         }),
       ).rejects.toThrow();
-      fixture.calls.splice(0, fixture.calls.length);
+      fixture.calls.splice(0);
       await expect(
         copyFile!({
           sourcePath: "aliasdir/from.txt",
