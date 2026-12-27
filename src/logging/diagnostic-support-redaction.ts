@@ -30,7 +30,7 @@ const PRIVATE_MAP_SUPPORT_FIELD_RE =
 const CHANNEL_PRIVATE_MAP_RE =
   /^(?:aliases|channelRules|channels|clubRules|direct|dms|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
 const CHANNEL_PRIVATE_FIELD_RE =
-  /^(?:account|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|nick|ownerShip|reactionAllowlist|realname|sessionFilter|ship|slug|to|users)$/u;
+  /^(?:account|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|nick|ownerShip|reactionAllowlist|realname|sessionFilter|ship|slug|to|users)$/u;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const SENSITIVE_COMMAND_ARG_RE =

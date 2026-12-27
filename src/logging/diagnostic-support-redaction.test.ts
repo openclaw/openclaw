@@ -413,6 +413,7 @@ describe("diagnostic support redaction", () => {
         channels: {
           discord: { voice: { tts: { providers } }, mentionPatterns: { allowIn: ["lobby"] } },
           signal: { accountUuid: "synthetic-uuid" },
+          matrix: { autoJoinAllowlist: ["#lobby:example.org"] },
           irc: { accounts: { chat: { host: "irc.example.org" } } },
           "nextcloud-talk": { apiUser: "alice" },
         },
@@ -427,6 +428,7 @@ describe("diagnostic support redaction", () => {
           mentionPatterns: { allowIn: { redacted: true, count: 1 } },
         },
         signal: { accountUuid: "<redacted>" },
+        matrix: { autoJoinAllowlist: { redacted: true, count: 1 } },
         irc: { accounts: { "<identifier#1>": "<redacted>" } },
         "nextcloud-talk": { apiUser: "<redacted>" },
       },
