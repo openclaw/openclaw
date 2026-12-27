@@ -695,12 +695,11 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             return;
           }
           const command = resolveOpenPathCommand(workspaceRoot);
+          await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, options.client);
+          assertCurrent();
           try {
-            assertCurrent();
-            await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, options.client);
-            assertCurrent();
             await execOpenPath(command);
-            assertCurrent();
+            assertSourceCurrent();
             respond(true, { ok: true, path: workspaceRoot });
           } catch (error) {
             const errorMessage = formatOpenPathError(error);

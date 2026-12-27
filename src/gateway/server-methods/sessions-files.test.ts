@@ -458,6 +458,17 @@ describe("sessions.files RPC handlers", () => {
     });
   });
 
+  it("refuses workspace reveal when the admitted request loses access before opening", async () => {
+    await expect(
+      files.request("reveal", {}, undefined, {
+        sessionMutationCommitGuard: () => {
+          throw sessionMutationForbiddenError("Request lost access");
+        },
+      }),
+    ).rejects.toMatchObject({ error: { code: "FORBIDDEN", message: "Request lost access" } });
+    expect(hoisted.execOpenPath).not.toHaveBeenCalled();
+  });
+
   it("prefers the spawned workspace root over a nested spawned cwd", async () => {
     writeWorkspace("packages/app/src/readme.md", "# Nested read me\n");
     writeWorkspace("packages/shared/config.ts", "export const shared = true;\n");
