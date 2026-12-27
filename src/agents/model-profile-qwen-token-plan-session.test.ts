@@ -469,6 +469,7 @@ it("validates edits to a shared thinking object like edits to a deep copy", asyn
 
 it("leaves unrelated getters unread until a copied request is serialized", async () => {
   let reads = 0;
+  let templateReads = 0;
   const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const sent = await send((body) => {
     assert(body && typeof body === "object");
@@ -477,10 +478,18 @@ it("leaves unrelated getters unread until a copied request is serialized", async
       get note() {
         return String(++reads);
       },
+      get chat_template_kwargs() {
+        return { version: ++templateReads };
+      },
     };
   });
-  expect(sent).toMatchObject({ note: "1", reasoning_effort: null });
+  expect(sent).toMatchObject({
+    note: "1",
+    chat_template_kwargs: { version: 1 },
+    reasoning_effort: null,
+  });
   expect(reads).toBe(1);
+  expect(templateReads).toBe(1);
 });
 
 it.each([

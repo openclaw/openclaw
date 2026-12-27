@@ -72,14 +72,16 @@ function captureCopiedEdits(
   thinking: WeakMap<object, object> | undefined,
 ) {
   const configured = asOptionalRecord(body.chat_template_kwargs) ?? template;
-  const input = asOptionalRecord(merged.chat_template_kwargs);
-  const returnedThinking = asOptionalRecord(merged.thinking);
-  const returnedReasoning = asOptionalRecord(merged.reasoning);
+  const configuredReasoning = asOptionalRecord(body.reasoning);
+  // Unconfigured fields belong to the hook. Even reading one can run a getter.
+  const input = configured && asOptionalRecord(merged.chat_template_kwargs);
+  const returnedThinking = thinking && asOptionalRecord(merged.thinking);
+  const returnedReasoning = configuredReasoning && asOptionalRecord(merged.reasoning);
 
   // Capture the returned fields before reapplying extra_body. Prepare their
   // detached edits once, before a provider validates the merged request.
   return () => {
-    const issued = asOptionalRecord(original.thinking);
+    const issued = returnedThinking && asOptionalRecord(original.thinking);
     const saved = issued && thinking?.get(issued);
     if (
       thinking &&
@@ -97,8 +99,7 @@ function captureCopiedEdits(
       thinking.set(edited, saved);
       merged.thinking = edited;
     }
-    const reasoning = asOptionalRecord(original.reasoning);
-    const configuredReasoning = asOptionalRecord(body.reasoning);
+    const reasoning = returnedReasoning && asOptionalRecord(original.reasoning);
     if (
       reasoning &&
       configuredReasoning &&
@@ -109,9 +110,12 @@ function captureCopiedEdits(
     ) {
       merged.reasoning = { ...reasoning, ...reasoningResponseOptions(returnedReasoning) };
     }
+    if (!configured || !input) {
+      return;
+    }
     const prior = asOptionalRecord(original.chat_template_kwargs);
     const mergedTemplate = asOptionalRecord(merged.chat_template_kwargs);
-    if (configured && input && prior && mergedTemplate && input !== prior) {
+    if (prior && mergedTemplate && input !== prior) {
       // The configured option wins on replacement. A clone has no usable
       // identity, so it must keep all configured keys to carry nested edits.
       const edited = { ...mergedTemplate };
