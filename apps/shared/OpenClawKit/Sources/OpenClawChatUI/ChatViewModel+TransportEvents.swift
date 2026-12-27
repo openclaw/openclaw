@@ -1169,9 +1169,9 @@ extension OpenClawChatViewModel {
                 markdown: explanation?.isEmpty == false ? explanation : nil,
                 steps: steps))
         case "item":
-            Self.applyActivityItem(evt, to: &self.turnToolCallsById)
+            self.updateTurnToolCalls { Self.applyActivityItem(evt, to: &$0) }
         case "tool":
-            self.applyToolEvent(evt, to: &self.turnToolCallsById)
+            self.updateTurnToolCalls { self.applyToolEvent(evt, to: &$0) }
         default:
             break
         }

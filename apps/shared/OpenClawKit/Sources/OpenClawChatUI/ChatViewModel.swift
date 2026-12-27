@@ -1400,7 +1400,7 @@ extension OpenClawChatViewModel {
                 self.sessions = self.applyingLocalUnreadOverrides(to: organized)
             }
             let parent = self.currentSessionEntry() ?? self.retainedActiveSession
-            self.activityChildren.observe(
+            self.observeActivityChildren(
                 page: organized,
                 parentKey: parent?.key ?? self.sessionKey,
                 advertised: parent?.childSessions ?? [])
