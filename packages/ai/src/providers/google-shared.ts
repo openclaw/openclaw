@@ -98,6 +98,10 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
         await googleIterator.return?.();
       },
     });
+    if (options?.signal?.aborted) {
+      await googleIterator.return?.();
+      throw transportAbortError(options.signal);
+    }
     await consumeGoogleGenerateContentStream({
       chunks: { [Symbol.asyncIterator]: () => googleIterator },
       model,

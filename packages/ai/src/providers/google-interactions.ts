@@ -19,10 +19,12 @@ import { parseJsonPreservingUnsafeIntegers } from "../transports/json-unsafe-int
 import {
   awaitProviderLifecycleCallback,
   failTransportStream,
+  iterateModelStream,
   iterateSseFrames,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
   parseTerminalToolCallArguments,
+  throwIfModelStreamAborted,
   transportAbortError,
 } from "../transports/transport-stream-shared.js";
 import { readProviderErrorSnippet, streamFragmentError } from "../transports/transport-utils.js";
@@ -288,6 +290,7 @@ export const streamGoogleInteractions: StreamFunction<
         options,
         cancelStream: () => reader?.cancel(),
       });
+      throwIfModelStreamAborted(options?.signal);
       stream.push({ type: "start", partial: output });
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
       let currentBlockIndex = -1;
@@ -431,7 +434,11 @@ export const streamGoogleInteractions: StreamFunction<
       let ambiguousInteraction = false;
       let creationModel: ReturnType<typeof readInteractionModelObservation>;
       let completionModel: ReturnType<typeof readInteractionModelObservation>;
-      for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
+      for await (const { frame, terminated } of iterateModelStream(
+        iterateSseFrames(reader.read.bind(reader)),
+        options?.signal,
+      )) {
+        throwIfModelStreamAborted(options?.signal);
         // Preserve the existing newline-terminated final event at EOF.
         if (!terminated && !/[\r\n]$/.test(frame)) {
           continue;
@@ -630,6 +637,8 @@ export const streamGoogleInteractions: StreamFunction<
           }
         }
       }
+
+      throwIfModelStreamAborted(options?.signal);
 
       endCurrentBlock();
 

@@ -426,6 +426,7 @@ type GoogleSseAttempt =
   | {
       type: "ready";
       chunks: AsyncGenerator<GoogleSseChunk>;
+      [Symbol.asyncDispose](): Promise<void>;
     }
   | { type: "timeout" };
 
@@ -482,14 +483,12 @@ async function openGoogleSseAttempt(params: {
     return {
       type: "ready",
       chunks: (async function* () {
-        try {
-          yield* prefetched;
-          yield* chunks;
-        } finally {
-          // A blocked prefetched prompt can end consumption before delegation begins.
-          await chunks.return(undefined);
-        }
+        yield* prefetched;
+        yield* chunks;
       })(),
+      async [Symbol.asyncDispose]() {
+        await chunks.return(undefined);
+      },
     };
   } catch (error) {
     attemptSignal?.clearDeadline();
@@ -649,7 +648,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           kind === "google-generative-ai"
             ? collectGoogleTransportApiKeys(model, options, apiKey)
             : [];
-        const sse =
+        await using sse =
           apiKeys.length > 0
             ? await executeWithApiKeyRotation({
                 provider: model.provider,

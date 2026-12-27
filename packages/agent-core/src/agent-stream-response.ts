@@ -410,6 +410,9 @@ export async function streamAgentResponse(
         for await (const event of response) {
           switch (event.type) {
             case "start": {
+              if (signal?.aborted) {
+                continue;
+              }
               const message = event.partial;
               partialMessage = message;
               partialIndex = context.messages.length;
@@ -427,6 +430,9 @@ export async function streamAgentResponse(
             case "toolcall_start":
             case "toolcall_delta":
             case "toolcall_end":
+              if (signal?.aborted) {
+                continue;
+              }
               if (partialMessage) {
                 // Deltas, not the shared snapshot, give the repetition guard its offsets.
                 const delta =
@@ -482,6 +488,9 @@ export async function streamAgentResponse(
                   partialIndex = context.messages.length;
                   context.messages.push(fragment);
                   await emit({ type: "message_start", message: { ...fragment } });
+                  if (signal?.aborted) {
+                    continue;
+                  }
                 } else {
                   context.messages[partialIndex] = fragment;
                 }
