@@ -122,6 +122,9 @@ export async function reconcileGatewayServiceDefinition(params: {
           env: definitionEnv,
           command,
           expectedCommand: params.expectedCommand,
+          ...(params.expectedCommand.environment
+            ? { expectedDurableEnvironment: params.expectedCommand.environment }
+            : {}),
         });
         assertCurrent();
         preservePolicy = [];

@@ -17,7 +17,10 @@ import {
   resolveServiceEntrypoint,
   type GatewayServiceLayoutSummary,
 } from "../daemon/service-layout.js";
-import { normalizeServiceEnvKey } from "../daemon/service-managed-env.js";
+import {
+  normalizeServiceEnvKey,
+  readManagedServiceEnvKeysFromEnvironment,
+} from "../daemon/service-managed-env.js";
 import {
   hasGatewayServiceEnvironmentOverride,
   hasGatewayServiceLauncherOverride,
@@ -133,17 +136,72 @@ export function formatGatewayServiceRepairPreview(params: {
         ? [
             `Shutdown budget (${finding.key}): ${String(finding.current)} -> ${String(finding.expected)}`,
           ]
-        : [],
+        : finding.kind === "outdated" && finding.key === "Environment.MALLOC_ARENA_MAX"
+          ? [`MALLOC_ARENA_MAX: ${finding.current ?? "not set"} -> ${String(finding.expected)}`]
+          : [],
     ),
     ...unresolvedFindings.map((finding) => `Will remain: ${finding.message} ${finding.fixHint}`),
   ].join("\n");
   return { preview, unresolvedFindings };
 }
 
+export function applyServiceAuditToInstallPlan(
+  plan: GatewayInstallPlan,
+  audit: Pick<ServiceConfigAudit, "preserveMissingMallocArenaMax">,
+): GatewayInstallPlan {
+  if (!audit.preserveMissingMallocArenaMax) {
+    return plan;
+  }
+  const managedKeys = readManagedServiceEnvKeysFromEnvironment(plan.environment);
+  const hasManagedMallocArenaMax = managedKeys.has("MALLOC_ARENA_MAX");
+  if (
+    !Object.hasOwn(plan.environment, "MALLOC_ARENA_MAX") &&
+    !Object.hasOwn(plan.environmentValueSources ?? {}, "MALLOC_ARENA_MAX") &&
+    !hasManagedMallocArenaMax
+  ) {
+    return plan;
+  }
+  const { MALLOC_ARENA_MAX: _omitted, ...environment } = plan.environment;
+  let removedManagedEnvKeysVar = false;
+  if (hasManagedMallocArenaMax) {
+    managedKeys.delete("MALLOC_ARENA_MAX");
+    const nextManagedKeys = [...managedKeys].toSorted().join(",");
+    for (const rawKey of Object.keys(environment)) {
+      if (normalizeServiceEnvKey(rawKey) === "OPENCLAW_SERVICE_MANAGED_ENV_KEYS") {
+        if (nextManagedKeys) {
+          environment[rawKey] = nextManagedKeys;
+        } else {
+          delete environment[rawKey];
+          removedManagedEnvKeysVar = true;
+        }
+      }
+    }
+  }
+  if (!plan.environmentValueSources) {
+    return { ...plan, environment };
+  }
+  const { MALLOC_ARENA_MAX: _omittedSource, ...environmentValueSources } =
+    plan.environmentValueSources;
+  if (removedManagedEnvKeysVar) {
+    for (const rawKey of Object.keys(environmentValueSources)) {
+      if (normalizeServiceEnvKey(rawKey) === "OPENCLAW_SERVICE_MANAGED_ENV_KEYS") {
+        delete environmentValueSources[rawKey];
+      }
+    }
+  }
+  const { environmentValueSources: _allSources, ...rest } = plan;
+  return {
+    ...rest,
+    environment,
+    ...(Object.keys(environmentValueSources).length > 0 ? { environmentValueSources } : {}),
+  };
+}
+
 export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
   const definitionError = reportableDefinitionError(audit);
   const messages = [
     ...(audit.definitionDrift ?? []).map((fact) => fact.message),
+    ...(audit.definitionNotes ?? []),
     ...(definitionError ? [definitionError] : []),
   ];
   if (messages.length > 0) {
@@ -154,8 +212,14 @@ export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
 export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): boolean {
   return (
     !audit.definitionDriftError &&
-    !audit.definitionDrift?.length &&
-    audit.issues.every((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayEntrypointMismatch)
+    (audit.definitionDrift ?? []).every(
+      (finding) => finding.kind === "outdated" && finding.key === "Environment.MALLOC_ARENA_MAX",
+    ) &&
+    audit.issues.every(
+      (issue) =>
+        issue.code === SERVICE_AUDIT_CODES.gatewayEntrypointMismatch ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+    )
   );
 }
 
@@ -163,15 +227,28 @@ export function hasRepairableServiceDefinitionDrift(audit: ServiceConfigAudit): 
   const hostBlocksDelegation = audit.issues.some(
     (issue) => issue.code === SERVICE_AUDIT_CODES.systemdExecDelegation && issue.repair === "host",
   );
-  return (
-    !audit.definitionDriftError &&
-    audit.definitionDrift?.some(
-      (finding) =>
-        finding.kind === "outdated" &&
-        !(hostBlocksDelegation && finding.key.startsWith("Service.Delegate")),
-    ) === true &&
-    !audit.definitionDrift.some((finding) => finding.kind === "unknown-edit")
+  if (
+    audit.definitionDriftError ||
+    !audit.definitionDrift ||
+    audit.definitionDrift.some((finding) => finding.kind === "unknown-edit")
+  ) {
+    return false;
+  }
+  const repairableOutdated = audit.definitionDrift.filter(
+    (finding) =>
+      finding.kind === "outdated" &&
+      !(hostBlocksDelegation && finding.key.startsWith("Service.Delegate")),
   );
+  if (repairableOutdated.length === 0) {
+    return false;
+  }
+  if (
+    repairableOutdated.every((finding) => finding.key === "Environment.MALLOC_ARENA_MAX") &&
+    !isServiceDefinitionOnlyRepair(audit)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boolean {
@@ -183,9 +260,41 @@ export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boo
   );
 }
 
+export function isAdvisoryMallocArenaMaxWarning(
+  audit: ServiceConfigAudit,
+  layouts?: {
+    serviceLayout?: Pick<GatewayServiceLayoutSummary, "entrypointSourceCheckout">;
+    expectedLayout?: Pick<
+      GatewayServiceLayoutSummary,
+      "entrypointSourceCheckout" | "packageRootReal"
+    >;
+  },
+): boolean {
+  const hasOnlyAllocatorIssues =
+    audit.issues.length > 0 &&
+    audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing) &&
+    audit.issues.every(
+      (issue) =>
+        issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayRuntimeProbeFailed,
+    );
+  if (!hasOnlyAllocatorIssues) {
+    return false;
+  }
+  return (
+    audit.definitionDriftError !== undefined ||
+    audit.definitionDrift?.some((finding) => finding.kind === "unknown-edit") === true ||
+    audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayRuntimeProbeFailed) ||
+    layouts?.expectedLayout?.entrypointSourceCheckout === true ||
+    layouts?.serviceLayout?.entrypointSourceCheckout === true ||
+    (layouts !== undefined && !layouts.expectedLayout?.packageRootReal)
+  );
+}
+
 export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolean {
   const policyCodes: ReadonlySet<string> = new Set([
     SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
+    SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
     SERVICE_AUDIT_CODES.systemdAfterNetworkOnline,
     SERVICE_AUDIT_CODES.systemdWantsNetworkOnline,
     SERVICE_AUDIT_CODES.systemdRestartSec,
@@ -198,7 +307,7 @@ export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolea
     "launchd-stop-timeout",
     "launchd-env-wrapper-outdated",
   ]);
-  return audit.issues.every((issue) => policyCodes.has(issue.code));
+  return audit.issues.every((issue) => issue.repair === "host" || policyCodes.has(issue.code));
 }
 
 export async function canRepairRuntime(
@@ -216,6 +325,7 @@ export async function canRepairRuntime(
     SERVICE_AUDIT_CODES.gatewayPathMissing,
     SERVICE_AUDIT_CODES.gatewayPathMissingDirs,
     SERVICE_AUDIT_CODES.gatewayPathNonMinimal,
+    SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
   ]);
   return (
     !layout?.entrypointSourceCheckout &&

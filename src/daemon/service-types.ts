@@ -278,17 +278,27 @@ export function formatServiceDefinitionRefusal(
   return `${code}: [${reason}] The ${artifact}${location} ${SERVICE_DEFINITION_REASONS[reason]}`;
 }
 
+export type GatewayServiceMallocArenaMaxUnset = "any" | string[];
+
 export type GatewayServiceCommandSnapshot = {
   programArguments: string[];
   workingDirectory?: string;
   environment?: Record<string, string>;
   environmentValueSources?: Record<string, GatewayServiceEnvironmentValueSource>;
+  mallocArenaMaxUnset?: GatewayServiceMallocArenaMaxUnset;
   stateIdentityUnverified?: true;
 };
 
 export type GatewayServiceManagedOverrides = {
   launcher?: "command" | "working-directory";
-  environment?: true | { keys?: string[]; resetInline?: true; resetFiles?: true };
+  environment?:
+    | true
+    | {
+        keys?: string[];
+        unsetOnlyKeys?: string[];
+        resetInline?: true;
+        resetFiles?: true;
+      };
 };
 
 export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {

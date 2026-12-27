@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { formatCliCommand } from "../cli/command-format.js";
 import { resolveInlineCommandMatch } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
@@ -20,7 +21,9 @@ import { auditScheduledTaskDefinition } from "./service-audit-schtasks.js";
 import {
   auditSystemdUnit,
   isUnmanagedSystemdDefinition,
+  readInheritedSystemdMallocArenaMaxState,
   SYSTEMD_SERVICE_AUDIT_CODES,
+  type SystemdInheritedMallocArenaMaxState,
 } from "./service-audit-systemd.js";
 import type {
   GatewayServiceCommand,
@@ -43,6 +46,7 @@ import {
 } from "./service-managed-env.js";
 import { isNonMinimalServicePathEntry, normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
+import { isMallocArenaMaxUnset } from "./systemd-environment-files.js";
 
 export type {
   GatewayServiceCommand,
@@ -57,7 +61,9 @@ export type ServiceConfigAudit = {
   runtimeNote?: string;
   definitionDrift?: ServiceDefinitionDrift[];
   definitionDriftError?: string;
+  definitionNotes?: string[];
   definitionUnmanaged?: true;
+  preserveMissingMallocArenaMax?: true;
 };
 
 export function reportableDefinitionError(audit: ServiceConfigAudit): string | undefined {
@@ -79,6 +85,7 @@ export const SERVICE_AUDIT_CODES = {
   gatewayManagedEnvEmbedded: "gateway-managed-env-embedded",
   gatewayPortMismatch: "gateway-port-mismatch",
   gatewayEgressProxyEnvEmbedded: "gateway-egress-proxy-env-embedded",
+  gatewayMallocArenaMaxMissing: "gateway-malloc-arena-max-missing",
   gatewayProxyEnvEmbedded: "gateway-proxy-env-embedded",
   gatewayTokenMismatch: "gateway-token-mismatch",
   gatewayTokenDrift: "gateway-token-drift",
@@ -411,11 +418,83 @@ export function checkManagedServiceEnvDrift(params: {
       };
 }
 
+function hasOperatorMallocArenaMaxReset(
+  command: GatewayServiceCommand,
+  expectedValue: string,
+): boolean {
+  const managedEnvironment = command?.managedDefinition?.environment;
+  if (managedEnvironment && Object.hasOwn(managedEnvironment, "MALLOC_ARENA_MAX")) {
+    return true;
+  }
+  if (isMallocArenaMaxUnset(command?.mallocArenaMaxUnset, expectedValue)) {
+    return true;
+  }
+  const overrides = command?.managedOverrides?.environment;
+  if (overrides === true) {
+    return true;
+  }
+  if (!overrides) {
+    return false;
+  }
+  if (overrides.resetInline) {
+    return true;
+  }
+  return Boolean(
+    overrides.keys?.includes("MALLOC_ARENA_MAX") &&
+    !overrides.unsetOnlyKeys?.includes("MALLOC_ARENA_MAX"),
+  );
+}
+
+function isRepairableEnvironmentDriftKey(
+  key: string,
+  issues: readonly ServiceConfigIssue[],
+): boolean {
+  if (!key.startsWith("Environment.")) {
+    return false;
+  }
+  const envKey = key.slice("Environment.".length);
+  return issues.some((issue) => {
+    if (
+      envKey === "PATH" &&
+      (issue.code === SERVICE_AUDIT_CODES.gatewayPathMissing ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayPathMissingDirs ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayPathNonMinimal)
+    ) {
+      return true;
+    }
+    if (
+      envKey === "OPENCLAW_GATEWAY_TOKEN" &&
+      (issue.code === SERVICE_AUDIT_CODES.gatewayTokenEmbedded ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayTokenMismatch)
+    ) {
+      return true;
+    }
+    if (
+      envKey === "OPENCLAW_GATEWAY_PASSWORD" &&
+      issue.code === SERVICE_AUDIT_CODES.gatewayPasswordEmbedded
+    ) {
+      return true;
+    }
+    return (
+      (issue.code === SERVICE_AUDIT_CODES.gatewayProxyEnvEmbedded ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayManagedEnvEmbedded ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded) &&
+      issue.environmentKeys?.some(
+        (candidate) =>
+          candidate === envKey ||
+          (issue.code === SERVICE_AUDIT_CODES.gatewayManagedEnvEmbedded &&
+            normalizeServiceEnvKey(candidate) === normalizeServiceEnvKey(envKey)),
+      ) === true
+    );
+  });
+}
+
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
   windowsTaskAutoStartSuspended?: boolean;
   expectedCommand?: GatewayServiceExpectedCommand;
+  plannedCommand?: GatewayServiceExpectedCommand;
   platform?: NodeJS.Platform;
   expectedGatewayToken?: string;
   expectedManagedServiceEnvKeys?: Iterable<string>;
@@ -426,8 +505,10 @@ export async function auditGatewayServiceConfig(params: {
 }): Promise<ServiceConfigAudit> {
   const issues: ServiceConfigIssue[] = [];
   const definitionDrift: ServiceDefinitionDrift[] = [];
+  const definitionNotes: string[] = [];
   let definitionDriftError: string | undefined;
   let definitionUnmanaged = false;
+  let preserveMissingMallocArenaMax = false;
   const platform = params.platform ?? process.platform;
   if (params.expectedCommand) {
     auditGatewayInstallPreservation(
@@ -504,6 +585,54 @@ export async function auditGatewayServiceConfig(params: {
   }
 
   if (platform === "linux") {
+    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
+    const expectedMallocArenaMax = normalizeOptionalString(
+      params.expectedDurableEnvironment?.MALLOC_ARENA_MAX,
+    );
+    const missingInlineMallocArenaMax = Boolean(
+      params.command?.sourcePath &&
+      expectedMallocArenaMax &&
+      !definitionUnmanaged &&
+      !Object.hasOwn(environment, "MALLOC_ARENA_MAX") &&
+      !Object.hasOwn(params.command.managedDefinition?.environment ?? {}, "MALLOC_ARENA_MAX"),
+    );
+    const canRepairMissingMallocArenaMax = Boolean(
+      missingInlineMallocArenaMax &&
+      expectedMallocArenaMax &&
+      !params.command?.stateIdentityUnverified &&
+      !hasOperatorMallocArenaMaxReset(params.command, expectedMallocArenaMax),
+    );
+    let hasCustomRewriteEdit = false;
+    if (
+      canRepairMissingMallocArenaMax &&
+      !params.expectedCommand &&
+      params.plannedCommand &&
+      params.command
+    ) {
+      const rewriteDrift: ServiceDefinitionDrift[] = [];
+      auditGatewayInstallPreservation(
+        params.command,
+        params.plannedCommand,
+        platform,
+        rewriteDrift,
+      );
+      hasCustomRewriteEdit = rewriteDrift.some(
+        (finding) =>
+          finding.kind === "unknown-edit" && !isRepairableEnvironmentDriftKey(finding.key, issues),
+      );
+    }
+    let hasCustomUnitDescription = false;
+    let inheritedMallocArenaMaxState: Promise<SystemdInheritedMallocArenaMaxState> | undefined;
+    const readInheritedMallocArenaMax = () =>
+      (inheritedMallocArenaMaxState ??= readInheritedSystemdMallocArenaMaxState(
+        params.env,
+        params.command?.mallocArenaMaxUnset,
+        params.timeoutMs,
+      ));
+    const isInheritedMallocArenaMaxAbsent = () =>
+      canRepairMissingMallocArenaMax && !hasCustomRewriteEdit && !hasCustomUnitDescription
+        ? readInheritedMallocArenaMax().then((state) => state === "absent")
+        : Promise.resolve(false);
     definitionDriftError = await auditSystemdUnit(
       params.env,
       issues,
@@ -511,8 +640,50 @@ export async function auditGatewayServiceConfig(params: {
       params.command,
       definitionDrift,
       Boolean(params.expectedCommand),
+      {
+        canPreserveMallocArenaMaxDropInUnset: isInheritedMallocArenaMaxAbsent,
+        onCustomUnitDescription: () => {
+          hasCustomUnitDescription = true;
+        },
+      },
     );
-    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
+    if (missingInlineMallocArenaMax && params.command?.sourcePath && expectedMallocArenaMax) {
+      const inheritedState =
+        canRepairMissingMallocArenaMax && !definitionDriftError
+          ? await readInheritedMallocArenaMax()
+          : undefined;
+      const hasUnknownEdit =
+        hasCustomRewriteEdit ||
+        hasCustomUnitDescription ||
+        definitionDrift.some((finding) => finding.kind === "unknown-edit");
+      if (inheritedState === "absent" && !hasUnknownEdit) {
+        issues.push({
+          code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+          message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
+          environmentKeys: ["MALLOC_ARENA_MAX"],
+          level: "recommended",
+        });
+        definitionDrift.push({
+          kind: "outdated",
+          key: "Environment.MALLOC_ARENA_MAX",
+          current: null,
+          expected: expectedMallocArenaMax,
+          sourcePath: params.command.sourcePath,
+          message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
+        });
+      } else {
+        preserveMissingMallocArenaMax = true;
+        if (inheritedState === "absent" && hasUnknownEdit) {
+          definitionNotes.push(
+            `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); Doctor will leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present. Set MALLOC_ARENA_MAX=${expectedMallocArenaMax} in the service environment or a systemd drop-in, or run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` to replace the unit.`,
+          );
+        } else if (inheritedState === "unavailable") {
+          definitionNotes.push(
+            "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.",
+          );
+        }
+      }
+    }
   }
 
   try {
@@ -548,6 +719,8 @@ export async function auditGatewayServiceConfig(params: {
     ...(runtimeNote ? { runtimeNote } : {}),
     ...(definitionDrift.length ? { definitionDrift } : {}),
     ...(definitionDriftError ? { definitionDriftError } : {}),
+    ...(definitionNotes.length ? { definitionNotes } : {}),
     ...(definitionUnmanaged ? { definitionUnmanaged: true as const } : {}),
+    ...(preserveMissingMallocArenaMax ? { preserveMissingMallocArenaMax: true as const } : {}),
   };
 }

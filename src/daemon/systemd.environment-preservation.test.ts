@@ -5,8 +5,13 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildGatewayInstallPlan } from "../commands/daemon-install-helpers.js";
+import {
+  applyServiceAuditToInstallPlan,
+  hasRepairableServiceDefinitionDrift,
+  isServiceDefinitionOnlyRepair,
+} from "../commands/doctor-service-audit.js";
 import { execFileUtf8 } from "./exec-file.js";
-import { auditGatewayServiceConfig } from "./service-audit.js";
+import { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } from "./service-audit.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
 import {
   buildSystemdManagerPropertyOutput,
@@ -185,10 +190,16 @@ it.skipIf(process.platform === "win32")(
 );
 
 function mockSystemdManagerSnapshot(
-  snapshot: SystemdManagerSnapshotFixture & { fragmentPath: string },
+  snapshot: SystemdManagerSnapshotFixture & {
+    fragmentPath: string;
+    managerEnvironment?: string[] | null;
+    managerEnvironmentTruncatedBytes?: number;
+    killMode?: string;
+  },
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
     let stdout: string;
+    let stdoutTruncatedBytes: number | undefined;
     if (command === "busctl" && (args.includes("LoadUnit") || args.includes("GetUnit"))) {
       stdout = JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/fixture"] });
     } else if (command === "busctl" && args.includes("org.freedesktop.systemd1.Unit")) {
@@ -200,8 +211,18 @@ function mockSystemdManagerSnapshot(
     } else if (command === "systemctl" && args.includes("--property=UnitPath")) {
       stdout = path.join(path.dirname(snapshot.fragmentPath), "absent-system-units");
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show") {
-      stdout =
-        "After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n";
+      stdout = `After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=${snapshot.killMode ?? "mixed"}\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n`;
+    } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show-environment") {
+      if (snapshot.managerEnvironment === null) {
+        return {
+          code: 1,
+          termination: "exit",
+          stdout: "",
+          stderr: "Failed to connect to bus",
+        };
+      }
+      stdout = (snapshot.managerEnvironment ?? []).join("\n");
+      stdoutTruncatedBytes = snapshot.managerEnvironmentTruncatedBytes;
     } else if (
       command === "systemctl" &&
       args[0] === "--user" &&
@@ -211,7 +232,13 @@ function mockSystemdManagerSnapshot(
     } else {
       throw new Error(`Unexpected native fixture request: ${command} ${args.join(" ")}`);
     }
-    return { code: 0, termination: "exit", stdout, stderr: "" };
+    return {
+      code: 0,
+      termination: "exit",
+      stdout,
+      stderr: "",
+      ...(stdoutTruncatedBytes ? { stdoutTruncatedBytes } : {}),
+    };
   });
 }
 
@@ -450,6 +477,524 @@ it.skipIf(process.platform === "win32")(
         platform: "linux",
       });
       expect(audit.issues).toEqual([]);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  {
+    name: "drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8 (different value)",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: true,
+    expectRepairable: true,
+  },
+  {
+    name: "drop-in bare UnsetEnvironment=MALLOC_ARENA_MAX",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX"],
+    effectiveUnset: ["MALLOC_ARENA_MAX"],
+    expectMissing: false,
+    expectRepairable: false,
+  },
+  {
+    name: "drop-in matching UnsetEnvironment=MALLOC_ARENA_MAX=2",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=2"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=2"],
+    expectMissing: false,
+    expectRepairable: false,
+  },
+  {
+    name: "base UnsetEnvironment=MALLOC_ARENA_MAX cleared by drop-in UnsetEnvironment=",
+    baseUnset: "MALLOC_ARENA_MAX",
+    dropInLines: ["UnsetEnvironment="],
+    effectiveUnset: [],
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "drop-in Environment=MALLOC_ARENA_MAX=8 combined with UnsetEnvironment=MALLOC_ARENA_MAX=8",
+    baseUnset: undefined,
+    dropInLines: ["Environment=MALLOC_ARENA_MAX=8", "UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+  },
+  {
+    name: "manager inherits MALLOC_ARENA_MAX=8 without unit unset",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
+    expectMissing: false,
+    expectRepairable: false,
+  },
+  {
+    name: "manager inherits MALLOC_ARENA_MAX=8 cleared by drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"],
+    expectMissing: true,
+    expectRepairable: true,
+  },
+  {
+    name: "manager inherits MALLOC_ARENA_MAX=8 suppressed by drop-in bare UnsetEnvironment=MALLOC_ARENA_MAX",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX"],
+    effectiveUnset: ["MALLOC_ARENA_MAX"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: false,
+    expectRepairable: false,
+  },
+  {
+    name: "KillMode=control-group with manager MALLOC_ARENA_MAX=8 surviving drop-in UnsetEnvironment=MALLOC_ARENA_MAX=6",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=6"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=6"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: false,
+    expectRepairable: false,
+    expectUnknownEdit: true,
+  },
+  {
+    name: "KillMode=control-group with manager MALLOC_ARENA_MAX=8 cleared by drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+    effectiveUnset: ["MALLOC_ARENA_MAX=8"],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"],
+    expectMissing: true,
+    expectRepairable: true,
+    expectUnknownEdit: false,
+  },
+  {
+    name: "drop-in unrelated UnsetEnvironment=OTHER_VAR stays unknown-edit",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    dropInLines: ["UnsetEnvironment=OTHER_VAR"],
+    effectiveUnset: ["OTHER_VAR"],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectUnknownEdit: true,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G with KillMode=control-group keeps missing MALLOC_ARENA_MAX preserved",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G with KillMode=control-group and inherited MALLOC_ARENA_MAX=8",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["MALLOC_ARENA_MAX=8"] as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G with KillMode=control-group and unavailable manager environment",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: null as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "base unit custom Unit.Description keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseDescription: "Custom Operator Gateway",
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom WorkingDirectory keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseWorkingDirectory: "/srv/custom-gateway",
+    passPlannedCommand: true,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit unpreserved Environment=CUSTOM_FOO keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseExtraEnvironment: { CUSTOM_FOO: "operator-value" } as Record<string, string> | undefined,
+    passPlannedCommand: true,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit legacy inline OPENCLAW_GATEWAY_TOKEN stays eligible for confirmed config reinstall with MALLOC_ARENA_MAX",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseExtraEnvironment: {
+      OPENCLAW_GATEWAY_TOKEN: "legacy-inline-token-fixture",
+    } as Record<string, string> | undefined,
+    passPlannedCommand: true,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: true,
+    expectRepairable: false,
+    expectPreserveMissing: false,
+    verifyConfirmedConfigStage: true,
+  },
+  {
+    name: "base unit MemoryMax=1G with preserved TimeoutStopSec=600 and KillMode=control-group keeps custom unit preserved",
+    baseKillMode: "control-group",
+    baseTimeoutStopSec: "600",
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "unavailable manager environment reports unverified diagnostic without rewriting clean unit",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: null as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "truncated manager environment reports unverified diagnostic without rewriting clean unit",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"] as
+      | string[]
+      | null
+      | undefined,
+    managerEnvironmentTruncatedBytes: 19,
+    expectMissing: false,
+    expectRepairable: false,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "KillMode=control-group with unavailable manager environment repairs KillMode while leaving allocator intact",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: null as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: true,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "KillMode=control-group with truncated manager environment repairs KillMode while leaving allocator intact",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["OTHER_VAR=1", "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456"] as
+      | string[]
+      | null
+      | undefined,
+    managerEnvironmentTruncatedBytes: 19,
+    expectMissing: false,
+    expectRepairable: true,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: true,
+  },
+  {
+    name: "KillMode=control-group with inherited MALLOC_ARENA_MAX=8 repairs KillMode while leaving allocator intact",
+    baseKillMode: "control-group",
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: [
+      "MALLOC_ARENA_MAX=8",
+      "SYNTHETIC_MANAGER_SECRET=manager-secret-value-456",
+    ] as string[] | null | undefined,
+    expectMissing: false,
+    expectRepairable: true,
+    expectPreserveMissing: true,
+    expectUnverifiedDiagnostic: false,
+  },
+])(
+  "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
+  async ({
+    baseKillMode,
+    baseTimeoutStopSec,
+    baseUnset,
+    baseExtraLines,
+    baseDescription,
+    baseWorkingDirectory,
+    baseExtraEnvironment,
+    passPlannedCommand = false,
+    dropInLines,
+    effectiveUnset,
+    managerEnvironment,
+    managerEnvironmentTruncatedBytes,
+    expectMissing,
+    expectRepairable,
+    expectUnknownEdit,
+    expectPreserveMissing,
+    expectUnverifiedDiagnostic = false,
+    expectCustomUnitDiagnostic = false,
+    verifyConfirmedConfigStage = false,
+  }) => {
+    const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
+    const stateDir = path.join(home, "state");
+    const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
+    const unitPath = resolveSystemdUnitPath(env);
+    const dropInPath = `${unitPath}.d/override.conf`;
+    const wrapperPath = path.join(home, "openclaw-wrapper");
+    const servicePath = "/usr/local/bin:/usr/bin:/bin";
+    await fs.mkdir(stateDir, { mode: 0o700 });
+    await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
+    await fs.writeFile(wrapperPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const programArguments = [wrapperPath, "gateway", "--port", "18789"];
+    const baseEnvironment = {
+      PATH: servicePath,
+      OPENCLAW_STATE_DIR: stateDir,
+      ...baseExtraEnvironment,
+    };
+    let baseUnit = buildSystemdUnit({
+      ...(baseDescription ? { description: baseDescription } : {}),
+      programArguments,
+      ...(baseWorkingDirectory ? { workingDirectory: baseWorkingDirectory } : {}),
+      environment: baseEnvironment,
+    }).replace("KillMode=mixed", baseKillMode ? `KillMode=${baseKillMode}` : "KillMode=mixed");
+    if (baseTimeoutStopSec) {
+      baseUnit = baseUnit.replace("TimeoutStopSec=330", `TimeoutStopSec=${baseTimeoutStopSec}`);
+    }
+    const injectedBaseLines = [
+      ...(baseUnset ? [`UnsetEnvironment=${baseUnset}`] : []),
+      ...(baseExtraLines ?? []),
+    ];
+    await fs.writeFile(
+      unitPath,
+      injectedBaseLines.length > 0
+        ? baseUnit.replace(
+            `Environment=PATH=${servicePath}`,
+            `Environment=PATH=${servicePath}\n${injectedBaseLines.join("\n")}`,
+          )
+        : baseUnit,
+    );
+    const dropInContent = dropInLines ? `[Service]\n${dropInLines.join("\n")}\n` : undefined;
+    if (dropInContent) {
+      await fs.mkdir(path.dirname(dropInPath), { recursive: true, mode: 0o755 });
+      await fs.writeFile(dropInPath, dropInContent);
+    }
+    mockSystemdManagerSnapshot({
+      programArguments,
+      ...(baseWorkingDirectory ? { workingDirectory: baseWorkingDirectory } : {}),
+      fragmentPath: unitPath,
+      dropInPaths: dropInContent ? [dropInPath] : [],
+      environment: [
+        ...Object.entries(baseEnvironment).map(([key, value]) => `${key}=${value}`),
+        ...(dropInLines?.includes("Environment=MALLOC_ARENA_MAX=8") ? ["MALLOC_ARENA_MAX=8"] : []),
+      ],
+      environmentFiles: [],
+      unsetEnvironment: [...effectiveUnset, "SYNTHETIC_TOKEN=secret-value-123"],
+      managerEnvironment,
+      managerEnvironmentTruncatedBytes,
+      killMode: baseKillMode,
+    });
+
+    const command = expectDefined(
+      await readSystemdServiceExecStart(env, { requireEffective: true }),
+      "effective systemd command",
+    );
+    expect(command.environment?.MALLOC_ARENA_MAX).toBeUndefined();
+    expect(JSON.stringify(command)).not.toMatch(
+      /SYNTHETIC_TOKEN|secret-value-123|SYNTHETIC_MANAGER_SECRET|manager-secret-value-456|unsetEnvironment/,
+    );
+    const audit = await auditGatewayServiceConfig({
+      env,
+      command,
+      expectedServicePath: servicePath,
+      expectedDurableEnvironment: {
+        PATH: servicePath,
+        OPENCLAW_STATE_DIR: stateDir,
+        MALLOC_ARENA_MAX: "2",
+      },
+      ...(passPlannedCommand
+        ? {
+            plannedCommand: {
+              programArguments,
+              environment: {
+                PATH: servicePath,
+                OPENCLAW_STATE_DIR: stateDir,
+                MALLOC_ARENA_MAX: "2",
+              },
+            },
+          }
+        : {}),
+      platform: "linux",
+    });
+
+    expect(JSON.stringify(audit)).not.toMatch(
+      /SYNTHETIC_TOKEN|secret-value-123|SYNTHETIC_MANAGER_SECRET|manager-secret-value-456/,
+    );
+    expect(
+      audit.issues.some((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing),
+    ).toBe(expectMissing);
+    expect(
+      (audit.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
+    ).toBe(expectMissing);
+    if (expectUnknownEdit !== undefined) {
+      expect(
+        (audit.definitionDrift ?? []).some(
+          (fact) => fact.kind === "unknown-edit" && fact.key === "Service.UnsetEnvironment",
+        ),
+      ).toBe(expectUnknownEdit);
+    }
+    expect(audit.definitionDriftError).toBeUndefined();
+    if (expectPreserveMissing !== undefined) {
+      expect(audit.preserveMissingMallocArenaMax).toBe(expectPreserveMissing ? true : undefined);
+    }
+    if (expectUnverifiedDiagnostic) {
+      expect(audit.definitionNotes).toHaveLength(1);
+      expect(audit.definitionNotes?.[0]).toMatch(/could not verify.*MALLOC_ARENA_MAX/i);
+      expect(audit.definitionNotes?.[0]).toMatch(/leave MALLOC_ARENA_MAX unchanged/i);
+      expect(audit.definitionNotes?.[0]).toMatch(/user manager environment/i);
+      expect(audit.definitionNotes?.[0]).toMatch(/running Gateway/i);
+      expect(audit.definitionNotes?.[0]).not.toMatch(/OTHER_VAR/);
+    } else if (expectCustomUnitDiagnostic) {
+      expect(audit.definitionNotes).toHaveLength(1);
+      expect(audit.definitionNotes?.[0]).toMatch(
+        /does not set MALLOC_ARENA_MAX \(planned value 2 on Linux\)/,
+      );
+      expect(audit.definitionNotes?.[0]).toMatch(
+        /leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present/i,
+      );
+      expect(audit.definitionNotes?.[0]).toMatch(/MALLOC_ARENA_MAX=2/);
+      expect(audit.definitionNotes?.[0]).toMatch(/openclaw gateway install --force/);
+      if (baseExtraLines?.includes("MemoryMax=1G")) {
+        expect(audit.definitionDrift).toContainEqual(
+          expect.objectContaining({
+            kind: "unknown-edit",
+            key: "Service.MemoryMax",
+            sourcePath: unitPath,
+            message: "Custom systemd Service.MemoryMax; not changed.",
+          }),
+        );
+      }
+      if (baseTimeoutStopSec === "600") {
+        expect(audit.definitionDrift).toContainEqual(
+          expect.objectContaining({
+            kind: "preserved",
+            key: "Service.TimeoutStopSec",
+            sourcePath: unitPath,
+            message: "Custom Service.TimeoutStopSec; not changed.",
+          }),
+        );
+      }
+    } else {
+      expect(audit.definitionNotes).toBeUndefined();
+    }
+    expect(hasRepairableServiceDefinitionDrift(audit)).toBe(expectRepairable);
+    if (expectRepairable || verifyConfirmedConfigStage) {
+      if (expectRepairable) {
+        expect(isServiceDefinitionOnlyRepair(audit)).toBe(true);
+      } else {
+        expect(isServiceDefinitionOnlyRepair(audit)).toBe(false);
+      }
+      const managed = expectDefined(resolveManagedGatewayServiceCommand(command), "managed base");
+      const plan = applyServiceAuditToInstallPlan(
+        await buildGatewayInstallPlan({
+          env,
+          port: 18789,
+          runtime: "node",
+          platform: "linux",
+          runtimePath: "/usr/bin/node",
+          wrapperPath,
+          existingCommand: command,
+          existingEnvironment: managed.environment,
+          existingEnvironmentValueSources: managed.environmentValueSources,
+          authStore: { version: 1, profiles: {} },
+        }),
+        audit,
+      );
+      await stageSystemdService({ env, stdout: new PassThrough(), ...plan });
+      const repairedUnit = await fs.readFile(unitPath, "utf8");
+      if (audit.preserveMissingMallocArenaMax) {
+        expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBeUndefined();
+        expect(repairedUnit).not.toContain("MALLOC_ARENA_MAX");
+      } else {
+        expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBe("2");
+      }
+      if (verifyConfirmedConfigStage) {
+        expect(parseSystemdInlineEnvironment(repairedUnit).OPENCLAW_GATEWAY_TOKEN).toBeUndefined();
+        expect(repairedUnit).not.toContain("legacy-inline-token-fixture");
+      }
+      if (baseKillMode === "control-group") {
+        expect(repairedUnit).toContain("KillMode=mixed");
+      }
+      if (dropInContent) {
+        await expect(fs.readFile(dropInPath, "utf8")).resolves.toBe(dropInContent);
+      }
     }
   },
 );

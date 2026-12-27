@@ -116,12 +116,13 @@ export async function readSystemdDropInOverrides(
     }
   }
   if (overrides.environment !== true) {
-    const ownedKeys = [
-      ...new Set([...inlineEnvironmentKeys, ...fileEnvironmentKeys, ...unsetEnvironmentKeys]),
-    ];
+    const assignedKeys = new Set([...inlineEnvironmentKeys, ...fileEnvironmentKeys]);
+    const ownedKeys = [...new Set([...assignedKeys, ...unsetEnvironmentKeys])];
+    const unsetOnlyKeys = [...unsetEnvironmentKeys].filter((key) => !assignedKeys.has(key));
     if (ownedKeys.length > 0 || resetInline || resetFiles) {
       overrides.environment = {
         ...(ownedKeys.length > 0 ? { keys: ownedKeys } : {}),
+        ...(unsetOnlyKeys.length > 0 ? { unsetOnlyKeys } : {}),
         ...(resetInline ? { resetInline: true } : {}),
         ...(resetFiles ? { resetFiles: true } : {}),
       };

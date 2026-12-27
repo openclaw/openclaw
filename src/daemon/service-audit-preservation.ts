@@ -244,7 +244,8 @@ export function auditGatewayInstallPreservation(
     if (
       value === undefined ||
       !expectedManaged.has(key.toUpperCase()) ||
-      effective.has(normalize(key))
+      effective.has(normalize(key)) ||
+      (platform === "linux" && key === "MALLOC_ARENA_MAX")
     ) {
       continue;
     }

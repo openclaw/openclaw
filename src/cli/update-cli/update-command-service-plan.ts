@@ -23,6 +23,7 @@ import {
   summarizeGatewayServiceLayout,
 } from "../../daemon/service-layout.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
+import { normalizeGatewayServiceCommandForFingerprint } from "../../daemon/service-rebind.js";
 import {
   canPreserveGatewayServiceDefinitionOverrides,
   formatServiceDefinitionRefusal,
@@ -298,7 +299,8 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
   ) {
     return unavailable();
   }
-  const { startupEntryPaths: _startupEntryPaths, ...fingerprintCommand } = command;
+  const { startupEntryPaths: _startupEntryPaths, ...rawFingerprintCommand } = command;
+  const fingerprintCommand = normalizeGatewayServiceCommandForFingerprint(rawFingerprintCommand);
   if (!hasGatewayServiceDefinitionOverrides(fingerprintCommand)) {
     delete fingerprintCommand.managedDefinition;
     delete fingerprintCommand.managedOverrides;

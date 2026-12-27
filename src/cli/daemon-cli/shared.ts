@@ -230,6 +230,7 @@ export function projectDaemonServiceForJson<
   };
   delete publicCommand.managedDefinition;
   delete publicCommand.managedOverrides;
+  delete publicCommand.mallocArenaMaxUnset;
   if (!includeDefinitionPaths) {
     delete publicCommand.definitionPaths;
   }

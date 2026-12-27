@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
+import { decodeShellText } from "../infra/command-explainer/shell-text.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { isWSL } from "../infra/wsl.js";
@@ -18,8 +19,13 @@ import type {
   ServiceDefinitionDrift,
 } from "./service-audit-types.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
-import { resolveManagedGatewayServiceCommand } from "./service-types.js";
+import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
+import {
+  resolveManagedGatewayServiceCommand,
+  type GatewayServiceMallocArenaMaxUnset,
+} from "./service-types.js";
 import { SYSTEMD_DIRECTIVES } from "./systemd-directives.js";
+import { isMallocArenaMaxUnset } from "./systemd-environment-files.js";
 import { execSystemctl, execSystemctlUser } from "./systemd-exec.js";
 import {
   resolveSystemdServiceName,
@@ -29,6 +35,7 @@ import {
 import { parseSystemdTimeSpanMs, SYSTEMD_DEFAULT_STOP_TIMEOUT_MS } from "./systemd-time-span.js";
 import {
   parseSystemdEnvAssignments,
+  splitSystemdEnvironmentWords,
   splitSystemdLogicalLines,
   SYSTEMD_FIXED_POLICY,
   renderSystemdEnvironmentFile,
@@ -124,6 +131,56 @@ function parseSystemdUnit(directives: UnitDirective[]) {
   return { after, wants, restartSec, killMode, stopTimeoutMs, delegate, delegateSubgroup };
 }
 
+export type SystemdInheritedMallocArenaMaxState = "inherited" | "absent" | "unavailable";
+
+function decodeSystemdShowEnvironmentValue(raw: string): string {
+  const value = raw.replace(/\r$/u, "");
+  if (value.length >= 3 && value.startsWith("$'") && value.endsWith("'")) {
+    return decodeShellText(value, "ansi-c");
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1);
+  }
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return decodeShellText(value, "double");
+  }
+  return decodeShellText(value, "unquoted");
+}
+
+export async function readInheritedSystemdMallocArenaMaxState(
+  env: Record<string, string | undefined>,
+  unset: GatewayServiceMallocArenaMaxUnset | undefined,
+  timeoutMs?: number,
+): Promise<SystemdInheritedMallocArenaMaxState> {
+  let manager;
+  try {
+    manager = await withServiceInspectionBudget(() =>
+      execSystemctlUser(
+        env,
+        ["show-environment"],
+        timeoutMs && timeoutMs > 0 ? timeoutMs : SYSTEMD_AUDIT_TIMEOUT_MS,
+      ),
+    );
+  } catch (error) {
+    assertServiceInspectionFallbackAllowed(error);
+    return "unavailable";
+  }
+  if (
+    manager.termination !== "exit" ||
+    manager.code !== 0 ||
+    (manager.stdoutTruncatedBytes ?? 0) > 0
+  ) {
+    return "unavailable";
+  }
+  const raw = manager.stdout.match(/^MALLOC_ARENA_MAX=(.*)$/mu)?.[1];
+  if (raw === undefined) {
+    return "absent";
+  }
+  return isMallocArenaMaxUnset(unset, decodeSystemdShowEnvironmentValue(raw))
+    ? "absent"
+    : "inherited";
+}
+
 export function isUnmanagedSystemdDefinition(
   env: Record<string, string | undefined>,
   command: GatewayServiceCommand | undefined,
@@ -134,6 +191,19 @@ export function isUnmanagedSystemdDefinition(
   );
 }
 
+function isMallocArenaMaxOnlyUnsetDirective(values: readonly string[] | undefined): boolean {
+  if (!values?.length) {
+    return false;
+  }
+  return values.every((value) => {
+    const words = splitSystemdEnvironmentWords(value);
+    return (
+      words.length > 0 &&
+      words.every((word) => word === "MALLOC_ARENA_MAX" || word.startsWith("MALLOC_ARENA_MAX="))
+    );
+  });
+}
+
 export async function auditSystemdUnit(
   env: Record<string, string | undefined>,
   issues: ServiceConfigIssue[],
@@ -141,6 +211,10 @@ export async function auditSystemdUnit(
   command?: GatewayServiceCommand,
   definitionDrift?: ServiceDefinitionDrift[],
   inspectRewrite = false,
+  options?: {
+    canPreserveMallocArenaMaxDropInUnset?: () => Promise<boolean>;
+    onCustomUnitDescription?: () => void;
+  },
 ) {
   const unitPath = resolveSystemdUnitPath(env);
   const backupInspectionError = await auditSystemdUnitBackup(unitPath, issues);
@@ -212,28 +286,39 @@ export async function auditSystemdUnit(
           const expected = SYSTEMD_FIXED_POLICY[key];
           const current = values.get(key);
           if (
-            inspectRewrite &&
             sourcePath === unitPath &&
             key === "Unit.Description" &&
             current?.some((value) => !isInstallerServiceDescription(value, env))
           ) {
-            definitionDrift.push(
-              serviceDefinitionUnknown(
-                key,
-                "The installer would replace custom service metadata.",
-                sourcePath,
-              ),
-            );
+            options?.onCustomUnitDescription?.();
+            if (inspectRewrite) {
+              definitionDrift.push(
+                serviceDefinitionUnknown(
+                  key,
+                  "The installer would replace custom service metadata.",
+                  sourcePath,
+                ),
+              );
+            }
           }
+          const inspectedDropInEnvironmentOverride =
+            sourcePath !== unitPath &&
+            Boolean(
+              command?.managedDefinition &&
+              command.managedOverrides &&
+              command.managedOverrides.environment !== true &&
+              !command.reloadPending,
+            );
           if (
             preserved.has(key) ||
             (key === "Service.EnvironmentFile" &&
               (current?.every((value) => value === environmentFile) ||
-                (sourcePath !== unitPath &&
-                  command?.managedDefinition &&
-                  command.managedOverrides &&
-                  command.managedOverrides.environment !== true &&
-                  !command.reloadPending)))
+                inspectedDropInEnvironmentOverride)) ||
+            (key === "Service.UnsetEnvironment" &&
+              !nodeService &&
+              inspectedDropInEnvironmentOverride &&
+              isMallocArenaMaxOnlyUnsetDirective(current) &&
+              (await options?.canPreserveMallocArenaMaxDropInUnset?.()))
           ) {
             continue;
           }
@@ -279,7 +364,8 @@ export async function auditSystemdUnit(
         definitionDriftError =
           "Systemd drop-in paths could not be fully inspected or a daemon reload is pending; definition audit is incomplete.";
       }
-    } catch {
+    } catch (error) {
+      assertServiceInspectionFallbackAllowed(error);
       definitionDriftError = "Systemd definition and drop-in inspection could not be completed.";
     }
   }

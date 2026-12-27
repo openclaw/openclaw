@@ -804,6 +804,1316 @@ describe("maybeRepairGatewayServiceConfig", () => {
       expect(mocks.install).not.toHaveBeenCalled();
     });
   });
+
+  it.each(["standalone", "with-systemd-policy", "with-nonmatching-unset-dropin"] as const)(
+    "repairs missing MALLOC_ARENA_MAX in doctor --fix --non-interactive (%s)",
+    async (scenario) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-fix-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const dropInPath = `${unitPath}.d/override.conf`;
+        const dropInContent = "[Service]\nUnsetEnvironment=MALLOC_ARENA_MAX=8\n";
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/node gateway\n");
+        if (scenario === "with-nonmatching-unset-dropin") {
+          await fs.mkdir(path.dirname(dropInPath), { recursive: true });
+          await fs.writeFile(dropInPath, dropInContent);
+        }
+        const baseCommand = createGatewayCommand(entrypoint);
+        const command = {
+          ...baseCommand,
+          sourcePath: unitPath,
+          definitionPaths:
+            scenario === "with-nonmatching-unset-dropin" ? [unitPath, dropInPath] : [unitPath],
+          ...(scenario === "with-nonmatching-unset-dropin"
+            ? {
+                managedDefinition: baseCommand,
+                managedOverrides: {
+                  environment: {
+                    keys: ["MALLOC_ARENA_MAX"],
+                    unsetOnlyKeys: ["MALLOC_ARENA_MAX"],
+                  },
+                },
+                mallocArenaMaxUnset: ["8"],
+              }
+            : {}),
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: false,
+          issues: [
+            {
+              code: "gateway-malloc-arena-max-missing",
+              message:
+                "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+              environmentKeys: ["MALLOC_ARENA_MAX"],
+              level: "recommended",
+            },
+            ...(scenario === "with-systemd-policy"
+              ? [
+                  {
+                    code: "systemd-kill-mode-control-group",
+                    message: "KillMode=mixed is required",
+                    level: "recommended" as const,
+                  },
+                ]
+              : []),
+          ],
+          definitionDrift: [
+            {
+              kind: "outdated",
+              key: "Environment.MALLOC_ARENA_MAX",
+              current: null,
+              expected: "2",
+              sourcePath: unitPath,
+              message: "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+            },
+            ...(scenario === "with-systemd-policy"
+              ? [
+                  {
+                    kind: "outdated" as const,
+                    key: "Service.KillMode",
+                    current: "control-group",
+                    expected: "mixed",
+                    sourcePath: unitPath,
+                    message: "Systemd Service.KillMode differs from the installer value mixed.",
+                  },
+                ]
+              : []),
+          ],
+        });
+
+        const runtime = makeDoctorIo();
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig(
+              { gateway: {} },
+              "local",
+              runtime,
+              createDoctorPrompter({
+                runtime,
+                options: { repair: true, nonInteractive: true },
+              }),
+              { writeConfig: mocks.writeConfig },
+            );
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        expectNoteContaining("MALLOC_ARENA_MAX: not set -> 2", "Gateway service repair preview");
+        expect(mocks.install).toHaveBeenCalledWith(
+          expect.objectContaining({
+            environment: expect.objectContaining({ MALLOC_ARENA_MAX: "2" }),
+          }),
+        );
+        if (scenario === "with-nonmatching-unset-dropin") {
+          await expect(fs.readFile(dropInPath, "utf8")).resolves.toBe(dropInContent);
+        }
+      });
+    },
+  );
+
+  it.each([
+    {
+      layout: "source-checkout" as const,
+      profile: undefined,
+      mode: "doctor --non-interactive (source checkout, default profile)",
+      options: { nonInteractive: true },
+      isTTY: false,
+      withHostIssue: false,
+    },
+    {
+      layout: "source-checkout" as const,
+      profile: undefined,
+      mode: "doctor --fix --non-interactive (source checkout, default profile)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withHostIssue: false,
+    },
+    {
+      layout: "source-checkout" as const,
+      profile: undefined,
+      mode: "interactive doctor --fix (source checkout, default profile)",
+      options: { repair: true },
+      isTTY: true,
+      withHostIssue: false,
+    },
+    {
+      layout: "source-checkout" as const,
+      profile: "gitproof",
+      mode: "interactive doctor --fix (source checkout, --profile gitproof)",
+      options: { repair: true },
+      isTTY: true,
+      withHostIssue: false,
+    },
+    {
+      layout: "git-release-launcher" as const,
+      profile: undefined,
+      mode: "interactive doctor (git release launcher, default profile)",
+      options: {},
+      isTTY: true,
+      withHostIssue: false,
+    },
+    {
+      layout: "git-release-launcher" as const,
+      profile: "gitproof",
+      mode: "doctor --fix --non-interactive (git release launcher, --profile gitproof)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withHostIssue: false,
+    },
+    {
+      layout: "git-release-launcher" as const,
+      profile: "gitproof",
+      mode: "interactive doctor --fix (git release launcher, --profile gitproof)",
+      options: { repair: true },
+      isTTY: true,
+      withHostIssue: false,
+    },
+    {
+      layout: "git-release-launcher" as const,
+      profile: "gitproof",
+      mode: "interactive doctor --fix with host-only finding (git release launcher, --profile gitproof)",
+      options: { repair: true },
+      isTTY: true,
+      withHostIssue: true,
+    },
+  ])(
+    "keeps missing MALLOC_ARENA_MAX advisory with profile-aware install hint and no reinstall prompt in $mode",
+    async ({ layout, profile, options, isTTY, withHostIssue }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      fsMocks.realpath.mockImplementation(actualFs.realpath);
+      await withTempDir("openclaw-doctor-malloc-source-", async (tmp) => {
+        const stateDir = path.join(tmp, "state");
+        const unitName = profile
+          ? `openclaw-gateway-${profile}.service`
+          : "openclaw-gateway.service";
+        const unitPath = path.join(tmp, ".config/systemd/user", unitName);
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+
+        let entrypoint: string;
+        if (layout === "git-release-launcher") {
+          const gitPrefix = path.join(stateDir, "git-install");
+          const releaseRoot = path.join(gitPrefix, "releases", "git-r1", "openclaw");
+          for (const directory of [".git", "src", "extensions", "dist"]) {
+            await fs.mkdir(path.join(releaseRoot, directory), { recursive: true });
+          }
+          await fs.writeFile(
+            path.join(releaseRoot, "package.json"),
+            JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+            "utf8",
+          );
+          await fs.writeFile(path.join(releaseRoot, "dist", "index.js"), "export {};\n", "utf8");
+          await fs.symlink(
+            path.join("releases", "git-r1", "openclaw"),
+            path.join(gitPrefix, "openclaw"),
+          );
+          entrypoint = path.join(gitPrefix, "openclaw-launcher.mjs");
+          await fs.writeFile(entrypoint, "// git release launcher\n", "utf8");
+        } else {
+          const checkoutRoot = path.join(tmp, "checkout");
+          for (const directory of [".git", "src", "extensions", "dist"]) {
+            await fs.mkdir(path.join(checkoutRoot, directory), { recursive: true });
+          }
+          await fs.writeFile(
+            path.join(checkoutRoot, "package.json"),
+            JSON.stringify({ name: "openclaw", version: "0.0.0-test" }),
+            "utf8",
+          );
+          entrypoint = path.join(checkoutRoot, "dist", "index.js");
+          await fs.writeFile(entrypoint, "export {};\n", "utf8");
+        }
+
+        const originalUnit = `[Service]\nExecStart=/usr/bin/node ${entrypoint} gateway --port 18789\n`;
+        await fs.writeFile(unitPath, originalUnit, "utf8");
+
+        const expectedInstallCmd = profile
+          ? `openclaw --profile ${profile} gateway install --force`
+          : "openclaw gateway install --force";
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue({
+          ...command,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+        });
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: false,
+          issues: [
+            {
+              code: "gateway-malloc-arena-max-missing",
+              message: `Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run \`${expectedInstallCmd}\` or set it in the service environment.`,
+              environmentKeys: ["MALLOC_ARENA_MAX"],
+              level: "recommended",
+            },
+            ...(withHostIssue
+              ? [
+                  {
+                    code: "systemd-user-manager-stop-timeout",
+                    message: "Host shutdown limits Gateway drain",
+                    level: "recommended" as const,
+                    repair: "host" as const,
+                  },
+                ]
+              : []),
+          ],
+          definitionDrift: [
+            {
+              kind: "outdated",
+              key: "Environment.MALLOC_ARENA_MAX",
+              current: null,
+              expected: "2",
+              sourcePath: unitPath,
+              message: "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+            },
+          ],
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair").mockResolvedValue(true);
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: profile,
+            OPENCLAW_CONTAINER_HINT: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig({ gateway: {} }, "local", runtime, prompter, {
+              writeConfig: mocks.writeConfig,
+            });
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        configNote("resolves to a source checkout");
+        configNote("MALLOC_ARENA_MAX");
+        configNote(`\`${expectedInstallCmd}\``);
+        expectNoNoteContaining("openclaw doctor --fix", "Gateway service config");
+        expectNoNoteContaining("MALLOC_ARENA_MAX: not set ->", "Gateway service repair preview");
+        expect(confirmSpy).not.toHaveBeenCalled();
+        expectNoServiceWrite("stage", "install");
+        await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+      });
+    },
+  );
+
+  it.each([
+    {
+      mode: "doctor --fix --non-interactive (Git release launcher, KillMode + missing allocator)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      extraEnv: {} as Record<string, string>,
+      extraIssue: {
+        code: "systemd-kill-mode-control-group",
+        message: "KillMode=mixed is required",
+        level: "recommended" as const,
+      },
+      extraDrift: [
+        {
+          kind: "outdated" as const,
+          key: "Service.KillMode",
+          current: "control-group",
+          expected: "mixed",
+          message: "Systemd Service.KillMode differs from the installer value mixed.",
+        },
+      ],
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "interactive doctor --fix declining (Git release launcher, KillMode + missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      extraEnv: {} as Record<string, string>,
+      extraIssue: {
+        code: "systemd-kill-mode-control-group",
+        message: "KillMode=mixed is required",
+        level: "recommended" as const,
+      },
+      extraDrift: [
+        {
+          kind: "outdated" as const,
+          key: "Service.KillMode",
+          current: "control-group",
+          expected: "mixed",
+          message: "Systemd Service.KillMode differs from the installer value mixed.",
+        },
+      ],
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "interactive doctor --fix accepting (Git release launcher, KillMode + missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      extraEnv: {} as Record<string, string>,
+      extraIssue: {
+        code: "systemd-kill-mode-control-group",
+        message: "KillMode=mixed is required",
+        level: "recommended" as const,
+      },
+      extraDrift: [
+        {
+          kind: "outdated" as const,
+          key: "Service.KillMode",
+          current: "control-group",
+          expected: "mixed",
+          message: "Systemd Service.KillMode differs from the installer value mixed.",
+        },
+      ],
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+    {
+      mode: "interactive doctor --fix accepting (Git release launcher, inline token + missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      extraEnv: { OPENCLAW_GATEWAY_TOKEN: "configured-gateway-token" } as Record<string, string>,
+      extraIssue: {
+        code: "gateway-token-embedded",
+        message: "Gateway service embeds OPENCLAW_GATEWAY_TOKEN and should be reinstalled.",
+        level: "recommended" as const,
+      },
+      extraDrift: [],
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+  ])(
+    "preserves interactive confirmation and preview consistency for unrelated drift on source installs in $mode",
+    async ({
+      options,
+      isTTY,
+      extraEnv,
+      extraIssue,
+      extraDrift,
+      acceptInteractivePrompt,
+      expectInstall,
+    }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      fsMocks.realpath.mockImplementation(actualFs.realpath);
+      await withTempDir("openclaw-doctor-malloc-source-combined-", async (tmp) => {
+        const stateDir = path.join(tmp, "state");
+        const gitPrefix = path.join(stateDir, "git-install");
+        const releaseRoot = path.join(gitPrefix, "releases", "git-r1", "openclaw");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway-gitproof.service");
+        for (const directory of [".git", "src", "extensions", "dist"]) {
+          await fs.mkdir(path.join(releaseRoot, directory), { recursive: true });
+        }
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(releaseRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+          "utf8",
+        );
+        await fs.writeFile(path.join(releaseRoot, "dist", "index.js"), "export {};\n", "utf8");
+        await fs.symlink(
+          path.join("releases", "git-r1", "openclaw"),
+          path.join(gitPrefix, "openclaw"),
+        );
+        const launcher = path.join(gitPrefix, "openclaw-launcher.mjs");
+        await fs.writeFile(launcher, "// git release launcher\n", "utf8");
+        const originalUnit = `[Service]\nExecStart=/usr/bin/node ${launcher} gateway --port 18789\n`;
+        await fs.writeFile(unitPath, originalUnit, "utf8");
+
+        const command = {
+          ...createGatewayCommand(launcher),
+          environment: { PATH: "/usr/bin:/bin", ...extraEnv },
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(launcher),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: false,
+          issues: [
+            extraIssue,
+            {
+              code: "gateway-malloc-arena-max-missing",
+              message:
+                "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run `openclaw --profile gitproof gateway install --force` or set it in the service environment.",
+              environmentKeys: ["MALLOC_ARENA_MAX"],
+              level: "recommended",
+            },
+          ],
+          definitionDrift: [
+            ...extraDrift.map((entry) => ({ ...entry, sourcePath: unitPath })),
+            {
+              kind: "outdated",
+              key: "Environment.MALLOC_ARENA_MAX",
+              current: null,
+              expected: "2",
+              sourcePath: unitPath,
+              message: "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+            },
+          ],
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair");
+        if (isTTY) {
+          confirmSpy.mockResolvedValue(acceptInteractivePrompt);
+        }
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: "gitproof",
+            OPENCLAW_CONTAINER_HINT: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig(
+              { gateway: { auth: { mode: "token", token: "configured-gateway-token" } } },
+              "local",
+              runtime,
+              prompter,
+              { writeConfig: mocks.writeConfig },
+            );
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        expectNoteContaining("MALLOC_ARENA_MAX: not set -> 2", "Gateway service repair preview");
+        expectNoteContaining(
+          "retains a source-checkout entrypoint",
+          "Gateway service repair preview",
+        );
+        expect(confirmSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: "Apply the gateway service repair shown above now?",
+            initialValue: true,
+            requiresInteractiveConfirmation: true,
+          }),
+        );
+        if (expectInstall) {
+          expect(mocks.install).toHaveBeenCalledTimes(1);
+          const installArgs = mocks.install.mock.calls[0]?.[0];
+          expect(installArgs?.definitionTransaction).toBeUndefined();
+          expect(installArgs?.environment).toEqual({
+            PATH: "/usr/bin:/bin",
+            MALLOC_ARENA_MAX: "2",
+          });
+          for (const removedKey of Object.keys(extraEnv)) {
+            expect(Object.hasOwn(installArgs?.environment ?? {}, removedKey)).toBe(false);
+          }
+        } else {
+          expectNoServiceWrite("stage", "install");
+          await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+        }
+      });
+    },
+  );
+
+  it.each([
+    {
+      mode: "doctor --non-interactive (clean unit)",
+      options: { nonInteractive: true },
+      isTTY: false,
+      withKillMode: false,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "doctor --fix --non-interactive (clean unit)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withKillMode: false,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "interactive doctor --fix (clean unit)",
+      options: { repair: true },
+      isTTY: true,
+      withKillMode: false,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "doctor --non-interactive with KillMode drift",
+      options: { nonInteractive: true },
+      isTTY: false,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: false,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "doctor --fix --non-interactive with KillMode drift (unattended #151691)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "interactive doctor --fix with KillMode drift",
+      options: { repair: true },
+      isTTY: true,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: false,
+      withVerificationNote: true,
+    },
+    {
+      mode: "interactive doctor --fix accepting general repair prompt (KillMode + drop-in unknown-edit)",
+      options: { repair: true },
+      isTTY: true,
+      withKillMode: true,
+      withUnknownDropIn: true,
+      expectInstall: true,
+      acceptInteractivePrompt: true,
+      withVerificationNote: true,
+    },
+    {
+      mode: "interactive doctor accepting KillMode repair prompt",
+      options: {},
+      isTTY: true,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: true,
+      withVerificationNote: true,
+    },
+    {
+      mode: "doctor --fix --non-interactive with KillMode drift and inherited MALLOC_ARENA_MAX",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withKillMode: true,
+      withUnknownDropIn: false,
+      expectInstall: true,
+      acceptInteractivePrompt: false,
+      withVerificationNote: false,
+    },
+  ])(
+    "preserves unverified or inherited MALLOC_ARENA_MAX in $mode",
+    async ({
+      options,
+      isTTY,
+      withKillMode,
+      withUnknownDropIn,
+      expectInstall,
+      acceptInteractivePrompt,
+      withVerificationNote,
+    }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-unverified-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const dropInPath = `${unitPath}.d/override.conf`;
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/node gateway\n");
+        if (withUnknownDropIn) {
+          await fs.mkdir(path.dirname(dropInPath), { recursive: true });
+          await fs.writeFile(dropInPath, "[Service]\nUnsetEnvironment=MALLOC_ARENA_MAX=6\n");
+        }
+
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: withUnknownDropIn ? [unitPath, dropInPath] : [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        const diagnostic =
+          "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying.";
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: !withKillMode,
+          issues: withKillMode
+            ? [
+                {
+                  code: "systemd-kill-mode-control-group",
+                  message: "KillMode=mixed is required",
+                  level: "recommended",
+                },
+              ]
+            : [],
+          ...(withKillMode
+            ? {
+                definitionDrift: [
+                  {
+                    kind: "outdated" as const,
+                    key: "Service.KillMode",
+                    current: "control-group",
+                    expected: "mixed",
+                    sourcePath: unitPath,
+                    message: "Systemd Service.KillMode differs from the installer value mixed.",
+                  },
+                  ...(withUnknownDropIn
+                    ? [
+                        {
+                          kind: "unknown-edit" as const,
+                          key: "Service.UnsetEnvironment",
+                          sourcePath: dropInPath,
+                          reason: "Operator drop-in overrides installer policy.",
+                          message: "Custom systemd Service.UnsetEnvironment; not changed.",
+                        },
+                      ]
+                    : []),
+                ],
+              }
+            : {}),
+          ...(withVerificationNote ? { definitionNotes: [diagnostic] } : {}),
+          preserveMissingMallocArenaMax: true,
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair");
+        if (acceptInteractivePrompt) {
+          confirmSpy.mockResolvedValue(true);
+        }
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig({ gateway: {} }, "local", runtime, prompter, {
+              writeConfig: mocks.writeConfig,
+            });
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        if (withVerificationNote) {
+          expectNoteContaining(diagnostic, "Gateway service definition");
+        } else {
+          expectNoNoteContaining("Could not verify", "Gateway service definition");
+        }
+        expectNoNoteContaining("MALLOC_ARENA_MAX: not set ->", "Gateway service repair preview");
+        if (withUnknownDropIn) {
+          expect(confirmSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+              message: "Apply the gateway service repair shown above now?",
+              initialValue: true,
+              requiresInteractiveConfirmation: true,
+            }),
+          );
+        }
+        if (!withKillMode) {
+          expect(confirmSpy).not.toHaveBeenCalled();
+        }
+        if (expectInstall) {
+          expect(mocks.install).toHaveBeenCalledTimes(1);
+          const installArgs = mocks.install.mock.calls[0]?.[0];
+          expect(installArgs?.environment).toEqual({ PATH: "/usr/bin:/bin" });
+          expect(Object.hasOwn(installArgs?.environment ?? {}, "MALLOC_ARENA_MAX")).toBe(false);
+          expect(installArgs?.environmentValueSources).toEqual({ PATH: "inline" });
+        } else {
+          expectNoServiceWrite("stage", "install");
+        }
+      });
+    },
+  );
+
+  it.each([
+    {
+      mode: "doctor --non-interactive (diagnostic-only custom MemoryMax=1G)",
+      options: { nonInteractive: true },
+      isTTY: false,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "doctor --fix --non-interactive (diagnostic-only custom MemoryMax=1G)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "interactive doctor (diagnostic-only custom MemoryMax=1G)",
+      options: {},
+      isTTY: true,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "interactive doctor --fix (diagnostic-only custom MemoryMax=1G)",
+      options: { repair: true },
+      isTTY: true,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "interactive doctor --fix (defense-in-depth blocked allocator issue with MemoryMax=1G)",
+      options: { repair: true },
+      isTTY: true,
+      withBlockedIssue: true,
+    },
+  ])(
+    "keeps custom MemoryMax=1G intact without prompting for allocator-only repair in $mode",
+    async ({ options, isTTY, withBlockedIssue }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-custom-unit-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const originalUnit = "[Service]\nExecStart=/usr/bin/node gateway\nMemoryMax=1G\n";
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, originalUnit);
+
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        const customAllocatorNote =
+          "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); Doctor will leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present. Set MALLOC_ARENA_MAX=2 in the service environment or a systemd drop-in, or run `openclaw gateway install --force` to replace the unit.";
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: !withBlockedIssue,
+          issues: withBlockedIssue
+            ? [
+                {
+                  code: "gateway-malloc-arena-max-missing",
+                  message:
+                    "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+                  environmentKeys: ["MALLOC_ARENA_MAX"],
+                  level: "recommended",
+                },
+              ]
+            : [],
+          definitionDrift: [
+            {
+              kind: "unknown-edit",
+              key: "Service.MemoryMax",
+              sourcePath: unitPath,
+              reason: "The installer would replace a custom directive in the managed unit.",
+              message: "Custom systemd Service.MemoryMax; not changed.",
+            },
+            ...(withBlockedIssue
+              ? [
+                  {
+                    kind: "outdated" as const,
+                    key: "Environment.MALLOC_ARENA_MAX",
+                    current: null,
+                    expected: "2",
+                    sourcePath: unitPath,
+                    message:
+                      "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+                  },
+                ]
+              : []),
+          ],
+          ...(!withBlockedIssue
+            ? { definitionNotes: [customAllocatorNote], preserveMissingMallocArenaMax: true }
+            : {}),
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair").mockResolvedValue(true);
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig({ gateway: {} }, "local", runtime, prompter, {
+              writeConfig: mocks.writeConfig,
+            });
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        expectNoteContaining(
+          "Custom systemd Service.MemoryMax; not changed.",
+          "Gateway service definition",
+        );
+        if (withBlockedIssue) {
+          configNote("MALLOC_ARENA_MAX");
+        } else {
+          expectNoteContaining(customAllocatorNote, "Gateway service definition");
+        }
+        expect(confirmSpy).not.toHaveBeenCalled();
+        expectNoServiceWrite("stage", "install");
+        await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+      });
+    },
+  );
+
+  it.each([
+    {
+      mode: "doctor --non-interactive (MemoryMax=1G + KillMode, missing allocator)",
+      options: { nonInteractive: true },
+      isTTY: false,
+      allocatorState: "missing" as const,
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "doctor --fix --non-interactive (MemoryMax=1G + KillMode, missing allocator)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      allocatorState: "missing" as const,
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "interactive doctor --fix declining repair (MemoryMax=1G + KillMode, missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "missing" as const,
+      withPreservedPolicy: false,
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+      expectReconcileRefusal: false,
+    },
+    {
+      mode: "interactive doctor --fix accepting repair (MemoryMax=1G + KillMode, missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "missing" as const,
+      withPreservedPolicy: false,
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+      expectReconcileRefusal: false,
+    },
+    {
+      mode: "interactive doctor --fix accepting repair (MemoryMax=1G + KillMode, inherited allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "inherited" as const,
+      withPreservedPolicy: false,
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+      expectReconcileRefusal: false,
+    },
+    {
+      mode: "interactive doctor --fix accepting repair (MemoryMax=1G + KillMode, unavailable allocator)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "unavailable" as const,
+      withPreservedPolicy: false,
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+      expectReconcileRefusal: false,
+    },
+    {
+      mode: "interactive doctor --fix accepting repair (MemoryMax=1G + preserved TimeoutStopSec=600 + KillMode)",
+      options: { repair: true },
+      isTTY: true,
+      allocatorState: "missing" as const,
+      withPreservedPolicy: true,
+      acceptInteractivePrompt: true,
+      expectInstall: false,
+      expectReconcileRefusal: true,
+    },
+  ])(
+    "keeps existing customized-unit routing and preserved MALLOC_ARENA_MAX consistent in $mode",
+    async ({
+      options,
+      isTTY,
+      allocatorState,
+      withPreservedPolicy = false,
+      acceptInteractivePrompt,
+      expectInstall,
+      expectReconcileRefusal = false,
+    }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-custom-killmode-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const originalUnit = [
+          "[Service]",
+          "ExecStart=/usr/bin/node gateway",
+          "KillMode=control-group",
+          "MemoryMax=1G",
+          ...(withPreservedPolicy ? ["TimeoutStopSec=600"] : []),
+          "",
+        ].join("\n");
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, originalUnit);
+
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        const definitionNote =
+          allocatorState === "missing"
+            ? "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); Doctor will leave MALLOC_ARENA_MAX unchanged while custom systemd settings are present. Set MALLOC_ARENA_MAX=2 in the service environment or a systemd drop-in, or run `openclaw gateway install --force` to replace the unit."
+            : allocatorState === "unavailable"
+              ? "Could not verify whether the systemd user manager inherits MALLOC_ARENA_MAX; the allocator check is incomplete, so Doctor will leave MALLOC_ARENA_MAX unchanged. Inspect the user manager environment or verify the running Gateway's MALLOC_ARENA_MAX setting before retrying."
+              : undefined;
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: false,
+          issues: [
+            {
+              code: "systemd-kill-mode-control-group",
+              message: "KillMode=mixed is required",
+              level: "recommended",
+            },
+          ],
+          definitionDrift: [
+            {
+              kind: "unknown-edit",
+              key: "Service.MemoryMax",
+              sourcePath: unitPath,
+              reason: "The installer would replace a custom directive in the managed unit.",
+              message: "Custom systemd Service.MemoryMax; not changed.",
+            },
+            {
+              kind: "outdated",
+              key: "Service.KillMode",
+              current: "control-group",
+              expected: "mixed",
+              sourcePath: unitPath,
+              message: "Systemd Service.KillMode differs from the installer value mixed.",
+            },
+            ...(withPreservedPolicy
+              ? [
+                  {
+                    kind: "preserved" as const,
+                    key: "Service.TimeoutStopSec",
+                    sourcePath: unitPath,
+                    message: "Custom Service.TimeoutStopSec; not changed.",
+                  },
+                ]
+              : []),
+          ],
+          ...(definitionNote ? { definitionNotes: [definitionNote] } : {}),
+          preserveMissingMallocArenaMax: true,
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair");
+        if (isTTY) {
+          confirmSpy.mockResolvedValue(acceptInteractivePrompt);
+        }
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig({ gateway: {} }, "local", runtime, prompter, {
+              writeConfig: mocks.writeConfig,
+            });
+          },
+        );
+
+        expectNoNoteContaining("MALLOC_ARENA_MAX: not set ->", "Gateway service repair preview");
+        expect(confirmSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: "Apply the gateway service repair shown above now?",
+            initialValue: true,
+            requiresInteractiveConfirmation: true,
+          }),
+        );
+        if (expectReconcileRefusal) {
+          expect(runtime.error).toHaveBeenCalledWith(
+            expect.stringMatching(/SERVICE_DEFINITION_UNKNOWN[\s\S]*Service\.MemoryMax/),
+          );
+          expectNoServiceWrite("stage", "install");
+          await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+        } else {
+          expect(runtime.error).not.toHaveBeenCalled();
+          if (expectInstall) {
+            expect(mocks.install).toHaveBeenCalledTimes(1);
+            const installArgs = mocks.install.mock.calls[0]?.[0];
+            expect(installArgs?.definitionTransaction).toBeUndefined();
+            expect(installArgs?.environment).toEqual({ PATH: "/usr/bin:/bin" });
+            expect(Object.hasOwn(installArgs?.environment ?? {}, "MALLOC_ARENA_MAX")).toBe(false);
+            expect(installArgs?.environmentValueSources).toEqual({ PATH: "inline" });
+          } else {
+            expectNoServiceWrite("stage", "install");
+            await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+          }
+        }
+      });
+    },
+  );
+
+  it.each([
+    {
+      mode: "doctor --non-interactive (legacy inline token + missing allocator)",
+      options: { nonInteractive: true },
+      isTTY: false,
+      legacyEnv: { OPENCLAW_GATEWAY_TOKEN: "configured-gateway-token" } as Record<string, string>,
+      legacyIssue: {
+        code: "gateway-token-embedded",
+        message: "Gateway service embeds OPENCLAW_GATEWAY_TOKEN and should be reinstalled.",
+        level: "recommended" as const,
+      },
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "doctor --fix --non-interactive (legacy inline token + missing allocator)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      legacyEnv: { OPENCLAW_GATEWAY_TOKEN: "configured-gateway-token" } as Record<string, string>,
+      legacyIssue: {
+        code: "gateway-token-embedded",
+        message: "Gateway service embeds OPENCLAW_GATEWAY_TOKEN and should be reinstalled.",
+        level: "recommended" as const,
+      },
+      acceptInteractivePrompt: false,
+      expectInstall: false,
+    },
+    {
+      mode: "interactive doctor --fix accepting repair (legacy inline token + missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      legacyEnv: { OPENCLAW_GATEWAY_TOKEN: "configured-gateway-token" } as Record<string, string>,
+      legacyIssue: {
+        code: "gateway-token-embedded",
+        message: "Gateway service embeds OPENCLAW_GATEWAY_TOKEN and should be reinstalled.",
+        level: "recommended" as const,
+      },
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+    {
+      mode: "interactive doctor --fix accepting repair (legacy inline HTTP_PROXY + missing allocator)",
+      options: { repair: true },
+      isTTY: true,
+      legacyEnv: { HTTP_PROXY: "http://proxy.local:8080" } as Record<string, string>,
+      legacyIssue: {
+        code: "gateway-proxy-env-embedded",
+        message: "Gateway service embeds proxy environment values that should not be persisted.",
+        environmentKeys: ["HTTP_PROXY"],
+        level: "recommended" as const,
+      },
+      acceptInteractivePrompt: true,
+      expectInstall: true,
+    },
+  ])(
+    "keeps confirmed config reinstall route eligible alongside missing MALLOC_ARENA_MAX in $mode",
+    async ({ options, isTTY, legacyEnv, legacyIssue, acceptInteractivePrompt, expectInstall }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-inline-env-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/node gateway\n");
+
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          environment: { PATH: "/usr/bin:/bin", ...legacyEnv },
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: false,
+          issues: [
+            legacyIssue,
+            {
+              code: "gateway-malloc-arena-max-missing",
+              message:
+                "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+              environmentKeys: ["MALLOC_ARENA_MAX"],
+              level: "recommended",
+            },
+          ],
+          definitionDrift: [
+            {
+              kind: "outdated",
+              key: "Environment.MALLOC_ARENA_MAX",
+              current: null,
+              expected: "2",
+              sourcePath: unitPath,
+              message: "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+            },
+          ],
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair");
+        if (isTTY) {
+          confirmSpy.mockResolvedValue(acceptInteractivePrompt);
+        }
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig(
+              { gateway: { auth: { mode: "token", token: "configured-gateway-token" } } },
+              "local",
+              runtime,
+              prompter,
+              { writeConfig: mocks.writeConfig },
+            );
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        expectNoteContaining("MALLOC_ARENA_MAX: not set -> 2", "Gateway service repair preview");
+        expect(confirmSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: "Apply the gateway service repair shown above now?",
+            initialValue: true,
+            requiresInteractiveConfirmation: true,
+          }),
+        );
+        if (expectInstall) {
+          expect(mocks.install).toHaveBeenCalledTimes(1);
+          const installArgs = mocks.install.mock.calls[0]?.[0];
+          expect(installArgs?.definitionTransaction).toBeUndefined();
+          expect(installArgs?.environment).toEqual({
+            PATH: "/usr/bin:/bin",
+            MALLOC_ARENA_MAX: "2",
+          });
+          for (const removedKey of Object.keys(legacyEnv)) {
+            expect(Object.hasOwn(installArgs?.environment ?? {}, removedKey)).toBe(false);
+          }
+        } else {
+          expectNoServiceWrite("stage", "install");
+        }
+      });
+    },
+  );
 });
 
 describe("maybeResolveDuelingSystemdGatewayScopes", () => {
