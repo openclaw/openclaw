@@ -31,6 +31,8 @@ import {
 } from "../../shared/assistant-display-content.js";
 import {
   extractAssistantPhaseText,
+  isAssistantTextContentBlockType,
+  parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -146,6 +148,65 @@ export function splitAssistantMediaText(
   return { parsed, segments, kept };
 }
 
+const FINAL_ANSWER_TEXT_SIGNATURE = JSON.stringify({ v: 1, phase: "final_answer" });
+const DISPLAY_MEDIA_BLOCK_TYPES = new Set([
+  "image",
+  "audio",
+  "video",
+  "attachment",
+  "attachment_error",
+  "openclaw_pairing_qr",
+]);
+
+function finalizePhasedAssistantDisplayContent(
+  blocks: AssistantDisplayContentBlock[],
+  commentaryOwnedBlocks: ReadonlySet<unknown>,
+): AssistantDisplayContentBlock[] {
+  const hasExplicitPhasedText = blocks.some(
+    (block) =>
+      isAssistantTextContentBlockType(block.type) &&
+      Boolean(parseAssistantTextSignature(block)?.phase),
+  );
+  if (!hasExplicitPhasedText) {
+    return blocks;
+  }
+  const finalized: AssistantDisplayContentBlock[] = [];
+  let inOpenCommentary = false;
+  for (const block of blocks) {
+    if (isAssistantTextContentBlockType(block.type)) {
+      const signature = parseAssistantTextSignature(block);
+      if (commentaryOwnedBlocks.has(block) || signature?.phase === "commentary") {
+        inOpenCommentary = true;
+        finalized.push(block);
+        continue;
+      }
+      inOpenCommentary = false;
+      if (signature?.phase) {
+        finalized.push(block);
+      } else {
+        finalized.push({
+          ...block,
+          textSignature: signature?.id
+            ? JSON.stringify({ v: 1, id: signature.id, phase: "final_answer" })
+            : FINAL_ANSWER_TEXT_SIGNATURE,
+        });
+      }
+      continue;
+    }
+    if (
+      inOpenCommentary &&
+      !commentaryOwnedBlocks.has(block) &&
+      typeof block.type === "string" &&
+      DISPLAY_MEDIA_BLOCK_TYPES.has(block.type)
+    ) {
+      finalized.push({ type: "text", text: "", textSignature: FINAL_ANSWER_TEXT_SIGNATURE });
+      inOpenCommentary = false;
+    }
+    finalized.push(block);
+  }
+  return finalized;
+}
+
 export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
@@ -202,6 +263,7 @@ export function buildAssistantDisplayRewrite(params: {
     hasMediaDisplay &&
     (Boolean(authoredText) || !params.preserveDeliveryCaptionWhenEmpty);
   let original = previousDisplay ?? modelContent;
+  const previousCommentaryOwned = new Set<unknown>();
   if (
     previousDisplay &&
     (isCanonicalMediaEnrichment || (authoredText && params.mediaBySource?.size))
@@ -209,31 +271,65 @@ export function buildAssistantDisplayRewrite(params: {
     const finalSource = Array.isArray(params.message.content)
       ? params.message
       : { ...params.message, content: modelContent };
-    const phasedFinal = readAssistantTextBlocksForPhase(finalSource, "final_answer");
-    const finalText = (
-      phasedFinal.length ? phasedFinal : readAssistantTextBlocksForPhase(finalSource)
-    ).filter((block) => block.text.trim().length > 0);
+    const sourceCommentary = new Set<unknown>(
+      readAssistantTextBlocksForPhase(finalSource, "commentary"),
+    );
+    const finalText = modelContent.filter(
+      (block) =>
+        isAssistantTextContentBlockType(block.type) &&
+        typeof block.text === "string" &&
+        !sourceCommentary.has(block) &&
+        block.text.trim().length > 0,
+    );
     const previousCommentary = new Set<unknown>(
       readAssistantTextBlocksForPhase(
         { ...params.message, content: previousDisplay },
         "commentary",
       ),
     );
+    let inPreviousCommentary = false;
     let restored = false;
     original = previousDisplay.flatMap((block) => {
-      if (block.type !== "text" || previousCommentary.has(block)) {
-        return [block];
+      if (block.type === "text") {
+        if (previousCommentary.has(block)) {
+          inPreviousCommentary = true;
+          previousCommentaryOwned.add(block);
+          return [block];
+        }
+        inPreviousCommentary = false;
+        const replacement = restored ? [] : finalText;
+        restored = true;
+        return replacement;
       }
-      const replacement = restored ? [] : finalText;
-      restored = true;
-      return replacement;
+      if (inPreviousCommentary) {
+        previousCommentaryOwned.add(block);
+      }
+      return [block];
     });
+  } else if (previousDisplay) {
+    const previousCommentary = new Set<unknown>(
+      readAssistantTextBlocksForPhase(
+        { ...params.message, content: previousDisplay },
+        "commentary",
+      ),
+    );
+    let inPreviousCommentary = false;
+    for (const block of previousDisplay) {
+      if (block.type === "text") {
+        inPreviousCommentary = previousCommentary.has(block);
+        if (inPreviousCommentary) {
+          previousCommentaryOwned.add(block);
+        }
+      } else if (inPreviousCommentary) {
+        previousCommentaryOwned.add(block);
+      }
+    }
   }
   const commentaryBlocks = readAssistantTextBlocksForPhase(
     { ...params.message, content: original },
     "commentary",
   );
-  const retainedCommentary = new Set<unknown>(previousDisplay ? commentaryBlocks : []);
+  const commentaryOwnedBlocks = new Set<unknown>([...commentaryBlocks, ...previousCommentaryOwned]);
   const mediaSourceBlocks = new Set<AssistantDisplayContentBlock>();
   for (const group of params.mediaBySource?.values() ?? []) {
     for (const sourceBlock of group) {
@@ -274,15 +370,15 @@ export function buildAssistantDisplayRewrite(params: {
   const matchingCaptions = captions.blocks;
   const retainOriginalText =
     params.retainOriginalText || isCanonicalMediaEnrichment || matchingCaptions.length > 0;
-  let inCommentary = false;
   const content: AssistantDisplayContentBlock[] = [];
   const seenText = new Set<string>();
   const consumedDisplay = new Set<AssistantDisplayContentBlock>(matchingCaptions);
   for (const block of original) {
-    if (block.type === "text") {
-      inCommentary = retainedCommentary.has(block);
-    }
-    if (inCommentary || block.type === "thinking" || block.type === "toolCall") {
+    if (
+      commentaryOwnedBlocks.has(block) ||
+      block.type === "thinking" ||
+      block.type === "toolCall"
+    ) {
       content.push(block);
       continue;
     }
@@ -385,10 +481,13 @@ export function buildAssistantDisplayRewrite(params: {
   return {
     ...prepared,
     content: params.message.content,
-    [ASSISTANT_DISPLAY_CONTENT_FIELD]: mergeAssistantDisplayContent(
-      content,
-      prepared.content.filter((block) => !consumedDisplay.has(block)),
-      retainedCommentary,
+    [ASSISTANT_DISPLAY_CONTENT_FIELD]: finalizePhasedAssistantDisplayContent(
+      mergeAssistantDisplayContent(
+        content,
+        prepared.content.filter((block) => !consumedDisplay.has(block)),
+        commentaryOwnedBlocks,
+      ),
+      commentaryOwnedBlocks,
     ),
   };
 }

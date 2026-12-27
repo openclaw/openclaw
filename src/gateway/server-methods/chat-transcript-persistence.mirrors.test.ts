@@ -1007,8 +1007,8 @@ describe("assistant display rewrite with hook-edited captions", () => {
         text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
         text("[Agent] Caption.\n", JSON.stringify({ v: 1, phase: "final_answer" })),
         managedImage,
-        resizeWarning,
-        statusNotice,
+        { ...resizeWarning, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
+        { ...statusNotice, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
       ],
       checkReplay: true,
     },
@@ -1112,6 +1112,62 @@ describe("assistant display rewrite with hook-edited captions", () => {
           "[Agent] Caption.\n\nFOOTER LINE\nUsage: 12 in / 3 out",
           JSON.stringify({ v: 1, phase: "final_answer" }),
         ),
+        managedImage,
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M19a: separately appended unphased hook footer block after signed final media block gets final_answer phase",
+      message: cliAssistant([
+        text(
+          `Caption.\nMEDIA:${localMediaPath}`,
+          JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        ),
+        text("FOOTER LINE"),
+      ]),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [
+        text("Caption.", JSON.stringify({ v: 1, phase: "final_answer" })),
+        managedImage,
+        text("FOOTER LINE", JSON.stringify({ v: 1, phase: "final_answer" })),
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M19b: separately appended unphased hook footer block after signed commentary and final media block survives replay",
+      message: cliAssistant([
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text(
+          `Caption.\nMEDIA:${localMediaPath}`,
+          JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        ),
+        text("FOOTER LINE"),
+      ]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text("[Agent] Caption.", JSON.stringify({ v: 1, phase: "final_answer" })),
+        managedImage,
+        text("FOOTER LINE", JSON.stringify({ v: 1, phase: "final_answer" })),
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M19c: cleared final caption beside retained signed commentary inserts final_answer boundary before final image",
+      message: cliAssistant([
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+      ]),
+      displayContent: [text("Sensitive pre-hook caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      expectedDisplay: [
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text("", JSON.stringify({ v: 1, phase: "final_answer" })),
         managedImage,
       ],
       checkReplay: true,
@@ -1240,6 +1296,90 @@ describe("assistant display rewrite with hook-edited captions", () => {
     expect(messageToolHistory[0]?.content).toEqual([text("File ready"), managedImage]);
   });
 
+  it("keeps separately appended hook footers and cleared-caption final attachments visible in chat history projection", () => {
+    const separateFooterRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([
+        text(
+          `Caption.\nMEDIA:${localMediaPath}`,
+          JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        ),
+        text("FOOTER LINE"),
+      ]),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+    });
+    const separateFooterHistory = projectChatDisplayMessages([separateFooterRewritten]);
+    expect(separateFooterHistory).toHaveLength(1);
+    expect(separateFooterHistory[0]?.content).toEqual([
+      text("Caption.", JSON.stringify({ v: 1, phase: "final_answer" })),
+      managedImage,
+      text("FOOTER LINE", JSON.stringify({ v: 1, phase: "final_answer" })),
+    ]);
+
+    const clearedWithCommentaryRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+      ]),
+      displayContent: [text("Sensitive pre-hook caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+    });
+    const clearedDefaultHistory = projectChatDisplayMessages([clearedWithCommentaryRewritten]);
+    expect(clearedDefaultHistory).toHaveLength(1);
+    expect(clearedDefaultHistory[0]?.content).toEqual([
+      text("", JSON.stringify({ v: 1, phase: "final_answer" })),
+      managedImage,
+    ]);
+    expect(JSON.stringify(clearedDefaultHistory)).not.toContain("Sensitive pre-hook caption");
+    expect(JSON.stringify(clearedDefaultHistory)).not.toContain("Checking files...");
+
+    const clearedWithFallbacks = projectChatDisplayMessages([clearedWithCommentaryRewritten], {
+      includeCommentaryFallbacks: true,
+    });
+    expect(clearedWithFallbacks).toHaveLength(2);
+    expect(clearedWithFallbacks[0]).toMatchObject({
+      content: [text("Checking files...")],
+      openclawStreamFallback: { itemId: "c1" },
+    });
+    expect(clearedWithFallbacks[1]?.content).toEqual([
+      text("", JSON.stringify({ v: 1, phase: "final_answer" })),
+      managedImage,
+    ]);
+
+    const commentaryImage = {
+      ...managedImage,
+      artifactId: "artifact_managed_image_commentary",
+      url: "/api/chat/media/outgoing/agent%3Amain/commentary/full",
+    };
+    const separatedMediaRewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant(
+        [text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" }))],
+        {
+          openclawDisplayContent: [
+            text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+            commentaryImage,
+          ],
+        },
+      ),
+      displayContent: [text("Sensitive pre-hook caption."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+    });
+    const separatedWithFallbacks = projectChatDisplayMessages([separatedMediaRewritten], {
+      includeCommentaryFallbacks: true,
+    });
+    expect(separatedWithFallbacks).toHaveLength(2);
+    expect(separatedWithFallbacks[0]).toMatchObject({
+      content: [text("Checking files..."), commentaryImage],
+      openclawStreamFallback: { itemId: "c1" },
+    });
+    expect(separatedWithFallbacks[1]?.content).toEqual([
+      text("", JSON.stringify({ v: 1, phase: "final_answer" })),
+      managedImage,
+    ]);
+  });
+
   it("does not append responseUsageLine to commentary or synthetic media warning blocks", () => {
     const rewritten = buildAssistantDisplayRewrite({
       message: cliAssistant([
@@ -1253,9 +1393,18 @@ describe("assistant display rewrite with hook-edited captions", () => {
     });
     expect(readAssistantDisplayContent(rewritten)).toEqual([
       text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+      text("", JSON.stringify({ v: 1, phase: "final_answer" })),
       managedImage,
-      resizeWarning,
-      text("Usage: 12 in / 3 out"),
+      { ...resizeWarning, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
+      text("Usage: 12 in / 3 out", JSON.stringify({ v: 1, phase: "final_answer" })),
+    ]);
+    const history = projectChatDisplayMessages([rewritten]);
+    expect(history).toHaveLength(1);
+    expect(history[0]?.content).toEqual([
+      text("", JSON.stringify({ v: 1, phase: "final_answer" })),
+      managedImage,
+      { ...resizeWarning, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
+      text("Usage: 12 in / 3 out", JSON.stringify({ v: 1, phase: "final_answer" })),
     ]);
   });
 
