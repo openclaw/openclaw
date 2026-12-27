@@ -7,6 +7,7 @@ extension OpenClawChatViewModel {
         let session: SessionSnapshot
         let id: UInt64
         let generation: UInt64
+        let pendingRuns: Set<String>
     }
 
     @discardableResult
@@ -34,11 +35,13 @@ extension OpenClawChatViewModel {
     func scheduleProgressCardFetch(for session: SessionSnapshot? = nil) -> Task<Void, Never>? {
         let session = session ?? self.currentSessionSnapshot()
         guard self.isCurrentSession(session) else { return nil }
+        self.loadedProgressCardTarget = nil
         self.lastIssuedProgressCardRequestID &+= 1
         let request = ProgressCardRequest(
             session: session,
             id: self.lastIssuedProgressCardRequestID,
-            generation: self.progressCardGeneration)
+            generation: self.progressCardGeneration,
+            pendingRuns: self.pendingRuns)
         return Task { [weak self] in
             guard let self else { return }
             let storeAvailable = await self.transport.gatewayAdvertisesMethod("progressCard.get")
@@ -71,7 +74,13 @@ extension OpenClawChatViewModel {
                 request.progressCardGeneration,
                 OpenClawChatSessionTarget(sessionKey: key, agentID: owner))
         }
-        self.scheduleProgressCardFetch(for: request.session)
+        let isRunning = self.hasBlockingRunActivity && info?.hasActiveRun == true
+        let loaded = self.loadedProgressCardTarget
+        if !isRunning || loaded?.generation != self.progressCardGeneration ||
+            loaded?.pendingRuns != self.pendingRuns || loaded?.target != self.progressCardTarget(for: request.session)
+        {
+            self.scheduleProgressCardFetch(for: request.session)
+        }
         self.watchSessionPullRequests()
     }
 
@@ -202,6 +211,9 @@ extension OpenClawChatViewModel {
                 return
             }
             self.applyProgressCard(card)
+            if card != nil {
+                self.loadedProgressCardTarget = (request.generation, request.pendingRuns, target)
+            }
             if self.errorText == OpenClawChatTransportUpgradeMessage.progressCardAgentScope {
                 self.errorText = nil
             }

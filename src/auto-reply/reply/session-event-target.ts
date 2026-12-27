@@ -378,6 +378,7 @@ export async function captureSessionEventTargetForHost(
       deliveryContext: structuredClone(deliveryContextFromSession(entry)),
       chatType: resolveEffectiveReplyRoute({ ctx: { InternalTurnSource: "event" }, entry })
         .chatType,
+      groupChannel: entry?.groupChannel,
       settings: producerSettings
         ? narrowSessionEventSettings(producerSettings, destinationSettings)
         : structuredClone(destinationSettings),

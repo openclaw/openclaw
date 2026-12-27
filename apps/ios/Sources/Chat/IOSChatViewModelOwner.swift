@@ -86,6 +86,7 @@ final class IOSChatViewModelOwner {
 
     private var wasConnected = false
     @ObservationIgnored private var needsInitialLoad = false
+    @ObservationIgnored private var recoveriesBeforeReconnect: UInt64 = 0
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
@@ -106,6 +107,9 @@ final class IOSChatViewModelOwner {
         let authorityChanged = self.controlUIInputs != nil && controlUIInputs != nil &&
             self.controlUIInputs != controlUIInputs
         let reconnected = connected && !self.wasConnected
+        if !connected, self.wasConnected {
+            self.recoveriesBeforeReconnect = self.viewModel?.transportRecoveryCount ?? 0
+        }
         self.wasConnected = connected
         if authorityChanged { self.viewModel?.retireQuestionAuthority() }
         if let viewModel, !viewModel.isQuestionAuthorityRetired, !authorityChanged,
@@ -128,7 +132,12 @@ final class IOSChatViewModelOwner {
                 self.needsInitialLoad = false
                 viewModel.load()
             } else if reconnected {
-                viewModel.refresh()
+                let recovering = viewModel.transportRecoveryCount != self.recoveriesBeforeReconnect
+                if viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
+                    if !recovering || !viewModel.hasAppliedLiveHistory { viewModel.refresh() }
+                } else if !recovering {
+                    viewModel.recoverAfterReconnect()
+                }
             }
             return
         }
@@ -170,7 +179,7 @@ final class IOSChatViewModelOwner {
             sessionRoutingContract: appModel.chatSessionRoutingContract,
             displayProfileID: { [weak appModel] in
                 guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
-                return appModel.sidebarProfileID
+                return appModel.sidebarProfileID ?? appModel.sidebarOwner?.profileID
             },
             attachmentOwnerIsActive: { [weak voiceNoteRecorder] in
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
@@ -193,6 +202,7 @@ final class IOSChatViewModelOwner {
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
+        self.recoveriesBeforeReconnect = 0
         self.needsInitialLoad = transcript != nil
         if let transcript {
             viewModel.showRestoredTranscript(transcript)

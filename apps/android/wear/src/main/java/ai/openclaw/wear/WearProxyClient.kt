@@ -7,9 +7,11 @@ import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearRpcMethod
 import android.content.Context
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableStatusCodes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
@@ -68,6 +70,7 @@ internal data class WearInboundEvent(
 internal class WearProxyException(
   val code: String,
   override val message: String,
+  val notSent: Boolean = false,
 ) : IllegalStateException(message)
 
 internal class WearProxyClient(
@@ -134,7 +137,8 @@ internal class WearProxyClient(
           } catch (error: Throwable) {
             if (error is CancellationException) currentCoroutineContext().ensureActive()
             invalidatePreferredPhone(attemptedPhone)
-            throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
+            val notConnected = (error as? ApiException)?.statusCode == WearableStatusCodes.TARGET_NODE_NOT_CONNECTED
+            throw WearProxyException("phone_unavailable", "Paired phone is unavailable", notSent = notConnected)
           }
           val envelope = response.await()
           if (
@@ -214,8 +218,8 @@ internal class WearProxyClient(
       // Play Services can cancel its Task while this request remains active.
       // Preserve actual caller cancellation; map transport cancellation below.
       if (error is CancellationException) currentCoroutineContext().ensureActive()
-      throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
-    } ?: throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
+      throw WearProxyException("phone_unavailable", "Paired phone is unavailable", notSent = true)
+    } ?: throw WearProxyException("phone_unavailable", "Paired phone is unavailable", notSent = true)
 
   private suspend fun acceptEventSource(sourceNodeId: String): Boolean =
     try {
@@ -254,7 +258,7 @@ internal class WearProxyClient(
       } else {
         null
       }
-    } ?: throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
+    } ?: throw WearProxyException("phone_unavailable", "Paired phone is unavailable", notSent = true)
   }
 
   private fun currentPreferredPhone(): PreferredPhoneRegistration? =
