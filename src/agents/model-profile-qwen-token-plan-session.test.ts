@@ -625,7 +625,11 @@ it.each([
       compat: binaryTemplate,
     });
     const { send } = captureCompletion(model, level);
-    for (const template of [{ language: "en" }, { language: "en", preserve_thinking: false }]) {
+    for (const template of [
+      { language: "en" },
+      { language: "en", preserve_thinking: false },
+      { reasoning_effort: "high" },
+    ]) {
       const body = {
         ...clearEffort,
         ...(enabled === undefined ? {} : { enable_thinking: enabled }),
@@ -639,11 +643,15 @@ it.each([
           return deep ? Promise.resolve(structuredClone(input)) : { ...input };
         });
         expect(sent).not.toHaveProperty("enable_thinking");
+        const removed = level === "off" && "reasoning_effort" in template;
+        if (removed) {
+          expect(sent).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+        }
         expect(sent).toMatchObject({
           ...clearEffort,
           chat_template_kwargs: {
             preserve_thinking: true,
-            ...template,
+            ...(removed ? {} : template),
             enable_thinking: level !== "off",
           },
         });

@@ -106,10 +106,11 @@ function prepareCopiedClear(
       if (input.enable_thinking !== enabled) {
         return;
       }
-      // An omitted template field belongs to the provider. Only restore
-      // explicit settings, leaving its switch and replay defaults intact.
+      // Restore an effort only with the switch the hook actually saw.
+      // A provider-supplied switch can rule out an effort on a partial template.
       const output = { ...validated };
       if (
+        enabled !== undefined &&
         Object.hasOwn(configured, "reasoning_effort") &&
         input.reasoning_effort === configured.reasoning_effort
       ) {
