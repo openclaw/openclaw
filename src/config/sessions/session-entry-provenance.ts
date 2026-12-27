@@ -207,8 +207,16 @@ export function inheritSessionCommunication(
       }
     | undefined,
 ): { communication?: SessionCommunicationPolicy } {
-  const communication = { ...source?.$creatorSession?.communication, ...source?.communication };
-  return Object.keys(communication).length > 0 ? { communication } : {};
+  const policies = [source?.communication, source?.$creatorSession?.communication];
+  const strictest = (direction: "send" | "receive") =>
+    (["never", "ask", "always"] as const).find((mode) =>
+      policies.some((policy) => policy?.[direction] === mode),
+    );
+  const send = strictest("send");
+  const receive = strictest("receive");
+  return send || receive
+    ? { communication: { ...(send ? { send } : {}), ...(receive ? { receive } : {}) } }
+    : {};
 }
 
 export function resolveSessionLimitSource(
