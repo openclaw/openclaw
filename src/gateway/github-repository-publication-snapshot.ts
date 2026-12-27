@@ -3,7 +3,11 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
-import { GITHUB_PUBLICATION_CONFIG_GUARD } from "./github-publication-base.js";
+import {
+  GITHUB_PUBLICATION_CONFIG_GUARD,
+  GITHUB_PUBLICATION_IGNORE_CASE_ARGS,
+  GITHUB_PUBLICATION_UNTRACKED_PATHSPECS,
+} from "./github-publication-base.js";
 import {
   MAX_RECONCILIATION_ENTRIES,
   MAX_RECONCILIATION_FILE_BYTES,
@@ -37,7 +41,7 @@ const maxEntries = ${MAX_RECONCILIATION_ENTRIES};
 const objectPattern = /^[a-f0-9]{40}$/;
 const gitNullPath = process.platform === "win32" ? "NUL" : "/dev/null";
 const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_ATTR_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: gitNullPath, GIT_CONFIG_SYSTEM: gitNullPath,
+  GIT_LITERAL_PATHSPECS: "0", GIT_CONFIG_GLOBAL: gitNullPath, GIT_CONFIG_SYSTEM: gitNullPath,
   ${JSON.stringify(gitMaintenanceEnvironment()).slice(1, -1)} };
 function git(args, options = {}) {
   const result = spawnSync("git", ["-c", "core.hooksPath=" + gitNullPath, "-c",
@@ -86,7 +90,13 @@ try {
   // Unresolved merge stages cannot define an accepted tree.
   git(["write-tree"]);
   // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
-  git(["add", "-A"]);
+  git(["add", "-u"]);
+  const ignoreCase = text(${JSON.stringify(GITHUB_PUBLICATION_IGNORE_CASE_ARGS)}) === "true";
+  const pathspecs = ${JSON.stringify(GITHUB_PUBLICATION_UNTRACKED_PATHSPECS)};
+  const untracked = ["--", ...(ignoreCase ? pathspecs.ignoreCase : pathspecs.matchCase)];
+  if (git(["ls-files", "-z", "--others", "--exclude-standard", ...untracked]).length) {
+    git(["add", "-A", ...untracked]);
+  }
   const workspaceTree = text(["write-tree"]);
   const baseTree = text(["rev-parse", baseCommit + "^{tree}"]);
   const attributes = git(["ls-tree", "-r", "-z", "--full-tree", workspaceTree]);

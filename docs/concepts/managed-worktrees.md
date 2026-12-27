@@ -14,7 +14,7 @@ Projects that OpenClaw cloned always use managed worktrees for new sessions. For
 
 ## Temporary files
 
-Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save anything you need elsewhere.
+Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save anything you need elsewhere. Publishing to GitHub leaves out untracked files in that folder.
 
 If a command fails with `AF_UNIX path too long`, use a shorter workspace path or temp directory.
 

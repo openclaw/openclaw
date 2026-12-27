@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { prepareAgentExecScratch } from "../agents/exec-scratch.js";
+import { withWorktreeGitConfig } from "../agents/worktrees/checkout-git-config.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import {
@@ -11,7 +13,10 @@ import {
   withNodeRepositoryPublication,
 } from "../node-host/node-worker-repository-transfers.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../worker/node-workspace-transfer-protocol.js";
-import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
+import {
+  captureGitHubPublicationWorkspaceSnapshot,
+  captureSettledGitHubPublicationWorkspaceSnapshot,
+} from "./github-publication-git-transport.js";
 import { prepareRepositoryPublicationRestore } from "./github-repository-publication-restore.js";
 import {
   REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS,
@@ -38,7 +43,11 @@ async function fixture(linked: false | "linked" | "linked-config" = false) {
   await fs.mkdir(cwd);
   const gitConfig = path.join(root, "empty.gitconfig");
   await fs.writeFile(gitConfig, "");
-  const env = { ...baseEnv, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_SYSTEM: gitConfig };
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    GIT_CONFIG_GLOBAL: gitConfig,
+    GIT_CONFIG_SYSTEM: gitConfig,
+  };
   const git = (...args: string[]) => runGit(cwd, env, args);
   const file = (name: string) => path.join(cwd, name);
   const write = (name: string, content: string | Buffer) => fs.writeFile(file(name), content);
@@ -76,6 +85,19 @@ const indexPath = (f: Fixture) => path.resolve(f.cwd, f.git("rev-parse", "--git-
 const remoteSnapshot = async (f: Fixture, base = f.base) =>
   (await f.metadata(f.capture(base))).snapshot;
 const local = (f: Fixture) => captureGitHubPublicationWorkspaceSnapshot({ cwd: f.cwd });
+const packaged = (f: Fixture, base = f.base) =>
+  withNodeRepositoryPublication(
+    {
+      workspaceDir: f.cwd,
+      manifestHome: temporary.make(".publication-home-"),
+      baseCommit: base,
+      baseManifestRef: NODE_WORKSPACE_EMPTY_MANIFEST_REF,
+    },
+    async (root) => {
+      const raw = await fs.readFile(path.join(root, "snapshot.json"), "utf8");
+      return (await readGitHubRepositoryPublicationMetadata(root, digestOf(raw))).snapshot;
+    },
+  );
 const state = async (f: Fixture, names: string[] = []) => [
   f.git("rev-parse", "HEAD"),
   ...(await Promise.all([
@@ -98,7 +120,6 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
   const tree = f.git("rev-parse", "HEAD^{tree}");
   expect(f.git("status", "--porcelain")).toBe("");
   const before = await state(f, [file]);
-  const manifestHome = temporary.make(".publication-home-");
   for (const edited of [false, true]) {
     if (edited) {
       await f.write("counter.txt", "changed\r\n");
@@ -106,19 +127,7 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
     }
     const captured = await local(f);
     const remote = await remoteSnapshot(f, head);
-    const nodeSnapshot = await withNodeRepositoryPublication(
-      {
-        workspaceDir: f.cwd,
-        manifestHome,
-        baseCommit: head,
-        baseManifestRef: NODE_WORKSPACE_EMPTY_MANIFEST_REF,
-      },
-      async (root) => {
-        const raw = await fs.readFile(path.join(root, "snapshot.json"), "utf8");
-        return (await readGitHubRepositoryPublicationMetadata(root, digestOf(raw))).snapshot;
-      },
-    );
-    expect(nodeSnapshot).toEqual(remote);
+    await expect(packaged(f, head)).resolves.toEqual(remote);
     expect(captured).toMatchObject({
       sourceHeadCommit: head,
       workspaceTree: remote.workspaceTree,
@@ -158,6 +167,70 @@ it("captures same-size unstaged edits with matching cached timestamps in a linke
   await expect(state(f, ["counter.txt"])).resolves.toEqual(before);
   expect(f.git("write-tree")).toBe(stagedTree);
 });
+
+it.each(["", "/.openclaw/tmp/", "!/.openclaw/tmp/"])(
+  "leaves out only untracked agent temporary files (ignore rule %j)",
+  async (rule) => {
+    const f = await fixture();
+    const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
+    const scratch = (name: string) => path.join(TMPDIR, name);
+    await fs.writeFile(scratch("tracked.txt"), "committed\n");
+    f.git("add", "-A");
+    await f.write(".gitignore", rule);
+    f.git("commit", "--quiet", "-am", "tracked temporary file");
+    const base = f.git("rev-parse", "HEAD");
+    await fs.writeFile(scratch("tracked.txt"), "edited\n");
+    await fs.writeFile(scratch("intent.txt"), "intended\n");
+    f.git("add", "-f", "-N", ".openclaw/tmp/intent.txt");
+    await fs.writeFile(scratch("compile-cache"), "temporary\n");
+    f.git("init", "--quiet", scratch("empty-repository"));
+    const ignore = path.join(f.root, "ignore rules ");
+    await fs.writeFile(ignore, "private.txt");
+    f.git("config", "core.excludesFile", ignore);
+    await f.write("private.txt", "ignored by the user\n");
+    await f.write(".openclaw/notes.txt", "published\n");
+    const captured = await local(f);
+    const remote = await remoteSnapshot(f, base);
+    expect(remote.entries.map((entry) => entry.path)).toEqual([
+      ".openclaw/notes.txt",
+      ".openclaw/tmp/intent.txt",
+      ".openclaw/tmp/tracked.txt",
+    ]);
+    expect(captured.workspaceTree).toBe(remote.workspaceTree);
+    await expect(packaged(f, base)).resolves.toEqual(remote);
+  },
+);
+
+it("publishes commits from a sparse checkout that holds only agent temporary files", async () => {
+  const f = await fixture();
+  f.git("sparse-checkout", "set", "--no-cone", "/absent/");
+  const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
+  await fs.writeFile(path.join(TMPDIR, "compile-cache"), "temporary\n");
+  const tree = f.git("rev-parse", "HEAD^{tree}");
+  await expect(local(f)).resolves.toMatchObject({ workspaceTree: tree });
+  await expect(remoteSnapshot(f)).resolves.toMatchObject({ workspaceTree: tree });
+});
+
+it.each([
+  { ignoreCase: "true", published: [] },
+  { ignoreCase: "false", published: [".openclaw/TMP/fixture.json"] },
+])(
+  "matches the temporary folder's letter case like the checkout (core.ignorecase $ignoreCase)",
+  async ({ ignoreCase, published }) => {
+    const f = await fixture();
+    f.git("config", "core.ignorecase", ignoreCase);
+    await fs.mkdir(f.file(".openclaw/TMP"), { recursive: true });
+    await f.write(".openclaw/TMP/fixture.json", "{}\n");
+    const remote = await remoteSnapshot(f);
+    expect(remote.entries.map((entry) => entry.path)).toEqual(published);
+    for (const sourceOnly of [false, true]) {
+      const captured = await withWorktreeGitConfig(f.cwd, sourceOnly, {}, (policy) =>
+        captureSettledGitHubPublicationWorkspaceSnapshot({ cwd: f.cwd }, policy),
+      );
+      expect(captured.workspaceTree).toBe(remote.workspaceTree);
+    }
+  },
+);
 
 it("refuses a conflicted cherry-pick instead of publishing its conflict markers", async () => {
   const f = await fixture();
