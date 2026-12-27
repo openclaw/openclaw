@@ -106,11 +106,8 @@ function isSentTimeout(error: unknown) {
 }
 
 function openingTimeout(timeoutMs = 0, requestSent = false): never {
-  throw new GatewayProtocolRequestTimeoutError({
-    method: "sessions.messages.subscribe",
-    timeoutMs,
-    requestSent,
-  });
+  const method = "sessions.messages.subscribe";
+  throw new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent });
 }
 
 function normalizedAgentScope(agentId: string | null): string | null {
@@ -428,6 +425,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         entry.repair = undefined;
         entry.admission = "uncertain";
         if (retry || !owners.length) {
+          entry.earlyApproval ??= departed && { signal: departed };
           throw error;
         }
         return reconcile(true);
@@ -451,8 +449,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
     const { entry, signal } = owner;
     if (signal && entry.earlyApproval?.signal === signal && entry.handles.size > 1) {
-      this.#finishRelease(entry, subscription);
-      return this.#cleanup(entry, undefined, true, signal);
+      const restored = this.#cleanup(entry, undefined, true, signal);
+      return restored.then(() => this.#release(entry, subscription));
     }
     return this.#release(owner.entry, subscription);
   }
@@ -514,7 +512,8 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           }
         },
         (error: unknown) => {
-          if (!subscription) {
+          if (!subscription || (removeEntry && isSentTimeout(error))) {
+            entry.repair = undefined;
             entry.admission = "uncertain";
           }
           throw error;
@@ -665,9 +664,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       ) {
         return { key: entry.key };
       }
-      if (!options.repair && !entry.includeApprovals) {
-        entry.repair = undefined;
-      }
+      entry.repair = options.repair ?? (entry.includeApprovals ? entry.repair : undefined);
       const result = await this.#requestMessages(entry, {
         mode,
         includeApprovals,
