@@ -1153,13 +1153,22 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
-  fun attachedResultBeforeAnyPromptStaysAboveTheFirstUnrelatedSend() =
+  fun attachedResultBeforeAnyPromptStaysAboveTheFirstUnrelatedSend() = assertFirstUnrelatedSend(finished = false)
+
+  @Test
+  fun finishedAttachedResultStaysAboveTheFirstUnrelatedSend() = assertFirstUnrelatedSend(finished = true)
+
+  private fun assertFirstUnrelatedSend(finished: Boolean) =
     runTest {
       withPendingRunReplay {
         controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","hasActiveRun":true,"activeRunIds":["remote"]}}""")
         val payload = json.parseToJsonElement(remoteResult).jsonObject + ("sessionKey" to JsonPrimitive(owner.sessionKey))
         controller.handleGatewayEvent("session.tool", JsonObject(payload).toString())
         assertEquals("refused", controller.attachedRows().single().result)
+        if (finished) {
+          terminal("remote", "lifecycle-end")
+          assertTrue(controller.toolActivities.value.isEmpty())
+        }
         assertTrue(send("newer"))
         val visible = controller.selectedActiveRunPresentation.value
 
@@ -1436,6 +1445,21 @@ class ChatControllerStreamReplayTest {
       checkExit("exec", JsonPrimitive(2), failed = false, reason = "manual-cancel")
       checkExit("exec", JsonPrimitive("2"), failed = false)
       checkExit("read", JsonPrimitive(2), failed = false)
+    }
+
+  @Test
+  fun nonzeroExitUsesTheDispatchedCommandEvenWhenTheResultOmitsArguments() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      for (name in listOf("dispatch_action", "tool_call")) {
+        controller.attachedFrame("tool", """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:exec","args":{"command":"check report"}}}""")
+        controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":{"status":"completed","exitCode":2,"aggregated":"Missing report"}}}""")
+        val tool = controller.attachedRows().single { it.toolCallId == name }
+        assertEquals("check report", completedCommandText(tool))
+        assertEquals("Missing report", tool.result)
+        assertEquals("Failed", completedToolResultPresentation(tool).outcome)
+      }
     }
 
   @Test

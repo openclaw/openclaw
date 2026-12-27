@@ -60,12 +60,13 @@ internal fun PreparedChatHistory.projectToolActivity(
         matches.firstOrNull { it.identity == key && it.savedResult != null }?.savedResult
       }
     val liveActivity = call.activity.takeUnless { saved?.hasTerminalOutcome == true }
-    val liveFailure = saved == null && call.isError == true && liveActivity?.status !in setOf("blocked", "skipped", "completed")
+    val rawError = saved?.let { it.isError && !it.activityPrepared } ?: (call.isError == true)
+    val rawFailure = rawError && liveActivity?.status !in setOf("blocked", "skipped", "completed")
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == recorded && it.tools.any { tool -> tool.identity == key } }
     val folded = matches.size == 1 && visible == null
     val hiddenOwner = if (folded && recorded == scope) durable.singleOrNull { it.toolScope == scope && it.tools.any { tool -> tool.identity == key } } else null
-    if (folded && !liveFailure && liveActivity?.status !in setOf("blocked", "failed")) return@forEach
+    if (folded && (saved != null || !rawFailure) && liveActivity?.status !in setOf("blocked", "failed")) return@forEach
     if (visible != null && recorded != scope) {
       groups[visible.disclosureKey] = visible.copy(tools = visible.tools.filterNot { it.identity == key }, settledToolKeys = visible.settledToolKeys - key)
     }
@@ -85,7 +86,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     val entry = tools[index]
     val tool = entry.activity
     val settled = saved != null || key in group.settledToolKeys
-    val showLiveFailure = liveFailure && tool.activity?.status !in setOf("blocked", "skipped")
+    val showRawFailure = rawFailure && tool.activity?.status !in setOf("blocked", "skipped")
     tools[index] =
       entry.copy(
         activity =
@@ -94,12 +95,12 @@ internal fun PreparedChatHistory.projectToolActivity(
             detail = tool.detail ?: toolDetail(displayCall.args),
             result = if (saved != null) tool.result else call.result,
             arguments = tool.arguments ?: displayCall.args,
-            isError = tool.isError || showLiveFailure,
-            activityPrepared = tool.activityPrepared && !showLiveFailure,
+            isError = tool.isError || showRawFailure,
+            activityPrepared = tool.activityPrepared && !showRawFailure,
             activity =
               when {
                 liveActivity?.status in setOf("blocked", "failed", "skipped") -> liveActivity
-                showLiveFailure -> null
+                showRawFailure -> null
                 tool.activityPrepared -> tool.activity
                 else -> liveActivity ?: tool.activity
               },

@@ -593,6 +593,20 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun savedFailureSettlesTheLiveRunningRowWithoutLosingItsErrorLabel() {
+    val running = ChatAgentActivity("tool:exec", "tool", "start", "Exec", toolCallId = "exec", status = "running")
+    val live = second.copy(activity = running)
+    val failure = ChatToolActivity("exec", "exec", null, "Missing report", true)
+    val saved = result("exec").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = failure)))
+    val group = timeline(listOf(user, saved), listOf(live)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val entry = group.tools.single()
+    val display = completedToolResultPresentation(entry.activity)
+    assertTrue(group.liveTools.getValue(entry.identity).isComplete)
+    assertEquals("Missing report", display.output)
+    assertEquals("Failed", display.outcome)
+    assertEquals("Tool error", display.outputLabel)
+  }
+
   @Test fun savedDispatcherResultKeepsTheResolvedCommand() {
     val args = Json.parseToJsonElement("""{"id":"exec","args":{"command":"check report"}}""").jsonObject
     val live = second.copy(name = "dispatch_action", args = args, result = "old", isComplete = true)

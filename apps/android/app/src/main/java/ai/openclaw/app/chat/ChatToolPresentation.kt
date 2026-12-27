@@ -13,6 +13,7 @@ internal class LiveToolActivityBridge(
   private var scope: String = "root",
 ) {
   private val calls = linkedMapOf<Pair<String, String?>, ChatPendingToolCall>()
+  private var rootAnchor: String? = null
   var hadParallelRuns = false
     private set
 
@@ -82,6 +83,8 @@ internal class LiveToolActivityBridge(
         }
       }
     }
+    if (scope == "root") rootAnchor = messages.firstOrNull { it.startsToolScope() }?.toolScopeKey()
+    if (rootAnchor in visiblePrompts) visiblePrompts.add("root")
     val claims =
       calls.values
         .filter { !hadParallelRuns && (prompts[it.runId] ?: it.originalScope) == scope }
