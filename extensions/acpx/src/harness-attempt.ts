@@ -133,9 +133,8 @@ function mayBecomeTaggedSilence(text: string) {
   const visible = sanitizeAssistantVisibleTextWithProfile(text, "final-answer-delivery", true);
   const start = visible.lastIndexOf("<");
   if (start >= 0) {
-    const tag = visible.slice(start).toLowerCase();
     return (
-      ("<final>".startsWith(tag) || "</final>".startsWith(tag)) &&
+      /^<\s*\/?\s*[a-z:]*$/iu.test(visible.slice(start)) &&
       mayBecomeAcpSilentText(visible.slice(0, start))
     );
   }
@@ -683,9 +682,17 @@ export async function runAcpHarnessAttempt(params: {
     if (/^[ \t]*[a-z]+[.!?]?\s*$/u.test(segmentText)) {
       return true;
     }
-    const quota = /\bquota[ \t]+([^\n]*)$/iu.exec(heldNotice.match[0] + segmentText);
-    const suffix = quota?.[1]?.toLowerCase();
-    return suffix !== undefined && ("exceeded".startsWith(suffix) || /^exceeded\b/u.test(suffix));
+    const prefix = heldNotice.match[0].split(": ").at(-1)?.trimStart().toLowerCase();
+    if (!prefix) {
+      return false;
+    }
+    const joined = (prefix + segmentText).replace(/[ \t]+/gu, " ");
+    return ["quota exceeded", "request timed out"].some(
+      (phrase) =>
+        prefix.length < phrase.length &&
+        phrase.startsWith(prefix) &&
+        (phrase.startsWith(joined) || joined.startsWith(phrase + " ") || joined === phrase + "."),
+    );
   };
   const trailingNotice = (joined: string) => {
     const direct = AGY_NOTICE.exec(joined);
@@ -2015,6 +2022,20 @@ export async function runAcpHarnessAttempt(params: {
           fallbackBoundary = "message";
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
+          }
+          if (
+            segmentMayBeSilent &&
+            hasPendingFailure() &&
+            segmentText.trimStart().startsWith("<") &&
+            !isSilentSegment() &&
+            sanitizeAssistantVisibleTextWithProfile(
+              segmentText,
+              "final-answer-delivery",
+              true,
+            ).trim()
+          ) {
+            segmentMayBeSilent = false;
+            await publishText(visibleText());
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {

@@ -363,15 +363,3 @@ describe("sanitizeAssistantVisibleTextWithProfile", () => {
     },
   );
 });
-
-it("holds pending reasoning tags only outside code in streaming final answers", () => {
-  const preview = (text: string) =>
-    sanitizeAssistantVisibleTextWithProfile(text, "final-answer-delivery", true);
-  const literal = "```xml\n<antml:thou";
-  expect(preview(literal)).toBe(literal);
-  expect(preview("<antml:thou")).toBe("");
-  expect(preview("< 5 minutes left.")).toBe("< 5 minutes left.");
-  expect(sanitizeAssistantVisibleTextWithProfile("<antml:thou", "final-answer-delivery")).toBe(
-    "<antml:thou",
-  );
-});

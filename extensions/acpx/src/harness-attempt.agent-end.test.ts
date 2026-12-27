@@ -3864,6 +3864,34 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
   });
 
+  it.each(["quota exceeded", "request timed out"])(
+    "releases a new answer after %s",
+    async (detail) => {
+      const { result, onPartialReply } = await streamNotice([
+        quotedQuota.replace(/quota$/, detail),
+        " No files were changed.",
+      ]);
+      expect(result.terminal.kind).toBe("ok");
+      expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["No files were changed."]);
+      expect(onPartialReply).toHaveBeenCalledWith({ text: " No files were changed." });
+    },
+  );
+
+  it.each([{ chunks: [" timed out upstream."] }, { chunks: [" timed", " out upstream."] }])(
+    "keeps a split timeout in the diagnostic %#",
+    async ({ chunks }) => {
+      const { result, onPartialReply } = await streamNotice([
+        quotedQuota.replace(/quota$/, "request"),
+        ...chunks,
+      ]);
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { code: "INVALID_ARGUMENT", status: 400 },
+      });
+      expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     "uses the wrapper code for a same-status quote (split=%s)",
     async (split) => {

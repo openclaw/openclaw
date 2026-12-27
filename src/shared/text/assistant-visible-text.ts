@@ -1,4 +1,3 @@
-import { scanReasoningTags } from "../../../packages/markdown-core/src/reasoning-tag-syntax.js";
 import {
   createPlainTextToolCallBraceProbe,
   projectPlainTextToolCallBlocks,
@@ -17,7 +16,6 @@ import {
 } from "./assistant-text-transforms.js";
 import {
   findCodeRegions,
-  isInsideCode,
   isInsideSettledBlockCode,
   projectLinesOutsideCode,
 } from "./code-regions.js";
@@ -308,15 +306,7 @@ export function sanitizeAssistantVisibleTextWithProfile(
   profile: AssistantVisibleTextSanitizerProfile = "delivery",
   streaming = false,
 ): string {
-  const pending =
-    streaming && profile === "final-answer-delivery"
-      ? scanReasoningTags(text, false).pendingStart
-      : undefined;
-  const source =
-    pending !== undefined && !isInsideCode(pending, findCodeRegions(text))
-      ? text.slice(0, pending)
-      : text;
-  return applyTextFilters(source, assistantVisibleTextFilters(profile, streaming));
+  return applyTextFilters(text, assistantVisibleTextFilters(profile, streaming));
 }
 
 export function sanitizeAssistantVisibleText(text: string): string {
