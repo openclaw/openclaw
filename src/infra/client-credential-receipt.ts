@@ -75,6 +75,14 @@ export function parseClientCredentialReceipt(
   serialized: string,
   rootPath?: string,
 ): ClientCredentialReceipt {
+  return parseStoredClientCredentialReceipt(serialized, rootPath, false).receipt;
+}
+
+export function parseStoredClientCredentialReceipt(
+  serialized: string,
+  rootPath: string | undefined,
+  repairRestoredIdentity: boolean,
+): { receipt: ClientCredentialReceipt; repaired: boolean } {
   const invalid = () =>
     new Error("Client credential migration receipt is invalid; run openclaw doctor --fix.");
   let value: unknown;
@@ -148,6 +156,7 @@ export function parseClientCredentialReceipt(
     },
     rootPath,
     false,
+    repairRestoredIdentity,
   );
 }
 
@@ -155,10 +164,11 @@ function rebaseCanonicalReceipt(
   receipt: ClientCredentialReceipt,
   rootPath: string | undefined,
   storing: boolean,
-): ClientCredentialReceipt {
+  repairRestoredIdentity = false,
+): { receipt: ClientCredentialReceipt; repaired: boolean } {
   const shared = receipt.sharedFile;
   if (!shared || receipt.source?.kind === "independent") {
-    return receipt;
+    return { receipt, repaired: false };
   }
   const relative = !path.isAbsolute(shared.path);
   if (
@@ -173,7 +183,7 @@ function rebaseCanonicalReceipt(
     throw new Error("Client credential receipt has an invalid relative shared binding.");
   }
   if (!rootPath) {
-    return receipt;
+    return { receipt, repaired: false };
   }
   const root = resolvePathViaExistingAncestorSync(rootPath);
   const absolute = path.resolve(root, shared.path);
@@ -185,20 +195,32 @@ function rebaseCanonicalReceipt(
     !descendant.startsWith(`..${path.sep}`);
   const rebound = storing && portable ? `./${descendant.split(path.sep).join("/")}` : absolute;
   let source = receipt.source;
+  let repaired = false;
   if (source?.engine === "sqlite") {
     const prefix = `${shared.path}:`;
+    const separator = source.identity.lastIndexOf(":");
+    const recordedPath = source.identity.slice(0, separator);
     if (source.identity.startsWith(prefix)) {
       source = { ...source, identity: `${rebound}:${source.identity.slice(prefix.length)}` };
+    } else if (
+      relative &&
+      repairRestoredIdentity &&
+      separator > 0 &&
+      path.isAbsolute(recordedPath) &&
+      recordedPath.split(path.sep).join("/").endsWith(shared.path.slice(1))
+    ) {
+      source = { ...source, identity: `${rebound}:${source.identity.slice(separator + 1)}` };
+      repaired = true;
     } else if (relative) {
       throw new Error("Client credential receipt has an invalid relative source identity.");
     }
   }
-  return { ...receipt, source, sharedFile: { ...shared, path: rebound } };
+  return { receipt: { ...receipt, source, sharedFile: { ...shared, path: rebound } }, repaired };
 }
 
 export function serializeClientCredentialReceipt(
   receipt: ClientCredentialReceipt,
   rootPath?: string,
 ): string {
-  return JSON.stringify(rebaseCanonicalReceipt(receipt, rootPath, true));
+  return JSON.stringify(rebaseCanonicalReceipt(receipt, rootPath, true).receipt);
 }
