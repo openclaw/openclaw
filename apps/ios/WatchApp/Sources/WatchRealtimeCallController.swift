@@ -428,15 +428,15 @@ final class WatchRealtimeCallController {
             await previous?.value
             async let audioStopped: Void = old.media.stop()
             if old.created, let sessionKey = old.call.sessionKey, let route = old.route,
-               let data = try? JSONEncoder().encode(TalkClientCloseParams(
+               let params = try? Self.encode(TalkClientCloseParams(
                    sessionkey: sessionKey,
-                   voicesessionid: old.voiceSessionID)),
-               let params = try? JSONDecoder().decode([String: AnyCodable].self, from: data)
+                   voicesessionid: old.voiceSessionID))
             {
+                let timeoutMs = NativeTimeouts.milliseconds("ios.watch.voiceClose", default: 5000)
                 _ = try? await old.gateway.request(
                     method: "talk.client.close",
-                    params: params,
-                    timeoutMs: Double(NativeTimeouts.milliseconds("ios.watch.voiceClose", default: 5000)),
+                    paramsJSON: params,
+                    timeoutMilliseconds: timeoutMs,
                     ifCurrentRoute: route)
             }
             // Disconnect also closes Gateway-owned creation that outlived its canceled RPC.

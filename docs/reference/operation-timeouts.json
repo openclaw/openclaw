@@ -3610,7 +3610,7 @@
     {"surface":"watchos","key":"ios.watch.directHTTP","unit":"ms","fallback":"set by caller or enclosing policy","locations":["apps/ios/WatchApp/Sources/WatchDirectNode.swift:115"]},
     {"surface":"watchos","key":"ios.watch.mediaReady","unit":"ms","fallback":20000,"locations":["apps/ios/WatchApp/Sources/WatchRealtimeCallController.swift:294"]},
     {"surface":"watchos","key":"ios.watch.spokenReply","unit":"ms","fallback":90000,"locations":["apps/ios/WatchApp/Sources/WatchVoiceTurnTracker.swift:35"]},
-    {"surface":"watchos","key":"ios.watch.voiceClose","unit":"ms","fallback":5000,"locations":["apps/ios/WatchApp/Sources/WatchRealtimeCallController.swift:439"]},
+    {"surface":"watchos","key":"ios.watch.voiceClose","unit":"ms","fallback":5000,"locations":["apps/ios/WatchApp/Sources/WatchRealtimeCallController.swift:435"]},
     {"surface":"watchos","key":"ios.watch.voiceHTTP","unit":"s","fallback":20,"locations":["apps/ios/WatchApp/Sources/WatchRealtimeCallController.swift:464"]},
     {"surface":"watchos","key":"ios.watch.voiceHTTP","unit":"s","fallback":25,"locations":["apps/ios/WatchApp/Sources/WatchRealtimeCallController.swift:465"]},
     {"surface":"wear","key":"watchNotificationReply","unit":"ms","fallback":5000,"locations":["apps/android/wear-shared/src/main/java/ai/openclaw/wear/shared/OperationTimeout.kt:101"]},
