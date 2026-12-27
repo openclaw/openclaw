@@ -711,6 +711,7 @@ export function createCronPromptExecutor(
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,
+      fellBack: fallbackResult.attempts.length > 0,
       runStartedAt,
       runEndedAt: Date.now(),
     };

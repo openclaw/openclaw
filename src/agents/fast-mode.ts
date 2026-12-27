@@ -121,6 +121,14 @@ export function resolveFastModeState(params: {
 
 const fastModeLog = createSubsystemLogger("fast-mode");
 
+export function fallbackKeepsStoredRefusal(
+  stored: SessionFastModeDeclined | undefined,
+  next: SessionFastModeDeclined,
+  fellBack: boolean,
+): boolean {
+  return fellBack && stored !== undefined && !sameModelRoute(next, stored);
+}
+
 export function recordFastModeDeclined(params: {
   agentMeta: { fastModeDeclined?: { runtime: string; reason: string } } | undefined;
   provider: string | undefined;

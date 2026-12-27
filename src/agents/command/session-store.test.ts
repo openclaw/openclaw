@@ -649,6 +649,29 @@ describe("updateSessionStoreAfterAgentRun", () => {
     });
   });
 
+  it("keeps the selected route's Fast refusal when a fallback declines too", async ({ s }) => {
+    const stored = {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    };
+    await s.seed({ fastMode: true, _fastModeDeclined: stored } as Partial<SessionEntry>);
+    await s.update({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-sonnet-4-6",
+      fallbackProvider: "anthropic",
+      fallbackModel: "claude-opus-5-5",
+      preserveRuntimeModel: true,
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+      }),
+    });
+    s.check({ _fastModeDeclined: stored });
+  });
+
   it("does not record a continuation's Fast refusal on a replacement session", async ({ s }) => {
     await s.seed({ fastMode: true, lifecycleRevision: "original" });
     await s.persist({

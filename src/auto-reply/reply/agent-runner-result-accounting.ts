@@ -3,7 +3,11 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
-import { recordFastModeDeclined, resolveFastModeState } from "../../agents/fast-mode.js";
+import {
+  fallbackKeepsStoredRefusal,
+  recordFastModeDeclined,
+  resolveFastModeState,
+} from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
@@ -25,7 +29,6 @@ import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../se
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
-import { sameModelRoute } from "../../shared/model-key.js";
 import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
@@ -429,11 +432,14 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     session: sessionKey ?? followupRun.run.sessionId,
   });
   const storedRefusal: SessionFastModeFields | undefined = fallbackStateEntry ?? activeSessionEntry;
-  const replacesOtherRoute =
+  if (
     fastModeDeclined &&
-    storedRefusal?._fastModeDeclined &&
-    !sameModelRoute(fastModeDeclined, storedRefusal._fastModeDeclined);
-  if (fastModeDeclined && !(fallbackAttempts.length > 0 && replacesOtherRoute)) {
+    !fallbackKeepsStoredRefusal(
+      storedRefusal?._fastModeDeclined,
+      fastModeDeclined,
+      fallbackAttempts.length > 0,
+    )
+  ) {
     activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
       { kind: "fast-mode-declined", declined: fastModeDeclined },
     ]);

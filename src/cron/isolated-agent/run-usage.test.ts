@@ -38,4 +38,32 @@ describe("applyCronRunUsage", () => {
       reason: "extra_usage_disabled",
     });
   });
+
+  it("keeps another route's Fast refusal when a scheduled turn fell back", () => {
+    const stored = {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    };
+    const sessionEntry: Record<string, unknown> = { fastMode: true, _fastModeDeclined: stored };
+    const prepared = {
+      runSessionKey: "agent:main:cron:job:run:1",
+      cronSession: { sessionEntry },
+    } as unknown as PreparedCronRunContext;
+    applyCronRunUsage(prepared, [
+      {
+        ...promptRun(
+          {
+            provider: "anthropic",
+            model: "claude-opus-5-5",
+            fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+          },
+          1,
+        ),
+        fellBack: true,
+      },
+    ]);
+    expect(sessionEntry._fastModeDeclined).toEqual(stored);
+  });
 });

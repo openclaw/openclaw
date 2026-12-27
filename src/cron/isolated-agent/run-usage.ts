@@ -7,7 +7,7 @@ import {
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
 } from "../../agents/embedded-agent-runner/usage-accumulator.js";
-import { recordFastModeDeclined } from "../../agents/fast-mode.js";
+import { fallbackKeepsStoredRefusal, recordFastModeDeclined } from "../../agents/fast-mode.js";
 import {
   deriveContextPromptTokens,
   hasBillableUsage,
@@ -61,8 +61,15 @@ export function applyCronRunUsage(
     model: declinedRun?.runResult.meta?.agentMeta?.model ?? declinedRun?.fallbackModel,
     session: prepared.runSessionKey,
   });
-  if (fastModeDeclined) {
-    const fastFields: SessionFastModeFields = prepared.cronSession.sessionEntry;
+  const fastFields: SessionFastModeFields = prepared.cronSession.sessionEntry;
+  if (
+    fastModeDeclined &&
+    !fallbackKeepsStoredRefusal(
+      fastFields._fastModeDeclined,
+      fastModeDeclined,
+      declinedRun?.fellBack === true,
+    )
+  ) {
     fastFields._fastModeDeclined = fastModeDeclined;
   }
   const usage = resolveCronRunUsage(runs);
