@@ -938,6 +938,7 @@ extension OpenClawChatViewModel {
         let preservingOptimisticLocalMessages = preservingOptimisticLocalMessages && !self.isShowingCachedTranscript
         self.applyHistorySessionInfo(payload, for: request)
         #if os(iOS)
+        self.restoreSavedModelName()
         if self.settingsAreUnchanged(since: request),
            let row = payload.sessionRow, row.model != nil,
            self.matchesCurrentSessionKey(incoming: row.key, agentId: row.agentId, current: self.sessionKey),

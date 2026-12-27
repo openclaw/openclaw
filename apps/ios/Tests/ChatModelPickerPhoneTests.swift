@@ -261,16 +261,49 @@ struct ChatModelPickerPhoneTests {
             key: key)
         model.sessions = [.init(key: model.sessionKey, modelProvider: "fixture", model: "nova")]
         model.load()
+        #expect(!model.composerModelChoicesLocked)
         for _ in 0..<2 {
             model.handleTransportEvent(.reconnected)
             #expect(!model.isWaitingForComposerModelName)
             #expect(model.composerInlineModelLabel == "Nova")
             #expect(!model.canSelectModel("fixture/nova"))
+            #expect(model.composerModelChoicesLocked)
         }
         model.handleTransportEvent(.modelSelectionChanged)
         #expect(model.isWaitingForComposerModelName)
         model.handleTransportEvent(.reconnected)
         #expect(model.isWaitingForComposerModelName)
+    }
+
+    @Test func `the opening history replaces a saved model name before the list arrives`() async throws {
+        let history = CatalogReads()
+        let catalog = CatalogReads()
+        let transport = OpeningTransport(catalog: catalog, history: history, historyModel: "nova")
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
+        defer { model.detachTransport() }
+        model.modelCatalogCacheScopeOverride = UUID().uuidString
+        let key = try #require(model.modelCatalogCacheKey)
+        ChatModelCatalogCache.store(
+            [
+                .init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil),
+                .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil),
+            ],
+            key: key)
+        model.sessions = [.init(key: model.sessionKey, modelProvider: "fixture", model: "atlas")]
+        model.load()
+        await history.first.wait()
+        #expect(model.composerInlineModelLabel == "Atlas")
+        history.finishFirst.open()
+        await catalog.first.wait()
+        await transport.checking.wait()
+        #expect(!model.hasReceivedModelCatalog)
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+        transport.release.open()
+        transport.publish.open()
+        catalog.finishFirst.open()
+        await model.bootstrapTask?.value
+        #expect(model.composerInlineModelLabel == "Nova")
     }
 
     @Test func `a model picked while the chat opens survives the history read before it`() async throws {

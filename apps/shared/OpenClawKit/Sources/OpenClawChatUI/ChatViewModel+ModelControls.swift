@@ -249,7 +249,7 @@ extension OpenClawChatViewModel {
     var composerModelChoicesLocked: Bool {
         #if os(iOS)
         // A pick saves in the background: nothing waits for the previous save.
-        return !self.composerModelMutationAvailable || !self.showsModelPicker
+        return !self.composerModelMutationAvailable || !self.showsModelPicker || self.modelCatalogInvalidated
         #else
         return !self.composerModelMutationAvailable || self.isUpdatingSessionSettings
         #endif
