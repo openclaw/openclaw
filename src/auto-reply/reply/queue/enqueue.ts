@@ -10,7 +10,10 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
-import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
+import {
+  isWaitingForegroundDirectTurn,
+  type SessionControllerSourceInjection,
+} from "../../../sessions/session-controller.contracts.js";
 import {
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
@@ -149,7 +152,7 @@ export function enqueueFollowupRun(
         !queue.items.some((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item)))
     ) {
       if (isDiscardableRoomEvent(run)) {
-        discardOverflowRoomEvent(run, "queue-cap-new", queue);
+        discardOverflowRoomEvent(run, queue);
       } else {
         settleFollowupQueueRefusal(queue, run);
       }
@@ -305,19 +308,30 @@ function isDiscardableRoomEvent(run: FollowupRun): boolean {
   );
 }
 
+function retireOverflowInput(run: FollowupRun, replacement?: FollowupRun) {
+  const input = run.controllerInput;
+  if (input) {
+    input.payload = "unbound";
+    const listeners = input.mailbox.replyTakeovers;
+    if (listeners?.size && replacement?.controllerInput) {
+      notifyListeners(listeners, { replaced: input, replacement: replacement.controllerInput });
+    }
+  }
+  const disposition = replacement ? "queue-cap-old" : "queue-cap-new";
+  run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
+  run.onQueueDisposition?.(disposition);
+  return disposition;
+}
+
 function discardOverflowRoomEvent(
   run: FollowupRun,
-  disposition: "queue-cap-old" | "queue-cap-new",
   queue: ReturnType<typeof getFollowupQueue>,
   candidates: FollowupRun[] = [],
+  replacement?: FollowupRun,
 ): void {
   const contextPreserved =
     queue.dropPolicy === "summarize" && preserveAmbientOverflowContext(run, candidates, queue.cap);
-  if (run.controllerInput) {
-    run.controllerInput.payload = "unbound";
-  }
-  run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
-  run.onQueueDisposition?.(disposition);
+  const disposition = retireOverflowInput(run, replacement);
   diagnosticLogger.info("followup queue discarded ambient room event at capacity", {
     sessionId: run.run.sessionId,
     disposition,
@@ -347,7 +361,6 @@ function applyFollowupQueueOverflow(
     if (isDiscardableRoomEvent(run) && (queue.dropPolicy === "new" || ambient.length < needed)) {
       discardOverflowRoomEvent(
         run,
-        "queue-cap-new",
         queue,
         queue.items.filter((item) => !queue.inFlight.has(item)),
       );
@@ -357,7 +370,7 @@ function applyFollowupQueueOverflow(
       (item) => !queue.inFlight.has(item) && !ambient.includes(item),
     );
     for (const item of ambient) {
-      discardOverflowRoomEvent(item, "queue-cap-old", queue, [...survivors, run]);
+      discardOverflowRoomEvent(item, queue, [...survivors, run], run);
     }
   }
   const survivors: InternalFollowupRun[] = queue.items;
@@ -382,18 +395,7 @@ function applyFollowupQueueOverflow(
         }
       }
       for (const item of dropped) {
-        if (item.controllerInput) {
-          item.controllerInput.payload = "unbound";
-          const listeners = item.controllerInput.mailbox.replyTakeovers;
-          if (listeners?.size && run.controllerInput) {
-            notifyListeners(listeners, {
-              replaced: item.controllerInput,
-              replacement: run.controllerInput,
-            });
-          }
-        }
-        item.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
-        item.onQueueDisposition?.("queue-cap-old");
+        retireOverflowInput(item, run);
         completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
       }
       const latest = dropped.at(-1);
@@ -444,13 +446,18 @@ export function yieldToWaitingFollowup(key: string, run: FollowupRun): boolean {
   if (!queue) {
     return false;
   }
-  const inFlight = queue.inFlight;
-  const waiting = queue.items.filter((item) => !inFlight.has(item));
+  const waiting = queue.entries.filter(
+    (item) =>
+      isWaitingForegroundDirectTurn(item) ||
+      (item.source &&
+        item.payload !== "unbound" &&
+        !item.claim &&
+        item.phase !== "consumed" &&
+        !item.retirementRequested &&
+        !isFollowupRunAborted(item.source)),
+  );
   if (input && run.goalContinuation && waiting.length) {
-    displaceGoal(
-      input,
-      waiting.flatMap((item) => item.controllerInput ?? []),
-    );
+    displaceGoal(input, waiting);
   }
   return waiting.length > 0;
 }

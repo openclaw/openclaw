@@ -588,6 +588,18 @@ export type SessionControllerInput = {
   payload: "unbound" | "ready" | "summary";
 };
 
+export function isWaitingForegroundDirectTurn(input: SessionControllerInput): boolean {
+  return (
+    input.taskTurnKind === "direct" &&
+    input.phase === "waiting" &&
+    input.task !== undefined &&
+    !input.claim &&
+    !input.retirementRequested &&
+    !input.abortSignal.aborted &&
+    input.sourceAdapter?.projectSessionActive !== false
+  );
+}
+
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
     (input.phase !== "replying" || input.retirementRequested === true) &&

@@ -23,6 +23,8 @@ import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as statusReplies from "../auto-reply/reply/commands-status.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import * as turnPreparation from "../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
@@ -41,6 +43,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
@@ -100,123 +103,244 @@ export function registerGoalAutomaticContinuationCases(
     );
     await queued.promise;
   };
-  it.each(["before", "after", "claimed", "replacement", "queued refresh"] as const)(
-    "continues a Goal after queued message deletion (%s)",
+  it.each(["before selection", "after claim", "final read", "upkeep"] as const)(
+    "gives a waiting foreground request priority over automatic work (%s)",
     async (when) => {
-      const runId = randomUUID();
-      const { sessionKey } = scope();
-      const priorId = randomUUID();
-      const withRefresh = when === "queued refresh";
-      if (withRefresh) {
-        await progressCardStore.put(sessionKey, { markdown: "Waiting" }, scope().agentId);
-      }
-      if (when === "replacement") {
-        await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
-      }
-      runEmbeddedAgent.mockImplementationOnce(async (params) => {
-        if (withRefresh || when === "before" || when === "replacement") {
-          await (when === "replacement"
-            ? queueMessage(priorId, "Sort the results")
-            : queueMessage(runId));
-        }
-        return result(params.sessionId);
-      });
-      const select = goalContinuation.enqueueTurnSuccessor;
-      let deleted: unknown;
-      const removeMessage = async () => {
-        const response = await runInDetachedAsyncContext(() =>
-          rpc("chat.abort", {
-            sessionKey,
-            runId,
-            discardPendingInput: true,
-          }),
+      const failure = new Error("Direct request failed");
+      let direct: Promise<void> | undefined;
+      const queueDirect = () => {
+        direct = runInDetachedAsyncContext(() =>
+          withSessionTurn(
+            { ...scope(), projectSessionActive: when === "upkeep" ? false : undefined },
+            async (operation) => {
+              expect(operation).toBeDefined();
+              throw failure;
+            },
+          ),
         );
-        deleted = response.mock.calls[0]?.[1];
+        void direct.catch(() => {});
       };
-      let yielded = false;
-      const queueDuringAdmission = () => {
-        const prepare = turnPreparation.prepareReplyAgentTurn;
-        const spy = vi
-          .spyOn(turnPreparation, "prepareReplyAgentTurn")
-          .mockImplementationOnce(async (turn) => {
-            const read = sessionReader.readSessionEntryInWorker;
-            let queued = false;
-            using _ = vi
-              .spyOn(sessionReader, "readSessionEntryInWorker")
-              .mockImplementation(async (...args) => {
-                const entry = await read(...args);
-                if (
-                  !queued &&
-                  turn.queued.goalContinuation &&
-                  turn.queued.controllerInput?.claim?.operation &&
-                  args[0].sessionKey === sessionKey
-                ) {
-                  queued = true;
-                  await queueMessage(runId);
-                }
-                return entry;
-              });
-            const admission = await prepare(turn);
-            yielded =
-              queued && admission.kind === "skipped" && admission.reason === "goal-inactive";
-            await removeMessage();
-            return admission;
-          });
-        onTestFinished(() => spy.mockRestore());
-      };
-      let hadSuccessor: boolean | undefined;
+      const select = goalContinuation.enqueueTurnSuccessor;
       using _ = vi
         .spyOn(goalContinuation, "enqueueTurnSuccessor")
         .mockImplementationOnce(async (params) => {
-          const enqueued = await select(params);
-          hadSuccessor = enqueued;
-          if (when === "claimed") {
-            queueDuringAdmission();
-            return enqueued;
+          if (when === "before selection") {
+            queueDirect();
+          } else {
+            const prepare = turnPreparation.prepareReplyAgentTurn;
+            const spy = vi
+              .spyOn(turnPreparation, "prepareReplyAgentTurn")
+              .mockImplementationOnce(async (turn) => {
+                expect(turn.queued.goalContinuation).toBeDefined();
+                expect(turn.queued.controllerInput?.claim).toBeDefined();
+                if (when !== "final read") {
+                  queueDirect();
+                  return prepare(turn);
+                }
+                const read = sessionReader.readSessionEntryInWorker;
+                let reads = 0;
+                using reader = vi.spyOn(sessionReader, "readSessionEntryInWorker");
+                reader.mockImplementation(async (...args) => {
+                  const entry = await read(...args);
+                  if (
+                    args[0].sessionKey === params.sessionKey &&
+                    turn.queued.controllerInput?.claim?.operation &&
+                    ++reads === 2
+                  ) {
+                    queueDirect();
+                  }
+                  return entry;
+                });
+                return await prepare(turn);
+              });
+            onTestFinished(() => spy.mockRestore());
           }
-          if (withRefresh) {
-            runEmbeddedAgent.mockImplementationOnce(async (turn) => {
-              await progressCardStore.put(sessionKey, { markdown: "Current" }, scope().agentId);
-              return result(turn.sessionId);
-            });
-            await runInDetachedAsyncContext(() =>
-              rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() }),
-            );
-          } else if (when !== "before") {
-            await queueMessage(runId);
-          }
-          if (when === "replacement") {
-            await vi.waitFor(async () => {
-              expect((await listSessionPendingInputs(scope())).items).toMatchObject([
-                { runId: priorId, state: "cancelled", endCause: "overflow" },
-                { runId, state: "queued" },
-              ]);
-            });
-          }
-          await removeMessage();
-          return enqueued;
+          return select(params);
         });
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionId }) => result(sessionId));
       await start("Finish the checklist");
       await expectDrained();
-      expect(hadSuccessor).toBe(when === "after" || when === "claimed");
-      expect(yielded).toBe(when === "claimed");
-      expect(deleted).toMatchObject({ aborted: true, runIds: [runId] });
-      if (withRefresh) {
-        expect((await progressCardStore.get(sessionKey, scope().agentId))?.markdown).toBe(
-          "Current",
-        );
-      }
+      await expect(direct).rejects.toBe(failure);
       expect(
         runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn.inputProvenance?.sourceTool),
-      ).toEqual(
-        withRefresh
-          ? ["progress_card_refresh", "session_goal_continue"]
-          : ["session_goal_continue"],
-      );
-      expect(userMessages()).toHaveLength(1);
-      expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+      ).toEqual(when === "upkeep" ? ["session_goal_continue"] : []);
+      expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(when === "upkeep" ? 1 : 0);
     },
   );
+  it.each([
+    "before",
+    "after",
+    "claimed",
+    "replacement",
+    "queued refresh",
+    "room event",
+    "summary",
+    "failed refresh",
+  ] as const)("continues a Goal after queued message deletion (%s)", async (when) => {
+    const runId = randomUUID();
+    const { sessionKey } = scope();
+    const priorId = randomUUID();
+    const withRefresh = when === "queued refresh" || when === "failed refresh";
+    const claimed = when === "claimed" || when === "summary";
+    let summaryWaiting = false;
+    if (withRefresh) {
+      await progressCardStore.put(sessionKey, { markdown: "Waiting" }, scope().agentId);
+    }
+    let evictedRoomEvent = false;
+    if (when === "summary") {
+      await patchSessionEntryCore(scope(), () => ({
+        queueCap: 1,
+        queueDrop: "summarize" as const,
+      }));
+    } else if (when === "replacement" || when === "room event") {
+      await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
+    }
+    runEmbeddedAgent.mockImplementationOnce(async (params) => {
+      if (withRefresh || when === "before" || when === "replacement") {
+        await (when === "replacement"
+          ? queueMessage(priorId, "Sort the results")
+          : queueMessage(runId));
+      }
+      return result(params.sessionId);
+    });
+    const select = goalContinuation.enqueueTurnSuccessor;
+    let deleted: unknown;
+    const removeMessage = async () => {
+      const response = await runInDetachedAsyncContext(() =>
+        rpc("chat.abort", {
+          sessionKey,
+          runId,
+          discardPendingInput: true,
+        }),
+      );
+      deleted = response.mock.calls[0]?.[1];
+    };
+    let yielded = false;
+    const queueDuringAdmission = () => {
+      const prepare = turnPreparation.prepareReplyAgentTurn;
+      const spy = vi
+        .spyOn(turnPreparation, "prepareReplyAgentTurn")
+        .mockImplementationOnce(async (turn) => {
+          const read = sessionReader.readSessionEntryInWorker;
+          let queued = false;
+          using _ = vi
+            .spyOn(sessionReader, "readSessionEntryInWorker")
+            .mockImplementation(async (...args) => {
+              const entry = await read(...args);
+              if (
+                !queued &&
+                turn.queued.goalContinuation &&
+                turn.queued.controllerInput?.claim?.operation &&
+                args[0].sessionKey === sessionKey
+              ) {
+                queued = true;
+                if (when === "summary") {
+                  runEmbeddedAgent.mockImplementationOnce(async ({ sessionId }) =>
+                    result(sessionId),
+                  );
+                  await queueMessage(priorId, "Keep this note");
+                }
+                await queueMessage(runId);
+                if (when === "summary") {
+                  await removeMessage();
+                  summaryWaiting = turn.queued.controllerInput.mailbox.summarySources.some(
+                    (run) => run.controllerInput?.protocolRunId === priorId,
+                  );
+                }
+              }
+              return entry;
+            });
+          const admission = await prepare(turn);
+          yielded = queued && admission.kind === "skipped" && admission.reason === "goal-inactive";
+          if (when !== "summary") {
+            await removeMessage();
+          }
+          return admission;
+        });
+      onTestFinished(() => spy.mockRestore());
+    };
+    let hadSuccessor: boolean | undefined;
+    using _ = vi
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
+      .mockImplementationOnce(async (params) => {
+        if (when === "room event") {
+          const room = createQueueTestRun(
+            {
+              prompt: "A room update",
+              messageId: priorId,
+              currentInboundEventKind: "room_event",
+              onQueueDisposition: (reason) => {
+                evictedRoomEvent = reason === "queue-cap-old";
+              },
+            },
+            { ...params.base.run, terminalReplyExpectation: "optional" },
+          );
+          enqueueFollowupRun(
+            params.queueKey,
+            room,
+            params.settings,
+            "message-id",
+            params.runFollowup,
+            false,
+            { storePath: params.storePath },
+          );
+        }
+        const enqueued = await select(params);
+        hadSuccessor = enqueued;
+        if (claimed) {
+          queueDuringAdmission();
+          return enqueued;
+        }
+        if (withRefresh) {
+          runEmbeddedAgent.mockImplementationOnce(async (turn) => {
+            if (when === "failed refresh") {
+              throw new Error("Status rendering failed");
+            }
+            await progressCardStore.put(sessionKey, { markdown: "Current" }, scope().agentId);
+            return result(turn.sessionId);
+          });
+          await runInDetachedAsyncContext(() =>
+            rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() }),
+          );
+        } else if (when !== "before") {
+          await queueMessage(runId);
+        }
+        if (when === "replacement") {
+          await vi.waitFor(async () => {
+            expect((await listSessionPendingInputs(scope())).items).toMatchObject([
+              { runId: priorId, state: "cancelled", endCause: "overflow" },
+              { runId, state: "queued" },
+            ]);
+          });
+        }
+        await removeMessage();
+        return enqueued;
+      });
+    await start("Finish the checklist");
+    await expectDrained();
+    expect(hadSuccessor).toBe(when === "after" || claimed);
+    expect(summaryWaiting).toBe(when === "summary");
+    expect(yielded).toBe(claimed);
+    expect(evictedRoomEvent).toBe(when === "room event");
+    expect(deleted).toMatchObject({ aborted: true, runIds: [runId] });
+    if (when === "summary") {
+      expect(runEmbeddedAgent.mock.calls[1]?.[0].prompt).toContain("Keep this note");
+    }
+    if (when === "queued refresh") {
+      expect((await progressCardStore.get(sessionKey, scope().agentId))?.markdown).toBe("Current");
+    }
+    expect(
+      runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn.inputProvenance?.sourceTool),
+    ).toEqual(
+      withRefresh
+        ? ["progress_card_refresh", "session_goal_continue"]
+        : when === "summary"
+          ? [undefined, "session_goal_continue"]
+          : ["session_goal_continue"],
+    );
+    expect(userMessages()).toHaveLength(when === "summary" ? 2 : 1);
+    expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+  });
 
   it("preserves the child result's Goal continuation across a progress refresh after deletion", async () => {
     const { sessionKey, sessionId, agentId } = scope();

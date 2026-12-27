@@ -24,6 +24,7 @@ import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import {
   isStandaloneProgressCardRefresh,
+  isWaitingForegroundDirectTurn,
   type ReplyTakeover,
   type SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
@@ -250,6 +251,7 @@ export function hasQueuedGoalTurn(
     identities,
     agentId,
     (input) =>
+      isWaitingForegroundDirectTurn(input) ||
       commandInputs.has(input) ||
       (decision === "complete" && input.resolvingControl === "serialized"),
     collect,
@@ -416,9 +418,10 @@ function parkGoal(
         !direct ||
         direct.some(
           (input) =>
-            input.protocolRunId &&
             !commandInputs.has(input) &&
-            !resultRuns.has(JSON.stringify([parked.turn.sessionKey, input.protocolRunId])),
+            (input.protocolRunId
+              ? !resultRuns.has(JSON.stringify([parked.turn.sessionKey, input.protocolRunId]))
+              : input.sourceAdapter?.projectSessionActive !== false),
         )
       ) {
         dropIfCurrent(parked);
@@ -462,29 +465,41 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
     if (!listeners.has(parked.onTakeover)) {
       parked.holds.defer(registerListener(listeners, parked.onTakeover));
     }
+    if (!input.progressCardRefresh) {
+      void input.settlement.promise.catch(drop);
+      continue;
+    }
+    const recheck = () => {
+      if (!input.abortSignal.aborted && parkedGoals.get(parked.turn.sessionKey) === parked) {
+        void runWithGatewayIndependentRootWorkAdmission(
+          () => recheckParkedGoal(parked),
+          "goal:refresh-settled",
+          parked.turn.operation.abortSignal,
+        ).catch(drop);
+      }
+    };
+    const refused = () =>
+      input.claim?.failedBeforeExecution && isStandaloneProgressCardRefresh(input.claim);
     void input.settlement.promise.then(
       () => {
+        const result = input.claim?.operation?.result;
         if (
-          input.progressCardRefresh &&
-          !input.abortSignal.aborted &&
-          input.claim?.operation?.result?.kind === "completed"
+          result?.kind === "completed" ||
+          (result?.kind === "failed" && result.code === "run_failed") ||
+          refused()
         ) {
-          void runWithGatewayIndependentRootWorkAdmission(
-            () => recheckParkedGoal(parked),
-            "goal:refresh-settled",
-            parked.turn.operation.abortSignal,
-          ).catch(drop);
+          recheck();
         }
       },
       (error: unknown) => {
         if (
-          input.claim?.failedBeforeExecution &&
-          isStandaloneProgressCardRefresh(input.claim) &&
+          refused() &&
           (error instanceof OperatorRefusalError || error instanceof SessionAccessRefusedError)
         ) {
-          return;
+          recheck();
+        } else {
+          drop();
         }
-        drop();
       },
     );
   }
@@ -541,6 +556,7 @@ async function continueGoal(
   const rememberQueue = (input: SessionControllerInput) => {
     if (
       input.progressCardRefresh ||
+      isWaitingForegroundDirectTurn(input) ||
       (!input.claim?.operation && !commandInputs.has(input) && input.taskTurnKind !== "direct")
     ) {
       (queuedInputs ??= []).push(input);
