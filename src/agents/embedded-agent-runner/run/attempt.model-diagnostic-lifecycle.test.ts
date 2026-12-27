@@ -560,12 +560,43 @@ describe("model diagnostic lifecycle", () => {
       expected: "go home",
     },
     { buffered: false, transform: "opencode", expected: "firstlast" },
+    {
+      buffered: false,
+      transform: "later capture before punctuation",
+      rewrite: { from: /^Answer: (.*)$/s, to: "$1." },
+      first: "Answer: ",
+      middle: "ye",
+      last: "s",
+      expected: "yes.",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "nested substitution with no named group",
+      rewrite: { from: /(a)/, to: "$<$1>" },
+      remove: "$<a>",
+      first: "a",
+      middle: "X",
+      last: "Y",
+      expected: "XY",
+      bound: 60,
+    },
+    {
+      buffered: false,
+      transform: "growing named capture before punctuation",
+      rewrite: { from: /^Answer: (?<body>.*)$/s, to: "$<body>." },
+      first: "Answer: y",
+      middle: "e",
+      last: "s",
+      expected: "yes.",
+    },
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
     async ({
       buffered,
       transform,
       rewrite,
+      remove,
       first = "first",
       middle = "la",
       last = "st",
@@ -579,7 +610,10 @@ describe("model diagnostic lifecycle", () => {
       const events = await collect(async () => {
         let source: StreamFn = () => producer;
         if (rewrite) {
-          source = wrapStreamFnTextTransforms({ streamFn: source, output: [rewrite] });
+          source = wrapStreamFnTextTransforms({
+            streamFn: source,
+            output: remove ? [rewrite, { from: remove, to: "" }] : [rewrite],
+          });
         } else if (transform === "opencode") {
           source = createOpenCodeResponsesStreamWrapper({
             provider: "opencode",

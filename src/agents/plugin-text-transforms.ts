@@ -32,43 +32,88 @@ export function mergePluginTextTransforms(
   };
 }
 
-function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
-  const prefix = text.slice(0, length);
+function* replacementOffsets(text: string, from: string | RegExp): Generator<RegExpIndicesArray> {
   if (typeof from === "string") {
     const start = text.indexOf(from);
-    if (start < 0 || start >= length) {
-      return length;
+    if (start >= 0) {
+      yield [[start, start + from.length]];
     }
-    return start + from.length > length || to.includes("$'")
-      ? start
-      : prefix.replace(from, to).length;
+    return;
   }
   const pattern = new RegExp(from.source, from.hasIndices ? from.flags : "d" + from.flags);
   pattern.lastIndex = from.global ? 0 : from.lastIndex;
-  const local = pattern[Symbol.matchAll](prefix);
-  let untouched = length;
   for (const match of pattern[Symbol.matchAll](text)) {
-    if (match.index >= length) {
-      break;
-    }
-    untouched = Math.min(untouched, match.index);
-    const projected = local.next().value?.indices;
-    if (
-      to.includes("$'") ||
-      !projected ||
-      !match.indices?.every((span, i) => {
-        const localSpan = projected[i];
-        return span
-          ? localSpan?.[0] === span[0] && localSpan[1] === Math.min(span[1], length)
-          : localSpan === undefined;
-      })
-    ) {
-      return untouched;
+    if (match.indices) {
+      yield match.indices;
     }
   }
-  return untouched === length || !local.next().done
-    ? untouched
-    : prefix.replace(pattern, to).length;
+}
+
+function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
+  let cursor = 0;
+  let retained = 0;
+  for (const spans of replacementOffsets(text, from)) {
+    const whole = spans[0];
+    if (!whole) {
+      return retained;
+    }
+    const [start, end] = whole;
+    if (start >= length) {
+      break;
+    }
+    retained += start - cursor;
+    cursor = end;
+    let offset = 0;
+    const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
+    for (const token of to.matchAll(substitutions)) {
+      if (token.index > offset && end > length) {
+        return retained;
+      }
+      retained += token.index - offset;
+      offset = token.index + token[0].length;
+      const key = token[0].slice(1);
+      let span: [number, number] | undefined;
+      if (key === "&") {
+        span = spans[0];
+      } else if (key === "`") {
+        span = [0, start];
+      } else if (key === "'") {
+        span = [end, text.length];
+      } else if (key.startsWith("<") && spans.groups) {
+        span = spans.groups[key.slice(1, -1)];
+      } else {
+        let index = Number(key);
+        if (
+          key.length === 2 &&
+          index >= spans.length &&
+          Number(key[0]) > 0 &&
+          Number(key[0]) < spans.length
+        ) {
+          index = Number(key[0]);
+          offset--;
+        }
+        if (!(index > 0 && index < spans.length)) {
+          if (end > length) {
+            return retained;
+          }
+          retained += key === "$" ? 1 : token[0].length;
+          continue;
+        }
+        span = spans[index];
+      }
+      if (span && span[1] > span[0]) {
+        retained += Math.max(0, Math.min(span[1], length) - span[0]);
+        if (span[1] > length) {
+          return retained;
+        }
+      }
+    }
+    if (end > length) {
+      return retained;
+    }
+    retained += to.length - offset;
+  }
+  return retained + length - cursor;
 }
 
 export function applyPluginTextReplacements(
