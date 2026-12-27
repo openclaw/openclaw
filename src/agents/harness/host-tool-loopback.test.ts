@@ -430,7 +430,9 @@ describe("openHarnessToolLoopback", () => {
 
   it("returns message, spawn and cron facts from the captured calls, then revokes", async () => {
     const { loopback, capture } = await open();
+    expect(loopback.getToolCallCount?.()).toBe(0);
     capture.onToolCallStart?.({ toolName: "message", args: {} });
+    expect(loopback.getToolCallCount?.()).toBe(1);
     capture.onToolCallResult({
       toolName: "message",
       args: { action: "send", target: "chat-1", message: "hello" },

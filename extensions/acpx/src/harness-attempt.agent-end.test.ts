@@ -3851,7 +3851,27 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   const wrapped503 = "UNAVAILABLE (code 503): Try again later.";
   it.each([
     { name: "silence", events: ["NO_REPLY"], failed: true },
+    { name: "tagged silence", events: ["<final>NO_REPLY</final>"], failed: true },
+    {
+      name: "tagged silence without earlier text",
+      events: ["<final>NO_REPLY</final>"],
+      bare: true,
+      failed: true,
+    },
     { name: "nothing", events: [], failed: true },
+    {
+      name: "silence after an earlier host tool call",
+      events: ["NO_REPLY"],
+      hostCalls: [1, 0],
+      failed: true,
+    },
+    {
+      name: "a host tool call and silence",
+      events: ["NO_REPLY"],
+      hostCalls: [1, 1],
+      failed: false,
+    },
+    { name: "a tagged answer", events: ["<final>Done.</final>"], failed: false },
     { name: "an answer", events: ["Done."], failed: false },
     { name: "a tool call and silence", events: ["tool", "NO_REPLY"], failed: false },
     { name: "a cancellation", events: [], cancelled: true, failed: false },
@@ -3859,12 +3879,15 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     "settles a wrapped 503 when continue returns $name",
     async (scenario) => {
       let requests = 0;
+      let hostCalls = 0;
+      toolsMock.open.mockResolvedValue({ ...loopback(), getToolCallCount: () => hostCalls });
       streamMock.consume.mockImplementation(
         async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          hostCalls += scenario.hostCalls?.[requests] ?? 0;
           requests += 1;
           await params.onPromptStarted?.({ authoritative: true });
           const first = [
-            `Checking.\n⚠ agent executor error: generating and executing: transport error (Unavailable, HTTP 503): Try again later.: ${wrapped503}`,
+            `${scenario.bare ? "" : "Checking.\n"}⚠ agent executor error: generating and executing: transport error (Unavailable, HTTP 503): Try again later.: ${wrapped503}`,
           ];
           for (const text of requests === 1 ? first : scenario.events) {
             await params.onOutputEvent?.(
