@@ -1,8 +1,77 @@
 import { expect, it, vi } from "vitest";
 import { adoptSandboxGroup } from "./bash-process-adopted.js";
+import { readBackgroundProcesses, stopBackgroundProcess } from "./bash-process-observation.js";
 import { deleteSession } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { hasActiveContainerUsage } from "./sandbox/container-usage.js";
+
+it("keeps a failed Processes panel Stop actionable on the same row", async () => {
+  const scope = { scopeKeys: ["agent:main:panel"], agentId: "main" };
+  const terminate = vi
+    .fn(async () => {})
+    .mockRejectedValueOnce(new Error("permission denied token=private-value"));
+  const group = adoptSandboxGroup(
+    {
+      ...createProcessSessionFixture({ id: "panel-parent" }),
+      scopeKey: scope.scopeKeys[0],
+      agentId: scope.agentId,
+    },
+    async () => true,
+    terminate,
+  );
+  try {
+    const row = readBackgroundProcesses(scope).processes[0]!;
+    expect(stopBackgroundProcess(scope, row)).toEqual({ requested: true });
+    await vi.waitFor(() => expect(group.cleanupUncertain).toBe(true));
+    const failed = readBackgroundProcesses(scope).processes[0]!;
+    expect(failed.canStop).toBe(true);
+    expect(failed.tail).toContain("Retry Stop in the Processes panel");
+    expect(failed.tail).not.toContain("private-value");
+    expect(stopBackgroundProcess(scope, row)).toEqual({ requested: true });
+    await vi.waitFor(() => expect(group.exited).toBe(true));
+    expect(terminate).toHaveBeenCalledTimes(2);
+  } finally {
+    await group.adopted!.stop();
+    deleteSession(group.id);
+  }
+});
+
+it("bounds failed scans and keeps the container in use until manual cleanup", async () => {
+  vi.useFakeTimers();
+  const entry = {
+    containerName: "sandbox-scan",
+    sessionKey: "agent:main:scan",
+    image: "fixture",
+    createdAtMs: 0,
+    lastUsedAtMs: 0,
+  };
+  const probe = vi.fn(async (): Promise<boolean> => {
+    throw new Error("scanner unavailable");
+  });
+  const terminate = vi.fn(async () => {});
+  const group = adoptSandboxGroup(
+    { ...createProcessSessionFixture({ id: "parent" }), sandboxContainerName: entry.containerName },
+    probe,
+    terminate,
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(probe).toHaveBeenCalledTimes(3);
+    expect(group.cleanupUncertain).toBe(true);
+    expect(group.aggregated).toContain("Automatic sandbox checks paused");
+    expect(hasActiveContainerUsage(entry)).toBe(true);
+    expect(hasActiveContainerUsage({ ...entry, containerName: "unrelated" })).toBe(false);
+    await group.adopted!.stop();
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(group.cleanupUncertain).toBe(false);
+    expect(hasActiveContainerUsage(entry)).toBe(false);
+  } finally {
+    await group.adopted!.stop();
+    deleteSession(group.id);
+    vi.useRealTimers();
+  }
+});
 
 it("offers the same process kill after the launching turn has ended", async () => {
   const scopeKey = "sandbox-retry";

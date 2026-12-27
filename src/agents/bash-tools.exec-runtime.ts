@@ -448,7 +448,7 @@ export async function runExecProcess({
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
   let releasePendingStop: ReturnType<typeof registerPendingSandboxStop> | undefined;
-  let sandboxGroupAdopted = false;
+  let sandboxTerminationHandled = false;
   const stopSandboxParent = async (): Promise<StopOutcome> => {
     session.requestCancelled = true;
     beginSandboxTermination();
@@ -535,9 +535,9 @@ export async function runExecProcess({
             terminateSandboxProcess = undefined;
             return release;
           },
-          (stop) => {
-            sandboxGroupAdopted = true;
-            releasePendingStop?.(stop);
+          (result) => {
+            sandboxTerminationHandled = true;
+            releasePendingStop?.(result);
             releasePendingStop = undefined;
           },
           opts.processContinuationAvailable !== false,
@@ -556,9 +556,7 @@ export async function runExecProcess({
       const termination = sandboxTermination ? await sandboxTermination : undefined;
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
-        // Only the adopted group can confirm its retry. Do not permanently mark
-        // the launcher or its request owner failed for that same attempt.
-        ...(termination && !sandboxGroupAdopted ? [termination.error] : []),
+        ...(termination && !sandboxTerminationHandled ? [termination.error] : []),
       ];
       if (artifacts.status === "rejected") {
         errors.push(artifacts.reason);

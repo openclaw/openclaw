@@ -35,12 +35,15 @@ export async function settleSandboxDescendants(
   earlyStopFailed: boolean,
   stopParent: () => Promise<StopOutcome>,
   handOff: () => (() => void) | undefined,
-  onAdopted: (stop: () => Promise<StopOutcome>) => void,
+  onSettled: (result: "stopped" | (() => Promise<StopOutcome>)) => void,
   processToolAvailable: boolean,
 ): Promise<ExecProcessOutcome> {
   let uncertain = earlyStopFailed;
   try {
     if (!(await probe())) {
+      if (earlyStopFailed) {
+        onSettled("stopped");
+      }
       return outcome;
     }
   } catch {
@@ -55,7 +58,7 @@ export async function settleSandboxDescendants(
   }
   const group = adoptSandboxGroup(session, probe, terminate, handOff());
   group.cleanupUncertain = uncertain;
-  onAdopted(group.adopted!.stop);
+  onSettled(group.adopted!.stop);
   const note = uncertain
     ? "Sandbox processes may still be running"
     : "Sandbox processes still running";

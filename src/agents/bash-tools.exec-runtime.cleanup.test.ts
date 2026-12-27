@@ -5,6 +5,7 @@ import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import * as logger from "../logger.js";
 import {
+  loadSupervisorLogRuntime,
   registerSandboxStop,
   stopReleasedProcesses,
 } from "../process/supervisor/released-processes.js";
@@ -391,9 +392,13 @@ function expectRoutingReleased(session: ProcessSession | undefined) {
   }
 }
 
-it.each([false, true])(
-  "supervisor shutdown joins an in-flight sandbox stop (retry=%s)",
-  async (retry) => {
+it.each(["stopped", "retry", "empty after failure"])(
+  "supervisor shutdown joins an in-flight sandbox stop (%s)",
+  async (mode) => {
+    const warn = vi.spyOn(await loadSupervisorLogRuntime(), "warnProcessSupervisorFailure");
+    onTestFinished(() => {
+      warn.mockRestore();
+    });
     const supervisor = createProcessSupervisor();
     const adapter = createStubChildAdapter({
       onKill: (signal, child) => child.settle(null, signal ?? "SIGTERM"),
@@ -405,7 +410,7 @@ it.each([false, true])(
     const probe = createEnteredGate();
     const terminate = vi.fn(second.wait).mockImplementationOnce(async () => {
       await first.wait();
-      if (retry) {
+      if (mode !== "stopped") {
         throw new Error("temporary cleanup failure");
       }
     });
@@ -421,7 +426,7 @@ it.each([false, true])(
           [sandboxSurvivors]: {
             probe: async () => {
               await probe.wait();
-              return true;
+              return mode === "retry";
             },
           },
           interrupt: async () => false,
@@ -446,18 +451,23 @@ it.each([false, true])(
       expect(done).not.toHaveBeenCalled();
       expect(terminate).toHaveBeenCalledOnce();
       first.release();
-      if (retry) {
+      if (mode !== "stopped") {
         await probe.waitForEntry(shutdown, "shutdown skipped retry ownership");
         expect(done).not.toHaveBeenCalled();
         probe.release();
+      }
+      if (mode === "retry") {
         await second.waitForEntry(shutdown, "shutdown skipped the adopted retry");
         await nextEventLoopTurn();
         expect(done).not.toHaveBeenCalled();
         second.release();
       }
       await shutdown;
-      await run.promise;
-      expect(terminate).toHaveBeenCalledTimes(retry ? 2 : 1);
+      const outcome = await run.promise;
+      expect(terminate).toHaveBeenCalledTimes(mode === "retry" ? 2 : 1);
+      expect(warn).not.toHaveBeenCalled();
+      expect(run.session.finalizationFailed).not.toBe(true);
+      expect(outcome.aggregated).not.toContain("temporary cleanup failure");
       expect(
         listRunningSessions().filter((item) => item.scopeKey === "shutdown-pending"),
       ).toHaveLength(0);

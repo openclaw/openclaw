@@ -209,9 +209,15 @@ export function registerPendingSandboxStop(stopParent: () => Promise<StopOutcome
     const outcome = await stopParent();
     return outcome.status === "stopped" ? outcome : handoff.promise;
   });
-  return (retry?: () => Promise<StopOutcome>) => {
+  return (result?: "stopped" | (() => Promise<StopOutcome>)) => {
     if (unregister() && draining) {
-      handoff.resolve(retry ? retry() : { status: "uncertain", reason: "sandbox cleanup failed" });
+      if (result === "stopped") {
+        handoff.resolve({ status: "stopped" });
+        return;
+      }
+      handoff.resolve(
+        result ? result() : { status: "uncertain", reason: "sandbox cleanup failed" },
+      );
     }
   };
 }

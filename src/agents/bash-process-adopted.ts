@@ -83,6 +83,7 @@ function adoptSurvivor(
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
     sessionKey: parent.sessionKey,
+    sandboxContainerName: parent.sandboxContainerName,
     startedByTaskRunId: parent.startedByTaskRunId,
     taskOwnershipChecked: parent.taskOwnershipChecked,
     pendingSubagentTask: parent.pendingSubagentTask,
@@ -134,6 +135,7 @@ function adoptSurvivor(
   }
   let stopping: ReturnType<typeof adopted.stop> | undefined;
   session.adopted = {
+    launcherStartedAt: parent.startedAt,
     stop: () =>
       (stopping ??= (async () => {
         releaseEgress?.();
@@ -218,6 +220,7 @@ export function adoptSandboxGroup(
   const group = adoptSurvivor(parent, { command: parent.command }, (onExit) => {
     let done = false;
     let stopping = false;
+    let failedScans = 0;
     let delay = 2000;
     let timer: NodeJS.Timeout;
     const finish = () => {
@@ -236,8 +239,21 @@ export function adoptSandboxGroup(
       let running = true;
       try {
         running = await probe();
+        failedScans = 0;
       } catch {
-        // A failed probe cannot establish exit. Keep tracking and retry with backoff.
+        // Missing scanner utilities should not schedule container execs forever.
+        if (done) {
+          return;
+        }
+        if (++failedScans >= 3) {
+          group.cleanupUncertain = true;
+          appendOutput(
+            group,
+            "stderr",
+            "\nAutomatic sandbox checks paused after three failed scans. Processes may still be running. Use Stop in Processes or inspect the sandbox manually.\n",
+          );
+          return;
+        }
       }
       if (!running && !stopping) {
         finish();
@@ -264,7 +280,7 @@ export function adoptSandboxGroup(
         } catch (error) {
           return {
             status: "uncertain",
-            reason: `${sandboxStopFailure(error)}. ${group.cancellationRequested && !group.requestCancelled ? `Retry process kill ${group.id}` : "Retry Stop"} or inspect the sandbox and terminate remaining processes manually`,
+            reason: `${sandboxStopFailure(error)}. Retry Stop in the Processes panel. Retry process kill ${group.id} if the process tool is available, or inspect the sandbox and terminate remaining processes manually`,
           };
         } finally {
           stopping = false;
