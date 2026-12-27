@@ -391,6 +391,43 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     );
   });
 
+  it.each([300, 1_000])(
+    "counts %i ms of deferred title setup but not the opening turn",
+    async (elapsed) => {
+      vi.useFakeTimers();
+      const transcript = createDeferredCore<{ firstUserMessage: string }>();
+      const reply = createDeferredCore<string>();
+      mocks.readTranscript.mockReturnValueOnce(transcript.promise);
+      mockSessionUpdate(baseEntry);
+      const pending = maybeGenerateDashboardSessionTitle({
+        ...titleParams(),
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        openingReply: reply.promise,
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(elapsed);
+        if (elapsed === 1_000) {
+          await expect(Promise.race([pending, Promise.resolve("still waiting")])).resolves.toBe(
+            false,
+          );
+          expect(mocks.generate).not.toHaveBeenCalled();
+          return;
+        }
+        transcript.resolve({ firstUserMessage: "Help me plan the release" });
+        await vi.advanceTimersByTimeAsync(20_000);
+        reply.resolve("Start with the release checklist");
+        await expect(pending).resolves.toBe(true);
+        expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ timeoutMs: 700 }),
+        );
+      } finally {
+        transcript.resolve({ firstUserMessage: "Late transcript" });
+        reply.resolve("Late reply");
+        await pending;
+      }
+    },
+  );
+
   it("releases the title owner at expiry and ignores a late transcript", async () => {
     vi.useFakeTimers();
     const late = createDeferredCore<{ firstUserMessage: string }>();
