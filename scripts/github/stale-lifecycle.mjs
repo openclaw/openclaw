@@ -545,17 +545,19 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   if (
     marker.state !== "needs-changes" ||
     marker.handback ||
-    !marker.priorHeadAt ||
     !marker.reviews.every((review) => review.returned)
   ) {
     return null;
+  }
+  if (!marker.priorHeadAt) {
+    return marker.previousHeadAt ? UNKNOWN_HANDOFF : null;
   }
   const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
   const witness = witnesses.find(
     ({ at, source }) =>
       at > Math.max(applied, marker.priorHeadAt) && at <= firstReview && source !== "warning-head",
   );
-  return witness ? { released: witness.at } : null;
+  return witness ? { released: witness.at } : UNKNOWN_HANDOFF;
 }
 
 function clearedPrHandoff(snapshot, removed, witnesses) {
@@ -612,7 +614,12 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
       published?.ready);
   const previouslyReady =
     status === READY_FOR_MAINTAINER &&
-    history.some((review) => review.ready && review.at >= applied && review.at <= removed);
+    history.some(
+      (review) =>
+        review.ready &&
+        review.at <= removed &&
+        reviewInInterval(snapshot, status, review.at, applied),
+    );
   if (verified || confirmedReturn || previouslyReady) {
     return { released: contributorReturn(snapshot, marker, applied, removed) };
   }
@@ -689,7 +696,7 @@ function labelHandoff(snapshot, witnesses) {
 
 function reminderStart(snapshot, ci, handoff) {
   const approvalStart = ci.task ? ci.since : ci.approvalSince;
-  if (!ci.task && (!approvalStart || ci.released < handoff.since)) {
+  if (!ci.task && (!approvalStart || !(ci.released >= handoff.since))) {
     return handoff.since;
   }
   if (handoff.task && handoff.since <= approvalStart) {

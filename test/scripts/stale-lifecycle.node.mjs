@@ -1108,6 +1108,14 @@ describe("Barnacle maintainer handoffs", () => {
     h.state.timeline.shift();
     h.state.timeline[0].actor = human;
     assert.deepEqual(await scan(due), []);
+    h.state.timeline[0].actor = statusEvent(READY, labeled).actor;
+    h.state.pr.labels = ["stale"];
+    h.state.timeline.push(statusEvent(READY, "2026-10-03T00:00:00Z", "unlabeled"));
+    assert.equal(
+      (await runStaleLifecycle({ ...h.options, now: () => Date.parse("2026-10-10T00:00:00Z") }))
+        .decisions[0].action,
+      "warn",
+    );
   });
 
   it("dates an unchanged status from the first review of the new head across refreshes", async () => {
@@ -1266,6 +1274,12 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline + 7 * DAY)).action, "close");
     h.state.comments.pop();
     run.head_branch = "different";
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    h.state.pr.labels = [READY];
+    h.state.timeline = h.state.timeline.filter((entry) => entry.event !== "unlabeled");
+    for (const entry of h.state.timeline) {
+      entry.label = { name: READY };
+    }
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     assert.deepEqual(h.writes, []);
   });
@@ -1642,6 +1656,26 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(await scan(), []);
     first.conclusion = "action_required";
     h.job.started_at = new Date(NOW - 2 * DAY).toISOString();
+    assert.deepEqual(await scan(), []);
+    first.conclusion = "failure";
+    Object.assign(h.run, { created_at: RECENT, pull_requests: [{ number: 10 }] });
+    h.job.started_at = RECENT;
+    const earlier = { ...blockedCi(), id: 899, created_at: start, pull_requests: [{ number: 10 }] };
+    h.state.workflowRuns.push(earlier);
+    assert.partialDeepStrictEqual((await scan())[0], {
+      task: "review",
+      since: start,
+      priority: "remind",
+    });
+    earlier.pull_requests = [{ number: 12 }];
+    assert.deepEqual(await scan(), []);
+    earlier.pull_requests = [{ number: 10 }];
+    h.state.workflowRuns.push({
+      ...earlier,
+      id: 898,
+      created_at: new Date(NOW - 2 * DAY).toISOString(),
+      conclusion: "skipped",
+    });
     assert.deepEqual(await scan(), []);
   });
 

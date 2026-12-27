@@ -537,7 +537,17 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
     return needsSourceCheck ? { ...confirmed, needsSourceCheck: true } : confirmed;
   }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
-    return { forkRun: run };
+    let approvalSince = 0;
+    for (const previous of matching.slice(index + 1)) {
+      if (!uniqueSource && !previous.pull_requests?.length) {
+        continue;
+      }
+      if (!required(previous)) {
+        break;
+      }
+      approvalSince = time(previous.created_at);
+    }
+    return { forkRun: run, approvalSince };
   }
   return {};
 }
@@ -573,7 +583,13 @@ async function observedCiHandoff(io, pr, workflowRuns) {
     }
     const execution = await forkRunOutcome(io, ci.forkRun, checkApproval);
     if (!execution.unexecuted) {
-      return execution.released ? execution : ci;
+      if (!execution.released) {
+        return ci;
+      }
+      const approvalSince = Math.min(
+        ...[ci.approvalSince, execution.approvalSince].filter((date) => date > 0),
+      );
+      return { ...execution, approvalSince: Number.isFinite(approvalSince) ? approvalSince : 0 };
     }
     unexecuted.add(ci.forkRun);
   }
