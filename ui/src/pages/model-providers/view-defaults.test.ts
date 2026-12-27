@@ -69,7 +69,8 @@ it("retains a saved unavailable model without offering it for another default se
     blocked.push(...picker.querySelectorAll(optionSelector("blocked")));
     ready.push(...picker.querySelectorAll(optionSelector("ready")));
   }
-  expect(blocked).toHaveLength(4);
+  // Fuenf Auswahlen: Primaer, Subagent, Utility, Utility-Fallback, Stimm-Modell.
+  expect(blocked).toHaveLength(5);
   expect(blocked.every((option) => option.getAttribute("aria-disabled") === "true")).toBe(true);
   expect(ready.every((option) => option.getAttribute("aria-disabled") === "false")).toBe(true);
   const utility = trigger(container, "utility");
