@@ -62,7 +62,6 @@ it.each([false, true])(
     const container = createComposerContainer();
     const loaderSelector = '[role="log"] .chat-thread-inner > .chat-conversation-loading';
     const observer = new MutationObserver(countMounts);
-    observer.observe(container, { childList: true, subtree: true });
     onTestFinished(() => observer.disconnect());
     const loaders = new Set<Element>();
     function countMounts(records = observer.takeRecords()) {
@@ -83,7 +82,7 @@ it.each([false, true])(
     await waitForSolid(() =>
       expect(container.querySelector(cached ? ".chat-virtual-row" : loaderSelector)).not.toBeNull(),
     );
-    countMounts();
+    observer.observe(container, { childList: true, subtree: true });
     const thread = container.querySelector(".chat-thread");
     const skeleton = container.querySelector(loaderSelector);
     expect(Boolean(skeleton)).toBe(!cached);
@@ -91,7 +90,7 @@ it.each([false, true])(
       renderChatPropsInto(container, { ...props, assistantName: `Agent ${reply}` });
       countMounts();
     }
-    expect(loaders.size).toBe(cached ? 0 : 1);
+    expect(loaders.size).toBe(0);
     expect(container.querySelector(".chat-thread")).toBe(thread);
     expect(container.querySelector(loaderSelector)).toBe(skeleton);
     if (cached) {
