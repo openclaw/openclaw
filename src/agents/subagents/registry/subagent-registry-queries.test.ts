@@ -418,6 +418,31 @@ describe("subagent registry query regressions", () => {
     expect(countActiveRunsForSessionFromRuns(runs, owner, { collect: false })).toBe(0);
   });
 
+  it("keeps the earliest eligible direct deadline for a shared child key", () => {
+    const now = Date.UTC(2026, 9, 25);
+    const runs = toRunMap(
+      ["other", "main", "main"].map((childAgentId, i) =>
+        makeRun(String(i), {
+          childSessionKey: "shared",
+          childAgentId,
+          createdAt: now + i,
+          startedAt: now + i,
+        }),
+      ),
+    );
+    const deadline = now + STALE_UNENDED_SUBAGENT_RUN_MS;
+    const scoped = buildSubagentRunReadIndexFromRuns({
+      runs,
+      now,
+      requesterScope: { sessionKey: "shared", agentId: "main" },
+    });
+    expect(buildSubagentRunReadIndexFromRuns({ runs, now }).nextChangeAt("shared", true)).toBe(
+      deadline,
+    );
+    expect(scoped.nextChangeAt("shared", true)).toBe(deadline + 1);
+    expect(scoped.atTime(deadline + 2).nextChangeAt("shared", true)).toBe(deadline + 2);
+  });
+
   it("uses the admission snapshot time for descendants at the stale boundary", () => {
     const capturedAt = Date.now();
     const parent = makeRun("ended-parent", { endedAt: capturedAt - 1 });

@@ -318,8 +318,8 @@ export function createSessionRowProjectionFixture(params: {
       [...rows.values()].filter((row) => row.entry.$sidebarParentKey === key),
     readChildVisibility: (...args) => childVisibility.read(...args),
     readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
-    readChildActivity: (record, now, excluded, token) =>
-      childActivity.read(record, rowContext, now, excluded, token),
+    readChildActivity: (record, now, excluded, token, scope) =>
+      childActivity.read(record, rowContext, now, excluded, token, scope),
     findUrlCandidates(selection, agentId) {
       return matching({ agentId })
         .filter((row) => {

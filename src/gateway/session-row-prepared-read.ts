@@ -9,7 +9,10 @@ import type { PreparedRepositoryWorkspace } from "../state/session-repository-wo
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { readSessionMemberProfile } from "./session-member-profile.js";
-import type { createSessionRowChildActivity } from "./session-row-child-activity.js";
+import type {
+  createSessionRowChildActivity,
+  SessionChildWalk,
+} from "./session-row-child-activity.js";
 import type { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import * as records from "./session-row-projection-record.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
@@ -118,6 +121,7 @@ export type SessionRowReadView = {
     now: number,
     excluded?: ReadonlySet<string>,
     exclusionRevision?: object,
+    scope?: SessionChildWalk,
   ): ReturnType<ReturnType<typeof createSessionRowChildActivity>["read"]>;
   describe(
     query: records.Lookup,

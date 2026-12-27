@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import * as registry from "../agents/subagents/registry/subagent-registry-read.js";
 import {
   persistRegistryFixture,
   saveSubagentRegistryToSqlite,
@@ -27,12 +28,14 @@ import { requestContext } from "./server-methods/sessions-read-cache.test-suppor
 import { createSessionIdentityProjection } from "./session-identity-projection.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { createSessionRowChildActivity } from "./session-row-child-activity.js";
+import { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
 import { create as createSessionRow, selectionRow } from "./session-row-projection-record.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { holdSubagentExecution } from "./session-row-projection.read-fixture.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import { selectMatchingSessionRows } from "./session-row-scope.js";
 import { createSessionRowSelection } from "./session-row-selection.js";
+import * as childDisplay from "./session-utils-display.js";
 import {
   filterAndSortSessionEntries,
   listProjectedSessions,
@@ -912,4 +915,173 @@ it("reads a moved grandchild once across overlapping original and displayed bran
     (key) => (key === a ? [leaf] : undefined),
   );
   expect(reads.filter((key) => key === c)).toHaveLength(1);
+});
+
+function childLink(key: string, parentSessionKey: string) {
+  return projectSessionRowChildLinks([
+    { key, entry: { sessionId: key, updatedAt: 1, parentSessionKey } },
+  ])![0]!;
+}
+
+it.each([false, true])("expands each idle diamond once (execution only: %s)", (execution) => {
+  const context = buildSessionListRowMetadataContext({ now: 10 });
+  const links = new Map<string, ReturnType<typeof childLink>[]>();
+  for (let level = 0; level < 6; level++) {
+    const parent = String(level);
+    const left = childLink(parent + "L", parent);
+    const right = childLink(parent + "R", parent);
+    const shared = childLink(String(level + 1), right.key);
+    links.set(parent, [left, right]);
+    links.set(left.key, [shared]);
+    links.set(right.key, [shared]);
+  }
+  const read = vi.fn(({ key }: { key: string }) => links.get(key) ?? []);
+  const activity = createSessionRowChildActivity(read);
+  using owners = vi.spyOn(registry, "getSubagentChildControllerSessionKey");
+  using deadlines = vi.spyOn(context.subagentRuns, "nextChangeAt");
+  using unended = vi.spyOn(context.subagentRuns, "hasUnendedRuns");
+  const check = (active?: string) =>
+    activity.readLinkedSubagentWork(
+      { key: "0" },
+      context,
+      10,
+      undefined,
+      undefined,
+      (link) => link.key === active,
+      execution && (() => true),
+      undefined,
+      { activeOnly: true },
+    ).active;
+  expect(check()).toBe(false);
+  expect
+    .soft([
+      read.mock.calls.length,
+      owners.mock.calls.length,
+      deadlines.mock.calls.length,
+      unended.mock.calls.length,
+    ])
+    .toEqual([19, 0, 0, 0]);
+  read.mockClear();
+  expect(check("6")).toBe(true);
+  expect(read).toHaveBeenCalledTimes(18);
+});
+
+it("does not reuse a cycle cut or a shortcut through the next root", () => {
+  const context = buildSessionListRowMetadataContext({ now: 10 });
+  const a = childLink("a", "c");
+  const b = childLink("b", "a");
+  const c = childLink("c", "b");
+  const activity = createSessionRowChildActivity(({ key }) =>
+    key === "a" ? [b] : key === "b" ? [c] : [a],
+  );
+  const scope = { activeOnly: true } as const;
+  const run = (link: { key: string }) => link.key === "c";
+  const check = (key: string) =>
+    activity.readLinkedSubagentWork(
+      { key },
+      context,
+      10,
+      undefined,
+      undefined,
+      run,
+      false,
+      undefined,
+      scope,
+    ).active;
+  expect(check("c")).toBe(false);
+  expect(check("a")).toBe(true);
+  expect(check("c")).toBe(false);
+});
+
+it("rechecks controller ownership and visibility when a walk is invalidated", () => {
+  const context = buildSessionListRowMetadataContext({ now: 10 });
+  const middle = childLink("middle", "root");
+  const leaf = projectSessionRowChildLinks([
+    {
+      key: "agent:main:subagent:leaf",
+      entry: { sessionId: "leaf", updatedAt: 1, spawnedBy: "middle" },
+    },
+  ])![0]!;
+  const activity = createSessionRowChildActivity(({ key }) => (key === middle.key ? [leaf] : []));
+  using controller = vi
+    .spyOn(registry, "getSubagentChildControllerSessionKey")
+    .mockReturnValue("other");
+  const run = (link: { key: string }) => link.key === leaf.key;
+  const scope = { activeOnly: true } as const;
+  const check = (visible?: () => boolean) =>
+    activity.readLinkedSubagentWork(
+      { key: "root" },
+      context,
+      10,
+      visible,
+      [middle],
+      run,
+      false,
+      undefined,
+      scope,
+    ).active;
+  expect(check()).toBe(false);
+  controller.mockReturnValue("middle");
+  activity.invalidate(leaf.key);
+  expect(check()).toBe(true);
+  expect(check(() => false)).toBe(false);
+  expect(check()).toBe(true);
+});
+
+it("stops at visible work only when deadlines are not needed", () => {
+  const context = buildSessionListRowMetadataContext({ now: 10 });
+  const middle = childLink("middle", "root");
+  const first = childLink("first", "middle");
+  const later = childLink("later", "middle");
+  const read = vi.fn(({ key }: { key: string }) => (key === "middle" ? [first, later] : []));
+  const activity = createSessionRowChildActivity(read);
+  using deadlines = vi
+    .spyOn(context.subagentRuns, "nextChangeAt")
+    .mockImplementation((key) => (key === "later" ? 11 : 20));
+  const run = (link: { key: string }) => link.key === "first";
+  const root = { key: "root" };
+  expect(
+    activity.readLinkedSubagentWork(root, context, 10, undefined, [middle], run, false, undefined, {
+      activeOnly: true,
+    }).active,
+  ).toBe(true);
+  expect.soft(read.mock.calls.map(([link]) => link.key)).toEqual(["middle"]);
+  expect.soft(deadlines.mock.calls.length).toBe(0);
+  expect(activity.readLinkedSubagentWork(root, context, 10, undefined, [middle], run)).toEqual({
+    active: true,
+    expiresAt: 11,
+  });
+  expect(
+    activity.readLinkedSubagentWork(root, context, 10, (key) => key !== "first", [middle], run),
+  ).toEqual({ active: false, expiresAt: 11 });
+});
+
+it("shares idle descendant work only within one ancestor presentation", () => {
+  const keys = Array.from({ length: 25 }, (_, i) => "agent:main:subagent:level-" + i);
+  const projection = createSessionRowProjectionFixture({
+    cfg: { agents: { entries: { main: {} } } },
+    store: Object.fromEntries(
+      keys.map((key, i) => [key, { sessionId: key, updatedAt: 1, spawnedBy: keys[i - 1] }]),
+    ),
+  });
+  try {
+    const present = (running?: string) => {
+      const project = vi.fn(({ canonicalKey }: { canonicalKey: string }) => ({
+        active: canonicalKey === running,
+      }));
+      const presenter = prepareProjectedSessionPresentation(projection, undefined, 10, project);
+      const rows = keys.slice(0, -1).map((key) => presenter.snapshot({ key, agentId: "main" }).row);
+      expect(rows.map((row) => row?.childSessions)).toEqual(keys.slice(1).map((key) => [key]));
+      expect(rows.every((row) => Boolean(row?.hasActiveSubagentRun) === Boolean(running))).toBe(
+        true,
+      );
+      return project.mock.calls.length;
+    };
+    using prepared = vi.spyOn(childDisplay, "projectPreparedSessionChild");
+    expect.soft([present(), prepared.mock.calls.length]).toEqual([71, 47]);
+    present(keys.at(-1));
+    present();
+  } finally {
+    projection.dispose();
+  }
 });

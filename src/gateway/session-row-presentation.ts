@@ -34,6 +34,7 @@ import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
 } from "./session-request-agent.js";
+import type { SessionChildWalk } from "./session-row-child-activity.js";
 import {
   definedSessionRowFields,
   sessionRowId,
@@ -395,10 +396,18 @@ export function prepareProjectedSessionPresentation(
   };
   const activeChild = (link: Parameters<typeof childExecution>[0]) =>
     childExecution(link)?.active === true;
+  const aggregates: SessionChildWalk = {};
+  const visibleActivity: SessionChildWalk = { activeOnly: true };
+  const executionActivity: SessionChildWalk = { activeOnly: true };
+  const includeExecution = (link: Parameters<typeof childExecution>[0], id: string) =>
+    !executionAncestors ||
+    !link.agentId ||
+    !link.storePath ||
+    executionAncestors.has(id) ||
+    isExecutionCandidate(link);
   const subagentDescendants = (
     record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
     hasChildren: boolean,
-    publishedLinks?: records.MaterializedRow["materialized"]["source"]["childLinks"],
   ) => {
     const linked = hasChildren
       ? projection.readLinkedSubagentWork(
@@ -406,7 +415,7 @@ export function prepareProjectedSessionPresentation(
           preparedRowContext,
           now,
           entryFilter ? canReadLinkedEntry : undefined,
-          publishedLinks,
+          undefined,
           mayHaveChildExecution(record) ? activeChild : undefined,
         )
       : undefined;
@@ -596,6 +605,7 @@ export function prepareProjectedSessionPresentation(
       now,
       excludedChildKeys,
       options.excludedChildKeys ? {} : visibility?.revision,
+      aggregates,
     );
     let temporal = runState(record.key, record.materialized.source);
     if (!temporal.directActive && !childActivity.hasDirectlyWorkingChild) {
@@ -606,22 +616,19 @@ export function prepareProjectedSessionPresentation(
         const admitted = excludedChildKeys?.size
           ? links?.filter((link) => !excludedChildKeys.has(link.key))
           : links;
-        const visible = physical
-          ? projection.readLinkedSubagentWork(
-              { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
-              preparedRowContext,
-              now,
-              entryFilter ? canReadLinkedEntry : undefined,
-              admitted,
-              activeChild,
-              (link, id) =>
-                !executionAncestors ||
-                !link.agentId ||
-                !link.storePath ||
-                executionAncestors.has(id) ||
-                isExecutionCandidate(link),
-            ).active
-          : subagentDescendants(record, Boolean(links?.length), admitted).active;
+        const visible =
+          Boolean(links?.length) &&
+          projection.readLinkedSubagentWork(
+            { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+            preparedRowContext,
+            now,
+            entryFilter ? canReadLinkedEntry : undefined,
+            admitted,
+            physical || mayHaveChildExecution(record) ? activeChild : undefined,
+            physical ? includeExecution : false,
+            undefined,
+            physical ? executionActivity : visibleActivity,
+          ).active;
         temporal = runState(record.key, record.materialized.source, visible);
         if (childActivity.hasActiveSubagentRun !== visible) {
           childActivity = { ...childActivity, hasActiveSubagentRun: visible };
@@ -787,6 +794,7 @@ export function prepareProjectedSessionPresentation(
               agentId: row.agentId,
               storePath: row.storeTarget.storePath,
             })),
+        { activeOnly: true },
       );
       if (work.active) {
         childActivity = { ...childActivity, hasActiveSubagentRun: true };

@@ -32,7 +32,27 @@ type ChildIdentity = Pick<Link, "key" | "agentId" | "storePath">;
 type CanReadChild = Parameters<ReturnType<typeof createSessionRowChildVisibility>["read"]>[2];
 type PlacementChildren = (key: string) => readonly SessionChildLink[] | undefined;
 type RunningChild = (link: Link, parentKey: string) => boolean;
-type ExecutionFilter = false | ((link: Link, id: string) => boolean);
+type LinkedWork = {
+  canRead?: CanReadChild;
+  runningChild?: RunningChild;
+  executionOnly?: false | ((link: Link, id: string) => boolean);
+  placement?: PlacementChildren;
+};
+type ActivePath = { id: string; next?: ActivePath };
+type Descendants = { active: boolean; expires: number; volatile: boolean; via?: ActivePath };
+const idle: Descendants = { active: false, expires: Infinity, volatile: false };
+const skipped = { ...idle, included: false, directActive: false };
+export type SessionChildWalk = {
+  readonly activeOnly?: true;
+  memo?: LinkedWork & {
+    revision: object;
+    now: number;
+    source: SessionListRowContext;
+    runRevision: object;
+    context: SessionListRowContext;
+    descendants: Map<string, Descendants>;
+  };
+};
 type Contribution = {
   link: Link;
   included: boolean;
@@ -108,82 +128,158 @@ export function createSessionRowChildActivity(
       ...(projectSessionRowChildLinks(added.filter((link) => !keys.has(link.key))) ?? []),
     ];
   }
-  function projectChild(
-    link: Link,
-    parentKey: string,
-    context: SessionListRowContext,
+  let revision: object | undefined;
+  function prepareWalk(
+    parentId: string,
+    source: SessionListRowContext,
     now: number,
-    path: Set<string>,
-    canRead?: CanReadChild,
-    runningChild?: RunningChild,
-    executionOnly: ExecutionFilter = false,
-    placement?: PlacementChildren,
-  ): Omit<Contribution, "link"> {
-    const id = childId(link);
-    if ((executionOnly && !executionOnly(link, id)) || path.has(id)) {
-      return {
-        included: false,
-        active: false,
-        directActive: false,
-        expires: Infinity,
-        volatile: false,
+    scope: SessionChildWalk,
+    linked?: LinkedWork,
+  ) {
+    const { canRead, runningChild, executionOnly, placement } = linked ?? {};
+    const activeOnly = linked && scope.activeOnly;
+    let memo = scope.memo;
+    if (
+      !memo ||
+      memo.revision !== revision ||
+      memo.now !== now ||
+      memo.source !== source ||
+      memo.runRevision !== source.subagentRuns.revision ||
+      memo.canRead !== canRead ||
+      memo.runningChild !== runningChild ||
+      memo.executionOnly !== executionOnly ||
+      memo.placement !== placement
+    ) {
+      memo = scope.memo = {
+        ...linked,
+        revision: (revision ??= {}),
+        now,
+        source,
+        runRevision: source.subagentRuns.revision,
+        context: linked ? source : { ...source, subagentRuns: source.subagentRuns.atTime(now) },
+        descendants: new Map(),
       };
     }
-    path.add(id);
-    let activeDescendant = false;
-    let expires = Math.min(
-      context.subagentRuns.nextChangeAt(link.key, Boolean(canRead)),
-      sessionChildLinkExpiresAt(link.key, link.entry, context.subagentRuns, now),
-    );
-    let volatile = context.subagentRuns.hasUnendedRuns(link.key);
-    for (const child of activityLinks(
-      link,
-      readableLinks(readChildren(link), canRead),
-      placement,
-    )) {
-      const descendant = projectChild(
-        child,
-        link.key,
-        context,
-        now,
-        path,
-        canRead,
-        runningChild,
-        executionOnly,
-        placement,
-      );
-      activeDescendant ||=
-        (descendant.included ||
-          (placement !== undefined && child.entry.$sidebarParentKey === link.key)) &&
-        descendant.active === true;
-      expires = Math.min(expires, descendant.expires);
-      volatile ||= descendant.volatile;
-    }
-    path.delete(id);
-    const executing = runningChild?.(link, parentKey) === true;
-    return {
-      ...(!executionOnly
-        ? projectPreparedSessionChild(
+    const { context, descendants } = memo;
+    const path = new Set([parentId]);
+    let cycles = 0;
+    function projectChild(
+      link: Link,
+      parentKey: string,
+      includeInactive = false,
+    ): Omit<Contribution, "link"> & { via?: ActivePath } {
+      const id = childId(link);
+      if (executionOnly && !executionOnly(link, id)) {
+        return skipped;
+      }
+      if (path.has(id)) {
+        cycles++;
+        return skipped;
+      }
+      const executing = runningChild?.(link, parentKey) === true;
+      if (activeOnly) {
+        const direct =
+          !executionOnly && !executing
+            ? projectPreparedSessionChild(
+                link,
+                parentKey,
+                now,
+                context,
+                false,
+                Boolean(canRead),
+                false,
+              )
+            : undefined;
+        const nested = executing || direct?.active ? idle : readDescendants(link, id);
+        if (!executing && !nested.active && !direct?.active) {
+          return skipped;
+        }
+        const contribution = direct?.active
+          ? direct
+          : projectSessionChildContribution(link, parentKey, now, context, true, executing);
+        return { ...idle, ...contribution, via: { id, next: nested.via } };
+      }
+      const nested = readDescendants(link, id);
+      const contribution = executionOnly
+        ? projectSessionChildContribution(
             link,
             parentKey,
             now,
             context,
-            activeDescendant || executing,
-            Boolean(canRead),
-          )
-        : projectSessionChildContribution(
-            link,
-            parentKey,
-            now,
-            context,
-            activeDescendant || executing,
+            executing || nested.active,
             executing,
-          )),
-      expires,
-      volatile,
-    };
+          )
+        : projectPreparedSessionChild(
+            link,
+            parentKey,
+            now,
+            context,
+            executing || nested.active,
+            Boolean(canRead),
+            includeInactive,
+          );
+      return {
+        ...contribution,
+        expires: Math.min(
+          nested.expires,
+          context.subagentRuns.nextChangeAt(link.key, Boolean(canRead)),
+          sessionChildLinkExpiresAt(link.key, link.entry, context.subagentRuns, now),
+        ),
+        volatile: nested.volatile || context.subagentRuns.hasUnendedRuns(link.key),
+      };
+    }
+    function readDescendants(link: Link, id: string) {
+      let cached = descendants.get(id);
+      for (let step = cached?.via; step; step = step.next) {
+        if (path.has(step.id)) {
+          cached = undefined;
+          break;
+        }
+      }
+      if (cached) {
+        return cached;
+      }
+      const before = cycles;
+      path.add(id);
+      const nested = walkChildren(link);
+      path.delete(id);
+      if (cycles === before) {
+        descendants.set(id, nested);
+      }
+      return nested;
+    }
+    function walkChildren(parent: ChildIdentity, publishedLinks?: readonly Link[]): Descendants {
+      let active = false;
+      let expires = Infinity;
+      let volatile = false;
+      for (const link of activityLinks(
+        parent,
+        publishedLinks ?? readableLinks(readChildren(parent), canRead),
+        placement,
+      )) {
+        const child = projectChild(link, parent.key);
+        active ||=
+          child.active === true &&
+          (child.included ||
+            (placement !== undefined && link.entry.$sidebarParentKey === parent.key));
+        if (activeOnly) {
+          if (active) {
+            return { ...idle, active, via: child.via };
+          }
+          continue;
+        }
+        expires = Math.min(expires, child.expires);
+        volatile ||= child.volatile;
+        if (active && publishedLinks) {
+          break;
+        }
+      }
+      return !active && expires === Infinity && !volatile ? idle : { active, expires, volatile };
+    }
+    return { projectChild, walkChildren };
   }
   function invalidate(key?: string) {
+    revision = undefined;
     for (const parent of key === undefined ? parents.values() : (dependents.get(key) ?? [])) {
       if (key === undefined) {
         for (const child of parent.children.values()) {
@@ -207,6 +303,7 @@ export function createSessionRowChildActivity(
         dependents.delete(child.link.key);
       }
     }
+    revision = undefined;
     parents.delete(id);
   }
   return {
@@ -218,41 +315,22 @@ export function createSessionRowChildActivity(
       canRead?: CanReadChild,
       publishedLinks?: readonly Link[],
       runningChild?: RunningChild,
-      executionOnly: ExecutionFilter = false,
+      executionOnly: LinkedWork["executionOnly"] = false,
       placement?: PlacementChildren,
+      scope: SessionChildWalk = {},
     ) {
-      let active = false;
-      let expiresAt = Infinity;
-      const path = new Set([childId(parent)]);
-      for (const link of activityLinks(
-        parent,
-        publishedLinks ?? readableLinks(readChildren(parent), canRead),
+      const walk = prepareWalk(childId(parent), context, now, scope, {
+        canRead,
+        runningChild,
+        executionOnly,
         placement,
-      )) {
-        const child = projectChild(
-          link,
-          parent.key,
-          context,
-          now,
-          path,
-          canRead,
-          runningChild,
-          executionOnly,
-          placement,
-        );
-        active ||=
-          (child.included ||
-            (placement !== undefined && link.entry.$sidebarParentKey === parent.key)) &&
-          child.active === true;
-        expiresAt = Math.min(expiresAt, child.expires);
-        if (active && publishedLinks) {
-          break;
-        }
-      }
+      });
+      const { active, expires: expiresAt } = walk.walkChildren(parent, publishedLinks);
       return { active, expiresAt };
     },
     invalidate,
     invalidateRuntime(keys?: Iterable<string>) {
+      revision = undefined;
       if (keys) {
         for (const key of keys) {
           invalidate(key);
@@ -264,6 +342,7 @@ export function createSessionRowChildActivity(
     },
     remove,
     clear() {
+      revision = undefined;
       parents.clear();
       dependents.clear();
     },
@@ -273,12 +352,14 @@ export function createSessionRowChildActivity(
       now: number,
       excluded?: ReadonlySet<string>,
       exclusionRevision?: object,
+      scope?: SessionChildWalk,
     ): SessionChildActivity {
       if (agentRevision !== readAgentRunIndexVersion()) {
         invalidate();
         agentRevision = readAgentRunIndexVersion();
       }
       if (reservationRevision !== readSwarmReservationRevision()) {
+        revision = undefined;
         for (const parent of parents.values()) {
           for (const child of parent.children.values()) {
             if (child.volatile) {
@@ -390,7 +471,7 @@ export function createSessionRowChildActivity(
         }
       }
       if (parent.dirty.size) {
-        const subagentRuns = context.subagentRuns.atTime(now);
+        const { projectChild } = prepareWalk(id, context, now, scope ?? {});
         let recomputeExpiry = now < parent.sampledAt || now > parent.nextExpiry;
         for (const key of parent.dirty) {
           for (const child of parent.byKey.get(key) ?? []) {
@@ -401,19 +482,7 @@ export function createSessionRowChildActivity(
               directActive,
               expires: expiry,
               volatile,
-            } = projectChild(
-              link,
-              record.key,
-              { ...context, subagentRuns },
-              now,
-              new Set([
-                childId({
-                  key: record.key,
-                  agentId: record.agentId,
-                  storePath: record.storeTarget.storePath,
-                }),
-              ]),
-            );
+            } = projectChild(link, record.key, true);
             if (
               included !== child.included ||
               propagated !== child.active ||
@@ -535,9 +604,10 @@ export function createSessionRowChildProjection(params: {
     now: number,
     excluded?: ReadonlySet<string>,
     revision?: object,
+    scope?: SessionChildWalk,
   ) => {
     const owner = record.privateSource ? createSessionRowChildActivity(readChildren) : activity;
-    return owner.read(record, params.context(), now, excluded, revision);
+    return owner.read(record, params.context(), now, excluded, revision, scope);
   };
   return {
     clear,

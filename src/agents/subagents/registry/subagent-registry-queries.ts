@@ -429,12 +429,13 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         active.prepare(clock);
         next = active.activeByRoot.get(root)?.nextChange ?? Infinity;
       }
-      const candidates = (runsByChildSessionKey.get(root) ?? []).filter(
-        (entry) => !owner || resolveSubagentChildAgentId(entry) === owner,
-      );
-      let position = 0;
-      while (position < candidates.length) {
-        next = Math.min(next, staleBoundary(candidates[position++]!, clock));
+      const candidates = runsByChildSessionKey.get(root);
+      if (candidates) {
+        for (const entry of candidates) {
+          if (!owner || resolveSubagentChildAgentId(entry) === owner) {
+            next = Math.min(next, staleBoundary(entry, clock));
+          }
+        }
       }
       return next;
     };

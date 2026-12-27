@@ -279,6 +279,7 @@ export function projectPreparedSessionChild(
   rowContext: NonNullable<Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"]>,
   hasActiveDescendantRun = false,
   visibleOnly = false,
+  includeInactive = true,
 ) {
   const { directActive, fields } = projectGatewaySessionRunState({
     ...child,
@@ -298,8 +299,11 @@ export function projectPreparedSessionChild(
     rowContext,
     active,
     directActive || fields.subagentRunState === "paused",
+    includeInactive,
   );
 }
+
+const inactiveChild = { included: false, active: false, directActive: false };
 
 export function projectSessionChildContribution(
   child: SessionChildLink,
@@ -308,8 +312,12 @@ export function projectSessionChildContribution(
   rowContext: Pick<SessionListRowContext, "subagentRuns">,
   active: boolean,
   directActive: boolean,
+  includeInactive = false,
 ) {
   const propagates = active && shouldPropagateChildActivity(child.key, child.entry, parentKey);
+  if (!propagates && !includeInactive) {
+    return inactiveChild;
+  }
   return {
     included: resolveSessionChildOwners({
       ...child,
