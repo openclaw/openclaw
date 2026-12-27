@@ -80,7 +80,6 @@ import {
   toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import {
   resolveSessionDispatchKind,
@@ -108,7 +107,6 @@ import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { resolveElevatedPermissions } from "./reply-elevated.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
-import { resolveSourceReplyDeliveryMode } from "./source-reply-delivery-mode.js";
 
 type InteractionSender = {
   bindingPluginId?: string;
@@ -195,11 +193,15 @@ function hasCurrentInteractionRequester(context: BuiltChannelInboundEventContext
   return Boolean(readVerifiedChannelRequester(context)) && !readChannelOperatorRefusal(context);
 }
 
-export function allowsExecReport(
+export async function allowsExecReport(
   cfg: ReturnType<typeof getSessionEventRuntimeConfig>,
   sessionKey: string,
   entry: SessionEntry | undefined,
 ) {
+  const [{ resolveSendPolicy }, { resolveSourceReplyDeliveryMode }] = await Promise.all([
+    import("../../sessions/send-policy.js"),
+    import("./source-reply-delivery-mode.js"),
+  ]);
   return (
     entry &&
     !entry.incognito &&
@@ -234,7 +236,7 @@ export async function captureSessionEventTargetForHost(
     /** Mode of the narrower session whose request this event resumes. */
     permissionCeiling?: SessionPermissionMode;
     interaction?: SessionEventInteraction;
-    reportOnExit?: boolean;
+    replyOnExit?: boolean;
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -409,7 +411,8 @@ export async function captureSessionEventTargetForHost(
       callerRun.privateParentCompletion &&
       resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
     const reportAllowed =
-      (privateParent || options.reportOnExit) && allowsExecReport(cfg, sessionKey, entry);
+      (privateParent || options.replyOnExit) && (await allowsExecReport(cfg, sessionKey, entry));
+    assertCaptureCurrent();
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
@@ -417,7 +420,7 @@ export async function captureSessionEventTargetForHost(
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
       execReportDisabled:
-        options.reportOnExit &&
+        options.replyOnExit &&
         (!reportAllowed ||
           scheduledCaller ||
           callerRun?.replyOwnedByPeerSession ||

@@ -274,7 +274,7 @@ async function launch(
       command,
       title,
       background: true,
-      reportOnExit: notifyOnExit === "report",
+      replyOnExit: notifyOnExit === "report",
       timeoutSeconds: 60,
     },
     signal,

@@ -870,7 +870,7 @@ describe("session event target custody", () => {
           sessionEventDelivery: disabled ? false : undefined,
           receiptAuthority: () => true,
         },
-        () => captureTarget("main", sessionKey, { env, reportOnExit: true }),
+        () => captureTarget("main", sessionKey, { env, replyOnExit: true }),
       );
     const parent = await capture();
     const marked = captureExecExitDelivery(parent, route, true, false);
@@ -948,7 +948,7 @@ describe("session event target custody", () => {
           operationalRunInstance: createOperationalRunInstanceRef(kind),
           receiptAuthority: () => true,
         },
-        () => captureTarget("main", childKey, { env, reportOnExit: true }),
+        () => captureTarget("main", childKey, { env, replyOnExit: true }),
       );
       expect(target.execReportDisabled).toBe(true);
       expect(target.deliver).toBe(false);

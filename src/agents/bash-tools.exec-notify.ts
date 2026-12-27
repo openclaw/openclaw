@@ -99,7 +99,7 @@ export function prepareExecExitNotification(
   subagentSession: boolean,
   sessionsYieldAvailable: boolean,
   runtimePolicySessionKey?: string,
-  reportOnExit = false,
+  replyOnExit = false,
 ): Promise<void> | undefined {
   if (!session.notifyOnExit || !session.sessionKey) {
     return undefined;
@@ -119,7 +119,7 @@ export function prepareExecExitNotification(
   const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority,
-    reportOnExit,
+    replyOnExit,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
@@ -141,7 +141,7 @@ export function prepareExecExitNotification(
       session.execDelivery = captureExecExitDelivery(
         target,
         session.notifyDeliveryContext,
-        reportOnExit,
+        replyOnExit,
         hiddenSubagent || session.mcpTask === true || targetKey !== session.sessionKey,
       );
     },

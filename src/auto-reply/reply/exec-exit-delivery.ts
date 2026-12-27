@@ -34,12 +34,12 @@ export function readExecExitDelivery(value: unknown): ExecExitDelivery | undefin
 export function captureExecExitDelivery(
   target: SessionEventTarget,
   route: DeliveryContext | undefined,
-  reportOnExit: boolean,
+  replyOnExit: boolean,
   internal: boolean,
 ): ExecExitDelivery | undefined {
   const visibility =
     target.deliver !== false ? "automatic" : target.privateParentCompletion ? "parent" : "private";
-  if (!reportOnExit) {
+  if (!replyOnExit) {
     return visibility === "automatic" ? undefined : { visibility };
   }
   if (internal || target.execReportDisabled || visibility === "private") {
@@ -117,6 +117,6 @@ export async function checkExecReportRoute(
   return Boolean(
     route?.channel &&
     channelRouteDedupeKey(route) === key &&
-    allowsExecReport(cfg, sessionKey, entry),
+    (await allowsExecReport(cfg, sessionKey, entry)),
   );
 }

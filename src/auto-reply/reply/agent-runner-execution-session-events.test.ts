@@ -202,7 +202,7 @@ describe("ordinary session event execution", () => {
           ...createEventExecution(),
           deliver: false,
           privateParentCompletion: true,
-          reportOnExit: true,
+          replyOnExit: true,
         },
       });
       if (runtime === "cli") {

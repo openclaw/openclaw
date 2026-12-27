@@ -245,7 +245,7 @@ export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
   privateParentCompletion?: true;
-  reportOnExit?: true;
+  replyOnExit?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];

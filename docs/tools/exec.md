@@ -79,7 +79,7 @@ GitHub token is not refreshed while it runs. Everywhere else, including sandboxe
 On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>
 
-<ParamField path="reportOnExit" type="boolean" default="false">
+<ParamField path="replyOnExit" type="boolean" default="false">
 Request the parent’s final answer for this command in the original chat when it exits in the background, even after a private worker handoff. A changed or missing route leaves it unsent.
 </ParamField>
 

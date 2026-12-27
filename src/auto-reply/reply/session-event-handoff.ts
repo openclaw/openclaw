@@ -939,7 +939,7 @@ export function enqueueSessionEventForHost(
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
-          reportOnExit: exec.report ? true : undefined,
+          replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           ...(requesterOrigin
             ? {

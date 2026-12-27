@@ -882,7 +882,7 @@ test("reports only the marked command after a private parent turn closes", async
         receiptAuthority: () => true,
       },
       async () => {
-        for (const [name, reportOnExit] of [
+        for (const [name, replyOnExit] of [
           ["requested", true],
           ["internal", false],
           ["changed", true],
@@ -890,7 +890,7 @@ test("reports only the marked command after a private parent turn closes", async
           const result = await exec.execute(name, {
             command: nodeCommand(waitForRelease(release(name))),
             background: true,
-            reportOnExit,
+            replyOnExit,
             awaitResults: false,
             pty: false,
             elevated: false,
