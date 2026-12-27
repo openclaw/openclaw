@@ -147,6 +147,37 @@ it("persists deduplicated messages, metadata, suffixes, rewrites, branches, and 
   expect((await SessionManager.openAsync(currentTarget)).getBranch()).toEqual(manager.getBranch());
 });
 
+it("trims around a late notice and refuses a late user message on the memory owner", async () => {
+  const { target } = await create("late-notice");
+  const manager = await SessionManager.openAsync(target);
+  const kept = await manager.appendMessageAsync(makeUserMessage("keep", 1));
+  const removed = await manager.appendMessageAsync(makeUserMessage("temporary", 2));
+  const trim = (id: string | undefined) =>
+    manager.removeTrailingEntriesAsync((entry) => entry.id === id);
+  const notice = await (
+    await SessionManager.openAsync(target)
+  ).appendMessageAsync({
+    role: "custom",
+    customType: "notice",
+    content: "exited",
+    display: false,
+    timestamp: 3,
+  });
+  expect(await trim(removed)).toBe(1);
+  const stored = async () => (await SessionManager.openAsync(target)).getBranch();
+  expect((await stored()).map((entry) => entry.id)).toEqual([kept, notice]);
+  expect(manager.getBranch()).toEqual(await stored());
+
+  const next = await manager.appendMessageAsync(makeUserMessage("temporary", 4));
+  await (await SessionManager.openAsync(target)).appendMessageAsync(makeUserMessage("later", 5));
+  const before = await stored();
+  await expect(trim(next)).rejects.toThrow(
+    "SQLite transcript changed while preparing suffix removal",
+  );
+  expect(await stored()).toEqual(before);
+  expect(manager.getLeafId()).toBe(next);
+});
+
 it("rolls back fresh-message refusal and checks queued caller authority before mutation", async () => {
   const { target } = await create("authority");
   const manager = await SessionManager.openAsync(target);

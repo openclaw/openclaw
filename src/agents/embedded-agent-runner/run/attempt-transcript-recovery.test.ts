@@ -1,10 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  appendTranscriptMessage,
-  upsertSessionEntryCore,
-} from "../../../config/sessions/session-accessor.js";
+import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import * as workerAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -89,7 +86,8 @@ it("keeps a notice recorded before compaction recovery trims the failed reply", 
       storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
     };
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-    const sessionManager = await SessionManager.openAsync(target, state.workspaceDir);
+    const reopen = () => SessionManager.openAsync(target, state.workspaceDir);
+    const sessionManager = await reopen();
     const user: AgentMessage = { role: "user", content: "continue", timestamp: 1 };
     const error = makeAgentAssistantMessage({ content: [], stopReason: "error", timestamp: 2 });
     const notice: AgentMessage = {
@@ -101,7 +99,7 @@ it("keeps a notice recorded before compaction recovery trims the failed reply", 
     };
     await sessionManager.appendMessageAsync(user);
     await sessionManager.appendMessageAsync(error);
-    await appendTranscriptMessage(target, { message: notice });
+    await (await reopen()).appendMessageAsync(notice);
     const activeSession = { agent: { state: { messages: [user, error] } } };
 
     expect(await normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager })).toBe(
@@ -109,8 +107,6 @@ it("keeps a notice recorded before compaction recovery trims the failed reply", 
     );
 
     expect(activeSession.agent.state.messages).toMatchObject([user, notice]);
-    expect((await SessionManager.openAsync(target)).buildSessionContext()).toEqual(
-      sessionManager.buildSessionContext(),
-    );
+    expect((await reopen()).buildSessionContext()).toEqual(sessionManager.buildSessionContext());
   });
 });

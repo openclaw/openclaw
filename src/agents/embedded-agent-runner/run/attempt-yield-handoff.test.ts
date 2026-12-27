@@ -3,7 +3,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import {
-  appendTranscriptMessage,
   loadTranscriptEvents,
   loadTranscriptEventsSync,
   updateSessionEntry,
@@ -128,16 +127,18 @@ const exitNotice = {
   details: { toolCallId: "background-call", kind: "exited", exitCode: 0 },
 };
 
+type YieldedExitRace = { bounded: boolean; retainedBytes: number };
+
 /** Seeds a yielded turn whose background command exit commits behind the live session view. */
 async function withYieldedExitRace(
-  bounded: boolean,
+  race: YieldedExitRace,
   run: (fixture: Awaited<ReturnType<typeof seedYieldedExitRace>>) => Promise<void>,
 ) {
   await withOpenClawTestState({ label: "yield-exit-race" }, async (state) => {
     const fixture = await seedYieldedExitRace(
       path.join(state.agentDir(), "openclaw-agent.sqlite"),
       state.workspaceDir,
-      bounded,
+      race,
     );
     try {
       await run(fixture);
@@ -147,7 +148,7 @@ async function withYieldedExitRace(
   });
 }
 
-async function seedYieldedExitRace(storePath: string, cwd: string, bounded: boolean) {
+async function seedYieldedExitRace(storePath: string, cwd: string, race: YieldedExitRace) {
   const runId = "yielding-run";
   const target = {
     agentId: "main",
@@ -163,14 +164,16 @@ async function seedYieldedExitRace(storePath: string, cwd: string, bounded: bool
     activeWriterRunId: runId,
     lifecycleRevision: target.expectedLifecycleRevision,
   });
-  const limits = bounded ? { maxBytes: 64_000, maxEvents: 20 } : undefined;
-  const reopen = () => SessionManager.openAsync(target, cwd, limits);
-  const manager = await reopen();
+  const reopen = (maxBytes = 8 * 1024 * 1024) =>
+    SessionManager.openAsync(target, cwd, { maxBytes, maxEvents: 20 });
+  const manager = race.bounded
+    ? await reopen(race.retainedBytes > 0 ? 4096 : 64_000)
+    : await SessionManager.openAsync(target, cwd);
   const { session } = await createTestSession({ sessionManager: manager });
   const user: AgentMessage = { role: "user", content: "Continue the task", timestamp: 1 };
   const toolResult = makeTextToolResult("yield-call", "sessions_yield", "yielded", false, 2);
   const aborted = createAssistant(testModel, "", "aborted");
-  const userId = (await manager.appendMessageWithTranscriptAnchorAsync(user)).entryId;
+  const asked = await manager.appendMessageWithTranscriptAnchorAsync(user);
   const yielded = await manager.appendMessageWithTranscriptAnchorAsync(toolResult);
   const receipt = await admitSessionShellCall({
     target,
@@ -180,6 +183,11 @@ async function seedYieldedExitRace(storePath: string, cwd: string, bounded: bool
     captureNotice: async () => undefined,
   });
   const abortedId = (await manager.appendMessageWithTranscriptAnchorAsync(aborted)).entryId;
+  const retained = { text: "x".repeat(race.retainedBytes) };
+  const retainedId =
+    race.retainedBytes > 0
+      ? await manager.appendCustomEntryAsync("retained-plugin-state", retained)
+      : undefined;
   session.agent.state.messages = [user, toolResult, aborted];
   await receipt.recordDeferredOutcome(
     { kind: "exited", exitCode: 0 },
@@ -187,8 +195,9 @@ async function seedYieldedExitRace(storePath: string, cwd: string, bounded: bool
   );
   const events = () => loadTranscriptEvents(target);
   // The recorder logs and swallows failures, so prove the row that the race depends on.
-  expect((await events()).at(-1)).toMatchObject({ parentId: abortedId, message: exitNotice });
-  expect(manager.getLeafId()).toBe(abortedId);
+  const leafId = retainedId ?? abortedId;
+  expect((await events()).at(-1)).toMatchObject({ parentId: leafId, message: exitNotice });
+  expect(manager.getLeafId()).toBe(leafId);
   const cleanup = () =>
     handleEmbeddedAttemptPromptError({
       activeSession: session,
@@ -200,21 +209,56 @@ async function seedYieldedExitRace(storePath: string, cwd: string, bounded: bool
       yieldDetected: true,
       yieldMessage: "Continue after the child completes",
     });
-  return { abortedId, cleanup, events, manager, reopen, session, target, userId, yielded };
+  return {
+    abortedId,
+    asked,
+    cleanup,
+    events,
+    manager,
+    reopen,
+    retained,
+    retainedId,
+    session,
+    target,
+    yielded,
+  };
 }
 
-it.each([false, true])(
-  "keeps a background command exit recorded before yield cleanup (bounded=%s)",
-  async (bounded) => {
-    await withYieldedExitRace(bounded, async (fixture) => {
-      const { abortedId, cleanup, events, manager, reopen, session, yielded } = fixture;
+it.each([
+  { bounded: false, retainedBytes: 0 },
+  { bounded: true, retainedBytes: 0 },
+  { bounded: false, retainedBytes: 3 * 1024 * 1024 },
+  { bounded: true, retainedBytes: 3 * 1024 * 1024 },
+])(
+  "keeps a background command exit recorded before yield cleanup (bounded=$bounded, retainedBytes=$retainedBytes)",
+  async (race) => {
+    await withYieldedExitRace(race, async (fixture) => {
+      const {
+        abortedId,
+        cleanup,
+        events,
+        manager,
+        reopen,
+        retained,
+        retainedId,
+        session,
+        yielded,
+      } = fixture;
       await expect(cleanup()).resolves.toEqual({});
       const stored = (await events()).filter(isRecord);
       expect(stored.map((event) => event.id)).not.toContain(abortedId);
+      if (retainedId) {
+        const metadata = stored.find((event) => event.id === retainedId);
+        expect(metadata?.parentId).toBe(yielded.entryId);
+        expect(JSON.stringify(metadata?.data) === JSON.stringify(retained)).toBe(true);
+      }
       const notice = stored.find(
         (event) => isRecord(event.message) && event.message.customType === exitNotice.customType,
       );
-      expect(notice).toMatchObject({ parentId: yielded.entryId, message: exitNotice });
+      expect(notice).toMatchObject({
+        parentId: retainedId ?? yielded.entryId,
+        message: exitNotice,
+      });
       expect(stored.at(-1)).toMatchObject({
         type: "custom_message",
         customType: "openclaw.sessions_yield",
@@ -233,22 +277,27 @@ it.each([false, true])(
   },
 );
 
-it.each(["user", "assistant", "compaction", "reset", "rewrite", "writer"] as const)(
-  "rejects yield cleanup when a %s change follows the background command exit",
-  async (change) => {
-    await withYieldedExitRace(true, async (fixture) => {
-      const { abortedId, cleanup, events, reopen, session, target, userId, yielded } = fixture;
-      if (change === "user" || change === "assistant") {
-        await appendTranscriptMessage(target, {
-          message:
-            change === "user"
-              ? { role: "user", content: "new request", timestamp: 3 }
-              : createAssistant(testModel, "another reply"),
-        });
-      } else if (change === "compaction") {
-        await (await reopen()).appendCompactionAsync("summary", userId, 1);
-      } else if (change === "reset") {
-        await (await reopen()).appendResetBoundaryAsync("reset");
+const suffixConflict = "SQLite transcript changed while preparing suffix removal";
+const incremental = { bounded: true, retainedBytes: 0 };
+// The old and new suffix together exceed the planning limit, so this view rewrites in full.
+const fullRewrite = { bounded: false, retainedBytes: 3 * 1024 * 1024 };
+
+it.each([
+  { change: "user", race: incremental, refusal: suffixConflict },
+  { change: "assistant", race: incremental, refusal: suffixConflict },
+  { change: "compaction", race: incremental, refusal: suffixConflict },
+  { change: "reset", race: incremental, refusal: suffixConflict },
+  { change: "rewrite", race: incremental, refusal: suffixConflict },
+  { change: "writer", race: incremental, refusal: "session writer claim changed" },
+  { change: "user", race: fullRewrite, refusal: suffixConflict },
+  { change: "metadata", race: fullRewrite, refusal: suffixConflict },
+] as const)(
+  "rejects yield cleanup when a $change change follows the background command exit (retainedBytes=$race.retainedBytes)",
+  async ({ change, race, refusal }) => {
+    await withYieldedExitRace(race, async (fixture) => {
+      const { abortedId, asked, cleanup, events, reopen, session, target, yielded } = fixture;
+      if (change === "writer") {
+        await updateSessionEntry(target, () => ({ activeWriterRunId: "replacement" }));
       } else if (change === "rewrite") {
         const { anchor } = yielded;
         expect(
@@ -258,12 +307,32 @@ it.each(["user", "assistant", "compaction", "reset", "rewrite", "writer"] as con
               content: [{ type: "text", text: "rewritten" }],
             }))),
         ).toBeTruthy();
+      } else if (change === "metadata") {
+        // Keeps the generation, so only the full rewrite's comparison of every row can refuse it.
+        const { anchor } = asked;
+        const edited =
+          anchor &&
+          (await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+            ...asked.message,
+            __openclaw: { steerTargetRunId: "steered-run" },
+          })));
+        expect(edited?.generation).toEqual(expect.any(String));
+        expect(edited?.generation).toBe(anchor?.generation);
       } else {
-        await updateSessionEntry(target, () => ({ activeWriterRunId: "replacement" }));
+        const other = await reopen();
+        if (change === "user") {
+          await other.appendMessageAsync({ role: "user", content: "new request", timestamp: 3 });
+        } else if (change === "assistant") {
+          await other.appendMessageAsync(createAssistant(testModel, "another reply"));
+        } else if (change === "compaction") {
+          await other.appendCompactionAsync("summary", asked.entryId, 1);
+        } else {
+          await other.appendResetBoundaryAsync("reset");
+        }
       }
       const before = await events();
       const messages = [...session.messages];
-      await expect(cleanup()).rejects.toThrow();
+      await expect(cleanup()).rejects.toThrow(refusal);
       expect(await events()).toEqual(before);
       expect(before.filter(isRecord).map((event) => event.id)).toContain(abortedId);
       expect(session.messages).toEqual(messages);

@@ -16,10 +16,7 @@ import {
   readPreviousIndexedTranscriptEventSync,
 } from "../../config/sessions/session-accessor.sqlite-suffix-read.js";
 import type { SessionMaintenanceOperations } from "../../config/sessions/session-manager-write-contract.js";
-import {
-  countAppendedTranscriptRows,
-  sameSessionTranscriptContextVersion,
-} from "../../config/sessions/session-transcript-context-version.js";
+import { countAppendedTranscriptRows } from "../../config/sessions/session-transcript-context-version.js";
 import type {
   SessionTranscriptMaintenanceRead,
   SessionTranscriptMaintenanceFacts,
@@ -51,47 +48,34 @@ import {
   type SessionPersistenceStep,
 } from "./session-persistence-operation.js";
 
-type TrailingEntriesOptions = { preserveTrailing?: (entry: SessionEntry) => boolean };
-type TrailingEntriesTrim = {
-  predicate: (entry: SessionEntry) => boolean;
-  options?: TrailingEntriesOptions & { noticeIds?: ReadonlySet<string> };
-};
-
-function selectTrailingEntries(
-  branch: readonly SessionEntry[],
-  predicate: (entry: SessionEntry) => boolean,
-  options: TrailingEntriesOptions | undefined,
-): { removeStart: number; preservedStart: number } {
-  let preservedStart = branch.length;
-  while (preservedStart > 0) {
-    const entry = branch[preservedStart - 1];
-    if (!entry || !options?.preserveTrailing?.(entry)) {
-      break;
+/** Custom messages stored directly after the leaf. Any other later row disqualifies them all. */
+function readLateNoticeIds(stored: readonly unknown[], leafId: string | null): string[] {
+  const leafIndex = stored.findIndex((entry) => isRecord(entry) && entry.id === leafId);
+  const ids: string[] = [];
+  let parentId = leafId;
+  for (const entry of leafIndex < 0 ? [] : stored.slice(leafIndex + 1)) {
+    if (
+      !isIndexedSessionEntry(entry) ||
+      !(
+        entry.type === "custom_message" ||
+        (entry.type === "message" && entry.message.role === "custom")
+      ) ||
+      entry.appendMode === "side" ||
+      entry.parentId !== parentId
+    ) {
+      return [];
     }
-    preservedStart -= 1;
+    ids.push(entry.id);
+    parentId = entry.id;
   }
-  let removeStart = preservedStart;
-  while (removeStart > 0) {
-    const entry = branch[removeStart - 1];
-    if (!entry || !predicate(entry)) {
-      break;
-    }
-    removeStart -= 1;
-  }
-  return { removeStart, preservedStart };
-}
-
-function isCustomNotice(entry: SessionEntry): boolean {
-  return (
-    entry.type === "custom_message" || (entry.type === "message" && entry.message.role === "custom")
-  );
+  return ids;
 }
 
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   /** @deprecated Await removeTrailingEntriesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   removeTrailingEntries(
     predicate: (entry: SessionEntry) => boolean,
-    options?: TrailingEntriesOptions,
+    options?: { preserveTrailing?: (entry: SessionEntry) => boolean },
   ): number {
     prepareSessionManagerSync("removeTrailingEntries", this.persistenceTarget, this);
     return runSessionPersistenceSync(this.prepareTrailingEntriesRemoval(predicate, options));
@@ -99,21 +83,16 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
 
   async removeTrailingEntriesAsync(
     predicate: (entry: SessionEntry) => boolean,
-    options?: TrailingEntriesOptions,
+    options?: { preserveTrailing?: (entry: SessionEntry) => boolean },
   ): Promise<number> {
     return withSessionManagerWrite(this, async (admission) => {
       if (!admission) {
         return runSessionPersistenceSync(this.prepareTrailingEntriesRemoval(predicate, options));
       }
-      const assertNavigation = this.captureTranscriptNavigationAssertion();
-      const trim = (await this.adoptLateNotices(predicate, options, () => {
-        admission.assertCurrent();
-        this.assertTranscriptWriteActive();
-        assertNavigation();
-      })) ?? { predicate, options };
       const target = this.persistenceTarget!;
       const identity = { ...target };
       const version = this.transcriptVersion;
+      const assertNavigation = this.captureTranscriptNavigationAssertion();
       const assertOwned = captureOwnedTranscriptWriteAssertion(identity);
       const assertCurrent = () => {
         admission.assertCurrent();
@@ -137,7 +116,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         assertCurrent,
         async (worker) =>
           runSessionPersistenceAsync(
-            this.prepareTrailingEntriesRemoval(trim.predicate, trim.options, {
+            this.prepareTrailingEntriesRemoval(predicate, options, {
               read: async (request) => {
                 const result = await reader.readMaintenance(request);
                 reader.assertCurrent();
@@ -183,97 +162,9 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     });
   }
 
-  /**
-   * Custom notices, such as a background command's exit, can commit after this view loaded.
-   * Select the trim from the caller's view, then reload so the notices survive it. Any other
-   * change returns undefined and stays stale, so the commit check still rejects the trim.
-   */
-  private async adoptLateNotices(
-    predicate: (entry: SessionEntry) => boolean,
-    options: TrailingEntriesOptions | undefined,
-    assertCurrent: () => void,
-  ): Promise<TrailingEntriesTrim | undefined> {
-    const target = this.persistenceTarget;
-    const loaded = this.transcriptVersion;
-    if (
-      !target ||
-      !loaded ||
-      loaded.rawSeq === null ||
-      loaded.updatedAt !== this.transcriptMutationAt ||
-      this.pendingDeliberateAppend ||
-      this.appendMode ||
-      this.leafId !== this.appendParentId
-    ) {
-      return undefined;
-    }
-    const reader = prepareSessionManagerHydration(target, { lane: sessionStoreLane });
-    const read = async (request: SessionTranscriptMaintenanceRead) => {
-      const facts = await reader.readMaintenance(request);
-      reader.assertCurrent();
-      assertCurrent();
-      return facts;
-    };
-    const { version } = await read({ operation: "version" });
-    const appended = version && countAppendedTranscriptRows(loaded, version);
-    if (!version || !appended) {
-      return undefined;
-    }
-    const { events } = await read({
-      operation: "suffix",
-      startSeq: loaded.rawSeq + 1,
-      maxBytes: SYNC_REBUILD_MAX_BYTES,
-      maxEvents: SYNC_REBUILD_MAX_ROWS,
-      retainedCustomDataIds: [],
-    });
-    if (events?.length !== appended) {
-      return undefined;
-    }
-    const noticeIds = new Set<string>();
-    let parentId = this.leafId;
-    for (const event of events) {
-      if (
-        !isIndexedSessionEntry(event) ||
-        !isCustomNotice(event) ||
-        event.appendMode === "side" ||
-        event.parentId !== parentId
-      ) {
-        return undefined;
-      }
-      noticeIds.add(event.id);
-      parentId = event.id;
-    }
-    const branch = this.getBranch();
-    const { removeStart, preservedStart } = selectTrailingEntries(branch, predicate, options);
-    const removedIds = new Set(branch.slice(removeStart, preservedStart).map((entry) => entry.id));
-    if (removedIds.size === 0) {
-      return undefined;
-    }
-    if (removeStart === 0 && this.boundedContextIncomplete) {
-      throw new RangeError("Bounded transcript cleanup cannot cross the hydrated removal window");
-    }
-    await this.reloadPersistedTranscriptAsync();
-    assertCurrent();
-    if (
-      !sameSessionTranscriptContextVersion(this.transcriptVersion, version) ||
-      [...removedIds].some((id) => !this.byId.has(id))
-    ) {
-      throw new Error(
-        `SQLite transcript changed while preparing suffix removal for ${this.sessionId}`,
-      );
-    }
-    return {
-      predicate: (entry) => removedIds.has(entry.id),
-      options: {
-        preserveTrailing: (entry) =>
-          noticeIds.has(entry.id) || options?.preserveTrailing?.(entry) === true,
-        noticeIds,
-      },
-    };
-  }
-
   private *prepareTrailingEntriesRemoval(
-    predicate: TrailingEntriesTrim["predicate"],
-    options?: TrailingEntriesTrim["options"],
+    predicate: (entry: SessionEntry) => boolean,
+    options?: { preserveTrailing?: (entry: SessionEntry) => boolean },
     worker?: {
       read(request: SessionTranscriptMaintenanceRead): Promise<SessionTranscriptMaintenanceFacts>;
       replace(
@@ -283,11 +174,24 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   ): Generator<SessionPersistenceStep, number, void> {
     this.assertTranscriptWriteActive();
     const activeBranch = this.getBranch();
-    const { removeStart: candidateRemoveStart, preservedStart: candidatePreservedStart } =
-      selectTrailingEntries(activeBranch, predicate, options);
-    const removableEntryIds = new Set(
-      activeBranch.slice(candidateRemoveStart, candidatePreservedStart).map((entry) => entry.id),
-    );
+    let candidatePreservedStart = activeBranch.length;
+    while (candidatePreservedStart > 0) {
+      const entry = activeBranch[candidatePreservedStart - 1];
+      if (!entry || !options?.preserveTrailing?.(entry)) {
+        break;
+      }
+      candidatePreservedStart -= 1;
+    }
+    const removableEntryIds = new Set<string>();
+    let candidateRemoveStart = candidatePreservedStart;
+    while (candidateRemoveStart > 0) {
+      const entry = activeBranch[candidateRemoveStart - 1];
+      if (!entry || !predicate(entry)) {
+        break;
+      }
+      removableEntryIds.add(entry.id);
+      candidateRemoveStart -= 1;
+    }
     if (candidateRemoveStart === candidatePreservedStart) {
       return 0;
     }
@@ -422,6 +326,35 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         useFullTranscriptFallback = true;
       }
     }
+    // A background command can record its exit after this view loaded. The stored suffix already
+    // carries that row, so plan with it; the view changes only once the trim commits.
+    let expectedMutationAt = this.transcriptMutationAt;
+    let lateLeafId: string | undefined;
+    const lateNoticeIds =
+      useFullTranscriptFallback ||
+      this.pendingDeliberateAppend ||
+      this.appendMode ||
+      this.appendParentId !== this.leafId
+        ? []
+        : readLateNoticeIds(expectedPersistedEntries, this.leafId);
+    if (lateNoticeIds.length > 0) {
+      const facts = yield* sessionPersistenceStep<SessionTranscriptMaintenanceFacts | undefined>(
+        () => undefined,
+        worker ? () => worker.read({ operation: "version" }) : undefined,
+      );
+      const loaded = this.transcriptVersion;
+      // Read after the suffix, whose rows the commit compares again. Any other append or content
+      // rewrite fails this check and the commit refuses. A metadata-only edit to an older row
+      // keeps the generation, so it passes.
+      if (
+        loaded &&
+        facts?.version &&
+        countAppendedTranscriptRows(loaded, facts.version) === lateNoticeIds.length
+      ) {
+        expectedMutationAt = facts.version.updatedAt;
+        lateLeafId = lateNoticeIds.at(-1);
+      }
+    }
     const preparedEntries = [...retainedContextPrefix, ...expectedPersistedEntries];
     const prepared = new SessionManagerSuffixPersistence(this.cwd, undefined, preparedEntries);
     prepared.ownTranscriptEntries([
@@ -548,16 +481,15 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     prepared.clampOpaqueFileEntryIndexes();
     prepared.buildIndex();
     restoreOmittedParentAncestry(this, prepared);
-    const preservedLeaf = activeBranch
+    const preservedResult = activeBranch
       .slice(candidatePreservedStart)
       .findLast(
         (entry) =>
-          options?.noticeIds?.has(entry.id) ||
           (entry.type === "custom" &&
             entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
           (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)),
       );
-    prepared.leafId = preservedLeaf?.id ?? replacementParentId;
+    prepared.leafId = lateLeafId ?? preservedResult?.id ?? replacementParentId;
     prepared.appendParentId = prepared.leafId;
     const events = prepared.getPersistedFileEntries(prepared.appendMode);
     const suffixEvents = preparedSuffixOffset > 0 ? events.slice(preparedSuffixOffset) : events;
@@ -570,7 +502,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       (expectedPersistedEntries.length + suffixEvents.length > SYNC_REBUILD_MAX_ROWS ||
         incrementalPlanningBytes > SYNC_REBUILD_MAX_BYTES)
     ) {
-      expectedPersistedEntries = currentEntries;
+      expectedPersistedEntries = lateLeafId ? preparedEntries : currentEntries;
       useFullTranscriptFallback = true;
     }
     const replacementEvents = useFullTranscriptFallback
@@ -606,7 +538,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
           expectedPersistedEntries,
           replacementEvents,
           useFullTranscriptFallback ? 0 : persistedPrefixLength,
-          this.transcriptMutationAt,
+          expectedMutationAt,
           persistedSuffixStartSeq !== undefined && !useFullTranscriptFallback,
           useFullTranscriptFallback ? [] : retainedCustomDataIds,
         ];
