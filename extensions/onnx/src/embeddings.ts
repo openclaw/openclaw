@@ -1,3 +1,4 @@
+import { constants } from "node:os";
 import { downloadModel } from "./artifacts.js";
 import { HS_MODEL } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";
@@ -26,7 +27,7 @@ export function createLocalEmbeddings(workerUrl: URL, config: WorkerConfig) {
   }
 
   return {
-    start(onFailure: (error: unknown) => void) {
+    start(onFailure: (message: string) => void) {
       current = new AbortController();
       const { signal } = current;
       state = "preparing";
@@ -39,7 +40,14 @@ export function createLocalEmbeddings(workerUrl: URL, config: WorkerConfig) {
               : code === "dependency-unavailable"
                 ? "runtime"
                 : "failed";
-          onFailure(error);
+          const reason =
+            error instanceof Error &&
+            "code" in error &&
+            typeof error.code === "string" &&
+            Object.hasOwn(constants.errno, error.code)
+              ? error.code
+              : code;
+          onFailure(`Local embedding preparation failed${reason ? ` (${reason})` : ""}.`);
         }
       });
     },

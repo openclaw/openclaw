@@ -116,6 +116,21 @@ process.on('message', async (request) => {
   };
 }
 
+it("reports a model directory error without publishing the host path", async () => {
+  const { config, workerUrl } = fixture();
+  const model = createLocalEmbeddings(workerUrl, config);
+  const failure = Object.assign(new Error(`mkdir ${config.modelDir}`), { code: "EACCES" });
+  const mock = vi.spyOn(artifacts, "downloadModel").mockRejectedValue(failure);
+  try {
+    const report = Promise.withResolvers<string>();
+    model.start(report.resolve);
+    expect(await report.promise).toBe("Local embedding preparation failed (EACCES).");
+  } finally {
+    mock.mockRestore();
+    await model.stop();
+  }
+});
+
 it.each(["ready", "runtime"])("reports %s after the embedding worker exits", async (status) => {
   const { config, workerUrl, events } = fixture({ missingRuntime: status === "runtime" });
   const model = createLocalEmbeddings(workerUrl, config);

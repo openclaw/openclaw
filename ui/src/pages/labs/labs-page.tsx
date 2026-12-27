@@ -9,9 +9,11 @@ import {
   latest,
   Loading,
   onSettled,
+  Show,
 } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import {
   LearnMoreLink,
@@ -272,18 +274,24 @@ export function LabsPage() {
       gateway: { controlUi: { experimental: { composerPredictions: { model } } } },
     });
   }
+  const canManageEmbeddings = createMemo(() =>
+    hasOperatorAdminAccess(page.snapshot?.hello?.auth ?? null),
+  );
   const epoch = createMemo(() => page.epoch);
   const generation = createMemo(() => page.snapshot?.pluginCapabilities?.generation);
   const needsApply = createMemo(() => {
     const { configNeedsApply, configApplyPromptHeld } = config.read().state;
     return configNeedsApply && !configApplyPromptHeld;
   });
-  function EmbeddingStatus(props: { enabled: boolean }) {
+  function EmbeddingStatus(props: { mode: "enabled" | "disabling" | "check" }) {
     const [serviceState, setServiceState] = createSignal<string>();
     const status = createMemo(() => {
       const state = serviceState();
-      if (!props.enabled) {
-        return state && state !== "off" && state !== "unavailable" ? "applyOff" : "description";
+      if (props.mode !== "enabled") {
+        const awaitingStop = state
+          ? state !== "off" && state !== "unavailable"
+          : props.mode === "disabling";
+        return awaitingStop ? "applyOff" : "description";
       }
       if (!state || state === "off") {
         return state === "off" && needsApply() ? "apply" : "preparing";
@@ -305,7 +313,7 @@ export function LabsPage() {
       pending = true;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
-      if (page.isCurrent(scope) && (response !== undefined || !props.enabled)) {
+      if (page.isCurrent(scope) && (response !== undefined || props.mode === "check")) {
         setServiceState(response?.state ?? "unavailable");
       }
     }
@@ -349,14 +357,23 @@ export function LabsPage() {
         ? current.value
         : featureState().enabled;
     };
-    const embeddingMode = createMemo(() => {
+    const wasEnabled = createMemo(
+      (previous = false): boolean =>
+        props.feature.id === "localEmbeddings" &&
+        (featureState().enabled || (previous && config.read().state.configNeedsApply)),
+    );
+    const embeddingMode = createMemo<"saving" | "enabled" | "disabling" | "check" | null>(() => {
       if (props.feature.id !== "localEmbeddings") {
         return null;
       }
       if (checked() !== featureState().enabled) {
         return checked() ? "saving" : null;
       }
-      return checked() ? "enabled" : needsApply() ? "disabling" : null;
+      const active = wasEnabled();
+      if (checked()) {
+        return "enabled";
+      }
+      return needsApply() ? (active ? "disabling" : "check") : null;
     });
     const embeddingStatus = createMemo(() => {
       const mode = embeddingMode();
@@ -365,7 +382,7 @@ export function LabsPage() {
       }
       epoch();
       generation();
-      return <EmbeddingStatus enabled={mode === "enabled"} />;
+      return <EmbeddingStatus mode={mode} />;
     });
     return (
       <>
@@ -481,7 +498,22 @@ export function LabsPage() {
       <SettingsWorkspace>
         <SettingsPage>
           <SettingsSection>
-            <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
+            <For each={LAB_FEATURES}>
+              {(feature) => (
+                <Show
+                  when={feature.id !== "localEmbeddings" || canManageEmbeddings()}
+                  fallback={
+                    <SettingsRow
+                      info
+                      title={feature.title()}
+                      description={t("labsPage.localEmbeddings.admin")}
+                    />
+                  }
+                >
+                  <FeatureRow feature={feature} />
+                </Show>
+              )}
+            </For>
             <Loading on={receipt()}>
               <Errored
                 fallback={(error) => (

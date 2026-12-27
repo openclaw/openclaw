@@ -171,6 +171,22 @@ describe("LabsPage", () => {
     );
   });
 
+  it("shows who can change local embeddings instead of a switch for read-only users", async () => {
+    const { page, connected, publish } = await mountPage();
+    publish({
+      ...connected,
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: ["operator.read"] },
+      },
+    });
+    await waitForSolid(() =>
+      expect(labRow(page, "Local embeddings").textContent).toContain("Ask an administrator"),
+    );
+    expect(labRow(page, "Local embeddings").querySelector('[role="switch"]')).toBeNull();
+  });
+
   it("enables local embeddings only after the official plugin is installed", async () => {
     const install = deferred<{ plugin: { enabled: boolean }; restartRequired: boolean }>();
     const request = vi
@@ -210,16 +226,15 @@ describe("LabsPage", () => {
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
   });
 
+  const statusTimeout = () =>
+    new GatewayProtocolRequestTimeoutError({
+      method: "onnx.embeddings.status",
+      timeoutMs: 30_000,
+      requestSent: true,
+    });
   it.each([
     [new Error("Unknown method"), "Install, update or enable ONNX"],
-    [
-      new GatewayProtocolRequestTimeoutError({
-        method: "onnx.embeddings.status",
-        timeoutMs: 30_000,
-        requestSent: true,
-      }),
-      "Try turning on Local embeddings again",
-    ],
+    [statusTimeout(), "Try turning on Local embeddings again"],
   ] as const)(
     "leaves the switch off and explains how to recover from %s",
     async (error, message) => {
@@ -261,10 +276,13 @@ describe("LabsPage", () => {
       await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
       await vi.advanceTimersByTimeAsync(3000);
       await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+      request.mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "off" });
       runtimeConfig.state.configSnapshot = { hash: "off", sourceConfig: {} };
       runtimeConfig.state.configNeedsApply = true;
       runtimeConfig.notify();
       await waitForSolid(() => expect(page.textContent).toContain("to turn off Local embeddings"));
+      await vi.advanceTimersByTimeAsync(1000);
+      await waitForSolid(() => expect(page.textContent).toContain("Install the ONNX plugin"));
     } finally {
       vi.useRealTimers();
     }

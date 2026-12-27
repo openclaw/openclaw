@@ -18,6 +18,7 @@ const enLabs = {
     },
     localEmbeddings: {
       title: "Local embeddings",
+      admin: "Ask an administrator to change this setting.",
       unavailable: "Install, update or enable ONNX, then try again.",
       description:
         "Install the ONNX plugin and download a 187 MB model on the computer running OpenClaw.",
