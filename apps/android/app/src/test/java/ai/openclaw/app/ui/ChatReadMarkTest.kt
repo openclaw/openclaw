@@ -7,6 +7,8 @@ import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.key
@@ -56,6 +58,8 @@ class ChatReadMarkTest {
 
   @Volatile private var reconnects = CompletableDeferred(Unit)
 
+  @Volatile private var creation = CompletableDeferred("""{"ok":true,"key":"$NEW_CHAT"}""")
+
   private val sessions get() = runtime.chat.sessions.value
 
   private val markedRead: List<String>
@@ -82,7 +86,7 @@ class ChatReadMarkTest {
         }
 
         "sessions.create" -> {
-          """{"ok":true,"key":"${key ?: NEW_CHAT}"}"""
+          if (key == null) creation.await() else """{"ok":true,"key":"$key"}"""
         }
 
         "sessions.list" -> {
@@ -200,6 +204,25 @@ class ChatReadMarkTest {
   }
 
   @Test
+  fun answerInThePreviousChatStaysNewWhileANewChatIsCreated() {
+    val startupChat = leaveAnUnseenAnswerInTheStartupChat()
+    tapNewChatWithASlowGateway()
+    creation.complete("""{"ok":true,"key":"$NEW_CHAT"}""")
+    awaitSelected(NEW_CHAT)
+    publishUnread(NEW_CHAT)
+    awaitMarkedRead(NEW_CHAT)
+    assertEquals(true, sessions.single { it.key == startupChat }.unread)
+  }
+
+  @Test
+  fun answerInThePreviousChatIsReadWhenTheNewChatIsRefused() {
+    val startupChat = leaveAnUnseenAnswerInTheStartupChat()
+    tapNewChatWithASlowGateway()
+    creation.completeExceptionally(GatewayRequestRejected(ErrorShape("UNAVAILABLE", "refused")))
+    awaitMarkedRead(startupChat)
+  }
+
+  @Test
   fun answerInTheStartupChatIsReadOnScreen() {
     val startupChat = runtime.chat.sessionKey.value
     publishUnread(startupChat)
@@ -251,6 +274,23 @@ class ChatReadMarkTest {
     assertNothingMarkedRead()
     select(startupChat)
     awaitMarkedRead(startupChat)
+  }
+
+  private fun leaveAnUnseenAnswerInTheStartupChat(): String {
+    val startupChat = runtime.chat.sessionKey.value
+    open(HomeDestination.Connect)
+    publishUnread(startupChat)
+    return startupChat
+  }
+
+  private fun tapNewChatWithASlowGateway() {
+    creation = CompletableDeferred()
+    composeRule.runOnUiThread {
+      model.startNewChat()
+      model.requestHomeDestination(HomeDestination.Chat)
+    }
+    composeRule.waitForIdle()
+    assertNothingMarkedRead()
   }
 
   private fun createModel(name: String) = MainViewModel(app, prefs, SavedStateHandle()).also { store.put(name, it) }

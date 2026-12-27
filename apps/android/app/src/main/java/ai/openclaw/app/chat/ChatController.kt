@@ -2513,7 +2513,7 @@ class ChatController internal constructor(
 
   /** Starts a fresh chat for the active gateway session key. */
   fun startNewChat(worktree: Boolean = false) {
-    scope.launch { startNewChatAwait(worktree = worktree) }
+    scope.launch(start = CoroutineStart.UNDISPATCHED) { startNewChatAwait(worktree = worktree) }
   }
 
   /** Starts a fresh chat and returns whether the gateway created the session. */
@@ -2599,6 +2599,7 @@ class ChatController internal constructor(
       false
     } finally {
       _isCreatingSession.value = false
+      acknowledgeVisibleChat()
     }
   }
 
@@ -3227,7 +3228,11 @@ class ChatController internal constructor(
 
   internal fun setChatVisible(visible: Boolean) {
     chatVisible = visible
-    if (visible) _sessions.value.firstOrNull { it.key == _sessionKey.value && it.unread == true }?.let { acknowledgeUnreadIfNeeded(it.key, it) }
+    acknowledgeVisibleChat()
+  }
+
+  private fun acknowledgeVisibleChat() {
+    if (chatVisible) _sessions.value.firstOrNull { it.key == _sessionKey.value && it.unread == true }?.let { acknowledgeUnreadIfNeeded(it.key, it) }
   }
 
   private fun trackUnread(key: String) {
@@ -9281,7 +9286,7 @@ class ChatController internal constructor(
     if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) {
       return
     }
-    if (entry.unread != true || unreadPatchRequested || !chatVisible) return
+    if (entry.unread != true || unreadPatchRequested || !chatVisible || _isCreatingSession.value) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return
