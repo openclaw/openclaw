@@ -45,6 +45,23 @@ final class ChatComposerImageDropTests: XCTestCase {
         XCTAssertTrue(model.preparingAttachments.isEmpty)
     }
 
+    func testVectorFirstDropUsesItsBitmapRepresentation() async throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let provider = NSItemProvider()
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".utf8)
+        for (type, data) in try [(UTType.svg, svg), (.png, self.imageData())] {
+            provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
+                completion(data, nil)
+                return nil
+            }
+        }
+        await OpenClawChatAttachmentCaptureOwner(viewModel: model).addDroppedImages([provider])?.value
+
+        XCTAssertEqual(model.attachments.count, 1)
+        XCTAssertTrue(model.preparingAttachments.isEmpty)
+    }
+
     func testTextDropIsNotAccepted() {
         let model = self.model()
         defer { model.detachTransport() }

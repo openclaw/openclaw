@@ -8,8 +8,10 @@ extension OpenClawChatAttachmentCaptureOwner {
     func addDroppedImages(_ providers: [NSItemProvider]) -> Task<Void, Never>? {
         guard self.viewModel.isCurrentSession(self.session) else { return nil }
         let drops = providers.compactMap { provider -> OpenClawDroppedImage? in
-            guard let type = provider.registeredTypeIdentifiers.compactMap(UTType.init)
-                .first(where: { $0.conforms(to: .image) })
+            let types = provider.registeredTypeIdentifiers.compactMap(UTType.init).filter { $0.conforms(to: .image) }
+            guard let type = types.first(where: {
+                ChatComposerPasteSupport.decodableTypes.contains($0.identifier)
+            }) ?? types.first
             else { return nil }
             let metadata = OpenClawChatPickerAttachmentMetadata.resolve(contentType: type)
             let fileName = "\(OpenClawChatGeneratedAttachmentName.picked(.photo)).\(metadata.fileExtension)"
