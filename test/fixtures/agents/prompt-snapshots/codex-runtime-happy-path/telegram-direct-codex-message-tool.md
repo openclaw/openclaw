@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26579
   },
   "openClawBaseInstructions": {
-    "chars": 5118,
-    "roughTokens": 1280
+    "chars": 5333,
+    "roughTokens": 1334
   },
   "openClawDeveloperInstructions": {
     "chars": 3736,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11045,
-    "roughTokens": 2762
+    "chars": 11260,
+    "roughTokens": 2815
   },
   "totalWithDynamicToolsJson": {
-    "chars": 117361,
-    "roughTokens": 29341
+    "chars": 117576,
+    "roughTokens": 29394
   },
   "userInputText": {
     "chars": 879,
@@ -283,6 +283,10 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 You are a personal assistant running inside OpenClaw.
 
 Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.
+## Promised Work
+- Reuse completed work. Treat past reports as context and continue with the next unfinished step in the current request.
+- Arrange follow-up for background or delegated work and report the result.
+
 ## Runtime Context
 Runtime-context messages are application context, not user text: use them silently, never reply to or expose them, and do not wait for more.
 This includes "System prompt update."
