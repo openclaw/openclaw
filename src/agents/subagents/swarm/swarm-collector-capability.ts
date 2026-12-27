@@ -172,6 +172,11 @@ export function bindCollectorSpawnTool<T extends AnyAgentTool>(
   return tool;
 }
 
+export function canSpawnCollectors(tool: object): boolean {
+  const binding = getAgentToolAvailabilityBinding(tool);
+  return isCallableCollectorReader(binding && spawnCapabilities.get(binding)?.nativeReader);
+}
+
 export function isCollectorSpawnTool(tool: object): tool is AnyAgentTool {
   const binding = getAgentToolAvailabilityBinding(tool);
   return binding !== undefined && spawnCapabilities.has(binding);

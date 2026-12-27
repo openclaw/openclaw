@@ -6,6 +6,7 @@ import type { ModelCatalogEntry } from "../api/types.ts";
 import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
 import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import {
+  captureDeviceRuntimeUiProof,
   createNewSessionPageE2eSuite,
   createdSessionListResult,
   installMockGateway,
@@ -20,8 +21,8 @@ const DEVICE_FOLDER_MODELS = ["worker", "remote"].map<ModelCatalogEntry>((id) =>
     id: id === "worker" ? "openclaw" : "remote",
     source: "model",
     cloudPlacementSupported: true,
-    cloudPlacementExecutionMode: id === "worker" ? "worker-turn" : "remote-exec",
-    devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: id === "worker" },
+    cloudPlacementExecutionMode: "remote-exec",
+    devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
   },
 }));
 
@@ -233,7 +234,20 @@ suite.define(() => {
       const notice = page.locator('.new-session-page__blocked-submit[role="status"]');
       await page.locator('[data-value="device-folder"]').click();
       await input.fill(folder);
-      await page.getByRole("button", { name: "Use this folder" }).click();
+      const useFolder = page.getByRole("button", { name: "Use this folder" });
+      const inventory = { includeProfiles: false };
+      const beforeRefresh = (await gateway.getRequests("environments.list", inventory)).length;
+      await gateway.deferNext("environments.list", inventory);
+      await gateway.emitGatewayEvent("node.runnerInventory.changed", { nodeId: "paired-runner" });
+      await gateway.waitForRequest("environments.list", { after: beforeRefresh, match: inventory });
+      await browser(useFolder).toBeDisabled();
+      await captureDeviceRuntimeUiProof(suite, page, "01-device-folder-refresh-pending.png");
+      await browser(input).toHaveValue(folder);
+      await gateway.resolveDeferred("environments.list", environments(), { match: inventory });
+      await browser(useFolder).toBeEnabled();
+      await browser(input).toHaveValue(folder);
+      await captureDeviceRuntimeUiProof(suite, page, "02-device-folder-refresh-ready.png");
+      await useFolder.click();
       await message.fill(prompt);
       await message.evaluate((element) => {
         const clipboardData = new DataTransfer();

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
@@ -30,11 +31,16 @@ import { registerEmbeddedBackendShutdownTests } from "./embedded-backend.shutdow
 import {
   captureBackendEvents,
   registerEmbeddedBackendStreamTests,
+  startRecordingBackend,
 } from "./embedded-backend.stream.test-support.js";
 import {
+  agentEvent,
   flushMicrotasks,
   localSessionEntry,
+  sendGlobalChat,
   sendMainChat,
+  startBackend,
+  type EmbeddedAgentResult,
 } from "./embedded-backend.test-helpers.js";
 import {
   registerEmbeddedModelCatalogTests,
@@ -45,11 +51,6 @@ import {
   registerEmbeddedSessionReaderTests,
 } from "./embedded-session-reader.test-support.js";
 import type { TuiModelChoice } from "./tui-backend.js";
-
-type EmbeddedAgentResult = {
-  payloads: Array<{ text: string }>;
-  meta: Record<string, unknown>;
-};
 
 let EmbeddedTuiBackend: typeof EmbeddedTuiBackendType;
 
@@ -686,11 +687,9 @@ describe("EmbeddedTuiBackend", () => {
     await sendMainChat(backend, "hello", "run-listener-error");
 
     expect(() =>
-      emitRegisteredAgentEvent({
-        runId: "run-listener-error",
-        stream: "assistant",
-        data: { text: "hello", delta: "hello" },
-      }),
+      emitRegisteredAgentEvent(
+        agentEvent("run-listener-error", "assistant", { text: "hello", delta: "hello" }),
+      ),
     ).not.toThrow();
     await flushMicrotasks();
 
@@ -701,9 +700,7 @@ describe("EmbeddedTuiBackend", () => {
   });
 
   it("bridges question events and answers through the registered local broker", async () => {
-    const backend = new EmbeddedTuiBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
+    const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
     try {
       const broker = getEmbeddedQuestionBroker();
       if (!broker) {
@@ -743,10 +740,7 @@ describe("EmbeddedTuiBackend", () => {
   });
 
   it("bridges local plugin approvals without a Gateway", async () => {
-    const backend = new EmbeddedTuiBackend();
-    const events = captureBackendEvents(backend);
-
-    backend.start();
+    const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
     await flushMicrotasks();
 
     const approvalBroker = getEmbeddedPluginApprovalBroker();
@@ -908,9 +902,7 @@ describe("EmbeddedTuiBackend", () => {
           args[0] as Parameters<typeof actual.runSessionStartupMigration>[0],
         );
       });
-      const backend = new EmbeddedTuiBackend();
-
-      backend.start();
+      const backend = startBackend(new EmbeddedTuiBackend());
       try {
         await expect(backend.listSessions({ agentId: "main" })).rejects.toThrow(
           "Legacy session store requires migration",
@@ -927,8 +919,7 @@ describe("EmbeddedTuiBackend", () => {
     const nextConfig = { agents: { entries: { main: {} }, defaults: { model: "openai/next" } } };
     getRuntimeConfigMock.mockReturnValue(initialConfig);
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     await vi.waitFor(() => expect(refreshPreparedModelRuntimeSnapshotsMock).toHaveBeenCalledOnce());
 
     const replacement = deferred();
@@ -962,8 +953,7 @@ describe("EmbeddedTuiBackend", () => {
       .mockReturnValueOnce(middle.promise)
       .mockReturnValueOnce(latest.promise);
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     await vi.waitFor(() => expect(refreshPreparedModelRuntimeSnapshotsMock).toHaveBeenCalledOnce());
 
     try {
@@ -993,8 +983,7 @@ describe("EmbeddedTuiBackend", () => {
       }),
     );
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     await sendMainChat(backend, "first", "runtime-refresh-first");
     await sendMainChat(backend, "queued second", "runtime-refresh-second");
 
@@ -1183,8 +1172,7 @@ describe("EmbeddedTuiBackend", () => {
       entry: {},
     });
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     try {
       await expect(backend.loadHistory({ sessionKey: "agent:work:main" })).resolves.toMatchObject({
         sessionKey: "agent:work:main",
@@ -1215,8 +1203,7 @@ describe("EmbeddedTuiBackend", () => {
         entry,
       });
 
-      const backend = new EmbeddedTuiBackend();
-      backend.start();
+      const backend = startBackend(new EmbeddedTuiBackend());
       try {
         await expect(backend.loadHistory(input)).resolves.toMatchObject({
           sessionKey: input.sessionKey,
@@ -1252,8 +1239,7 @@ describe("EmbeddedTuiBackend", () => {
       });
       runSessionSideForkMock.mockResolvedValueOnce({ text: "side done" });
 
-      const backend = new EmbeddedTuiBackend();
-      backend.start();
+      const backend = startBackend(new EmbeddedTuiBackend());
       try {
         await backend.sendChat({
           ...input,
@@ -1292,26 +1278,10 @@ describe("EmbeddedTuiBackend", () => {
       .mockReturnValueOnce(second.promise);
     runSessionSideForkMock.mockReturnValueOnce(side.promise);
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "work",
-      message: "first",
-      runId: "run-work-first",
-    });
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "work",
-      message: "second",
-      runId: "run-work-newest",
-    });
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "work",
-      message: "/btw detached",
-      runId: "run-work-btw",
-    });
+    const backend = startBackend(new EmbeddedTuiBackend());
+    await sendGlobalChat(backend, "work", "first", "run-work-first");
+    await sendGlobalChat(backend, "work", "second", "run-work-newest");
+    await sendGlobalChat(backend, "work", "/btw detached", "run-work-btw");
 
     await expect(
       backend.loadHistory({ sessionKey: "global", agentId: "work" }),
@@ -1408,8 +1378,7 @@ describe("EmbeddedTuiBackend", () => {
     refreshPreparedModelRuntimeSnapshotsMock
       .mockReturnValueOnce(initial.promise)
       .mockReturnValueOnce(replacement.promise);
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     const choices = backend.listModels({ agentId: "work" });
     await flushMicrotasks();
     expect(withPreparedModelCatalogOwnerMock).not.toHaveBeenCalled();
@@ -1434,8 +1403,7 @@ describe("EmbeddedTuiBackend", () => {
       publishing.resolve();
       return publication.promise;
     });
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     const choices = backend.listModels({ agentId: "work" });
     const failure = expect(choices).rejects.toThrow("catalog publication failed");
 
@@ -1462,8 +1430,7 @@ describe("EmbeddedTuiBackend", () => {
         meta: {},
       });
 
-      const backend = new EmbeddedTuiBackend();
-      backend.start();
+      const backend = startBackend(new EmbeddedTuiBackend());
       try {
         await backend.sendChat({
           ...input,
@@ -1507,25 +1474,11 @@ describe("EmbeddedTuiBackend", () => {
     backend.onEvent = (event) => events.push({ event: event.event, payload: event.payload });
     backend.start();
 
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "work",
-      message: "hello",
-      runId: "run-global-work",
-    });
-    registeredListener?.({
-      runId: "run-global-work",
-      stream: "assistant",
-      data: { delta: "hello" },
-    });
+    await sendGlobalChat(backend, "work", "hello", "run-global-work");
+    registeredListener?.(agentEvent("run-global-work", "assistant", { delta: "hello" }));
     pending.resolve({ payloads: [{ text: "hello" }], meta: {} });
     await flushMicrotasks();
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "work",
-      message: "/btw detached",
-      runId: "run-global-work-btw",
-    });
+    await sendGlobalChat(backend, "work", "/btw detached", "run-global-work-btw");
     await vi.waitFor(() =>
       expect(events).toContainEqual({
         event: "chat.side_result",
@@ -1540,9 +1493,6 @@ describe("EmbeddedTuiBackend", () => {
       }),
     );
 
-    expect(
-      events.filter((event) => ["chat", "agent", "chat.side_result"].includes(event.event)),
-    ).not.toHaveLength(0);
     for (const event of events) {
       if (!["chat", "agent", "chat.side_result"].includes(event.event)) {
         continue;
@@ -1586,22 +1536,20 @@ describe("EmbeddedTuiBackend", () => {
               }),
             );
           }
-          const backend = new EmbeddedTuiBackend();
-          backend.start();
+          const backend = startBackend(new EmbeddedTuiBackend());
           await sendMainChat(backend, "first", "run-local-first");
           if (phase === "active" || phase === "finishing") {
-            registeredListener?.({
-              runId: "run-local-first",
-              stream: "assistant",
-              data: { text: "first done", delta: "first done" },
-            });
+            registeredListener?.(
+              agentEvent("run-local-first", "assistant", {
+                text: "first done",
+                delta: "first done",
+              }),
+            );
           }
           if (phase === "finishing" || phase === "end") {
-            registeredListener?.({
-              runId: "run-local-first",
-              stream: "lifecycle",
-              data: { phase, stopReason: "stop" },
-            });
+            registeredListener?.(
+              agentEvent("run-local-first", "lifecycle", { phase, stopReason: "stop" }),
+            );
           }
           await sendMainChat(backend, "second", "run-local-second");
           if (phase === "active") {
@@ -1649,9 +1597,7 @@ describe("EmbeddedTuiBackend", () => {
         entry: { queueDebounceMs: 0 },
       }),
     );
-    const backend = new EmbeddedTuiBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
+    const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
 
     await sendMainChat(backend, "first", "queue-first");
     await sendMainChat(backend, "second", "queue-second");
@@ -1690,8 +1636,7 @@ describe("EmbeddedTuiBackend", () => {
       store: {},
       entry: {},
     }));
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     try {
       await sendMainChat(backend, "ask a question", "question-owner");
       claimPendingEmbeddedAgentQuestionAnswerMock.mockResolvedValue({ runId: "question-owner" });
@@ -1840,8 +1785,7 @@ describe("EmbeddedTuiBackend", () => {
           errorMessage: error.message,
         });
       }
-      const backend = new EmbeddedTuiBackend();
-      backend.start();
+      const backend = startBackend(new EmbeddedTuiBackend());
       await sendMainChat(backend, "first", "run-local-first");
       try {
         await expect(sendMainChat(backend, "answer", "run-local-second")).rejects.toThrow(
@@ -1871,8 +1815,7 @@ describe("EmbeddedTuiBackend", () => {
       }),
     );
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     try {
       await sendMainChat(backend, "active turn", `run-local-policy-active-${nextDropPolicy}`);
       await sendMainChat(
@@ -1930,8 +1873,7 @@ describe("EmbeddedTuiBackend", () => {
       }),
     );
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     await sendMainChat(backend, "first", "run-local-first");
     await sendMainChat(backend, "replace it", "run-local-second");
 
@@ -1954,8 +1896,7 @@ describe("EmbeddedTuiBackend", () => {
     );
     getSessionControllerOperationMock.mockReturnValue({ sessionId: "active-session" });
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     await sendMainChat(backend, "first", "run-local-first");
     await sendMainChat(backend, "/queue followup", "run-local-queue");
 
@@ -1969,9 +1910,7 @@ describe("EmbeddedTuiBackend", () => {
   it.each(["active", "end"])("stops a local run during %s", async (phase) => {
     const first = mockAbortableRun("first aborted");
 
-    const backend = new EmbeddedTuiBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
+    const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
     await sendMainChat(backend, "first", "run-local-first-terminal");
 
     registeredListener?.({
@@ -2020,24 +1959,20 @@ describe("EmbeddedTuiBackend", () => {
     backend.start();
     await sendMainChat(backend, "edit the file", runId);
     if (!unsafe) {
-      registeredListener?.({
-        runId,
-        stream: "tool",
-        data: { phase: "result", toolErrorSummary: summary },
-      });
+      registeredListener?.(
+        agentEvent(runId, "tool", { phase: "result", toolErrorSummary: summary }),
+      );
     }
     if (progress) {
       registeredListener?.({ runId, ...progress });
     }
-    registeredListener?.({
-      runId,
-      stream: "lifecycle",
-      data: {
+    registeredListener?.(
+      agentEvent(runId, "lifecycle", {
         phase: "end",
         aborted: true,
         ...(unsafe ? { toolErrorSummary: "browser failed\nsecret output" } : {}),
-      },
-    });
+      }),
+    );
     await flushMicrotasks();
     expect(events).toContainEqual({
       event: "chat",
@@ -2164,9 +2099,7 @@ describe("EmbeddedTuiBackend", () => {
         meta: Record<string, unknown>;
       }>();
       agentCommandFromIngressMock.mockReturnValueOnce(pending.promise);
-      const backend = new EmbeddedTuiBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
       await sendMainChat(backend, "show the actual terminal outcome", "canonical-terminal");
       const queuedRunReady = (
         backend as unknown as { runs: Map<string, { queuedRunReady: Promise<void> }> }
@@ -2239,9 +2172,7 @@ describe("EmbeddedTuiBackend", () => {
           status: "error",
         }),
       );
-      const backend = new EmbeddedTuiBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
 
       await sendMainChat(backend, "surface the canonical failure", "error-only-terminal");
       await flushMicrotasks();
@@ -2278,9 +2209,7 @@ describe("EmbeddedTuiBackend", () => {
   ])("ignores $label in open lifecycle event data", async ({ data, terminal }) => {
     const pending = deferred<EmbeddedAgentResult>();
     agentCommandFromIngressMock.mockReturnValueOnce(pending.promise);
-    const backend = new EmbeddedTuiBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
+    const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
     await sendMainChat(
       backend,
       "trust canonical facts, not an open reason",
@@ -2309,16 +2238,17 @@ describe("EmbeddedTuiBackend", () => {
       meta: Record<string, unknown>;
     }>();
     agentCommandFromIngressMock.mockReturnValueOnce(pending.promise);
-    const backend = new EmbeddedTuiBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
+    const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
     await sendMainChat(backend, "wait for the delegated turn", "yielded-parent");
 
-    registeredListener?.({
-      runId: "yielded-parent",
-      stream: "lifecycle",
-      data: { phase: "end", yielded: true, livenessState: "paused", stopReason: "end_turn" },
-    });
+    registeredListener?.(
+      agentEvent("yielded-parent", "lifecycle", {
+        phase: "end",
+        yielded: true,
+        livenessState: "paused",
+        stopReason: "end_turn",
+      }),
+    );
     pending.resolve({
       payloads: [{ text: "Delegated work is continuing.", mediaUrl: null }],
       meta: { yielded: true, livenessState: "paused", stopReason: "end_turn" },
@@ -2342,9 +2272,7 @@ describe("EmbeddedTuiBackend", () => {
       const pending = deferred<EmbeddedAgentResult>();
       agentCommandFromIngressMock.mockReturnValueOnce(pending.promise);
 
-      const backend = new EmbeddedTuiBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
       await sendMainChat(backend, message, "run-local-idle-stop");
 
       expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1);
@@ -2375,20 +2303,9 @@ describe("EmbeddedTuiBackend", () => {
     const stop = deferred<EmbeddedAgentResult>();
     agentCommandFromIngressMock.mockReturnValueOnce(stop.promise);
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "main",
-      message: "first",
-      runId: "run-local-main-global-stop",
-    });
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "work",
-      message: "/stop",
-      runId: "run-local-work-global-stop",
-    });
+    const backend = startBackend(new EmbeddedTuiBackend());
+    await sendGlobalChat(backend, "main", "first", "run-local-main-global-stop");
+    await sendGlobalChat(backend, "work", "/stop", "run-local-work-global-stop");
 
     expect(first.onAbort).not.toHaveBeenCalled();
     expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2);
@@ -2408,20 +2325,9 @@ describe("EmbeddedTuiBackend", () => {
     const defaultRun = mockAbortableRun("default aborted");
     const workRun = mockAbortableRun("work aborted");
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "main",
-      message: "default",
-      runId: "run-local-default-global",
-    });
-    await backend.sendChat({
-      sessionKey: "global",
-      agentId: "work",
-      message: "work",
-      runId: "run-local-work-global",
-    });
+    const backend = startBackend(new EmbeddedTuiBackend());
+    await sendGlobalChat(backend, "main", "default", "run-local-default-global");
+    await sendGlobalChat(backend, "work", "work", "run-local-work-global");
 
     await expect(
       backend.abortChat({
@@ -2505,21 +2411,15 @@ describe("EmbeddedTuiBackend", () => {
       const first = deferred<EmbeddedAgentResult>();
       agentCommandFromIngressMock.mockReturnValueOnce(first.promise);
 
-      const backend = new EmbeddedTuiBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
       await sendMainChat(backend, "first", "run-local-first");
 
-      registeredListener?.({
-        runId: "run-local-first",
-        stream: "assistant",
-        data: { text: "first done", delta: "first done" },
-      });
-      registeredListener?.({
-        runId: "run-local-first",
-        stream: "lifecycle",
-        data: { phase: "finishing", stopReason: "stop" },
-      });
+      registeredListener?.(
+        agentEvent("run-local-first", "assistant", { text: "first done", delta: "first done" }),
+      );
+      registeredListener?.(
+        agentEvent("run-local-first", "lifecycle", { phase: "finishing", stopReason: "stop" }),
+      );
 
       await sendMainChat(backend, "second", "run-local-second");
 
@@ -2552,18 +2452,14 @@ describe("EmbeddedTuiBackend", () => {
           entry: { queueDebounceMs: 0 },
         }),
       );
-      const backend = new EmbeddedTuiBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
       await sendMainChat(backend, "first", "grace-first");
       await sendMainChat(backend, "second", "grace-second");
       await sendMainChat(backend, "third", "grace-third");
 
-      registeredListener?.({
-        runId: "grace-first",
-        stream: "lifecycle",
-        data: { phase: "finishing", stopReason: "stop" },
-      });
+      registeredListener?.(
+        agentEvent("grace-first", "lifecycle", { phase: "finishing", stopReason: "stop" }),
+      );
       await backend.abortChat({ sessionKey: "agent:main:main", runId: "grace-second" });
       await vi.advanceTimersByTimeAsync(10);
 
@@ -2584,11 +2480,9 @@ describe("EmbeddedTuiBackend", () => {
   it("clears local finishing state before surfacing a post-turn failure", async () => {
     agentCommandFromIngressMock
       .mockImplementationOnce(() => {
-        registeredListener?.({
-          runId: "run-local-first",
-          stream: "lifecycle",
-          data: { phase: "finishing", stopReason: "stop" },
-        });
+        registeredListener?.(
+          agentEvent("run-local-first", "lifecycle", { phase: "finishing", stopReason: "stop" }),
+        );
         throw new Error("post-turn compaction failed");
       })
       .mockResolvedValueOnce({ payloads: [{ text: "second done" }], meta: {} });
@@ -2666,16 +2560,10 @@ describe("EmbeddedTuiBackend", () => {
       const runId = "run-local-authoritative-final";
       backend.start();
       await sendMainChat(backend, "finish the draft", runId);
-      registeredListener?.({
-        runId,
-        stream: "assistant",
-        data: { text: streamedText, delta: streamedText, mediaUrls },
-      });
-      registeredListener?.({
-        runId,
-        stream: "lifecycle",
-        data: { phase: "end", stopReason: "stop" },
-      });
+      registeredListener?.(
+        agentEvent(runId, "assistant", { text: streamedText, delta: streamedText, mediaUrls }),
+      );
+      registeredListener?.(agentEvent(runId, "lifecycle", { phase: "end", stopReason: "stop" }));
       pending.resolve({ payloads: finalPayloads, meta: {} });
       await flushMicrotasks();
       const chatPayloads = events
@@ -2726,10 +2614,7 @@ describe("EmbeddedTuiBackend", () => {
     const pending = deferred<EmbeddedAgentResult>();
     agentCommandFromIngressMock.mockReturnValueOnce(pending.promise);
 
-    const backend = new EmbeddedTuiBackend();
-    const events = captureBackendEvents(backend);
-
-    backend.start();
+    const { backend, events } = startRecordingBackend(new EmbeddedTuiBackend());
     await sendMainChat(backend, "recover after timeout", "run-local-fallback");
 
     if (itemId) {
@@ -2740,11 +2625,12 @@ describe("EmbeddedTuiBackend", () => {
         registeredListener?.({ runId: "run-local-fallback", stream: "assistant", data });
       }
     }
-    registeredListener?.({
-      runId: "run-local-fallback",
-      stream: "lifecycle",
-      data: { phase: "error", error: "primary model timed out" },
-    });
+    registeredListener?.(
+      agentEvent("run-local-fallback", "lifecycle", {
+        phase: "error",
+        error: "primary model timed out",
+      }),
+    );
     await flushMicrotasks();
     expect(
       events.some(
@@ -2753,21 +2639,21 @@ describe("EmbeddedTuiBackend", () => {
       ),
     ).toBe(false);
 
-    registeredListener?.({
-      runId: "run-local-fallback",
-      stream: "lifecycle",
-      data: {
+    registeredListener?.(
+      agentEvent("run-local-fallback", "lifecycle", {
         phase: "fallback_step",
         fallbackStepFinalOutcome: "succeeded",
         fallbackStepFromModel: "anthropic/claude-sonnet-4-6",
         fallbackStepToModel: "anthropic/claude-sonnet-4-5",
-      },
-    });
-    registeredListener?.({
-      runId: "run-local-fallback",
-      stream: "assistant",
-      data: { itemId, text: "fallback answer", delta: "fallback answer" },
-    });
+      }),
+    );
+    registeredListener?.(
+      agentEvent("run-local-fallback", "assistant", {
+        itemId,
+        text: "fallback answer",
+        delta: "fallback answer",
+      }),
+    );
     expect(events.at(-1)).toMatchObject({
       event: "chat",
       payload: {
@@ -2775,11 +2661,9 @@ describe("EmbeddedTuiBackend", () => {
         message: { content: [{ text: "fallback answer" }] },
       },
     });
-    registeredListener?.({
-      runId: "run-local-fallback",
-      stream: "lifecycle",
-      data: { phase: "end", stopReason: "stop" },
-    });
+    registeredListener?.(
+      agentEvent("run-local-fallback", "lifecycle", { phase: "end", stopReason: "stop" }),
+    );
 
     pending.resolve({ payloads: [{ text: "fallback answer" }], meta: {} });
     await flushMicrotasks();
@@ -2827,11 +2711,12 @@ describe("EmbeddedTuiBackend", () => {
             registeredListener?.({ runId, stream: "assistant", data });
           }
         }
-        registeredListener?.({
-          runId,
-          stream: "lifecycle",
-          data: { phase: "error", error: `retryable provider failure ${attempt + 1}` },
-        });
+        registeredListener?.(
+          agentEvent(runId, "lifecycle", {
+            phase: "error",
+            error: `retryable provider failure ${attempt + 1}`,
+          }),
+        );
         await vi.advanceTimersByTimeAsync(15_000);
       }
 
@@ -2842,11 +2727,9 @@ describe("EmbeddedTuiBackend", () => {
       ).toContain("error");
 
       if (streamedText) {
-        registeredListener?.({
-          runId,
-          stream: "assistant",
-          data: { itemId, text: streamedText, delta: streamedText },
-        });
+        registeredListener?.(
+          agentEvent(runId, "assistant", { itemId, text: streamedText, delta: streamedText }),
+        );
         expect(events.at(-1)).toMatchObject({
           event: "chat",
           payload: {
@@ -2855,11 +2738,7 @@ describe("EmbeddedTuiBackend", () => {
           },
         });
       }
-      registeredListener?.({
-        runId,
-        stream: "lifecycle",
-        data: { phase: "end", stopReason: "stop" },
-      });
+      registeredListener?.(agentEvent(runId, "lifecycle", { phase: "end", stopReason: "stop" }));
       pending.resolve({ payloads: [{ text: finalText }], meta: {} });
       await flushMicrotasks();
 
@@ -2874,6 +2753,32 @@ describe("EmbeddedTuiBackend", () => {
     },
   );
 
+  it("shows why a /btw question was refused in plain language", async () => {
+    const entry = { sessionId: "session-main", updatedAt: Date.now() };
+    loadSessionEntryMock.mockReturnValueOnce(
+      localSessionEntry("agent:main:main", undefined, {
+        entry,
+        store: { "agent:main:main": entry },
+      }),
+    );
+    runSessionSideForkMock.mockRejectedValueOnce(
+      new AgentHarnessPreflightError("internal diagnostic", {
+        userMessage: "Ask in the chat instead.",
+      }),
+    );
+    const backend = new EmbeddedTuiBackend();
+    const events = captureBackendEvents(backend);
+
+    backend.start();
+    await sendMainChat(backend, "/btw what changed?", "run-btw-refused");
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({
+        event: "chat",
+        payload: { state: "error", errorMessage: "Ask in the chat instead." },
+      }),
+    );
+  });
+
   it("finalizes exhausted fallback failures without waiting for retry grace", async () => {
     const pending = deferred<EmbeddedAgentResult>();
     agentCommandFromIngressMock.mockReturnValueOnce(pending.promise);
@@ -2883,15 +2788,13 @@ describe("EmbeddedTuiBackend", () => {
 
     backend.start();
     await sendMainChat(backend, "fail after all fallbacks", runId);
-    registeredListener?.({
-      runId,
-      stream: "lifecycle",
-      data: {
+    registeredListener?.(
+      agentEvent(runId, "lifecycle", {
         phase: "error",
         error: "All fallback candidates failed",
         fallbackExhaustedFailure: true,
-      },
-    });
+      }),
+    );
     expect(events.at(-1)).toMatchObject({
       event: "chat",
       payload: { state: "error", errorMessage: "All fallback candidates failed" },
@@ -2998,8 +2901,7 @@ describe("EmbeddedTuiBackend", () => {
       },
     );
 
-    const backend = new EmbeddedTuiBackend();
-    backend.start();
+    const backend = startBackend(new EmbeddedTuiBackend());
     await sendMainChat(backend, "long task", "run-main-abort");
     await sendMainChat(backend, "/btw what changed?", "run-btw-survives");
     await vi.waitFor(() => {
@@ -3015,5 +2917,272 @@ describe("EmbeddedTuiBackend", () => {
 
     btwRun.resolve({ text: "still running" });
     await flushMicrotasks();
+  });
+
+  it("preserves interrupt queue policy and forwards images for image-bearing prompts", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const second = deferred<EmbeddedAgentResult>();
+    const firstAbort = vi.fn(() => first.resolve({ payloads: [], meta: { aborted: true } }));
+    agentCommandFromIngressMock
+      .mockImplementationOnce((opts: { abortSignal?: AbortSignal }) => {
+        opts.abortSignal?.addEventListener("abort", firstAbort, { once: true });
+        return first.promise;
+      })
+      .mockReturnValueOnce(second.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        entry: { queueMode: "interrupt", queueDebounceMs: 0 },
+      }),
+    );
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-interrupt-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "describe this now",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "aW1hZ2UtMQ==",
+            fileName: "capture.png",
+            origin: "file",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-interrupt-image",
+      });
+
+      expect(firstAbort).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+      expect(agentCommandFromIngressMock.mock.calls[1]?.[0]).toMatchObject({
+        runId: "run-interrupt-image",
+        message: "describe this now",
+        images: [{ type: "image", data: "aW1hZ2UtMQ==", mimeType: "image/png" }],
+      });
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      second.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
+  });
+
+  it("steers image-bearing prompts with images and falls back to followup with images intact", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const second = deferred<EmbeddedAgentResult>();
+    agentCommandFromIngressMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        entry: { queueMode: "steer", queueDebounceMs: 0 },
+      }),
+    );
+    getSessionControllerOperationMock.mockReturnValue({ sessionId: "active-session" });
+    steerSessionControllerOperationMock
+      .mockResolvedValueOnce({ status: "accepted" })
+      .mockResolvedValueOnce({ status: "rejected", reason: "unavailable" });
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-steer-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      const steered = await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "check screenshot",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "c3RlZXItMQ==",
+            fileName: "steer-1.png",
+            origin: "paste",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-steer-image-accepted",
+      });
+      expect(steered).toEqual({ runId: "run-steer-first" });
+      expect(claimPendingEmbeddedAgentQuestionAnswerMock).not.toHaveBeenCalled();
+      expect(steerSessionControllerOperationMock.mock.calls[0]?.[0]).toMatchObject({
+        text: "check screenshot",
+        options: expect.objectContaining({
+          images: [{ type: "image", data: "c3RlZXItMQ==", mimeType: "image/png" }],
+        }),
+      });
+      expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1);
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/webp",
+            content: "c3RlZXItMg==",
+            fileName: "steer-2.webp",
+            origin: "paste",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-steer-image-fallback",
+      });
+
+      first.resolve({ payloads: [{ text: "first done" }], meta: {} });
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+      expect(agentCommandFromIngressMock.mock.calls[1]?.[0]).toMatchObject({
+        runId: "run-steer-image-fallback",
+        message: "",
+        images: [{ type: "image", data: "c3RlZXItMg==", mimeType: "image/webp" }],
+      });
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      second.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
+  });
+
+  it("collects queued prompts and enforces cap while preserving attached images in order", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const collected = deferred<EmbeddedAgentResult>();
+    agentCommandFromIngressMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(collected.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        cfg: {
+          messages: { queue: { mode: "collect", debounceMs: 0, cap: 2, drop: "old" } },
+        },
+      }),
+    );
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-collect-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "dropped with old image",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "ZHJvcHBlZA==",
+            fileName: "dropped.png",
+            origin: "file",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-collect-dropped",
+      });
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "keep this text",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "a2VwdC0x",
+            fileName: "kept-1.png",
+            origin: "file",
+            sizeBytes: 6,
+          },
+        ],
+        runId: "run-collect-kept-1",
+      });
+      const handled = await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/jpeg",
+            content: "a2VwdC0y",
+            fileName: "kept-2.jpg",
+            origin: "paste",
+            sizeBytes: 6,
+          },
+        ],
+        runId: "run-collect-kept-2",
+      });
+
+      expect(handled).toEqual({ runId: "run-collect-dropped" });
+      first.resolve({ payloads: [{ text: "first done" }], meta: {} });
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+
+      const call = agentCommandFromIngressMock.mock.calls[1]?.[0];
+      expect(call?.message).toContain("keep this text");
+      expect(call?.message).toContain("[1 image attached]");
+      expect(call?.message).not.toContain("dropped with old image");
+      expect(call?.images).toEqual([
+        { type: "image", data: "a2VwdC0x", mimeType: "image/png" },
+        { type: "image", data: "a2VwdC0y", mimeType: "image/jpeg" },
+      ]);
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      collected.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
+  });
+
+  it("preserves image bytes across collect overflow when dropPolicy is summarize", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const collected = deferred<EmbeddedAgentResult>();
+    agentCommandFromIngressMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(collected.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        cfg: {
+          messages: { queue: { mode: "collect", debounceMs: 0, cap: 1, drop: "summarize" } },
+        },
+      }),
+    );
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-summarize-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "b3ZlcmZsb3ctMQ==",
+            fileName: "capture.png",
+            origin: "file",
+            sizeBytes: 10,
+          },
+        ],
+        runId: "run-summarize-overflow",
+      });
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "describe this screenshot",
+        runId: "run-summarize-second",
+      });
+
+      first.resolve({ payloads: [{ text: "first done" }], meta: {} });
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+
+      const call = agentCommandFromIngressMock.mock.calls[1]?.[0];
+      expect(call?.message).toContain("[1 image attached]");
+      expect(call?.message).toContain("describe this screenshot");
+      expect(call?.images).toEqual([
+        { type: "image", data: "b3ZlcmZsb3ctMQ==", mimeType: "image/png" },
+      ]);
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      collected.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
   });
 });

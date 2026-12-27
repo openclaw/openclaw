@@ -16,6 +16,7 @@ import { SESSION_SETTINGS_CHANGED_ERROR_REASON } from "./chat-send-session-setti
 import { respondError } from "./response.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
+export const CHAT_SESSION_BUSY = "chat-session-busy";
 export const SESSION_INCARNATION_CHANGED = "session-incarnation-changed";
 
 export function chatSendIncarnationChangedError() {
@@ -71,6 +72,12 @@ export function respondChatSendAdmissionError(
     });
   }
   const reason = error instanceof Error ? error.message : undefined;
+  if (reason === CHAT_SESSION_BUSY) {
+    return respondError(respond, ErrorCodes.UNAVAILABLE, "Session is busy; retry when idle.", {
+      retryable: true,
+      details: { reason },
+    });
+  }
   if (reason === "goal-session-busy") {
     return respondError(
       respond,

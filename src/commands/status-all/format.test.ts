@@ -42,6 +42,15 @@ describe("status-all format", () => {
     row("Gateway self", { gatewaySelf: null }).toBe(undefined);
   });
 
+  it.each([
+    { connectLatencyMs: null, expected: "reachable (latency unknown)" },
+    { connectLatencyMs: 0, expected: "reachable 0ms" },
+  ])("distinguishes $expected on a reachable gateway", ({ connectLatencyMs, expected }) => {
+    row("Gateway", { gatewayReachable: true, gatewayProbe: { connectLatencyMs } }).toContain(
+      expected,
+    );
+  });
+
   it("builds local and fallback remote gateway summaries", () => {
     row("Gateway", {
       gatewayMode: "local",

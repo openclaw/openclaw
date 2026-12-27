@@ -16,6 +16,7 @@ import {
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
+import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import {
   hasEnvironmentFileSource,
@@ -28,7 +29,7 @@ import {
   readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
-import { publishServiceFile } from "./service-stage.js";
+import { publishServiceFile, removeReconcileBackups } from "./service-stage.js";
 import {
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceCommand,
@@ -366,9 +367,8 @@ async function writeSystemdUnit(
             ),
           );
         }
-        const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
-          resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
-        );
+        const prior = resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env));
+        const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(prior?.environment);
         const { entries: stateDirDotEnvEntries, skippedShellReferenceKeys } =
           readStateDirDotEnvFromStateDir(stateDir);
         const stateDirDotEnvVars = new Map(
@@ -439,6 +439,17 @@ async function writeSystemdUnit(
           ...stateDirDotEnvVars.keys(),
           ...skippedShellReferenceKeys,
         ]);
+        if (isNodeSystemdEnvironment(environment ?? env)) {
+          if (environmentValueSources?.OPENCLAW_PROXY_URL) {
+            managedKeysToDrop.add("OPENCLAW_PROXY_URL");
+            stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");
+          } else if (
+            !environment?.OPENCLAW_PROXY_URL &&
+            hasEnvironmentFileSource(prior?.environmentValueSources?.OPENCLAW_PROXY_URL)
+          ) {
+            managedKeysToDrop.delete("OPENCLAW_PROXY_URL");
+          }
+        }
         const { existing, literalShellReferenceKeys } = existingEnvironment;
         const operatorOnly = Object.fromEntries(
           Object.entries(existing).filter(([key, value]) => {
@@ -725,6 +736,15 @@ export async function uninstallSystemdService({
       ? fragmentPath
       : (legacy?.unitPath ??
         (installed?.unitName === unitName ? installed.unitPath : resolveSystemdUnitPath(env)));
+  const command =
+    installed && isNodeSystemdEnvironment(env)
+      ? await readSystemdServiceExecStart(env, { systemdReadTarget: installed }).catch(
+          (error: unknown) => {
+            assertServiceInspectionFallbackAllowed(error);
+            return null;
+          },
+        )
+      : null;
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;
@@ -738,12 +758,17 @@ export async function uninstallSystemdService({
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);
+  if (command) {
+    await removeNodeSystemdManagedEnvironmentKeys(mergeGatewayServiceEnv(env, command));
+  }
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
+    await execSystemctlUser(env, ["reset-failed", unitName]);
   } else {
     warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }
+  await removeReconcileBackups(unitPath);
   if (implicitGateway && defaultProfile) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
       const legacyName = `${name}.service`;

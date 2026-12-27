@@ -39,7 +39,7 @@ const claudeModels = () => ({ [CLAUDE_MODEL]: { agentRuntime: { id: "claude-cli"
 function preparedCatalog(
   config: OpenClawConfig,
   snapshot: ModelCatalogSnapshot,
-  overrides: Partial<PreparedGatewayModelCatalogSnapshot> = {},
+  overrides: Partial<PreparedGatewayModelCatalogSnapshot>,
 ): PreparedGatewayModelCatalogSnapshot {
   return {
     ...snapshot,

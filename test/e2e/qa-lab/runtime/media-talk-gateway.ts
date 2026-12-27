@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
@@ -645,6 +646,26 @@ async function waitForQueuedTalkSteer(client: GatewayClient, sessionKey: string)
   throw new Error(`timed out waiting for steerable Talk run: ${JSON.stringify(lastResult)}`);
 }
 
+async function waitForTalkIdle(gateway: Pick<QaGatewayChild, "call">) {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const { events } = (await gateway.call("diagnostics.stability", {
+      type: "session.state",
+      limit: 20,
+    })) as DiagnosticStabilitySnapshot;
+    const latest = events.at(-1);
+    if (latest?.outcome === "idle" && latest.queueDepth === 0) {
+      return latest;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Talk run did not finish with empty diagnostic backlog: ${JSON.stringify(events)}`,
+      );
+    }
+    await sleep(100);
+  }
+}
+
 async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<string> {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-active-talk-"));
   const logPath = path.join(fixtureRoot, "gateway.jsonl");
@@ -734,16 +755,7 @@ async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<str
     await consultRequest;
     client.stop();
     client = undefined;
-    const stateDiagnostics = (await gateway.call("diagnostics.stability", {
-      type: "session.state",
-      limit: 20,
-    })) as DiagnosticStabilitySnapshot;
-    const finalState = stateDiagnostics.events.at(-1);
-    if (finalState?.outcome !== "idle" || finalState.queueDepth !== 0) {
-      throw new Error(
-        `Talk run did not finish with empty diagnostic backlog: ${JSON.stringify(stateDiagnostics.events)}`,
-      );
-    }
+    const finalState = await waitForTalkIdle(gateway);
     await stopQaGatewayFixture(gatewayOwner);
     const phases = (await readJsonLines(logPath))
       .filter((record) => record.message === "session controller phase")

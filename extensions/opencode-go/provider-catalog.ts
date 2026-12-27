@@ -4,12 +4,13 @@ import {
   buildOpenAICompatibleLiveModels,
   createUpstreamProviderCatalog,
   listProviderCatalogSnapshotEntries,
+  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
+  toProjectedCatalogRuntimeModel,
   type ProviderCatalogSnapshot,
   type ProjectedUpstreamProviderCatalogModel as OpencodeGoModelDefinition,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
-import { normalizeModelCompat } from "openclaw/plugin-sdk/provider-model-shared";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { isOpencodeGoKimiNoReasoningModelId } from "./provider-policy-api.js";
 
@@ -33,8 +34,7 @@ const OPENCODE_GO_SEED_CATALOG: ProviderCatalogSnapshot = new Map(
     };
     // SAFETY: Bundled rows and inherited transport supply the complete runtime model shape.
     const hydrated = inheritedTransport as OpencodeGoModelDefinition;
-    // SAFETY: Normalization preserves the hydrated model's transport and input shape.
-    const model = normalizeModelCompat(hydrated) as OpencodeGoModelDefinition;
+    const model = normalizeProjectedCatalogModelCompat(hydrated);
     return [
       model.id.toLowerCase(),
       {
@@ -60,15 +60,18 @@ function projectOpencodeGoListedRows(
     models: [],
   })
     .filter((model) => !snapshot.has(model.id.toLowerCase()))
-    .map((model) => {
-      const listed = normalizeModelCompat({
-        ...model,
-        ...OPENCODE_GO_PROVIDER_ROUTE,
-        provider: PROVIDER_ID,
-        input: model.input.includes("image") ? ["text", "image"] : ["text"],
-      });
-      // SAFETY: Normalization keeps the assigned Go route and text/image input.
-      return listed as OpencodeGoModelDefinition;
+    .map((model): OpencodeGoModelDefinition => {
+      const input: OpencodeGoModelDefinition["input"] = [
+        "text",
+        ...(model.input.includes("image") ? (["image"] as const) : []),
+        ...(model.input.includes("audio") ? (["audio"] as const) : []),
+      ];
+      return normalizeProjectedCatalogModelCompat(
+        Object.assign({}, model, OPENCODE_GO_PROVIDER_ROUTE, {
+          provider: PROVIDER_ID,
+          input,
+        }),
+      );
     });
   return [...projectProviderCatalogSnapshotRows(rows, snapshot), ...unknown];
 }
@@ -106,7 +109,9 @@ export function listOpencodeGoModelCatalogEntries(): ModelCatalogEntry[] {
 }
 
 export function resolveOpencodeGoModel(modelId: string): ProviderRuntimeModel | undefined {
-  return OPENCODE_GO_SEED_CATALOG.get(modelId.trim().toLowerCase())?.model;
+  return toProjectedCatalogRuntimeModel(
+    OPENCODE_GO_SEED_CATALOG.get(modelId.trim().toLowerCase())?.model,
+  );
 }
 
 export function normalizeOpencodeGoResolvedModel(

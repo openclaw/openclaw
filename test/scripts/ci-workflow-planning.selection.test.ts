@@ -620,7 +620,7 @@ describe("release fast lane", () => {
   function expectNonNodeLanesSkipped(outputs: Record<string, string>) {
     for (const key of [
       "run_checks_fast_core",
-      "run_repository_checks",
+      "run_baseline_ratchets",
       "run_plugin_contracts_shards",
       "run_channel_contracts_shards",
       "run_check_additional",
@@ -914,7 +914,7 @@ describe("ci workflow guards", () => {
       {
         path: "src/shared/runtime.ts",
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        repositoryChecks: true,
+        baselineRatchets: true,
         performance: false,
         coreStripes: [1],
         lintCoreStripes: [1, 2],
@@ -925,7 +925,7 @@ describe("ci workflow guards", () => {
         path: "extensions/telegram/src/send.ts",
         boundaryOwner: "additional-checks",
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        repositoryChecks: true,
+        baselineRatchets: true,
         performance: false,
         coreStripes: [],
         lintCoreStripes: [],
@@ -937,7 +937,7 @@ describe("ci workflow guards", () => {
         path: "src/wizard/i18n/locales/en.ts",
         nodeDataOnly: true,
         tasks: ["guards", "prod-types", "lint", "test-types", "guards-architecture"],
-        repositoryChecks: false,
+        baselineRatchets: false,
         performance: false,
         coreStripes: [1],
         lintCoreStripes: [1, 2],
@@ -949,7 +949,7 @@ describe("ci workflow guards", () => {
       ({
         path: changedPath,
         tasks,
-        repositoryChecks,
+        baselineRatchets,
         performance,
         coreStripes,
         lintCoreStripes,
@@ -1091,7 +1091,7 @@ describe("ci workflow guards", () => {
             (row: { task: string }) => row.task,
           ),
         ).toEqual([]);
-        expect(manifest.outputs.run_repository_checks).toBe(String(repositoryChecks));
+        expect(manifest.outputs.run_baseline_ratchets).toBe(String(baselineRatchets));
         expect(manifest.outputs.run_plugin_contracts_shards).toBe("false");
         expect(manifest.outputs.run_channel_contracts_shards).toBe("false");
         expect(
@@ -1279,7 +1279,7 @@ describe("ci workflow guards", () => {
         ).toBe(false);
         expect(manifest.outputs.narrow_check_paths_json).toBe("");
         expect(manifest.outputs.split_pr_guards).toBe("false");
-        expect(manifest.outputs.run_repository_checks).toBe("true");
+        expect(manifest.outputs.run_baseline_ratchets).toBe("true");
         expect(manifest.outputs.run_plugin_contracts_shards).toBe("true");
         expect(manifest.outputs.run_channel_contracts_shards).toBe("true");
         expect(manifest.outputs.run_build_artifacts).toBe("true");
@@ -2695,7 +2695,7 @@ describe("ci workflow guards", () => {
       "checks-ui-e2e",
       "checks-ui-e2e-real-gateway",
       "control-ui-i18n",
-      "checks-repository-checks",
+      "checks-baseline-ratchets",
       "checks-fast-core",
       "qa-smoke-ci-profile",
       "checks-fast-plugin-contracts-shard",

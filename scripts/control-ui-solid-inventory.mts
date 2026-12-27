@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
-import { loadCheckSources } from "./lib/check-sources.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
 
 export const PLUGIN_UI_SOURCE_ROOTS = [
   "extensions/workboard/browser",
@@ -65,7 +65,7 @@ export function readInventorySources(
     ),
   ].toSorted();
   if (ref || staged) {
-    return loadCheckSources(root, paths, ref);
+    return loadRatchetSources(root, paths, ref);
   }
   return new Map(
     paths

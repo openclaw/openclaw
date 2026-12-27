@@ -1,10 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { childSessionListQuery, hydrateSwarmSessionRows } from "./child-session-data.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { childSessionListQuery } from "./child-session-data.ts";
 import type { SessionCapability, SessionListOptions } from "./index.ts";
 import {
   createGatewayHarness,
@@ -12,6 +12,7 @@ import {
   sessionsResult,
 } from "./session-capability.test-support.ts";
 import {
+  hydrateSwarmSessionRows,
   isSwarmEnabledInConfig,
   mergeSwarmSessionRows,
   SwarmRosterHydrator,
@@ -556,10 +557,7 @@ describe("SwarmRosterHydrator", () => {
       f.update({
         readParent: async () => {
           if (outcome === "denied") {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "Parent unavailable",
-            });
+            throw gatewayRequestError("INVALID_REQUEST", "Parent unavailable");
           }
           return null;
         },

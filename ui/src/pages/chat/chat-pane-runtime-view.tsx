@@ -89,7 +89,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "composerCapabilities",
     "paneWidth",
     "desktopFocus",
-    "deferredSessionHydration",
+    "sessionHydration",
     "dashboardControls",
     "replyNavigationSessionKey",
     "replyNavigationId",
@@ -135,6 +135,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
 
   onSettled(() => {
     const gateway = runtime.context.gateway;
+    const root = document.documentElement;
+    const joinDetails =
+      runtime.routeFace === "dashboard" ||
+      !root.hasAttribute("data-openclaw-boot-chat") ||
+      root.hasAttribute("data-openclaw-boot-reload");
     const pendingSnapshot = waitForPrewarmedChatSnapshot(
       resolveChatSnapshotKey(
         {
@@ -145,6 +150,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         { sessionKey: runtime.sessionKey },
       ),
+      joinDetails,
     );
     if (!pendingSnapshot && !runtime.context.theme.settings.chatInlineCommands) {
       setReady(true);
@@ -209,20 +215,26 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         sessionKey: initialState.sessionKey,
       }),
     );
+    const bootComposer = bootComposerElement();
     const splitColdBoot =
       !initialCachedSession &&
       !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
-      bootComposerElement() &&
+      bootComposer &&
       splitChatConstruction;
     if (runtime.ownsRouteComposer && !initialCachedSession) {
       finishBootFrame();
     }
-    if (
-      !splitColdBoot &&
-      (!initialCachedSession || i18n.getLocale() !== "en") &&
-      bootComposerElement()
-    ) {
+    if (!splitColdBoot && (!initialCachedSession || i18n.getLocale() !== "en") && bootComposer) {
       pendingLayout = yieldAfterLayout(runtime);
+    }
+    const draft = runtime.chatState.composerPersistence.initialRead;
+    if (
+      draft &&
+      runtime.ownsRouteComposer &&
+      bootComposer?.value === "" &&
+      !initialState?.chatMessage
+    ) {
+      pendingLayout = pendingLayout ? Promise.all([pendingLayout, draft]).then(() => {}) : draft;
     }
     if (!pendingLayout) {
       return <PreparedFrame />;
@@ -316,6 +328,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         {
           equals: (a, b) =>
+            a.deferred === b.deferred &&
             a.store === b.store &&
             a.client === b.client &&
             a.hello === b.hello &&
@@ -354,7 +367,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         runtime.questionPromptState,
         state && chatGoalOperations(state),
         runtime.activeSessionResources,
-        runtime.sessionCompanionThreads,
         nativeGatewaysCapability(),
       ].map((source) => source && projectOwner(source, (capability) => capability));
       const retry = createMemo(() =>

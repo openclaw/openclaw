@@ -55,14 +55,13 @@ export async function planDoctorStartupMigrations(params: {
       throw error;
     },
   });
-  let memory: DoctorStartupMigration | undefined;
+  let workspace: DoctorStartupMigration | undefined;
   try {
     const { planRetiredMemoryStartup } = await import("./doctor-retired-memory.js");
-    memory = await planRetiredMemoryStartup(cfg, env);
+    workspace = await planRetiredMemoryStartup(cfg, env);
   } catch (error) {
-    memory = failedMemory(error);
+    workspace = failedMemory(error);
   }
-  const workspace = memory;
   let deferred: DoctorStartupMigration | undefined;
   return [
     {
@@ -98,7 +97,7 @@ export async function planDoctorStartupMigrations(params: {
         });
         return {
           changes: [...(backup?.changes ?? []), ...result.changes],
-          warnings: result.warnings,
+          warnings: [...(backup?.warnings ?? []), ...result.warnings],
         };
       },
     },

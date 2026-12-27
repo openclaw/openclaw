@@ -50,6 +50,16 @@ describe("planProofVideoRender", () => {
     expect(plan.durationSeconds).toBe(9);
   });
 
+  it.each([zoom, { kind: "speed", start: 2, end: 10, factor: 2 }] as const)(
+    "rejects overlapping $kind cues but allows adjacent ones",
+    (cue) => {
+      expect(() => render([cue, { ...cue, start: 9, end: 11 }])).toThrow(
+        `${cue.kind} cues must not overlap`,
+      );
+      expect(() => render([cue, { ...cue, start: 10, end: 11 }])).not.toThrow();
+    },
+  );
+
   it.each([{ ...caption, image: "../outside.png" }])("rejects invalid authored cues: %j", (cue) => {
     expect(() => render([cue])).toThrow("Invalid proof-video cues:");
   });

@@ -4,7 +4,8 @@ import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coerci
 import { calculateCost } from "../model-utils.js";
 import {
   createEmptyTransportUsage,
-  transportAbortError,
+  iterateModelStream,
+  throwIfModelStreamAborted,
   type WritableTransportStream,
 } from "../transports/transport-stream-shared.js";
 import type {
@@ -87,6 +88,11 @@ const stopReasons = new Map<string, StopReason>(
     TOO_MANY_TOOL_CALLS: "error",
     UNEXPECTED_TOOL_CALL: "error",
     NO_IMAGE: "error",
+    ESCALATION: "error",
+    MALFORMED_RESPONSE: "error",
+    MISSING_THOUGHT_SIGNATURE: "error",
+    MODEL_ARMOR: "error",
+    PUP_LIMITED_DISABLED: "error",
   } satisfies Record<FinishReason, StopReason>),
 );
 
@@ -114,6 +120,7 @@ export async function consumeGoogleGenerateContentStream(params: {
   const preserveParts = params.profile !== "managed";
   const normalizeModelId =
     params.normalizeModelId ?? ((id: string) => id.replace(GOOGLE_MODEL_RESOURCE_PREFIX, ""));
+  throwIfModelStreamAborted(params.signal);
   params.stream.push({ type: "start", partial: params.output });
   let currentBlock: TextContent | ThinkingContent | null = null;
   const blocks = params.output.content;
@@ -147,7 +154,8 @@ export async function consumeGoogleGenerateContentStream(params: {
     currentBlock = null;
   };
 
-  for await (const chunk of params.chunks) {
+  for await (const chunk of iterateModelStream(params.chunks, params.signal)) {
+    throwIfModelStreamAborted(params.signal);
     notifyLlmRequestActivity(params.signal);
     params.output.responseId ||= chunk.responseId;
     const responseModel = chunk.modelVersion?.trim();
@@ -222,6 +230,7 @@ export async function consumeGoogleGenerateContentStream(params: {
     }
     if (candidate?.content?.parts) {
       for (const [partIndex, part] of candidate.content.parts.entries()) {
+        throwIfModelStreamAborted(params.signal);
         const text = part.text;
         const hasText = typeof text === "string";
         const hasThoughtSignature =
@@ -385,11 +394,9 @@ export async function consumeGoogleGenerateContentStream(params: {
     }
   }
 
-  endCurrentBlock();
+  throwIfModelStreamAborted(params.signal);
 
-  if (params.signal?.aborted) {
-    throw transportAbortError(params.signal);
-  }
+  endCurrentBlock();
 
   if (!sawTerminalReason) {
     terminalGenerationError = Object.assign(

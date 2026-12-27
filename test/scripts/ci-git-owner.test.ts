@@ -564,7 +564,7 @@ it("reclaims failed supplemental-fetch locks before the next attempt", async ({ 
   const report = await runCiGitStep({
     signal,
     job: "checks-fast-core",
-    step: "Prepare release-gate merge tree",
+    step: "Prepare release-gate ratchet merge tree",
     fetchResults: ["hang", 0],
     prepare: true,
   });

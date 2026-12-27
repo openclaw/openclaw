@@ -12,7 +12,7 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => ({
 }));
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 
-it("joins the sibling hash before a failed filesystem unit releases native custody", async () => {
+it("hashes one file at a time and leaves no hash running after a failure", async () => {
   const directory = temporary.make("skills-hash-settlement-");
   const source = path.join(directory, "source.txt");
   const prepared = await runSkillsSyncFilesystem(
@@ -20,34 +20,25 @@ it("joins the sibling hash before a failed filesystem unit releases native custo
     () => {},
     () => {},
   );
-  const destination = path.join(prepared!.target.directory, "copy.txt");
+  const destination = path.join(prepared.target.directory, "copy.txt");
   await fs.writeFile(source, "same");
   await fs.writeFile(destination, "same");
-  const failure = new Error("source hash failed");
   const entered = createDeferred();
-  const sibling = createDeferred<Awaited<ReturnType<typeof sha256File>>>();
-  vi.mocked(sha256File)
-    .mockRejectedValueOnce(failure)
-    .mockImplementationOnce(() => {
-      entered.resolve();
-      return sibling.promise;
-    });
-  let settled = false;
+  const sourceHash = createDeferred<Awaited<ReturnType<typeof sha256File>>>();
+  vi.mocked(sha256File).mockImplementationOnce(() => {
+    entered.resolve();
+    return sourceHash.promise;
+  });
+  const failure = new Error("source hash failed");
   const operation = runSkillsSyncFilesystem(
-    { operation: "copy", target: prepared!.target, source, destination, reconcile: true },
+    { operation: "copy", target: prepared.target, source, destination, reconcile: true },
     () => {},
     () => {},
-  )
-    .catch((error: unknown) => error)
-    .finally(() => {
-      settled = true;
-    });
-  try {
-    await entered.promise;
-    await nextEventLoopTurn();
-    expect(settled).toBe(false);
-  } finally {
-    sibling.resolve({ bytes: 4, digest: "same" });
-    expect(await operation).toBe(failure);
-  }
+  ).catch((error: unknown) => error);
+  await entered.promise;
+  await nextEventLoopTurn();
+  expect(sha256File).toHaveBeenCalledTimes(1);
+  sourceHash.reject(failure);
+  expect(await operation).toBe(failure);
+  expect(sha256File).toHaveBeenCalledTimes(1);
 });

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   codexNativeSubagentRunId,
+  type NativeSubagentAssignment,
   readCodexNativeSubagentRunId,
 } from "./native-subagent-assignment.js";
 import {
@@ -12,6 +13,21 @@ import {
   submissionSchema,
   type CodexNativeSubagentSubmission,
 } from "./native-subagent-submission.js";
+
+type RunKey = Pick<NativeSubagentAssignment, "runId">;
+type AssignmentKey = Pick<NativeSubagentAssignment, "childThreadId" | "runId">;
+
+export function sameRunId(entry: RunKey, assignment: RunKey): boolean {
+  return entry.runId === assignment.runId;
+}
+
+export function hasCanonicalRunId(entry: AssignmentKey, turnId: string | undefined): boolean {
+  return entry.runId === codexNativeSubagentRunId(entry.childThreadId, turnId);
+}
+
+export function hasGenericRunId(entry: AssignmentKey): boolean {
+  return hasCanonicalRunId(entry, undefined);
+}
 
 const identifier = z.string().trim().min(1);
 const assignmentSchema = z
@@ -43,12 +59,11 @@ const assignmentSchema = z
       !entry.submission ||
       (entry.submission.childThreadId === entry.childThreadId &&
         entry.nativeTurnId === entry.submission.submissionId &&
-        entry.runId ===
-          codexNativeSubagentRunId(entry.childThreadId, entry.submission.submissionId)),
+        hasCanonicalRunId(entry, entry.submission.submissionId)),
   )
   .refine(
     (entry) =>
-      entry.runId === codexNativeSubagentRunId(entry.childThreadId) ||
+      hasGenericRunId(entry) ||
       (entry.nativeTurnId !== undefined &&
         readCodexNativeSubagentRunId(entry.runId)?.threadId === entry.childThreadId),
   );
@@ -70,7 +85,9 @@ export type CodexNativeSubagentAssignmentStore = {
   record(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
-    condition?: { firstTurn: CodexNativeSubagentPendingAssignment },
+    condition?:
+      | { firstTurn: CodexNativeSubagentPendingAssignment }
+      | { mode: "complete"; recoverAdmission?: true },
   ): Promise<boolean>;
   consume(
     assignment: CodexNativeSubagentPendingAssignment,
@@ -94,7 +111,7 @@ export function matchesNativeAssignmentReceipt(
   return (
     assignment.childThreadId === receipt.childThreadId &&
     (assignment.nativeTurnId === receipt.submissionId ||
-      assignment.runId === codexNativeSubagentRunId(receipt.childThreadId, receipt.submissionId))
+      hasCanonicalRunId(assignment, receipt.submissionId))
   );
 }
 
@@ -141,7 +158,7 @@ function damagedAssignmentIdentity(raw: unknown) {
     !key ||
     !run ||
     run.threadId !== key.childThreadId ||
-    codexNativeSubagentRunId(run.threadId, run.turnId) !== key.runId ||
+    !hasCanonicalRunId(key, run.turnId) ||
     (key.recordedCompletion?.childThreadId &&
       key.recordedCompletion.childThreadId !== key.childThreadId) ||
     (key.submission?.childThreadId && key.submission.childThreadId !== key.childThreadId)
@@ -223,11 +240,9 @@ function mergeNativeAssignmentMetadata(
   current: CodexNativeSubagentPendingAssignment,
   incoming: CodexNativeSubagentPendingAssignment,
 ): void {
-  const genericRunId = codexNativeSubagentRunId(current.childThreadId);
+  const adoptIncomingRun = !sameRunId(current, incoming) && !hasGenericRunId(incoming);
   if (
-    (current.runId !== incoming.runId &&
-      current.runId !== genericRunId &&
-      incoming.runId !== genericRunId) ||
+    (adoptIncomingRun && !hasGenericRunId(current)) ||
     (current.submission &&
       incoming.submission &&
       !isDeepStrictEqual(current.submission, incoming.submission)) ||
@@ -237,7 +252,7 @@ function mergeNativeAssignmentMetadata(
   ) {
     throw new Error("Conflicting Codex native pending assignment metadata.");
   }
-  if (current.runId === genericRunId) {
+  if (adoptIncomingRun) {
     current.runId = incoming.runId;
   }
   if (incoming.submission) {
@@ -263,7 +278,7 @@ function mergeNativePendingAssignments(entries: CodexNativeSubagentPendingAssign
       (saved) =>
         saved.childThreadId === entry.childThreadId &&
         saved.nativeTurnId === entry.nativeTurnId &&
-        (entry.nativeTurnId !== undefined || saved.runId === entry.runId),
+        (entry.nativeTurnId !== undefined || sameRunId(saved, entry)),
     );
     if (!existing) {
       assignments.push(entry);
@@ -302,6 +317,8 @@ export function mutateNativePendingAssignments(params: {
   assignment: CodexNativeSubagentPendingAssignment;
   consume: boolean;
   firstTurn?: CodexNativeSubagentPendingAssignment;
+  mode?: "complete";
+  recoverAdmission?: boolean;
   supersededBy?: CodexNativeSubagentPendingAssignment;
   retiredTurnId?: string;
   consumedSuccessor?: true;
@@ -316,13 +333,43 @@ export function mutateNativePendingAssignments(params: {
   }
   const assignments = mergeNativePendingAssignments(current?.inventory.assignments ?? []);
   const existing =
-    assignments.find((entry) => entry.runId === assignment.runId) ??
+    assignments.find((entry) => sameRunId(entry, assignment)) ??
     assignments.find(
       (entry) =>
         assignment.nativeTurnId !== undefined &&
         entry.childThreadId === assignment.childThreadId &&
         entry.nativeTurnId === assignment.nativeTurnId,
     );
+  const saved =
+    params.acknowledgements === undefined
+      ? undefined
+      : assignmentInventory(params.acknowledgements, { childThreadId: assignment.childThreadId });
+  const acknowledgements = saved?.inventory.assignments ?? [];
+  if (params.mode === "complete") {
+    const { submission, recordedCompletion } = assignment;
+    if (
+      params.consume ||
+      !submission ||
+      !recordedCompletion ||
+      acknowledgements.some((row) => matchesNativeAssignmentReceipt(row, submission))
+    ) {
+      return { applied: false };
+    }
+    if (
+      !existing
+        ? !params.recoverAdmission
+        : !isDeepStrictEqual(
+            {
+              ...existing,
+              submission: existing.submission ?? (params.recoverAdmission ? submission : undefined),
+              recordedCompletion: existing.recordedCompletion ?? recordedCompletion,
+            },
+            assignment,
+          )
+    ) {
+      return { applied: false };
+    }
+  }
   if (params.consume && !existing) {
     return { applied: false, absent: true };
   }
@@ -346,7 +393,7 @@ export function mutateNativePendingAssignments(params: {
       !first.nativeTurnId ||
       first.submission ||
       first.childThreadId !== assignment.childThreadId ||
-      first.runId !== codexNativeSubagentRunId(first.childThreadId, first.nativeTurnId) ||
+      !hasCanonicalRunId(first, first.nativeTurnId) ||
       !isDeepStrictEqual(existing, assignment) ||
       !assignments.some((row) => isDeepStrictEqual(row, first))
     ) {
@@ -354,11 +401,7 @@ export function mutateNativePendingAssignments(params: {
     }
     assignment = { ...assignment, nativeTurnId: first.nativeTurnId };
   }
-  const saved =
-    params.acknowledgements === undefined
-      ? undefined
-      : assignmentInventory(params.acknowledgements, { childThreadId: assignment.childThreadId });
-  const acknowledgements = saved?.inventory.assignments ?? [];
+
   const successor = params.supersededBy;
   if (
     successor &&
@@ -366,7 +409,7 @@ export function mutateNativePendingAssignments(params: {
       !params.retiredTurnId ||
       (assignment.nativeTurnId !== undefined && assignment.nativeTurnId !== params.retiredTurnId) ||
       !successor.nativeTurnId ||
-      assignment.runId === successor.runId ||
+      sameRunId(assignment, successor) ||
       assignment.childThreadId !== successor.childThreadId ||
       assignment.nativeParentThreadId !== successor.nativeParentThreadId ||
       !isDeepStrictEqual(assignment.owner, successor.owner) ||
@@ -376,7 +419,7 @@ export function mutateNativePendingAssignments(params: {
         ? !acknowledgements.some((entry) => isDeepStrictEqual(entry, successor)) ||
           assignments.some(
             (entry) =>
-              entry.runId === successor.runId ||
+              sameRunId(entry, successor) ||
               (entry.childThreadId === successor.childThreadId &&
                 entry.nativeTurnId === successor.nativeTurnId),
           )
@@ -415,7 +458,7 @@ export function mutateNativePendingAssignments(params: {
   }
   const retained = acknowledgements.filter(
     (ack) =>
-      !next.some((row) => row.runId === ack.runId || row.nativeTurnId === ack.nativeTurnId) &&
+      !next.some((row) => sameRunId(row, ack) || row.nativeTurnId === ack.nativeTurnId) &&
       next.some(
         (row) =>
           !row.recordedCompletion &&

@@ -390,6 +390,7 @@ it("starts Goal mode with the prose behind a leading /goal token as its objectiv
   );
   keydownComposer(container, "Enter");
 
+  await import("./components/chat-composer-goal-mode-view.tsx");
   await waitForSolid(() =>
     expect(container.querySelector(".agent-chat__goal-mode")).not.toBeNull(),
   );

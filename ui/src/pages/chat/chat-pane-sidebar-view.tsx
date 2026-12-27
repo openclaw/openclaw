@@ -203,7 +203,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
             callbacks={props.callbacks}
             narrow={props.narrow}
             sideFocusLocked={props.sideFocusLocked === true}
-            sideFocusManaged={props.sideFocusManaged === true}
             sideFocusOrigin={props.sideFocusOrigin}
             availableWidth={props.availableWidth}
             onPanelReady={props.onPanelReady}

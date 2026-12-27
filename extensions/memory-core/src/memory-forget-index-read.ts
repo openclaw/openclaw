@@ -117,7 +117,15 @@ export async function readMemoryForgetIndexInWorker(
     const removedSessionPaths = new Set(
       chunks.filter((chunk) => chunk.source === "sessions").map((chunk) => chunk.path),
     );
-    const sourcePaths = new Set([...params.removedPaths, ...removedSessionPaths]);
+    const indexOnlyPaths = new Set(changedPaths);
+    for (const path of request.changedPaths) {
+      indexOnlyPaths.delete(path);
+    }
+    const sourcePaths = new Set([
+      ...params.removedPaths,
+      ...removedSessionPaths,
+      ...indexOnlyPaths,
+    ]);
     const sources =
       sourcePaths.size > 0
         ? executeSqliteQuerySync(
@@ -129,6 +137,7 @@ export async function readMemoryForgetIndexInWorker(
           ).rows.filter(
             (source) =>
               params.removedPaths.has(source.path) ||
+              (source.source === "memory" && indexOnlyPaths.has(source.path)) ||
               (source.source === "sessions" && removedSessionPaths.has(source.path)),
           )
         : [];

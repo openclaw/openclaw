@@ -69,7 +69,7 @@ describe("readClawHubRecommendations", () => {
       { value: [{ ...plugin, loadOn: "visible" }], expected: [] },
       { value: [{ ...skill, loadOn: "interaction" }], expected: [] },
       { value: [{ ...plugin, official: "yes" }], expected: [] },
-      { value: [{ ...skill, official: false }], expected: [] },
+      { value: [{ ...skill, official: false }], expected: [{ ...skill, official: false }] },
       { value: [{ ...plugin, extra: true }], expected: [] },
       { value: [{ ...skill, skillRef: "@another/calendar" }], expected: [] },
     ];

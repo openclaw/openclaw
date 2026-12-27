@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { waitForAgentJob } from "./agent-job.js";
 
 const HARD_TIMEOUT_PHASES = ["preflight", "provider", "post_turn"] as const;
@@ -63,10 +64,7 @@ describe("waitForAgentJob timeout fallback", () => {
     vi.useFakeTimers();
   });
 
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  });
+  afterEach(clearAndRestoreTimers);
 
   it("includes a slow restored-completion read in the wait deadline", async () => {
     const seen = vi.fn();
@@ -129,6 +127,28 @@ describe("waitForAgentJob timeout fallback", () => {
     await expect(waitForAgentJob({ runId, timeoutMs: 0 })).resolves.toMatchObject(terminalTimeout);
     await expect(waitPromise).resolves.toMatchObject(terminalTimeout);
   });
+
+  it.each([undefined, "the agent made no progress, so OpenClaw stopped it"])(
+    "reports a stopped run as aborted with reason %s",
+    async (error) => {
+      const runId = `run-stopped-${runSequence++}`;
+      const waitPromise = waitForAgentJob({ runId, timeoutMs: 1_000 });
+      emitLifecycle(runId, { phase: "start", startedAt: 1_000 });
+      emitLifecycle(runId, {
+        phase: "end",
+        startedAt: 1_000,
+        endedAt: 1_100,
+        aborted: true,
+        stopReason: "aborted",
+        ...(error ? { error } : {}),
+      });
+      await expect(waitPromise).resolves.toMatchObject({
+        status: "error",
+        stopReason: "aborted",
+        error: error ?? "agent run aborted",
+      });
+    },
+  );
 
   it("keeps retryable lifecycle failures pending for the full retry grace", async () => {
     const runId = `run-timeout-fallback-retryable-${runSequence++}`;

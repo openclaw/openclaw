@@ -5,12 +5,11 @@ import type { Command } from "commander";
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ApprovalScope } from "../infra/approval-scope.js";
-import type { InternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import type {
   DiagnosticEventPrivateData,
   DiagnosticEventInput,
   DiagnosticEventMetadata,
-  DiagnosticEventPayload,
+  PublicDiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import type { DiagnosticTracePropagationBridge as DiagnosticTracePropagationBridgeContract } from "../infra/diagnostic-trace-propagation.js";
 import type { SecurityAuditFinding } from "../security/audit.types.js";
@@ -49,12 +48,14 @@ export type OpenClawPluginHttpRouteUpgradeHandler = (
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
+  onAccepted?: () => void,
 ) => Promise<boolean | void> | boolean | void;
 
 export type OpenClawPluginHttpRouteParams = {
   path: string;
   handler: OpenClawPluginHttpRouteHandler;
   handleUpgrade?: OpenClawPluginHttpRouteUpgradeHandler;
+  reportsUpgradeAcceptance?: boolean;
   auth: OpenClawPluginHttpRouteAuth;
   match?: OpenClawPluginHttpRouteMatch;
   gatewayRuntimeScopeSurface?: OpenClawPluginGatewayRuntimeScopeSurface;
@@ -393,18 +394,10 @@ export type OpenClawPluginServiceContext = {
       ) => void,
     ) => () => void;
     emit: (event: DiagnosticEventInput, privateData?: DiagnosticEventPrivateData) => void;
-    onEvent: (
-      listener: (
-        event: DiagnosticEventPayload,
-        metadata: DiagnosticEventMetadata,
-        privateData: DiagnosticEventPrivateData,
-      ) => void,
-      filter?: InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]>,
-      options?: { includePrivateData?: boolean },
-    ) => () => void;
+    onEvent: typeof import("../infra/diagnostic-events.js").registerDiagnosticExporterListener;
     registerTracePropagationBridge?: (
       bridge: DiagnosticTracePropagationBridgeContract<
-        DiagnosticEventPayload,
+        PublicDiagnosticEventPayload,
         DiagnosticEventMetadata
       >,
     ) => () => void;

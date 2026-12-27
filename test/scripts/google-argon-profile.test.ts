@@ -1,9 +1,12 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { assert, beforeAll, expect, it, vi } from "vitest";
 import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
@@ -11,6 +14,7 @@ import {
   registerProviderPlugins,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const profileId = "openclaw/google-gemini-4-argon";
@@ -106,15 +110,13 @@ it("preserves Google's decline, stale candidate and catalog precedence paths", (
     [{ params: { canonicalModelId: "other-model" } }, "medium"],
     [{ reasoning: false }, "off"],
     [{ reasoning: undefined }, "off"],
-    [{ thinkingLevelMap: { medium: null } }, "adaptive"],
+    [{ thinkingLevelMap: { medium: null } }, "low"],
     [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
   ] as const) {
     const catalogResolver = () => ({ ...model, ...change });
-    expect(resolveThinkingSelection({ ...input, catalogResolver })).toEqual({
-      requestedLevel: level,
-      level,
-      supported: true,
-    });
+    expect(resolveThinkingSelection({ ...input, catalogResolver })).toEqual(
+      expectedThinking(level, level, true),
+    );
   }
 });
 
@@ -160,14 +162,16 @@ it.each(["google-interactions", "google-generative-ai"] as const)(
       const thinkingLevel = selected.level;
       assert(thinkingLevel === expected);
       expect(
-        resolveInitialThinkLevel({
-          ...route,
-          config,
-          requested,
-          model: normalized,
-          agentRuntime: query.agentRuntime,
-          preparedModelProfile: query.preparedModelProfile,
-        }),
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            ...route,
+            config,
+            requested,
+            model: normalized,
+            agentRuntime: query.agentRuntime,
+            preparedModelProfile: query.preparedModelProfile,
+          }),
+        ),
       ).toBe(thinkingLevel);
       const wrapped = google.wrapStreamFn?.({
         ...route,
@@ -256,11 +260,9 @@ it.each([
       };
       // Keep the original Google preparation here to exercise candidate rejection.
       const input = { ...query, provider, model: modelId, cfg: {} };
-      expect(resolveThinkingSelection({ ...input, catalog: [model] })).toStrictEqual({
-        requestedLevel: "medium",
-        level: "medium",
-        supported: true,
-      });
+      expect(resolveThinkingSelection({ ...input, catalog: [model] })).toStrictEqual(
+        expectedThinking("medium", "medium", true),
+      );
       const listed = {
         ...model,
         compat: { ...model.compat, defaultThinkingLevel: "low" as const },

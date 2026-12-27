@@ -74,6 +74,18 @@ it("scans production code from bundled dependencies", () => {
   expectUnsafe({ "node_modules/dependency/index.js": SPAWN_SOURCE });
 });
 
+it.each([
+  [
+    "@openclaw/diffs",
+    "node_modules/playwright-core/lib/vite/traceViewer/assets/workbench-B9SN2Xrl.js",
+  ],
+  ["@openclaw/llama-cpp-provider", "dist/.setup/direct-io-default-Dnz5juhs.mjs"],
+])("rejects changed reviewed bytes in %s even without a critical finding", (name, path) => {
+  expect(() => scan({ [path]: "export {};" }, name)).toThrow(
+    "reviewed npm artifact content changed",
+  );
+});
+
 it("scans extensionless and directories.bin executables", () => {
   for (const [path, manifest] of [
     ["payload", {}],

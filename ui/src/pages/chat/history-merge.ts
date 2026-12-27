@@ -29,6 +29,8 @@ import {
 import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+  uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
@@ -110,13 +112,19 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   const sessionKey = scope.sessionKey ?? owner.sessionKey;
   const client = owner.client;
   const handoff = submissions.readInitial(sessionKey, client ?? null, scope.sessionId);
-  const key = chatOutboxDeliveryKey(owner, {
-    sessionKey,
-    agentId: scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
-  });
+  // Custody uses stored addresses; the entry's live target is checked below.
+  const key = chatOutboxDeliveryKey(
+    owner,
+    resolveStoredUiConversationIdentity(
+      owner,
+      sessionKey,
+      scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
+    ),
+  );
   const deliveredInScope = (runId: string) => {
     const entry = submissions.readDelivered(key + runId, client ?? owner);
     return entry?.kind === "delivered" &&
+      uiConversationMatches(owner, sessionKey, entry.sessionKey, entry.agentId, scope.agentId) &&
       (!entry.sessionId || !scope.sessionId || entry.sessionId === scope.sessionId)
       ? entry
       : undefined;
@@ -450,6 +458,41 @@ export function getChatSessionProjection(
     publishChatSessionProjection(owner, scopedProjection);
   }
   return scopedProjection;
+}
+
+export function advanceProjectedInputLeaf(
+  owner: ChatSessionProjectionOwner,
+  entryId: string,
+  inputIndex = owner.chatMessages.length - 1,
+): boolean {
+  const current = chatSessionProjections.get(owner);
+  const projection = current?.projection;
+  const input = projection?.entries[inputIndex];
+  if (
+    !current ||
+    !projection ||
+    input?.pending ||
+    input?.identity?.id !== entryId ||
+    !input.identity.sequence ||
+    input.message !== owner.chatMessages[inputIndex]
+  ) {
+    return false;
+  }
+  const leaf = owner.chatDisplayedLeafEntryId;
+  const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
+  const followsLeaf =
+    leaf === null
+      ? input.identity.sequence === 1
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.identity.sequence - 1);
+  if (!followsLeaf) {
+    return false;
+  }
+  current.projection = {
+    ...projection,
+    scope: { ...projection.scope, activeLeafEntryId: entryId },
+  };
+  owner.chatDisplayedLeafEntryId = entryId;
+  return true;
 }
 
 export function getChatRunProjection(owner: object, runId: string) {

@@ -30,11 +30,12 @@
   at most one Blacksmith security registration when optional hosted admission is
   closed, none when admitted. Normal Blacksmith runs retain their existing
   control registrations within the reserved non-Node inventory.
-- Repository checks and Node rows start independently after preflight. Keep
+- Baseline ratchets and Node rows start independently after preflight. Keep
   the standalone job and exact merge-parent/base checks. The final gate
   requires the selected checks to pass. Same-repository hybrid first attempts
-  use `blacksmith-2vcpu-ubuntu-2404` for repository checks. Preserve the hosted
-  fallbacks and deadline.
+  use the 16-GB `blacksmith-4vcpu-ubuntu-2404` tier for baseline ratchets
+  after the ratchet job exhausted the 8-GB tier. Preserve Boat
+  allocation, hosted fallbacks, and the deadline.
 - The existing `check-plan` prerequisite uses the 16-class for shared compiler
   snapshot memory on canonical automatic first attempts with an unset,
   `blacksmith`, or `hybrid` backend, excluding fork PRs. Same-repository hybrid
@@ -46,8 +47,8 @@
   restore-only PR caches, and same-repository cache trust. The GitHub override,
   retries, ordinary manual and frozen targets, RunsOn planners, and noncanonical
   contexts retain hosted planning. Admitted qualification dispatches keep their
-  existing routes. Fork repository checks stay hosted. See
-  `docs/ci/runners.md` for the current routing and `docs/ci/routing-costs.md`
+  existing routes. Fork standalone ratchets stay hosted. See
+  `contributing/ci/runners.md` for the current routing and `contributing/ci/routing-costs.md`
   for measured latency and cost; older 4-class planner estimates no longer apply.
 - Optional compiler/check offloads reject observed hosted assignment waits at
   sixty seconds; the former three-minute cutoff exceeded the latency objective.
@@ -105,7 +106,7 @@
   measured requested 8/16/32 labels delivering 2/4/8 CPUs respectively. Treat
   larger requests as a measured capacity workaround, never as worker counts.
   Keep existing routing, fanout, and resource-based worker limits; reassess
-  sizing after provider allocation changes. See `docs/ci.md` for the full table.
+  sizing after provider allocation changes. See `contributing/ci.md` for the full table.
 - CodeQL Critical Quality on `ubuntu-24.04` with no `blacksmith-` labels.
 - Where repository variables are available, `OPENCLAW_CI_RUNNER_BACKEND=github`
   routes configurable `ci.yml` jobs to their existing GitHub-hosted fallback

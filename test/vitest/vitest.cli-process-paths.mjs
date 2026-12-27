@@ -1,9 +1,5 @@
 export const cliProcessTestFiles = [
   "src/agents/agent-command-local.test.ts",
-  "src/worker/native-worker.integration.test.ts",
-  "src/worker/native-worker.bundle.integration.test.ts",
-  "src/worker/worker-launch.perf.test.ts",
-  "src/worker/worker-turn-handoff.perf.test.ts",
   "src/cli/directory-cli.test.ts",
   "src/cli/update-cli/update-command-candidate-exit.test.ts",
   "src/cli/update-cli/update-command-candidate-authority.process.test.ts",
@@ -37,6 +33,7 @@ export const cliProcessTestFiles = [
   "src/cli/message-plugin-cleanup.process.test.ts",
   "src/cli/hooks-cli.process.test.ts",
   "src/cli/plugins-authoring.process.test.ts",
+  "src/cli/plugins-install-interrupt.process.test.ts",
   "src/cli/mcp-cli.import-boundary.test.ts",
   "src/cli/gateway-cli/run-loop.direct-stop-active-work.process.test.ts",
   "src/cli/gateway-cli/run-loop.restart-liveness.process.test.ts",

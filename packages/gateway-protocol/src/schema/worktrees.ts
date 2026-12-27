@@ -153,6 +153,16 @@ export const WorktreesGcParamsSchema = closedObject({
   jobId: Type.Optional(NonEmptyString),
   retryDeferred: Type.Optional(Type.Boolean()),
 });
+const FailureCount = Type.Optional(Type.Integer({ minimum: 1 }));
+const WorktreeGcFailureCounts = {
+  idle: FailureCount,
+  templates: FailureCount,
+  limits: FailureCount,
+  size: FailureCount,
+  orphans: FailureCount,
+  snapshots: FailureCount,
+  "git-maintenance": FailureCount,
+};
 export const WorktreesGcResultSchema = closedObject({
   jobId: Type.Optional(NonEmptyString),
   state: Type.Optional(Type.String({ enum: ["queued", "running", "completed", "failed"] })),
@@ -200,9 +210,7 @@ export const WorktreesGcResultSchema = closedObject({
     Type.Array(
       closedObject({
         id: Type.Optional(NonEmptyString),
-        stage: Type.String({
-          enum: ["idle", "templates", "limits", "size", "orphans", "snapshots", "git-maintenance"],
-        }),
+        stage: Type.String({ enum: Object.keys(WorktreeGcFailureCounts) }),
         outcome: Type.String({ enum: ["failed", "deferred", "retired"] }),
         reason: Type.String(),
       }),
@@ -212,6 +220,7 @@ export const WorktreesGcResultSchema = closedObject({
   eligibleCount: Type.Optional(Type.Integer({ minimum: 0 })),
   deferredCount: Type.Optional(Type.Integer({ minimum: 0 })),
   failedCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  failuresByStage: Type.Optional(closedObject(WorktreeGcFailureCounts)),
   protectedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   protectionReasons: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 0 }))),
   limitsSatisfied: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),

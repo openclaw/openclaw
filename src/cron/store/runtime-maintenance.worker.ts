@@ -194,7 +194,10 @@ export function recordCronFailureAlertOutcomeInWorker(
       }
       const ownsCycle =
         job !== undefined &&
-        job.state.lastRunAtMs === input.runAtMs &&
+        (job.state.lastRunAtMs === input.runAtMs ||
+          (job.state.lastRunStatus === "skipped" &&
+            input.notificationId !== undefined &&
+            input.alertAtMs !== undefined)) &&
         job.state.lastFailureAlertAtMs === input.alertAtMs &&
         job.state.lastFailureNotificationId === input.notificationId &&
         job.state.lastFailureNotificationDeliveryStatus === "unknown";

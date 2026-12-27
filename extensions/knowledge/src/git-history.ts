@@ -7,6 +7,7 @@ import { PublicationFiles } from "./publication-files.js";
 
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
+export const EXTERNAL_OBSERVATION = "external observation";
 export type GitChange = { path: string; raw: string | null; fileHash?: string };
 export type GitBatch = {
   token: string;
@@ -21,7 +22,7 @@ type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
 
 export function assertGitContentPath(file: string) {
   if (
-    !/^(private|conversations\/[^/]+|spaces\/[a-f0-9]{64})\//.test(file) ||
+    !/^(private|conversations\/[^/]+)\//.test(file) ||
     file
       .split("/")
       .some(

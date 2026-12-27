@@ -95,13 +95,6 @@ export const WorkerAdmissionDeadlineResultSchema = workerProtocolObject({
     .min(1)
     .refine((value) => Buffer.byteLength(value, "utf8") <= 4_096 && !/[\r\n\0]/u.test(value)),
 });
-export type WorkerAdmissionDeadlineResult = z.infer<typeof WorkerAdmissionDeadlineResultSchema>;
-
-export function parseWorkerAdmissionDeadlineResult(
-  value: unknown,
-): WorkerAdmissionDeadlineResult | undefined {
-  return WorkerAdmissionDeadlineResultSchema.safeParse(value).data;
-}
 
 export class WorkerFencedError extends Error {
   constructor(readonly reason: WorkerProtocolCloseReason) {

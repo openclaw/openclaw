@@ -1528,7 +1528,9 @@ describe("handleFeishuMessage command authorization", () => {
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
     expect(dispatchReply.mock.calls[0]![0]).toMatchObject({
       ctx: {
-        RawBody: "supplied transcript",
+        RawBody: "",
+        CommandBody: "supplied transcript",
+        Transcript: "supplied transcript",
         media: [{ path, kind: "audio", transcribed: true }],
       },
     });
@@ -1779,7 +1781,7 @@ describe("handleFeishuMessage command authorization", () => {
   );
 
   it.each([
-    [false, "msg-native-topic-first", "ou-topic-init", "omt_native_topic", "group_topic"],
+    [false, "om_native_topic_first", "ou-topic-init", "omt_native_topic", "group_topic"],
     [
       true,
       "om_reacted_deleted_group_topic_sender",
@@ -1815,6 +1817,11 @@ describe("handleFeishuMessage command authorization", () => {
         id: `oc-group:topic:${threadId}${synthetic ? `:sender:${senderOpenId}` : ""}`,
       };
       expectResolvedRouteCall(0, peer);
+      expect(inboundContext().MessageThreadId).toBe(messageId);
+      expect(
+        vi.mocked(botRuntime.channel.session.recordInboundSession).mock.calls.at(-1)?.[0]
+          .updateLastRoute,
+      ).toMatchObject({ to: "chat:oc-group", threadId: messageId });
       if (!synthetic) {
         await receiveConfigured(
           {
@@ -1843,6 +1850,7 @@ describe("handleFeishuMessage command authorization", () => {
       { groupSessionScope: "group" },
     );
 
+    expect(inboundContext().MessageThreadId).toBeUndefined();
     const dispatcherOptions = createReplyDispatcher.mock.calls[0]![0];
     expect(dispatcherOptions).toMatchObject({
       replyToMessageId: "om_quote_reply",
@@ -2020,7 +2028,7 @@ describe("handleFeishuMessage command authorization", () => {
         const context = inboundContext();
         expect(context).toMatchObject({
           BodyForAgent: `[message_id: ${messageId}]\nou-audio-dedup: voice transcript`,
-          RawBody: "voice transcript",
+          RawBody: "",
           CommandBody: "voice transcript",
           Transcript: "voice transcript",
           MediaPaths: ["/tmp/inbound-voice.ogg"],

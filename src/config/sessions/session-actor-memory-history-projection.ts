@@ -47,6 +47,7 @@ import {
   parseRawTranscriptCursor,
 } from "./session-transcript-raw-cursor.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
+import { readInheritedThrough } from "./transcript-header.js";
 import { readRecentTranscriptConversationText } from "./transcript-recent-text.js";
 
 export type SessionActorMemoryHistoryScope = {
@@ -135,16 +136,20 @@ export function readSessionActorMemoryProjection(
   const displaySource = generation
     ? createTranscriptDisplaySource(["memory", scope.path, scope.agentId, sessionId, generation])
     : undefined;
+  const entrySeq = (id: string) => {
+    const node = tree.byId.get(id);
+    return node ? window.events[node.index]?.rawSeq : undefined;
+  };
+  const [through] = readInheritedThrough(window.events[0]?.event);
+  const inheritedThrough = through ? entrySeq(through) : undefined;
   const position = (row: { event: unknown; rawSeq: number }) =>
     displaySource
       ? createTranscriptDisplayPositionFromActivity(
           displaySource,
           row.rawSeq,
           readNestedToolActivity(isRecord(row.event) ? row.event.message : undefined)?.details,
-          (id) => {
-            const node = tree.byId.get(id);
-            return node ? window.events[node.index]?.rawSeq : undefined;
-          },
+          entrySeq,
+          inheritedThrough,
         )
       : undefined;
   const message = (

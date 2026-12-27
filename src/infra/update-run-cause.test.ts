@@ -32,6 +32,33 @@ it.each<{
   cause: string;
 }>([
   {
+    label: "unwritable prefix",
+    result: { status: "failed", reason: "prefix-not-writable" },
+    cause: "permission-denied",
+  },
+  {
+    label: "insufficient install space",
+    result: { status: "failed", reason: "insufficient-install-space" },
+    cause: "disk-full",
+  },
+  {
+    label: "Node compatibility check",
+    result: { status: "failed", reason: "node-engine-mismatch" },
+    cause: "node-unsupported",
+  },
+  {
+    label: "failed service start without a rollback",
+    steps: [
+      {
+        step: "verify",
+        status: "failed",
+        failureFacts: [{ check: "gateway", code: "service-not-running" }],
+      },
+    ],
+    result: { status: "failed", reason: "state-migrated-no-rollback" },
+    cause: "service-failed",
+  },
+  {
     label: "success",
     result: { status: "succeeded" },
     cause: "none",

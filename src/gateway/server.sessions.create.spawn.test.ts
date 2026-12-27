@@ -537,6 +537,7 @@ test("sessions.create commits no child after its worker turn closes", async () =
     agentId: "main",
     sessionId: "worker-source-session",
     sessionKey: "agent:main:dashboard:worker-source",
+    executionMode: "worker-turn",
   });
   seedAttachedPlacementEnvironment(database, {
     environmentId: "worker-environment",

@@ -596,11 +596,14 @@ export function ApplicationShell(props: {
           prop:custodianSuppressed={view().activeRoute === "custodian"}
           prop:firstUse={view().firstUse}
           prop:pageSessionKey={(props.host.shellRevision(), props.host.activeSessionKey)}
-          prop:getPrimaryChatPane={view().callbacks.getPrimaryChatPane}
+          prop:onNavigate={props.host.shellNavigation.navigate}
+          prop:onSheetOpen={props.host.openAssistantSheet}
           prop:pageAgentId={view().selectedAgentId}
           prop:pageRouteId={view().activeRoute}
           prop:pageRouteFailed={
-            (props.host.shellRevision(), props.host.routeState.routeFailed === true)
+            (props.host.shellRevision(),
+            props.host.routeState.routeFailed === true ||
+              props.host.routeState.renderedSessionKey === null)
           }
           prop:minimizeRequestId={
             (props.host.shellRevision(), props.host.custodianMinimizeRequestId)
@@ -625,20 +628,25 @@ export function ApplicationShell(props: {
               errors: view().overlaySnapshot.approvalErrors,
               nodeNames: view().overlaySnapshot.approvalNodeNames,
               sessions: sessionRows().read(),
+              describeSourceSession: (key) =>
+                view()
+                  .context.sessions.describe({ key, includeDerivedTitles: true })
+                  .then(({ session }) => session),
               currentSessionKey: view().sessionRoute ? props.host.activeSessionKey : undefined,
               onDecision: (
                 approvalId: string,
                 decision: Parameters<
                   NonNullable<ShellViewHost["context"]>["overlays"]["decideApproval"]
                 >[0],
-                note?: string,
-              ) => view().context.overlays.decideApproval(decision, approvalId, undefined, note),
+              ) => view().context.overlays.decideApproval(decision, approvalId),
             }}
           />
         </ShellRequestedComponent>
         <DevicePairSetup
           props={{
             open: view().overlaySnapshot.devicePairSetupOpen,
+            disconnected: !view().gatewayConnected,
+            sshConfig: view().activeRoute === "devices" ? view().context.runtimeConfig : undefined,
             lifecycle: view().overlaySnapshot.devicePairSetupLifecycle,
             nowMs: view().nowMs,
             pendingCount: view().overlaySnapshot.devicePairPendingCount,

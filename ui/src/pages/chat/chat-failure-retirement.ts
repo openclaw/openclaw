@@ -4,20 +4,20 @@ import {
   type RunFailureNotice,
 } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatQueueItem, ChatRunError } from "../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import {
   readRetiredOutboxFailureRuns,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import {
   chatFailureEvidenceForScope,
   ensureChatFailureEvidence,
   forgetEmptyChatFailureEvidence,
 } from "./chat-failure-evidence.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
-import { chatFailureRunId, type ChatRunError } from "./run-lifecycle.ts";
+import { chatFailureRunId } from "./run-lifecycle.ts";
 
 type FailureRetirementInput = {
   historyState?: ChatComposerScope;
@@ -35,7 +35,7 @@ export function projectChatFailureRetirements(
   queue: readonly ChatQueueItem[],
 ) {
   const state = props.historyState;
-  const scope = state && resolveUiConversationIdentity(state, props.sessionKey);
+  const scope = state && resolveStoredUiConversationIdentity(state, props.sessionKey);
   let evidence = state && scope ? chatFailureEvidenceForScope(state, scope) : undefined;
   const stored = state && scope ? readRetiredOutboxFailureRuns(state, scope) : [];
   const inline = new Set<string>();

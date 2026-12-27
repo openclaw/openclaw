@@ -3,17 +3,14 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { parseAgentSessionKeyParts, type ParsedAgentSessionKey } from "./session-key.js";
+import {
+  matrixDmThreadEventId,
+  parseAgentSessionKeyParts,
+  type ParsedAgentSessionKey,
+} from "./session-key.js";
 
 const SIGNAL_GROUP_ID_PATTERN = /(^|:)signal:group:([^:]+)/gi;
 const MATRIX_ROOM_KEY_PATTERN = /^(?:(?:agent:[^:]*:)+:*)?matrix:(?:channel|group):/i;
-const MATRIX_DM_THREAD_KEY_PATTERN =
-  /^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:(\$.+)$/i;
-
-export function matrixDmThreadEventId(sessionKey: string): string | undefined {
-  return MATRIX_DM_THREAD_KEY_PATTERN.exec(sessionKey)?.[1];
-}
-
 function casePreservingPeerSpan(
   channel: string | undefined | null,
   peerKind: string | undefined | null,

@@ -1,5 +1,9 @@
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
-import { resolveMissingRequestedScope, roleScopesAllow } from "../shared/operator-scope-compat.js";
+import {
+  intersectOperatorScopes,
+  resolveMissingRequestedScope,
+  roleScopesAllow,
+} from "../shared/operator-scope-compat.js";
 import type {
   PairedDeviceTokenIdentity,
   RotateDeviceTokenResult,
@@ -88,6 +92,28 @@ export function ensureDeviceTokenInWorker(params: {
     const reusable = reusablePairedDeviceToken(device, params);
     if (reusable) {
       return { value: reusable };
+    }
+    if (existing?.person && params.person?.authPolicy.authMethod === "trusted-proxy") {
+      const { generation, authMethod, grantGeneration } = params.person.authPolicy;
+      const renewed: DeviceAuthToken = {
+        ...existing,
+        issuer: params.issuer,
+        person: {
+          ...existing.person,
+          authPolicy: {
+            ...existing.person.authPolicy,
+            generation,
+            ...(existing.person.authPolicy.authMethod === "bootstrap-token" && {
+              authMethod,
+              grantGeneration,
+            }),
+          },
+        },
+      };
+      tokens[role] = renewed;
+      if (reusablePairedDeviceToken({ ...device, tokens }, params)) {
+        return { value: renewed, patch: { tokens } };
+      }
     }
     const now = params.nowMs;
     const next = createDeviceAuthToken({
@@ -181,7 +207,13 @@ export function rotateDeviceTokenInWorker(
   const next = createDeviceAuthToken({
     role,
     scopes: requestedScopes,
-    person: existing?.person,
+    person:
+      existing?.person?.authPolicy.verifiedIdentity && params.scopes
+        ? {
+            ...existing.person,
+            deviceScopes: intersectOperatorScopes(existing.person.deviceScopes, requestedScopes),
+          }
+        : existing?.person,
     existing,
     preserveExistingIssuer: true,
     now,

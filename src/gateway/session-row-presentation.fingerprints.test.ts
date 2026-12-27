@@ -1,5 +1,7 @@
 import { hash } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   persistSessionTranscriptTurn,
   updateSessionEntry,
@@ -12,14 +14,16 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
+import { registerActiveRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
 import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { ConnectionSessionRows } from "./session-ancestor-references.js";
 import { withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
+import { createSessionGoalFixture } from "./session-goal.test-support.js";
 import * as deltaFields from "./session-row-delta-fields.js";
 import { createSessionRowEventPeer } from "./session-row-event.test-support.js";
-import { freezeSessionRow } from "./session-row-identity.js";
+import { definedSessionRowFields, freezeSessionRow } from "./session-row-identity.js";
 import {
   prepareSessionRowPublication,
   shareSidebarSessionRows,
@@ -116,6 +120,146 @@ it("prepares one display clock per event and reuses unchanged rows across stream
         }
       }
     } finally {
+      detach();
+      await connection.mentionInbox.dispose();
+    }
+  });
+});
+
+it("stops compact goal reads at the first owed child without invalidating the full count", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const query = { key: "agent:main:compact-goal", agentId: "main" };
+    seedRow(query, {
+      sessionId: "compact-goal",
+      updatedAt: Date.now(),
+      goal: createSessionGoalFixture("goal", "Finish"),
+    });
+    using projection = await createTestProjection({ cfg: rolePolicyConfig(), modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const record = projection.describe(query)!;
+    const children = ["a", "b", "c"].map((runId) =>
+      createSubagentRunRecord({
+        runId,
+        childAgentId: "main",
+        childSessionKey: "agent:main:subagent:" + runId,
+        requesterSessionKey: query.key,
+        requesterStorePath: record.storeTarget.storePath,
+        completionRequesterSessionId: record.entry.sessionId,
+        completionRequesterLifecycleRevision: record.entry.lifecycleRevision,
+        expectsCompletionMessage: true,
+        startedAt: Date.now(),
+      }),
+    );
+    children.forEach((child) => subagentRuns.set(child.runId, child));
+    try {
+      const presentation = prepareSessionRowPublication(
+        projection,
+        Date.now(),
+      )(undefined).getPresentation();
+      const full = presentation.present(record);
+      expect(full).toMatchObject({ goalRunState: "waiting", goalWaitingChildren: 3 });
+      using visited = vi.spyOn(subagentRuns, "isCompletionAuthorityRetired");
+      for (const rowMode of ["sidebar", "dashboard", "compact"] as const) {
+        visited.mockClear();
+        const compact = presentation.present(record, { rowMode });
+        expect.soft(visited, rowMode).toHaveBeenCalledOnce();
+        expect(compact?.goalWaitingChildren).toBeUndefined();
+        expect(presentation.present(record)).toBe(full);
+      }
+      subagentRuns.retireCompletionAuthority(children[0]!);
+      expect(presentation.present(record)).toMatchObject({
+        goalRunState: "waiting",
+        goalWaitingChildren: 2,
+      });
+    } finally {
+      children.forEach((child) => subagentRuns.delete(child.runId));
+    }
+  });
+});
+
+it("counts distinct owed children on reads and live publications through settlement", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = rolePolicyConfig();
+    const query = { key: "agent:main:goal-wait", agentId: "main" };
+    seedRow(query, {
+      sessionId: "goal-session",
+      updatedAt: Date.now(),
+      visibility: "shared",
+      goal: createSessionGoalFixture("goal", "Finish"),
+    });
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const record = projection.describe(query)!;
+    const children = ["a-old", "a-new", "b", "c", "unrelated"].map((runId) =>
+      createSubagentRunRecord({
+        runId,
+        childAgentId: "main",
+        childSessionKey: "agent:main:subagent:" + runId.split("-")[0],
+        requesterSessionKey: query.key,
+        requesterStorePath: record.storeTarget.storePath,
+        completionRequesterSessionId: record.entry.sessionId,
+        completionRequesterLifecycleRevision: record.entry.lifecycleRevision,
+        expectsCompletionMessage: true,
+        collect: runId === "unrelated",
+        startedAt: Date.now(),
+        endedAt: runId === "a-old" ? Date.now() : undefined,
+      }),
+    );
+    const connection = createGatewayConnectionState({
+      scheduler: createTestGatewayScheduler(),
+      bootId: "goal-count",
+      cfg,
+    });
+    const peer = createSessionRowEventPeer(
+      ensureProfileForEmail("goal-count@example.test"),
+      "goal-count",
+      Date.now(),
+    );
+    connection.clients.add(peer.client);
+    connection.sessionMessageSubscribers.subscribe(peer.client.connId, query.key);
+    const detach = connection.attachSessionRowProjection(projection);
+    const row = () =>
+      prepareSessionRowPublication(
+        projection,
+        Date.now(),
+      )(undefined)
+        .getPresentation()
+        .present(record)!;
+    children.forEach((child) => subagentRuns.set(child.runId, child));
+    try {
+      const before = row();
+      expect(before).toMatchObject({ goalRunState: "waiting", goalWaitingChildren: 3 });
+      for (const [retired, count] of [
+        [2, 2],
+        [1, 2],
+        [0, 1],
+        [3, 0],
+      ] as const) {
+        subagentRuns.retireCompletionAuthority(children[retired]!);
+        await withPreparedEventRow(projection, query, (read, ancestors) => {
+          connection.broadcast(
+            "sessions.changed",
+            { sessionKey: query.key, agentId: query.agentId, reason: "runtime" },
+            {
+              prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                ancestors,
+              }),
+            },
+          );
+        });
+        const expected = {
+          goalRunState: count ? "waiting" : "idle",
+          goalWaitingChildren: count || undefined,
+        };
+        expect(row().goalRunState).toBe(expected.goalRunState);
+        expect(row().goalWaitingChildren).toBe(expected.goalWaitingChildren);
+        const session = JSON.parse(peer.send.mock.lastCall![0]).payload.session;
+        expect(session.goalRunState).toBe(expected.goalRunState);
+        expect(session.goalWaitingChildren).toBe(expected.goalWaitingChildren);
+      }
+      expect(before.goalWaitingChildren).toBe(3);
+    } finally {
+      children.forEach((child) => subagentRuns.delete(child.runId));
       detach();
       await connection.mentionInbox.dispose();
     }
@@ -545,3 +689,162 @@ it.each(["keyed", "alias"])(
     });
   },
 );
+
+it("reuses executionAncestors across broadcasts at the same key and invalidates across active candidates, selection revision, and subagent revision", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    const parentA = "agent:main:dashboard:parent-a";
+    const midA = "agent:main:subagent:mid-a";
+    const childA = "agent:main:subagent:child-a";
+    const parentB = "agent:main:dashboard:parent-b";
+    const midB = "agent:main:subagent:mid-b";
+    const idleB = "agent:main:subagent:idle-b";
+    const childB = "agent:main:subagent:child-b";
+    const parentC = "agent:main:dashboard:parent-c";
+    const idleC = "agent:main:subagent:idle-c";
+    for (const [key, spawnedBy] of [
+      [parentA, undefined],
+      [midA, parentA],
+      [childA, midA],
+      [parentB, undefined],
+      [midB, parentB],
+      [idleB, parentB],
+      [childB, midB],
+      [parentC, undefined],
+      [idleC, parentC],
+    ] as const) {
+      seedRow(key, {
+        sessionId: `${key}-id`,
+        updatedAt: 1,
+        ...(spawnedBy ? { spawnedBy } : {}),
+      });
+    }
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const describeParent = (key: string) => projection.describe({ key, agentId: "main" })!;
+    const selectEntries = vi.spyOn(projection, "selectEntries");
+    const presentOnce = (key: string) => {
+      const publication = prepareSessionRowPublication(projection, Date.now());
+      const projectRun = createVisibleActiveSessionRunProjector(
+        projection.state.rowContext.projectedAgentRuns,
+      );
+      return publication(undefined, projectRun).getPresentation().present(describeParent(key));
+    };
+    const candidateScans = () =>
+      selectEntries.mock.calls.filter(([query]) =>
+        Boolean((query as { candidateSessionIdsOrKeys?: unknown })?.candidateSessionIdsOrKeys),
+      ).length;
+    const request = await registerActiveRpcSourceForTest(
+      "exec-anc-request",
+      {},
+      {
+        sessionKey: childB,
+        sessionId: `${childB}-id`,
+        agentId: "main",
+        storeScope: describeParent(childB).storeTarget.storePath,
+      },
+    );
+    await projection.ensureMaterialized();
+    presentOnce(parentB);
+    using projected = vi.spyOn(childDisplay, "projectSessionChildContribution");
+    expect(presentOnce(parentB)?.hasActiveSubagentRun).toBe(true);
+    expect(projected.mock.calls.map(([link]) => link.key)).not.toContain(idleB);
+    request.release();
+
+    const subagentRunId = "exec-anc-subagent-link";
+
+    try {
+      registerAgentRunContext("exec-anc-a", {
+        sessionKey: childA,
+        sessionId: `${childA}-id`,
+        agentId: "main",
+        projectSessionActive: true,
+      });
+      await projection.ensureMaterialized();
+      selectEntries.mockClear();
+
+      // Same-key repeats across parentA (active grandchild childA) and parentB (idle) compute once.
+      expect(presentOnce(parentA)?.hasActiveSubagentRun).toBe(true);
+      expect(presentOnce(parentB)?.hasActiveSubagentRun).not.toBe(true);
+      expect(presentOnce(parentA)?.hasActiveSubagentRun).toBe(true);
+      expect(presentOnce(parentB)?.hasActiveSubagentRun).not.toBe(true);
+      expect(candidateScans()).toBe(1);
+
+      // 1. Interleaved active candidate set change: childA -> childB.
+      clearAgentRunContext("exec-anc-a");
+      registerAgentRunContext("exec-anc-b", {
+        sessionKey: childB,
+        sessionId: `${childB}-id`,
+        agentId: "main",
+        projectSessionActive: true,
+      });
+      await projection.ensureMaterialized();
+      expect(presentOnce(parentB)?.hasActiveSubagentRun).toBe(true);
+      expect(presentOnce(parentA)?.hasActiveSubagentRun).not.toBe(true);
+      expect(presentOnce(parentB)?.hasActiveSubagentRun).toBe(true);
+      expect(presentOnce(parentA)?.hasActiveSubagentRun).not.toBe(true);
+      expect(candidateScans()).toBe(2);
+
+      // 2. Selection revision change (reparent midB under parentA) with same active candidate childB.
+      const selectionRevBefore = projection.state.revision;
+      const midBRecord = describeParent(midB);
+      await updateSessionEntry(
+        { storePath: midBRecord.storeTarget.storePath, sessionKey: midB, agentId: "main" },
+        () => ({ updatedAt: 2, spawnedBy: parentA }),
+        { skipMaintenance: true },
+      );
+      await projection.ensureMaterialized();
+      expect(projection.state.revision).not.toBe(selectionRevBefore);
+      expect(presentOnce(parentA)?.hasActiveSubagentRun).toBe(true);
+      expect(presentOnce(parentB)?.hasActiveSubagentRun).not.toBe(true);
+      expect(presentOnce(parentA)?.hasActiveSubagentRun).toBe(true);
+      expect(candidateScans()).toBe(3);
+
+      // 3. Subagent revision change (link childB to parentB via completed subagent record).
+      const subagentRevBefore = projection.state.rowContext.subagentRuns.revision;
+      const linkedSubagent = createSubagentRunRecord({
+        runId: subagentRunId,
+        childSessionKey: childB,
+        requesterSessionKey: parentB,
+        requesterAgentId: "main",
+        endedAt: Date.now() - 1000,
+      });
+      subagentRuns.set(linkedSubagent.runId, linkedSubagent);
+      subagentRuns.commitOwnership(linkedSubagent);
+      await projection.ensureMaterialized();
+      expect(projection.state.rowContext.subagentRuns.revision).not.toBe(subagentRevBefore);
+      expect(presentOnce(parentB)?.hasActiveSubagentRun).toBe(true);
+      expect(presentOnce(parentA)?.hasActiveSubagentRun).toBe(true);
+      expect(presentOnce(parentC)?.hasActiveSubagentRun).not.toBe(true);
+      expect(presentOnce(parentC)?.hasActiveSubagentRun).not.toBe(true);
+      expect(candidateScans()).toBe(4);
+    } finally {
+      subagentRuns.delete(subagentRunId);
+      clearAgentRunContext("exec-anc-a");
+      clearAgentRunContext("exec-anc-b");
+    }
+  });
+});
+
+it("avoids Object.defineProperty for normal row fields in definedSessionRowFields while preserving __proto__", () => {
+  using defineProperty = vi.spyOn(Object, "defineProperty");
+  const normal = definedSessionRowFields({
+    key: "agent:main:global",
+    sessionId: "s1",
+    updatedAt: 1,
+    label: undefined,
+  });
+  expect(normal).toEqual({ key: "agent:main:global", sessionId: "s1", updatedAt: 1 });
+  expect(Object.hasOwn(normal, "label")).toBe(false);
+  expect(defineProperty).not.toHaveBeenCalled();
+
+  const withProto = definedSessionRowFields(
+    Object.defineProperty({ key: "agent:main:global" }, "__proto__", {
+      value: { safe: true },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    }) as Record<string, unknown>,
+  );
+  expect(Object.getOwnPropertyDescriptor(withProto, "__proto__")?.value).toEqual({ safe: true });
+});

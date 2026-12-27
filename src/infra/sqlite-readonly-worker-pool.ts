@@ -11,6 +11,7 @@ import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.j
 import { sqliteReadOnlyOperationRequiresProcessRetirement } from "./sqlite-readonly-operation-lifecycle.js";
 import {
   readOnlyWorkerScope,
+  shouldReuseBusySqliteAuthReader,
   type SqliteReadOnlyWorkerScope,
 } from "./sqlite-readonly-worker-context.js";
 import type {
@@ -146,6 +147,12 @@ export function createSqliteReadOnlyWorkerPool(
     launch: SqliteReadOnlyWorkerLaunch,
   ): Promise<(typeof scopedReadWorkers)[number]> {
     assertBrokerOpen(launch);
+    const preferBusyReader =
+      options.mode === "auth-profile-rows" &&
+      options.source === "canonical" &&
+      !options.artifactPreserving &&
+      launch.transport.kind === "native" &&
+      shouldReuseBusySqliteAuthReader();
     const stateful =
       options.mode === "operation" &&
       (options.command.type === "pageCache.begin" || options.command.type === "pageCache.step");
@@ -159,6 +166,7 @@ export function createSqliteReadOnlyWorkerPool(
         if (!retained.launch || !isSameSqliteReadOnlyWorkerLaunch(retained.launch, launch)) {
           throw new Error("Database page-cache warm worker launch changed during its scope");
         }
+        retained.queued++;
         return retained;
       }
       if (options.command.type === "pageCache.step") {
@@ -171,10 +179,38 @@ export function createSqliteReadOnlyWorkerPool(
       const available = scopedReadWorkers.filter(
         (candidate) => !candidate.leased && !candidate.quarantined,
       );
-      let slot = available.find(
+      const compatible = available.filter(
         (candidate) =>
           candidate.launch && isSameSqliteReadOnlyWorkerLaunch(candidate.launch, launch),
       );
+      // A slot whose idle retirement is closing keeps its session with no queue and no idle
+      // timer. Reuse a live reader first so the close is not awaited and undone by a respawn.
+      const live = compatible.filter(
+        (candidate) =>
+          candidate.session &&
+          !candidate.session.isRetired() &&
+          (candidate.queued > 0 || candidate.idleSince !== undefined),
+      );
+      // Released capacity or a new launch serves a read sooner than waiting out that close, so a
+      // closing slot is taken only as the last fallback below.
+      const usable = compatible.filter(
+        (candidate) =>
+          !candidate.session || candidate.queued > 0 || candidate.idleSince !== undefined,
+      );
+      const leastQueued = (slots: typeof compatible) =>
+        slots.reduce((best, candidate) => (candidate.queued < best.queued ? candidate : best));
+      let slot = live.find((candidate) => candidate.queued === 0);
+      const pressure = !slot && usable.length > 0 && isMemoryPressureHigh();
+      // Under pressure, share a reserved reader (live or a pending replacement) before claiming
+      // another slot, so reclaimed memory is not undone by parallel restarts.
+      const reserved = usable.filter((candidate) => candidate.queued > 0);
+      if (!slot && (pressure || preferBusyReader) && reserved.length > 0) {
+        slot = leastQueued(reserved);
+      }
+      slot ??= usable.find((candidate) => candidate.queued === 0);
+      if (!slot && pressure) {
+        slot = leastQueued(usable);
+      }
       if (!slot) {
         const batch = pressureBatchFor(launch);
         if (batch !== undefined) {
@@ -207,12 +243,9 @@ export function createSqliteReadOnlyWorkerPool(
         slot = { launch, tail: Promise.resolve(), queued: 0 };
         scopedReadWorkers.push(slot);
       }
-      slot ??= available.find((candidate) => candidate.queued === 0 && !candidate.session);
-      slot ??= available.reduce<(typeof scopedReadWorkers)[number] | undefined>(
-        (best, candidate) => (!best || candidate.queued < best.queued ? candidate : best),
-        undefined,
-      );
+      slot ??= available.find((candidate) => candidate.queued === 0);
       if (slot) {
+        slot.queued++;
         clearTimeout(slot.idle);
         slot.idleSince = undefined;
         slot.launch ??= launch;
@@ -254,7 +287,7 @@ export function createSqliteReadOnlyWorkerPool(
     }
     if (!slot.session) {
       slot.launch = undefined;
-      if (slot.releasedInBatch !== undefined && slot.pressureRetirement === undefined) {
+      if (slot.pressureRetirement === undefined) {
         notifyWorkerRelease();
       }
     } else if (!slot.session.isRetired()) {
@@ -313,14 +346,14 @@ export function createSqliteReadOnlyWorkerPool(
       selected = await selectScopedReadWorker(options, launch);
       assertBrokerOpen(launch);
     } catch (error) {
-      if (selected && !selected.session) {
+      if (selected) {
+        selected.queued--;
         settleSlot(selected);
       }
       observation.completed();
       throw error;
     }
     refreshPressureSubscription();
-    selected.queued++;
     const previous = selected.tail;
     const operation = runInDetachedAsyncContext(() =>
       racePromiseWithAbortSignal(previous, options.signal, (signal) => signal.reason),
@@ -360,10 +393,11 @@ export function createSqliteReadOnlyWorkerPool(
           if (
             !stateful &&
             ((options.mode === "operation" &&
-              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type)) ||
+              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type, value)) ||
               !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources)
           ) {
             await closeSlot(selected);
+            options.signal?.throwIfAborted();
           }
           return value;
         } catch (error) {

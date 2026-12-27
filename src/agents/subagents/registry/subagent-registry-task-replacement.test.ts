@@ -470,7 +470,10 @@ it.each(["end", "error"] as const)(
       sessionId,
       ownerEpoch: 1,
     });
-    let placement = await placementStore.startDispatch(placementIdentity);
+    let placement = await placementStore.startDispatch({
+      ...placementIdentity,
+      executionMode: "worker-turn",
+    });
     for (const transition of [
       { from: "requested", to: "provisioning", patch: { environmentId: "timeout-worker" } },
       { from: "provisioning", to: "syncing", patch: { workerBundleHash: "b".repeat(64) } },

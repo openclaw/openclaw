@@ -190,6 +190,23 @@ it.each([0, 2])(
   },
 );
 
+it("tells the user to check completed work when the idle limit stops the run", async () => {
+  const input = makeNormalizationInput(
+    makeAttempt({ terminal: { kind: "timeout", phase: "prompt", source: "idle", aborted: true } }),
+  );
+  input.idleTimeoutBreakerState.consecutiveIdleTimeoutsBeforeOutput = 4;
+  expect(await normalizeEmbeddedRunAttempt(input)).toMatchObject({
+    action: "complete",
+    result: {
+      payloads: [{ text: expect.stringContaining("check any completed work"), isError: true }],
+      meta: {
+        error: { kind: "retry_limit" },
+        modelFallbackStopReason: "idle_timeout_circuit_breaker",
+      },
+    },
+  });
+});
+
 describe("buildContextEngineCompactionSessionTarget", () => {
   it.each([
     {

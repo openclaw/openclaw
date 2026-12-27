@@ -39,9 +39,11 @@ export type AgentRunMessageContext = Pick<
   | "mcpRequesterProfileId"
   | "sourceReplyDeliveryMode"
   | "taskSuggestionDeliveryMode"
+  | "typedInChatWindow"
 > & {
   messageActionTurnCapability?: string;
   currentChannelId?: string;
+  currentMessagingTarget?: string;
   currentThreadTs?: string;
   currentConversationOrigin?: import("../../gateway/mcp-grant-store.js").McpCurrentConversationOrigin;
   currentMessageId?: string | number;

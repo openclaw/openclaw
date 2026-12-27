@@ -15,6 +15,7 @@ export type DurableProcessRecord = Pick<
   ProcessSession,
   | "id"
   | "title"
+  | "mcpTask"
   | "scopeKey"
   | "cwd"
   | "startedAt"

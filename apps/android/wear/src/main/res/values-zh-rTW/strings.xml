@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"控制項"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"語音對話"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"手錶音訊失敗"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"其他應用程式已接管音訊。輕觸「即時」即可重試。"</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"需要麥克風權限"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"開啟設定"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"聽寫"</string>

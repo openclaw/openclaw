@@ -24,12 +24,14 @@ export function isRequestedExecTargetAllowed(params: {
   configuredTarget: ExecTarget;
   requestedTarget: ExecTarget;
   sandboxAvailable?: boolean;
+  placementSandbox?: boolean;
 }) {
   return (
     params.requestedTarget === params.configuredTarget ||
     (params.configuredTarget === "auto" &&
       (!params.sandboxAvailable ||
-        (params.requestedTarget !== "gateway" && params.requestedTarget !== "node")))
+        (params.requestedTarget !== "gateway" && params.requestedTarget !== "node") ||
+        (params.placementSandbox === true && params.requestedTarget === "node")))
   );
 }
 
@@ -39,6 +41,7 @@ export function resolveExecTarget(params: {
   elevatedRequested: boolean;
   sandboxAvailable: boolean;
   sandboxRequired?: boolean;
+  placementSandbox?: boolean;
 }) {
   const sandboxRequired = params.sandboxRequired === true;
   if (sandboxRequired && !params.sandboxAvailable) {
@@ -67,6 +70,7 @@ export function resolveExecTarget(params: {
       configuredTarget,
       requestedTarget,
       sandboxAvailable: params.sandboxAvailable,
+      placementSandbox: params.placementSandbox,
     })
   ) {
     const allowedConfig = (
@@ -91,7 +95,11 @@ export function resolveExecTarget(params: {
       : "gateway"
     : selectedTarget;
   const effectiveHost =
-    resolvedTarget === "auto" ? (params.sandboxAvailable ? "sandbox" : "gateway") : resolvedTarget;
+    resolvedTarget === "auto" || (params.placementSandbox === true && resolvedTarget === "gateway")
+      ? params.sandboxAvailable
+        ? "sandbox"
+        : "gateway"
+      : resolvedTarget;
   return {
     configuredTarget,
     requestedTarget,
@@ -128,6 +136,7 @@ export function resolveExecHost(
     elevatedRequested: elevatedMode !== "off",
     sandboxAvailable: Boolean(defaults?.sandbox),
     sandboxRequired: defaults?.sandboxRequired,
+    placementSandbox: defaults?.sandbox?.placement === true,
   }).effectiveHost;
 }
 
