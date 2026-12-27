@@ -99,6 +99,7 @@ export type DeliveryQueueEntryState = {
   acknowledgedAt?: number;
   lastAttemptAt?: number;
   lastError?: string;
+  onlyUnsentFailures?: true;
   /** UUID fencing one platform attempt even when clock timestamps collide. */
   platformSendAttemptId?: string;
   platformSendStartedAt?: number;

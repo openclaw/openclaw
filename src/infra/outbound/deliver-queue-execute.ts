@@ -21,6 +21,7 @@ import { OUTBOUND_DELIVERY_LOG_SCOPE } from "./deliver-log.js";
 import {
   findTerminalBatchRejection,
   isProvenBatchNotSent,
+  resolveNotSentFailureRecorder,
   rejectQueuedDelivery,
   persistQueuedPostSendState,
   persistQueuedPreSendState,
@@ -447,7 +448,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         if (postSendState === undefined || postSendState === "marked") {
           const recordFailure =
             !partialSendEvidence && partialFailuresAreProvenNotSent
-              ? failDeliveryBeforePlatformSend
+              ? resolveNotSentFailureRecorder(...failedOutcomes.map((outcome) => outcome.error))
               : failDelivery;
           await queueOwner.fail(recordFailure, error).catch((err: unknown) => {
             log.warn(
@@ -577,7 +578,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
             // A pre-I/O fence may abort after its durable dispatch marker was
             // written. Keep the wholly unsent final replayable, not ambiguous;
             // the next attempt still rechecks its persisted writer authority.
-            await queueOwner.fail(failDeliveryBeforePlatformSend, formatErrorMessage(err));
+            await queueOwner.fail(resolveNotSentFailureRecorder(err), formatErrorMessage(err));
             queuedPostSendState = "failed";
           } else if (hasPlatformSendEvidence) {
             if (queuedPostSendState !== "failed") {
@@ -666,7 +667,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                 }
               } else {
                 const recordFailure = failureIsProvenNotSent
-                  ? failDeliveryBeforePlatformSend
+                  ? resolveNotSentFailureRecorder(err)
                   : failDelivery;
                 try {
                   await queueOwner.fail(recordFailure, formatErrorMessage(err));

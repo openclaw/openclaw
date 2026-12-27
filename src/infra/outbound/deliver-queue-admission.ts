@@ -46,6 +46,7 @@ export function restoreQueuedDeliveryCustody(
     producerClaimId: _producerClaimId,
     lastAttemptAt: _lastAttemptAt,
     lastError: _lastError,
+    onlyUnsentFailures: _onlyUnsentFailures,
     platformSendAttemptId: _platformSendAttemptId,
     platformSendStartedAt: _platformSendStartedAt,
     effectiveReplyToId: _effectiveReplyToId,

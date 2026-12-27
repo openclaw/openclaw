@@ -4,6 +4,7 @@ import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import {
   findPlatformMessageRejectedError,
   isProvenDeliveryNotSentError,
+  hasDeliverySendEvidence,
   resolveDeliveryNotSentRetryability,
 } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
@@ -24,6 +25,7 @@ import {
   failDelivery,
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
+  failDeliveryAfterPartialSend,
   finalizeDeliveryFailureSettlement,
   loadPendingDelivery,
   markDeliveryPlatformOutcomeUnknown,
@@ -137,6 +139,7 @@ export function createQueuedDeliveryOwner(
         failDelivery,
         failDeliveryAfterPlatformSend,
         failDeliveryBeforePlatformSend,
+        failDeliveryAfterPartialSend,
       ].find((candidate) => candidate === record);
       return recordInState
         ? recordInState(
@@ -178,6 +181,12 @@ export function findTerminalBatchRejection(errors: readonly unknown[]) {
       ? findPlatformMessageRejectedError(errors[0])
       : undefined)
   );
+}
+
+export function resolveNotSentFailureRecorder(...errors: unknown[]) {
+  return errors.some(hasDeliverySendEvidence)
+    ? failDeliveryAfterPartialSend
+    : failDeliveryBeforePlatformSend;
 }
 
 export function isProvenBatchNotSent(

@@ -166,6 +166,7 @@ vi.mock("../../hooks/internal-hooks.js", () => ({
   createInternalHookEvent: internalHookMocks.createInternalHookEvent,
   triggerInternalHook: internalHookMocks.triggerInternalHook,
 }));
+// mock-isolation: these tests check delivery decisions without a real queue database.
 vi.mock("./delivery-queue-storage.js", () => ({
   enqueueDelivery: async (params: Record<string, unknown>) =>
     queueMocks.enqueueDelivery(withoutInitialProducerClaim(params)),
@@ -175,6 +176,7 @@ vi.mock("./delivery-queue-storage.js", () => ({
     queueMocks.enqueuePreparedDeliveryOnce(withoutInitialProducerClaim(params), id),
   ackDelivery: ackDeliveryMock,
   failDelivery: async (id: string, error: string) => queueMocks.failDelivery(id, error),
+  failDeliveryAfterPartialSend: vi.fn(async () => {}),
   failDeliveryAfterPlatformSend: async (id: string, error: string) =>
     queueMocks.failDeliveryAfterPlatformSend(id, error),
   failDeliveryBeforePlatformSend: async (id: string, error: string) =>
