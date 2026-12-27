@@ -49,10 +49,27 @@ describe("plugin generation source lookup", () => {
       fs.writeFileSync(path.join(dependency, "later.js"), "export default 2;\n");
       capturedPaths.set(laterSource, path.join(dependency, "later.js"));
       capturedDirectories.add(dependency);
+      const readFile = fs.readFileSync;
+      vi.spyOn(fs, "readFileSync").mockImplementation(((
+        ...args: Parameters<typeof fs.readFileSync>
+      ) => {
+        const file = String(args[0]);
+        if (file === "/proc/self/mountinfo") {
+          return "36 25 0:36 / /state rw - nfs4 server:/ rw,vers=4.1\n";
+        }
+        return file.startsWith("/proc/self/fdinfo/") ? "mnt_id:\t36\n" : readFile(...args);
+      }) as typeof fs.readFileSync);
+      const open = vi.spyOn(fs, "openSync");
       const recovery =
         mode === "async"
           ? await lookup.captureRecoverySourceAsync()
           : lookup.captureRecoverySource();
+      const written = open.mock.calls
+        .filter(([file, flags]) => flags === "wx" && String(file).endsWith(".js"))
+        .map(([file]) => path.basename(String(file)));
+      expect(written.toSorted()).toEqual(
+        mode === "sync" && process.platform === "linux" ? ["index.js", "later.js"] : [],
+      );
       try {
         fs.rmSync(boundaryRoot, { recursive: true, force: true });
         expect(fs.readFileSync(recovery.resolve(laterSource), "utf8")).toBe("export default 2;\n");

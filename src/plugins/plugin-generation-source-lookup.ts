@@ -286,6 +286,7 @@ function copyRecoverySource(input: RecoveryInput): PluginRecoverySource {
         measureBytes: metrics !== undefined,
       },
       recovery.directory,
+      true,
     );
     let step = steps.next();
     while (!step.done) {

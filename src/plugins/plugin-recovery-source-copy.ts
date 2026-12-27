@@ -27,9 +27,75 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   storage: PluginSourceCaptureStorage;
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
+
+/** NFS before 4.2 has no copy request, so the client sends the bytes in any case. */
+function lacksServerCopy(directory: string): boolean {
+  try {
+    const fd = fs.openSync(directory, "r");
+    try {
+      const mountId = /^mnt_id:\s+(\d+)$/mu.exec(
+        fs.readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"),
+      )?.[1];
+      return fs
+        .readFileSync("/proc/self/mountinfo", "utf8")
+        .split("\n")
+        .some(
+          (line) =>
+            line.startsWith(`${mountId} `) &&
+            / - nfs4? \S+ (?:\S*,)?vers=(?:3|4\.[01])(?:,|$)/u.test(line),
+        );
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** The tree copy takes a failed file over: it repeats the step and names the file. */
+function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer): boolean {
+  let created = false;
+  try {
+    const source = fs.openSync(from, "r");
+    try {
+      if (fs.readSync(source, buffer) !== entry.size) {
+        return false;
+      }
+      const target = fs.openSync(to, "wx", entry.mode & 0o777);
+      created = true;
+      try {
+        const stat = fs.fstatSync(target);
+        if (stat.uid !== entry.uid || stat.gid !== entry.gid) {
+          try {
+            fs.fchownSync(target, entry.uid, entry.gid);
+          } catch {
+            // The tree copy ignores a refused owner as well.
+          }
+        }
+        if (stat.mode !== entry.mode) {
+          fs.fchmodSync(target, entry.mode);
+        }
+        fs.writeFileSync(target, buffer.subarray(0, entry.size));
+        return true;
+      } finally {
+        fs.closeSync(target);
+      }
+    } finally {
+      fs.closeSync(source);
+    }
+  } catch {
+    // Reported by the tree copy, unless it succeeds.
+  }
+  if (created) {
+    fs.rmSync(to, { force: true });
+  }
+  return false;
+}
+
 export function* copyPluginRecoveryFiles(
   input: PluginRecoveryCopyInput,
   directory: string,
+  writeSmallFiles = false,
 ): Generator<
   Parameters<typeof fs.cpSync>,
   { copiedBytes: number; hashReadBytes: number; capturedIdentities: Map<string, string> },
@@ -38,6 +104,10 @@ export function* copyPluginRecoveryFiles(
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
+  let buffer =
+    writeSmallFiles && process.platform === "linux" && lacksServerCopy(directory)
+      ? Buffer.allocUnsafe(64 * 1024 + 1)
+      : undefined;
   yield [
     boundaryRoot,
     directory,
@@ -68,6 +138,17 @@ export function* copyPluginRecoveryFiles(
               );
               return false;
             }
+          }
+          if (
+            buffer &&
+            entry.isFile() &&
+            entry.size < buffer.length &&
+            (entry.mode & 0o7000) === 0
+          ) {
+            if (tryWriteFile(from, to, entry, buffer)) {
+              return false;
+            }
+            buffer = undefined;
           }
           return true;
         }
