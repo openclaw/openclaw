@@ -237,6 +237,41 @@ describe("createTeamsReplyStreamController", () => {
     },
   );
 
+  it.each(["shorter", "partial mention", "later", "failed", "stop"] as const)(
+    "reports only the acknowledged preview after a %s update at tool completion",
+    async (kind) => {
+      const stream = makeAcknowledgedStream();
+      const ctrl = makeController(stream);
+      ctrl.onPartialReply({ text: "Intro" });
+      stream.acknowledge("Intro");
+      ctrl.onPartialReply({
+        text: kind === "partial mention" ? "Intro\n\n@[Avery](29:demo)" : "Intro\n\n- Call",
+      });
+      if (kind === "shorter") {
+        ctrl.onPartialReply({ text: "Intro" });
+      } else if (kind === "partial mention") {
+        ctrl.onPartialReply({ text: "Intro\n\n@[Av" });
+      } else if (kind === "later") {
+        ctrl.onAssistantMessageStart(1);
+      } else if (kind === "failed") {
+        stream.close.mockRejectedValueOnce(new Error("close failed"));
+      } else {
+        stream.canceled = true;
+      }
+
+      await ctrl.settlePreview();
+      expect(ctrl.takeUnreportedPreview()).toEqual({
+        visibleReplySent: true,
+        messageIds: [kind === "failed" || kind === "stop" ? "stream-acknowledged" : "stream-final"],
+        content: "Intro",
+      });
+      expect(ctrl.takeUnreportedPreview()).toBeUndefined();
+      if (kind !== "failed") {
+        expect(JSON.stringify(stream.emit.mock.calls)).not.toMatch(/Call|Avery|@\[Av/u);
+      }
+    },
+  );
+
   it("closes only the emitted heading when a turn ends without another payload", async () => {
     const stream = makeStream();
     const ctrl = makeController(stream);

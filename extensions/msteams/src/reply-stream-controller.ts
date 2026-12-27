@@ -322,7 +322,7 @@ export function createTeamsReplyStreamController(params: {
     queuedFinalActivity = activity;
   };
 
-  const attachmentText = (payload?: ReplyPayload) => {
+  const completePreviewText = (payload?: ReplyPayload) => {
     if (
       payload?.text !== undefined ||
       streamSkipped ||
@@ -437,13 +437,16 @@ export function createTeamsReplyStreamController(params: {
         return;
       }
       const fullText = payload.text;
-      if (!lastPartialText.startsWith(fullText)) {
-        if (!nativeDispatchStarted && !fullText.trimEnd().startsWith(lastPartialText.trimEnd())) {
-          streamSkipped = true;
-          return;
-        }
-        lastPartialText = fullText;
+      if (
+        !nativeDispatchStarted &&
+        !lastPartialText.startsWith(fullText) &&
+        !fullText.trimEnd().startsWith(lastPartialText.trimEnd())
+      ) {
+        streamSkipped = true;
+        return;
       }
+      // A shorter snapshot cannot retract a sent prefix, but it can retract a held tail.
+      lastPartialText = fullText;
       let prefixLength = 0;
       while (
         prefixLength < emittedRawText.length &&
@@ -562,7 +565,7 @@ export function createTeamsReplyStreamController(params: {
           streamMode === "progress"
             ? payload.text
             : hasMedia && payload.text === undefined && !nativeDeliveryClaimed
-              ? attachmentText(payload)
+              ? completePreviewText(payload)
               : undefined;
         if (text?.trim()) {
           queueFinalReplacement(stream, text);
@@ -612,31 +615,10 @@ export function createTeamsReplyStreamController(params: {
         if (wasCanceled() || (!streamFinalizationPending && !tokensEmitted)) {
           return acknowledgedNativeDelivery();
         }
-        if (!streamFinalizationPending) {
-          // HttpStream takes entities and feedback from the last input. Emitting
-          // after an SDK close would open a second message.
-          if (!("closed" in stream && stream.closed)) {
-            const activity = finalStreamActivity(emittedRawText);
-            const suffix = activity.text?.startsWith(emittedText)
-              ? activity.text.slice(emittedText.length)
-              : "";
-            if (suffix) {
-              recordEmission(emittedRawText, emittedText + suffix);
-            }
-            stream.emit({ ...activity, text: suffix || undefined });
-          }
-          const closed = await stream.close();
-          if (closed) {
-            acknowledgedLogicalText = emittedRawText;
-          }
-          return closed
-            ? {
-                visibleReplySent: true,
-                messageId: extractMessageId(closed) ?? acknowledgedStreamId,
-                content: emittedText,
-              }
-            : acknowledgedNativeDelivery();
-        }
+        // A terminal tool result bypasses preparePayload. Finish the same complete
+        // preview as an attachment-only reply, without reopening an SDK-closed stream.
+        const closingPreview = !streamFinalizationPending;
+        const alreadyClosed = closingPreview && "closed" in stream && stream.closed;
         if (replacementSettlementPending && replacementFinalPending && pendingFinalPayload?.text) {
           replacementFinalPending = false;
           if (deferredReplacementEntries.length > 0) {
@@ -650,11 +632,14 @@ export function createTeamsReplyStreamController(params: {
         logicalContent = replacementSettlementPending
           ? deferredReplacementLogicalContent()
           : undefined;
-        if (!replacementSettlementPending && !pendingFinalPayload?.text) {
-          logicalContent = attachmentText(pendingFinalPayload);
-          pendingFinalPayload = { ...pendingFinalPayload, text: logicalContent };
+        let logicalText = pendingFinalPayload?.text;
+        if (closingPreview) {
+          logicalText = alreadyClosed ? emittedRawText : completePreviewText();
+        } else if (!replacementSettlementPending && !logicalText) {
+          logicalText = completePreviewText(pendingFinalPayload);
+          logicalContent = logicalText;
+          pendingFinalPayload = { ...pendingFinalPayload, text: logicalText };
         }
-        const logicalText = pendingFinalPayload?.text;
         const prefix = logicalText && retainedPrefix(logicalText, emittedRawText);
         let finalActivity = queuedFinalActivity ?? finalStreamActivity(logicalText);
         if (
@@ -678,11 +663,11 @@ export function createTeamsReplyStreamController(params: {
             text: renderedRest ? `${emittedText}${separator}${renderedRest}` : emittedText,
           };
         }
-        const content = finalActivity.text;
-        if (content !== logicalText) {
+        const content = alreadyClosed ? emittedText : finalActivity.text;
+        if (!closingPreview && content !== logicalText) {
           logicalContent ??= logicalText;
         }
-        if (!queuedFinalActivity) {
+        if (!queuedFinalActivity && !alreadyClosed) {
           if (content !== undefined && (!content.startsWith(emittedText) || prefix === undefined)) {
             stream.clearText();
             replacementTextAwaitingAcknowledgement = { text: content, logicalText: logicalText! };

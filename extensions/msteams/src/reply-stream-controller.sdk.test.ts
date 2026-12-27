@@ -477,6 +477,38 @@ describe("Teams partial streams with formatted Markdown", () => {
     ]);
   });
 
+  it.each([
+    ["list", "- Call", "• Call"],
+    ["quote", "> Call", "> Call"],
+    ["mention", "@[Avery](29:demo)", "<at>Avery</at>"],
+    ["unfinished", "**checking", ""],
+    ["image-label", "![plot", ""],
+    ["literal-label", "`@[sample`", "`@[sample`"],
+  ])("closes a tool-ended preview with only complete text (%s)", async (kind, tail, rendered) => {
+    const scenario = "tool-tail-" + kind;
+    const { controller, firstAcknowledgement } = createLoopbackController(scenario);
+    controller.onPartialReply({ text: "Intro" });
+    await firstAcknowledgement;
+    controller.onPartialReply({ text: "Intro\n\n" + tail });
+
+    const expected = rendered ? "Intro\n\n" + rendered : "Intro";
+    const id = "stream-" + scenario;
+    expect(await controller.settlePreview()).toBe(id);
+    expect(controller.takeUnreportedPreview()).toEqual({
+      visibleReplySent: true,
+      messageIds: [id],
+      content: expected,
+    });
+    expect(controller.takeUnreportedPreview()).toBeUndefined();
+    const sent = scenarioRequests(scenario);
+    expect(sent.every(({ text, status }) => status === 201 && expected.startsWith(text))).toBe(
+      true,
+    );
+    expect(sent.filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({ text: expected }),
+    ]);
+  });
+
   it("settles a held Teams mention with its entity on an attachment-only final", async () => {
     const scenario = "presentation-mention";
     const { controller } = createLoopbackController(scenario);
