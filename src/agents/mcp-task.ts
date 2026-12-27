@@ -81,12 +81,12 @@ export function createFollowedMcpTask(params: {
   validateResult?: (result: CallToolResult) => void;
 }): McpFollowedTask<CallToolResult> {
   let task: McpTask = { ...params.handle, status: "working" };
-  const stop = async () => {
+  const stop = async (traceOptions: McpToolTraceOptions) => {
     const signal = AbortSignal.timeout(CANCEL_CONFIRMATION_MS);
     try {
       await params.cancel(signal).catch(() => undefined);
       for (;;) {
-        task = await params.get(signal).catch(() => task);
+        task = await params.get(signal, traceOptions).catch(() => task);
         if (!["working", "input_required"].includes(task.status)) {
           return;
         }
@@ -97,13 +97,17 @@ export function createFollowedMcpTask(params: {
       throw new Error("the server did not report in time that the job ended");
     }
   };
-  const cancel = async () => {
-    await runInDetachedAsyncContext(stop);
-    if (task.status !== "completed") {
-      return undefined;
-    }
-    return await readCompletedTask(task.result, params.validateResult).catch(() => undefined);
-  };
+  const cancel = () =>
+    withMcpToolResultTrace(async (traceOptions, rejectOutput) => {
+      await runInDetachedAsyncContext(() => stop(traceOptions));
+      if (task.status !== "completed") {
+        return undefined;
+      }
+      return readCompletedTask(task.result, params.validateResult).catch(() => {
+        rejectOutput();
+        return undefined;
+      });
+    });
   const stopAndFail = async (error: unknown): Promise<never> => {
     try {
       await cancel();

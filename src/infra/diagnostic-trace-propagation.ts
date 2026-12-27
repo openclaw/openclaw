@@ -241,19 +241,26 @@ export type McpToolTraceOptions = {
 };
 
 export async function withMcpToolResultTrace<T>(
-  run: (options: McpToolTraceOptions) => Promise<T>,
+  run: (options: McpToolTraceOptions, rejectOutput: () => void) => Promise<T>,
 ): Promise<T> {
   let pending: EndMcpRequest | undefined;
+  const rejectOutput = () => {
+    pending?.({ type: "_OTHER" });
+    pending = undefined;
+  };
   try {
-    const result = await run({
-      [deferMcpToolSuccess]: (end) => {
-        pending = end;
+    const result = await run(
+      {
+        [deferMcpToolSuccess]: (end) => {
+          pending = end;
+        },
       },
-    });
+      rejectOutput,
+    );
     pending?.();
     return result;
   } catch (error) {
-    pending?.({ type: "_OTHER" });
+    rejectOutput();
     throw error;
   }
 }

@@ -372,7 +372,11 @@ async function connectTaskServer(seen: string[], expireFirstPoll = false) {
           headers: { "mcp-session-id": "expired-fixture" },
         });
       }
-      if (method === "tasks/get" && target === "invalid-output" && polls === 2) {
+      if (
+        method === "tasks/get" &&
+        target === "invalid-output" &&
+        (polls === 2 || seen.includes("tasks/cancel invalid-output"))
+      ) {
         return Response.json({
           jsonrpc: "2.0",
           id,
@@ -477,29 +481,49 @@ it.each([false, true])(
   },
 );
 
-it("reports invalid completed task output only on the terminal poll span", async () => {
-  const seen: string[] = [];
-  const runtime = await connectTaskServer(seen);
-  await runtime.getCatalog();
-  const ended: [string, unknown][] = [];
-  onTestFinished(
-    registerDiagnosticTracePropagationBridge({
-      resolveTraceContext: () => undefined,
-      startMcpRequest: (_, request) => (failure) => {
-        ended.push([request.method, failure]);
-      },
-    }),
-  );
-  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
-  await expect(
-    runWithDiagnosticTraceContext(trace, () => runtime.callTool("fixture", "invalid-output", {})),
-  ).rejects.toThrow("does not match the tool's output schema");
-  expect(ended).toEqual([
-    ["tools/call", undefined],
-    ["tasks/get", undefined],
-    ["tasks/get", { type: "_OTHER" }],
-  ]);
-});
+it.each(["settle", "cancel"] as const)(
+  "reports invalid completed task output only on the terminal poll span (%s)",
+  async (action) => {
+    const seen: string[] = [];
+    const runtime = await connectTaskServer(seen);
+    await runtime.getCatalog();
+    const ended: [string, unknown][] = [];
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startMcpRequest: (_, request) => (failure) => {
+          ended.push([request.method, failure]);
+        },
+      }),
+    );
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    const call = runWithDiagnosticTraceContext(trace, () =>
+      runtime.callTool(
+        "fixture",
+        "invalid-output",
+        {},
+        action === "cancel"
+          ? {
+              followTask: async (task) => {
+                expect(await task.cancel()).toBeUndefined();
+                return { content: [] };
+              },
+            }
+          : undefined,
+      ),
+    );
+    if (action === "cancel") {
+      await expect(call).resolves.toMatchObject({ content: [] });
+    } else {
+      await expect(call).rejects.toThrow("does not match the tool's output schema");
+    }
+    expect(ended).toEqual([
+      ["tools/call", undefined],
+      [action === "cancel" ? "tasks/cancel" : "tasks/get", undefined],
+      ["tasks/get", { type: "_OTHER" }],
+    ]);
+  },
+);
 
 it("follows a call the server turns into a task and cancels it when the caller stops", async () => {
   const seen: string[] = [];
