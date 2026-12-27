@@ -893,6 +893,7 @@ export default definePluginEntry({
             const { configureOllamaNonInteractive } = await loadOllamaSetup();
             return await configureOllamaNonInteractive({
               nextConfig: ctx.config,
+              baseConfig: ctx.baseConfig,
               opts: {
                 customBaseUrl: ctx.opts.customBaseUrl as string | undefined,
                 customModelId: ctx.opts.customModelId as string | undefined,

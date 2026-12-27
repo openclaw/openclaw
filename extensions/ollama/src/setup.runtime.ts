@@ -533,6 +533,7 @@ export async function validateOllamaNonInteractive(
 
 export async function configureOllamaNonInteractive(params: {
   nextConfig: OpenClawConfig;
+  baseConfig?: OpenClawConfig;
   opts: OllamaSetupOptions;
   runtime: RuntimeEnv;
   agentDir?: string;
@@ -631,11 +632,15 @@ export async function configureOllamaNonInteractive(params: {
     return model;
   };
 
+  const fallbackConfig =
+    params.nextConfig.agents?.ownership === "explicit" && params.baseConfig
+      ? { ...params.nextConfig, agents: params.baseConfig.agents }
+      : params.nextConfig;
   const defaultModelAvailable = findAvailableOllamaModelName(defaultModelId, availableModelNames);
   const defaultModelRejection =
     !explicitModel && defaultModelAvailable
       ? resolveOllamaFallbackRejection(
-          params.nextConfig,
+          fallbackConfig,
           baseUrl,
           await inspectAvailableModel(defaultModelId),
         )
@@ -646,6 +651,7 @@ export async function configureOllamaNonInteractive(params: {
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
     let preferredFallbackModelId: string | undefined;
+    let fallbackRejection = defaultModelRejection;
     if (!explicitModel) {
       const remainingModels = await enrichOllamaModelsWithContext(
         baseUrl,
@@ -655,13 +661,14 @@ export async function configureOllamaNonInteractive(params: {
         discoveredModelsByName.set(model.name, model);
       }
       preferredFallbackModelId = selectAppGuidedOllamaModelFromDiscovery(
-        [...discoveredModelsByName.values()].filter(
-          (model) => !resolveOllamaFallbackRejection(params.nextConfig, baseUrl, model),
-        ),
+        [...discoveredModelsByName.values()].filter((model) => {
+          const rejection = resolveOllamaFallbackRejection(fallbackConfig, baseUrl, model);
+          fallbackRejection ??= rejection;
+          return !rejection;
+        }),
       );
     }
     let fallbackModelId: string | undefined;
-    let fallbackRejection = defaultModelRejection;
     for (const name of preferredFallbackModelId
       ? [preferredFallbackModelId, ...allModelNames]
       : allModelNames) {
@@ -670,7 +677,7 @@ export async function configureOllamaNonInteractive(params: {
         continue;
       }
       const rejection = resolveOllamaFallbackRejection(
-        params.nextConfig,
+        fallbackConfig,
         baseUrl,
         await inspectAvailableModel(availableName),
       );
@@ -687,8 +694,8 @@ export async function configureOllamaNonInteractive(params: {
 
     defaultModelId = fallbackModelId;
     params.runtime.log(
-      `${defaultModelRejection ?? `Ollama model ${requestedDefaultModelId} was not available`}; using ${defaultModelId} instead.${
-        defaultModelRejection ? "\nLearn more: https://docs.openclaw.ai/providers/ollama/setup" : ""
+      `${fallbackRejection ?? `Ollama model ${requestedDefaultModelId} was not available`}; using ${defaultModelId} instead.${
+        fallbackRejection ? "\nLearn more: https://docs.openclaw.ai/providers/ollama/setup" : ""
       }`,
     );
   }

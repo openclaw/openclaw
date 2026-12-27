@@ -1162,6 +1162,7 @@ describe("Ollama non-interactive onboarding", () => {
       contextTokens: 2_048,
       embeddings: 0,
       primary: "ollama/qwen2.5-coder:7b",
+      rejectionNotice: /small-chat.*2048 available; 4000 required.*qwen2.5-coder:7b/,
     },
     {
       name: "native context override",
@@ -1170,6 +1171,7 @@ describe("Ollama non-interactive onboarding", () => {
       embeddings: 0,
       primary: "ollama/qwen2.5-coder:7b",
       numCtx: 2_048,
+      rejectionNotice: /small-chat.*2048 available; 4000 required.*qwen2.5-coder:7b/,
     },
     {
       name: "non-native context override",
@@ -1208,6 +1210,7 @@ describe("Ollama non-interactive onboarding", () => {
       capabilities = ["completion"],
       numCtx,
       api,
+      rejectionNotice,
     }) => {
       const modelId = automatic ? "gemma4:latest" : "small-chat";
       const embeddingNames = Array.from({ length: embeddings }, (_, index) => `embedding-${index}`);
@@ -1276,6 +1279,10 @@ describe("Ollama non-interactive onboarding", () => {
         fallbacks: ["anthropic/claude-sonnet-4-6"],
       });
       expect(result.models?.providers?.ollama?.apiKey).toBe("ollama-local");
+      if (rejectionNotice) {
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringMatching(rejectionNotice));
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Learn more:"));
+      }
     },
   );
 
@@ -1305,6 +1312,14 @@ describe("Ollama non-interactive onboarding", () => {
       primary: "ollama/large-tools",
     },
     {
+      name: "failed automatic pull explains a capped chat before later tools",
+      cappedModels: ["plain-chat"],
+      initialTools: false,
+      nonChatModels: 197,
+      primary: "ollama/large-tools",
+      rejectionNotice: /plain-chat.*2048 available; 4000 required.*large-tools/,
+    },
+    {
       name: "all tools models capped",
       cappedModels: ["small-tools", "large-tools", "thinking-tools"],
       primary: "ollama/plain-chat",
@@ -1329,6 +1344,7 @@ describe("Ollama non-interactive onboarding", () => {
       cappedModels,
       agentCappedModels = [],
       modelNumCtx = 2_048,
+      initialTools = true,
       nonChatModels = 0,
       expectedShows = 4 + nonChatModels,
       primary,
@@ -1359,10 +1375,11 @@ describe("Ollama non-interactive onboarding", () => {
           capabilities: {
             ...Object.fromEntries(nonChatNames.map((name) => [name, ["embedding"]])),
             "plain-chat": ["completion"],
-            "small-tools": ["completion", "tools"],
+            "small-tools": initialTools ? ["completion", "tools"] : ["completion"],
             "large-tools": ["completion", "tools"],
-            "thinking-tools": ["completion", "tools", "thinking"],
+            "thinking-tools": initialTools ? ["completion", "tools", "thinking"] : ["completion"],
           },
+          pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
         },
         {
           models: {
@@ -1387,15 +1404,18 @@ describe("Ollama non-interactive onboarding", () => {
       );
       const result = await configure();
 
-      expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
-        "http://127.0.0.1:11434/api/pull",
-      );
+      expect(
+        fetchMock.mock.calls
+          .map((call) => requestUrl(call[0]))
+          .filter((url) => url.endsWith("/api/pull")),
+      ).toEqual(initialTools ? [] : ["http://127.0.0.1:11434/api/pull"]);
       expect(result.agents?.defaults?.model).toEqual({ primary });
       expect(
         fetchMock.mock.calls.filter(([input]) => requestUrl(input).endsWith("/api/show")),
       ).toHaveLength(expectedShows);
       if (rejectionNotice) {
         expect(runtime.log).toHaveBeenCalledWith(expect.stringMatching(rejectionNotice));
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Learn more:"));
       }
     },
   );
