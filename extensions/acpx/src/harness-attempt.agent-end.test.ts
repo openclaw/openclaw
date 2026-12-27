@@ -4016,6 +4016,40 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(assistantTexts).toEqual([reply]);
   });
 
+  it("keeps a literal NO_REPLY in front of reasoning", async () => {
+    for (const chunks of [
+      ["NO_REPLY<think>Checking.</think>"],
+      ["NO_", "REPLY<thi", "nk>Checking.</think>"],
+    ]) {
+      const { terminal, assistantTexts } = await runMessage(chunks, "m1");
+      expect(terminal).toEqual({ kind: "ok" });
+      expect(assistantTexts).toEqual(["NO_REPLY<think>Checking.</think>"]);
+    }
+  });
+
+  it.each([
+    { name: "exhausted retries", notice: generationExhausted, split: " attempts" },
+    { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument, split: "ment." },
+    {
+      name: "a bare HTTP 429",
+      notice: "RESOURCE_EXHAUSTED (code 429): Quota reached.",
+      split: "9): Quota",
+    },
+  ])("hides $name that ends in the same chunk as the next line", async ({ notice, split }) => {
+    const at = notice.lastIndexOf(split);
+    const start = `Checking.\n⚠ ${notice.slice(0, at)}`;
+    const failed = await runMessage([
+      start,
+      `${notice.slice(at)}\n⚠ PERMISSION_DENIED (code 403): Denied.`,
+    ]);
+    expect(failed.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
+    expect(failed.partials).not.toMatch(/⚠|agent executor|RESOURCE/);
+
+    const answered = await runMessage([start, `${notice.slice(at)}\nThe tests pass.`]);
+    expect(answered.terminal).toEqual({ kind: "ok" });
+    expect(answered.assistantTexts).toEqual([`Checking.\n⚠ ${notice}\nThe tests pass.`]);
+  });
+
   it.each([
     "Unsupported identifier <final>NO_REPLY</final>",
     "Upstream: INVALID_ARGUMENT (code 400): bad input",
@@ -4044,6 +4078,11 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   it.each([
     { name: "text that ends in an ordinary tag", chunks: ["<file"], commentary: "<file" },
+    {
+      name: "a literal NO_REPLY in front of reasoning",
+      chunks: ["NO_REPLY<think>Checking.</think>"],
+      commentary: "NO_REPLY<think>Checking.</think>",
+    },
     {
       name: "a paragraph after an unfinished warning",
       chunks: [`⚠ ${unfinished}`, " The tests pass."],
