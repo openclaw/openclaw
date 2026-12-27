@@ -469,39 +469,54 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
       void input.settlement.promise.catch(drop);
       continue;
     }
-    const recheck = () => {
-      if (!input.abortSignal.aborted && parkedGoals.get(parked.turn.sessionKey) === parked) {
-        void runWithGatewayIndependentRootWorkAdmission(
-          () => recheckParkedGoal(parked),
-          "goal:refresh-settled",
-          parked.turn.operation.abortSignal,
-        ).catch(drop);
-      }
-    };
-    const refused = () =>
-      input.claim?.failedBeforeExecution && isProgressCardRefreshOnlyClaim(input.claim);
-    void input.settlement.promise.then(
-      () => {
-        const result = input.claim?.operation?.result;
-        if (
-          result?.kind === "completed" ||
-          (result?.kind === "failed" && result.code === "run_failed") ||
-          refused()
-        ) {
-          recheck();
-        }
-      },
-      (error: unknown) => {
-        if (
-          refused() &&
-          (error instanceof OperatorRefusalError || error instanceof SessionAccessRefusedError)
-        ) {
-          recheck();
-        } else {
+    const settled = () => {
+      const claim = input.claim;
+      if (!claim || !isProgressCardRefreshOnlyClaim(claim)) {
+        if (input.custody.failure !== undefined) {
           drop();
         }
-      },
-    );
+        return;
+      }
+      if (claim.inputs.find((source) => parked.queuedInputs?.has(source)) !== input) {
+        return;
+      }
+      void claim.settlement.promise.then(
+        () => recheck(),
+        (error: unknown) => {
+          if (
+            claim.failedBeforeExecution &&
+            error instanceof AggregateError &&
+            error.errors.length > 0 &&
+            error.errors.every(
+              (failure) =>
+                failure instanceof OperatorRefusalError ||
+                failure instanceof SessionAccessRefusedError,
+            )
+          ) {
+            recheck();
+          } else {
+            drop();
+          }
+        },
+      );
+      function recheck() {
+        const result = claim?.operation?.result;
+        if (
+          (result?.kind === "completed" ||
+            (result?.kind === "failed" && result.code === "run_failed") ||
+            claim?.failedBeforeExecution) &&
+          !claim?.inputs.some((source) => source.abortSignal.aborted) &&
+          parkedGoals.get(parked.turn.sessionKey) === parked
+        ) {
+          void runWithGatewayIndependentRootWorkAdmission(
+            () => recheckParkedGoal(parked),
+            "goal:refresh-settled",
+            parked.turn.operation.abortSignal,
+          ).catch(drop);
+        }
+      }
+    };
+    void input.settlement.promise.then(settled, settled);
   }
 }
 

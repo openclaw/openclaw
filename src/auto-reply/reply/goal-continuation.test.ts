@@ -20,13 +20,17 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { waitForGatewayRootWorkIdle } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
-import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
+import {
+  attachSessionControllerInputOperation,
+  deferSessionControllerClaimBeforeExecution,
+} from "../../sessions/session-controller.mailbox-claim.js";
 import {
   claimSessionControllerInput,
   claimSessionControllerTask,
   holdSessionControllerSourceWithdrawal,
   releaseSessionControllerClaim,
   releaseSessionControllerSourceTurn,
+  reserveSessionControllerSource,
   sessionControllerMailboxes,
   submitSessionControllerTask,
   submitSessionControllerInput,
@@ -1017,8 +1021,42 @@ describe("Goal parked behind a command turn", () => {
     await starter.settlement.promise;
     await f.operation.ownerSettlement;
     const claim = await claimSessionControllerTask(queued, () => {}, "queued_followup");
-    return { claim, sessionKey: f.params.sessionKey };
+    return { claim, sessionKey: f.params.sessionKey, base: f.params.base };
   }
+
+  it("does not resume a Goal if another source of a refresh claim fails cleanup", async () => {
+    const { claim, sessionKey, base } = await claimWaitingInput(true);
+    const first = claim.inputs[0];
+    if (!first) {
+      throw new Error("Missing first refresh");
+    }
+    const refresh = createReplyOperation({
+      sessionKey,
+      sessionId: identity.sessionId,
+      turnKind: "queued_followup",
+      resetTriggered: false,
+      mailboxClaim: claim,
+    });
+    refresh.setPhase("running");
+    const cleanup = createDeferred();
+    const sibling = reserveSessionControllerSource(sessionKey, {
+      target: first.target,
+      policy: first.policy,
+      adapter: { onSettled: () => cleanup.promise },
+    });
+    sibling.progressCardRefresh = true;
+    attachSessionControllerInputOperation({ ...base, controllerInput: sibling }, refresh);
+    refresh.complete();
+    releaseSessionControllerClaim(claim);
+    await first.settlement.promise;
+    await waitForGatewayRootWorkIdle({});
+    const error = new Error("Sibling cleanup failed");
+    cleanup.reject(error);
+    await expect(sibling.settlement.promise).rejects.toBe(error);
+    await expect(claim.settlement.promise).rejects.toThrow("Source cleanup failed");
+    await waitForGatewayRootWorkIdle({});
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
 
   it.each([
     { kind: "status without a cleanup error", refresh: true, failure: undefined, wakes: 1 },
