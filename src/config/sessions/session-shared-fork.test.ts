@@ -285,20 +285,6 @@ async function prepareCreation(forkFrom?: "last-completed", maxTokens?: number) 
 
 it("refuses a fork whose parent outgrew the token limit before creation", async () => {
   const { parent, child, create } = await prepareCreation(undefined, 5_000);
-  const reply = (totalTokens: number) =>
-    appendTranscriptMessage(parent, {
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "progress" }],
-        stopReason: "stop",
-        usage: { input: totalTokens - 10, output: 10, totalTokens },
-      },
-    });
-  await reply(9_000);
-  await expect(create()).rejects.toThrow("too large to fork (");
-  expect(loadSessionEntry(child)).toBeUndefined();
-  expect(await loadSessionTranscriptEvents(child)).toEqual([]);
-  await reply(4_000);
   const recordContext = async (totalTokens: number) => {
     const entry = loadSessionEntry(parent);
     assert(entry);
@@ -309,6 +295,23 @@ it("refuses a fork whose parent outgrew the token limit before creation", async 
       totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
     });
   };
+  await recordContext(9_000);
+  await expect(create()).rejects.toThrow("too large to fork (9000/5000");
+  const reply = (totalTokens: number) =>
+    appendTranscriptMessage(parent, {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "progress" }],
+        stopReason: "stop",
+        usage: { input: totalTokens - 10, output: 10, totalTokens },
+      },
+    });
+  await recordContext(4_000);
+  await reply(9_000);
+  await expect(create()).rejects.toThrow("too large to fork (");
+  expect(loadSessionEntry(child)).toBeUndefined();
+  expect(await loadSessionTranscriptEvents(child)).toEqual([]);
+  await reply(4_000);
   await recordContext(9_000);
   await expect(create()).rejects.toThrow("too large to fork (9000/5000");
   await recordContext(4_000);

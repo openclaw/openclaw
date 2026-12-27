@@ -2,7 +2,9 @@ import { sql } from "kysely";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import {
+  createSqliteQueryCache,
   executeSqliteQuerySync,
+  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
@@ -63,7 +65,6 @@ import {
 import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "./session-entry-snapshots.js";
-import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 export { canonicalSessionKeyMigrationRequiredError } from "./session-canonical-row.js";
@@ -75,19 +76,19 @@ type CanonicalSessionDatabase = Pick<
   | "session_windows"
   | "session_canonical_validation_pending"
 >;
-const mainKeyReader = createTranscriptQueryCache((db) =>
+const mainKeyReader = createSqliteQueryCache((db) =>
   prepareSqliteQueryTakeFirstSync<void, { main_key: string }>(db, () =>
-    getTranscriptKysely<CanonicalSessionDatabase>(db)
+    getNodeSqliteKysely<CanonicalSessionDatabase>(db)
       .selectFrom("session_key_contract")
       .select("main_key")
       .where("id", "=", 1),
   ),
 );
-const startupContractReader = createTranscriptQueryCache((db) =>
+const startupContractReader = createSqliteQueryCache((db) =>
   prepareSqliteQueryTakeFirstSync<void, { main_key: string; canonical_ready: string | null }>(
     db,
     () =>
-      getTranscriptKysely<CanonicalSessionDatabase>(db)
+      getNodeSqliteKysely<CanonicalSessionDatabase>(db)
         .selectFrom("session_key_contract")
         .select(["main_key", "canonical_ready"])
         .where("id", "=", 1),
@@ -475,7 +476,7 @@ export function canonicalSessionValidationQuery(
   options: { metadata?: boolean; placeholderWindowsOnly?: boolean } = {},
 ) {
   const placeholdersOnly = options.placeholderWindowsOnly && !isPostgresSqlConnection(database.db);
-  return getTranscriptKysely<CanonicalSessionDatabase>(database.db)
+  return getNodeSqliteKysely<CanonicalSessionDatabase>(database.db)
     .selectFrom("session_nodes")
     .leftJoin("session_windows as retained_window", (join) =>
       join
@@ -657,7 +658,7 @@ export function markCanonicalSessionValidationPending(
   database: { agentId: string; db: EngineConnection },
   sessionKeys?: readonly string[],
 ): void {
-  const db = getTranscriptKysely<CanonicalSessionDatabase>(database.db);
+  const db = getNodeSqliteKysely<CanonicalSessionDatabase>(database.db);
   const insert = db.insertInto("session_canonical_validation_pending").columns(["session_key"]);
   const pending = sessionKeys
     ? insert.values(sessionKeys.map((session_key) => ({ session_key })))
@@ -680,7 +681,7 @@ export function setCanonicalSqliteSessionMainKey(
   if (readStoredCanonicalSessionMainKey(database) === canonicalMainKey) {
     return;
   }
-  const db = getTranscriptKysely<CanonicalSessionDatabase>(database.db);
+  const db = getNodeSqliteKysely<CanonicalSessionDatabase>(database.db);
   markCanonicalSessionValidationPending(database);
   executeSqliteQuerySync(
     database.db,

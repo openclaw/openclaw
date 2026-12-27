@@ -400,7 +400,6 @@ export function readIndexedTranscriptReport(
   const tail = candidates((query) =>
     indexedThrough === undefined ? query : query.where("identity.seq", ">", indexedThrough),
   );
-  /* The index names rows by the chat that stores them, so a fork scans the history it borrows. */
   const record =
     runs?.record && storesWholeTranscript(database.db, sessionId) ? runs.record : undefined;
   const entries =

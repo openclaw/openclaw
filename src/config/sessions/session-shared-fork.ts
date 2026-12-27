@@ -18,6 +18,7 @@ import { resolveLifecyclePrimaryEntry } from "./session-accessor.sqlite-entry-sn
 import { decideSqliteParentForkFromTail } from "./session-accessor.sqlite-parent-fork-tail.worker.js";
 import {
   buildForkedChildTranscriptEvents,
+  planParentForkDecision,
   resolveParentForkSourceTranscript,
   resolveParentForkLimitDecision,
   type ParentForkSourceTranscript,
@@ -46,7 +47,10 @@ import {
   canCopySessionForkProjection,
   copySessionForkProjection,
 } from "./session-fork-projection-copy.js";
-import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import {
+  SessionForkTooLargeError,
+  SqliteTranscriptMutationConflictError,
+} from "./session-mutation-conflict-error.js";
 import type { SharedParentForkLimit } from "./session-parent-fork.types.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
@@ -491,33 +495,35 @@ export function commitSharedSessionFork(
   }
   let events = prepared;
   let path = intent.path;
-  if (!sameSessionTranscriptContextVersion(intent.sourceVersion, current)) {
-    const input = {
-      sessionKey: intent.sourceSessionKey,
-      sessionId: intent.sourceSessionId,
-      parentSessionFile: prepared[0].parentSession,
-      targetSessionId: scope.sessionId,
-      forkFrom: intent.forkFrom,
-    };
-    if (intent.limit) {
-      const parentEntry = resolveLifecyclePrimaryEntry(database, {
-        canonicalKey: input.sessionKey,
-        storeKeys: [input.sessionKey],
-      })?.entry;
-      if (parentEntry?.sessionId !== input.sessionId) {
-        throw new SqliteTranscriptMutationConflictError(input.sessionId);
-      }
-      const tooLarge = decideSharedForkLimit(database, input, { ...intent.limit, parentEntry });
-      if (tooLarge) {
-        throw new Error(
-          "parent session is too large to fork (" +
-            tooLarge.parentTokens +
-            "/" +
-            tooLarge.maxTokens +
-            " tokens)",
-        );
-      }
+  const input = {
+    sessionKey: intent.sourceSessionKey,
+    sessionId: intent.sourceSessionId,
+    parentSessionFile: prepared[0].parentSession,
+    targetSessionId: scope.sessionId,
+    forkFrom: intent.forkFrom,
+  };
+  const unchanged = sameSessionTranscriptContextVersion(intent.sourceVersion, current);
+  if (intent.limit) {
+    const parentEntry = resolveLifecyclePrimaryEntry(database, {
+      canonicalKey: input.sessionKey,
+      storeKeys: [input.sessionKey],
+    })?.entry;
+    if (parentEntry?.sessionId !== input.sessionId) {
+      throw new SqliteTranscriptMutationConflictError(input.sessionId);
     }
+    const decision = unchanged
+      ? planParentForkDecision(parentEntry, undefined, {
+          maxTokens: intent.limit.maxTokens,
+          preferTranscriptEstimate: input.forkFrom === "last-completed",
+        })
+      : decideSharedForkLimit(database, input, { ...intent.limit, parentEntry });
+    if (decision?.status === "skip") {
+      throw new SessionForkTooLargeError(
+        `parent session is too large to fork (${decision.parentTokens}/${decision.maxTokens} tokens)`,
+      );
+    }
+  }
+  if (!unchanged) {
     const selected = selectSharedSessionFork(database, input);
     if (!selected) {
       const source = resolveParentForkSourceTranscript(
