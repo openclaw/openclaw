@@ -535,21 +535,44 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    [undefined, []],
-    [true, ["--tls"]],
-    [false, ["--no-tls"]],
-  ] as const)("records TLS for a new Gateway only when chosen (tls=%s)", async (tls, flags) => {
-    mocks.loadNodeHostConfig.mockResolvedValue(null);
-    await runNodeDaemonInstall({ host: "gateway.internal", port: "18789", tls, force: true });
-    const command = installedCommand();
-    expect(command.slice(command.indexOf("run") + 1)).toEqual([
-      "--host",
-      "gateway.internal",
-      "--port",
-      "18789",
-      ...flags,
-    ]);
-  });
+    [undefined, undefined, []],
+    [true, undefined, ["--tls"]],
+    [false, undefined, ["--no-tls"]],
+    [undefined, ["--host", "gateway.internal", "--port", "18789", "--no-tls"], ["--no-tls"]],
+    [undefined, ["--host", "gateway.internal", "--port", "18789", "--tls"], ["--tls"]],
+    [undefined, ["--host", "other.internal", "--port", "18789", "--no-tls"], []],
+    [true, ["--host", "gateway.internal", "--port", "18789", "--no-tls"], ["--tls"]],
+  ] as const)(
+    "records TLS only when chosen or already installed (tls=%s, installed=%j)",
+    async (tls, installed, flags) => {
+      vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", undefined);
+      mocks.loadNodeHostConfig.mockResolvedValue(
+        installed ? { gateway: { host: "gateway.internal", port: 18789 } } : null,
+      );
+      if (installed) {
+        mocks.service.isLoaded.mockResolvedValue(true);
+        mocks.service.readCommand.mockResolvedValue({
+          programArguments: [
+            NODE_RUNTIME_PATH,
+            "/opt/openclaw/dist/index.js",
+            "node",
+            "run",
+            ...installed,
+          ],
+          environment: { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1" },
+        });
+      }
+      await runNodeDaemonInstall({ host: "gateway.internal", port: "18789", tls, force: true });
+      const command = installedCommand();
+      const endpoint = ["--host", "gateway.internal", "--port", "18789", ...flags];
+      expect(command.slice(command.indexOf("run") + 1)).toEqual(endpoint);
+      if (installed) {
+        expect(installedPlan().environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe(
+          JSON.stringify(endpoint) === JSON.stringify(installed) ? "1" : undefined,
+        );
+      }
+    },
+  );
 
   it("installs unpaired Gateway credentials with their file-backed source metadata", async () => {
     await withEnvAsync(

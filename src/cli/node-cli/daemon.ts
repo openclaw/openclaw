@@ -105,7 +105,7 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
-function formatGatewayEndpoint(args: readonly string[]) {
+function readGatewayEndpoint(args: readonly string[]) {
   const run = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run");
   if (run < 0) {
     return undefined;
@@ -122,7 +122,34 @@ function formatGatewayEndpoint(args: readonly string[]) {
       endpoint.push(arg);
     }
   }
-  return endpoint.includes("--host") ? JSON.stringify(endpoint) : undefined;
+  return endpoint.includes("--host") ? endpoint : undefined;
+}
+
+function formatGatewayEndpoint(args: readonly string[]) {
+  const endpoint = readGatewayEndpoint(args);
+  return endpoint ? JSON.stringify(endpoint) : undefined;
+}
+
+function readInstalledTlsSelection(
+  installed: readonly string[] | undefined,
+  planned: { host: string; port: number; contextPath?: string },
+) {
+  const endpoint = installed ? readGatewayEndpoint(installed) : undefined;
+  if (!endpoint) {
+    return undefined;
+  }
+  const isTlsFlag = (arg: string) => arg === "--tls" || arg === "--no-tls";
+  const selection = endpoint.filter(isTlsFlag);
+  const sameEndpoint =
+    JSON.stringify(endpoint.filter((arg) => !isTlsFlag(arg))) ===
+    JSON.stringify([
+      "--host",
+      planned.host,
+      "--port",
+      String(planned.port),
+      ...(planned.contextPath ? ["--context-path", planned.contextPath] : []),
+    ]);
+  return sameEndpoint && selection.length === 1 ? selection[0] === "--tls" : undefined;
 }
 
 function formatNodeStateSelectors(
@@ -374,13 +401,20 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installDurableCli: true,
       warn,
     });
+  const serviceTls =
+    tls ??
+    readInstalledTlsSelection(existingManagedCommand?.programArguments, {
+      host,
+      port,
+      contextPath,
+    });
   const { programArguments, workingDirectory } = await resolveNodeProgramArguments({
     cliEntrypoint,
     resumeSavedTarget: gatewayTarget?.kind === "openclaw-id",
     host,
     port,
     contextPath,
-    tls,
+    tls: serviceTls,
     tlsFingerprint,
     nodeId: opts.nodeId,
     displayName: opts.displayName,
@@ -435,7 +469,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       identity &&
       (await canReuseNodeHostDeviceToken({
         savedGateway,
-        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
+        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(serviceTls) }],
         deviceId: identity.deviceId,
         env: installEnv,
       }))
