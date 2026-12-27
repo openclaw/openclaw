@@ -253,8 +253,8 @@ dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
 the recorded patch hash to the published integrity and reproduce every patched
 target hash above.
 
-`baileys@7.0.0-rc14` contains four independent repairs. Remove the patch and its
-registration only after all four work in the same release on supported runtimes.
+`baileys@7.0.1` still needs three media repairs. Remove the patch and its
+registration when one release passes all three checks on supported runtimes.
 
 The adapter for `audio-decode@3.12.0` must
 read the first decoded channel from `channelData[0]` and require the matching
@@ -264,7 +264,7 @@ omits voice-note waveforms. The existing Baileys owner retains waveform
 normalization, media preparation, and best-effort decoding errors.
 
 The patch SHA-256 is
-`4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069`.
+`76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd`.
 The regression in `extensions/whatsapp/src/baileys-audio.test.ts` prepares a
 real Baileys voice-note payload from deterministic PCM and checks its complete
 64-byte waveform. Isolated dependency proof also covered Buffer, file, and
@@ -285,8 +285,8 @@ stream. A truncated body must fail the download and leave the Gateway running.
 Retire it when the unpatched release passes the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
-The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
-ships in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
+Baileys now supplies the [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
+in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
 Run `extensions/whatsapp/src/baileys-status.test.ts` to check that a receiving
 socket acknowledges an empty status and delivers the next message, both live
 and after reconnecting. The directory-only check in

@@ -118,3 +118,38 @@ it.runIf(process.platform === "win32")(
     }
   },
 );
+
+it.runIf(process.platform === "win32")(
+  "recovers the lock of a stopped process after this PC was renamed",
+  async () => {
+    const { resolveGatewayLockPaths } = await import("./gateway-lock.js");
+    const { inspectGatewayLockRecovery, recoverGatewayLock } =
+      await import("./gateway-lock-recovery.js");
+    const { acquireGatewayStateOwner } = await import("./gateway-state-owner.js");
+    const { defaultPayload } = await import("./gateway-state-owner-record.js");
+    const stateDir = temp.make("openclaw-renamed-pc-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
+    const child = spawnSync(process.execPath, ["-e", ""], { timeout: 5000, windowsHide: true });
+    const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+    const { ownerLockPath } = resolveGatewayLockPaths(process.env);
+    fs.mkdirSync(path.dirname(ownerLockPath), { recursive: true });
+    fs.writeFileSync(
+      ownerLockPath,
+      JSON.stringify({
+        ...defaultPayload(databasePath),
+        pid: child.pid,
+        processNamespace: { platform: "win32", host: "name-before-the-rename" },
+      }),
+    );
+    expect(() => acquireGatewayStateOwner({ databasePath })).toThrow(
+      "Only after verifying that every listed holder has stopped",
+    );
+    const inspection = await inspectGatewayLockRecovery();
+    expect(inspection.holders.join("\n")).toContain("name-before-the-rename");
+    await expect(
+      recoverGatewayLock({ confirmation: inspection.confirmation }),
+    ).resolves.toMatchObject({ recovered: true, removed: 1 });
+    acquireGatewayStateOwner({ databasePath }).release();
+  },
+);
