@@ -103,10 +103,14 @@ export class ModelProviderSupplementalLoader {
         })
         .map((card) => card.id),
     );
-    if (!affected.size && !(this.request && !target)) {
+    // The first sign-in has no old row to retire. It still needs the bounded summary retry.
+    this.options.refreshPolicy.markProviderLoaded(null);
+    if (!affected.size) {
+      if (this.request && !target) {
+        this.cancelGeneration();
+      }
       return;
     }
-    // Collapsed rows rely on the summary. Reconcile it on the existing bounded retry.
     const { providerUsage, authStatus } = data;
     this.options.setData({
       ...data,
@@ -128,7 +132,6 @@ export class ModelProviderSupplementalLoader {
         }),
       },
     });
-    this.options.refreshPolicy.markProviderLoaded(null);
     this.cancelGeneration();
   }
 

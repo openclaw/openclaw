@@ -171,23 +171,32 @@ function getProviderBaseUrl(cfg: OpenClawConfig, providerId: string): string | u
   return normalizeOptionalString(cfg.models?.providers?.[providerId]?.baseUrl);
 }
 
-function resolveMinimaxUsageBaseUrl(ctx: ProviderFetchUsageSnapshotContext): string | undefined {
+function resolveMinimaxUsageOptions(
+  ctx: ProviderFetchUsageSnapshotContext,
+): { baseUrl?: string } | undefined {
   const owner = ctx.authProfileProvider?.trim().toLowerCase();
-  if (!owner && ctx.requiredAuthProfileId) {
-    return undefined;
+  if (!owner) {
+    if (ctx.requiredAuthProfileId) {
+      return undefined;
+    }
+    // Provider-wide credentials keep the portal-first lookup and the usage client's CN default.
+    return {
+      baseUrl:
+        getProviderBaseUrl(ctx.config, PORTAL_PROVIDER_ID) ??
+        getProviderBaseUrl(ctx.config, API_PROVIDER_ID),
+    };
   }
-  const configured = getProviderBaseUrl(ctx.config, owner ?? API_PROVIDER_ID);
+  const configured = getProviderBaseUrl(ctx.config, owner);
   if (configured && !["http:", "https:"].includes(URL.parse(configured)?.protocol ?? "")) {
     return undefined;
   }
   if (ctx.authProfileTokenEndpoint) {
     const region = resolveMiniMaxRefreshRegion(ctx.authProfileTokenEndpoint, configured);
-    return "error" in region ? undefined : (configured ?? getOAuthEndpoints(region.region).baseUrl);
+    return "error" in region
+      ? undefined
+      : { baseUrl: configured ?? getOAuthEndpoints(region.region).baseUrl };
   }
-  return (
-    configured ??
-    (owner?.endsWith("-cn") ? MINIMAX_CN_API_BASE_URL : resolveMinimaxCatalogBaseUrl(ctx.env))
-  );
+  return { baseUrl: configured };
 }
 
 function resolveMinimaxDynamicModel(params: {
@@ -431,9 +440,9 @@ export default definePluginEntry({
       resolveDynamicModel: (ctx) =>
         resolveMinimaxDynamicModel({ providerId: API_PROVIDER_ID, ctx }),
       fetchUsageSnapshot: async (ctx) => {
-        const baseUrl = resolveMinimaxUsageBaseUrl(ctx);
-        return baseUrl
-          ? await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, { baseUrl })
+        const options = resolveMinimaxUsageOptions(ctx);
+        return options
+          ? await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, options)
           : undefined;
       },
     });

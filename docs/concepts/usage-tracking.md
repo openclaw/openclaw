@@ -30,10 +30,10 @@ In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at 
 
 ## Account-scoped quotas
 
-In **Models → Providers**, expand a provider to see the limits or balance for
-each saved account that supports usage reporting. After sign-in, the new
-account appears automatically. Use **Refresh** to update the readings. You
-don't need to run **Test access**.
+With admin access, expand a provider in **Models → Providers** to see each
+supported account's limits or balance. After sign-in, the new account appears
+automatically. Use **Refresh** to update the readings. You don't need to run
+**Test access**. Read-only viewers see the provider summary.
 
 **Limits for one account** means the provider reported a single reading.
 Organization costs cover the organization. Multiple saved keys can share the
@@ -324,7 +324,10 @@ authors add a provider by declaring `contracts.usageProviders` and implementing
 | **Xiaomi MiMo**                                         | `XIAOMI_API_KEY` (pay-as-you-go) or `XIAOMI_TOKEN_PLAN_API_KEY` (Token Plan)                                                                                                                                                                                                          | No quota windows today                                                                                                                       |
 | **z.ai**                                                | `ZAI_API_KEY` or `Z_AI_API_KEY` via env/config/auth store                                                                                                                                                                                                                             | Token periods, including weekly windows, and monthly tool quotas                                                                             |
 
-MiniMax usage polling uses the host from `models.providers.minimax-portal.baseUrl` or `models.providers.minimax.baseUrl`, otherwise the MiniMax CN host.
+MiniMax uses the saved account's provider URL and checks the sign-in region
+when available. For provider-wide credentials, it checks
+`models.providers.minimax-portal.baseUrl`, then `models.providers.minimax.baseUrl`.
+The default usage host is MiniMax CN.
 
 ## Related
 

@@ -715,6 +715,38 @@ describe("minimax provider hooks", () => {
     },
   );
 
+  it.each([
+    ["MINIMAX_CODE_PLAN_KEY", {}, "https://api.minimaxi.com"],
+    ["MINIMAX_CODING_API_KEY", modelConfig("invalid", "minimax"), "https://api.minimaxi.com"],
+    [
+      "MINIMAX_OAUTH_TOKEN",
+      {
+        models: {
+          providers: {
+            ...modelConfig(globalApi, "minimax").models.providers,
+            ...modelConfig(cnApi).models.providers,
+          },
+        },
+      },
+      "https://api.minimaxi.com",
+    ],
+  ] as const)("keeps the provider usage route for %s", async (key, config, origin) => {
+    const fetchFn = vi.fn(async (_input: string | URL | Request) =>
+      Response.json({ data: { used_percent: 13 } }),
+    );
+    await apiProvider.fetchUsageSnapshot?.({
+      provider: "minimax",
+      config,
+      env: { [key]: "fixture" },
+      token: "fixture",
+      timeoutMs: 5000,
+      fetchFn: fetchFn as typeof fetch,
+    });
+    expect(fetchFn.mock.calls.map(([url]) => String(url))).toEqual([
+      origin + "/v1/token_plan/remains",
+    ]);
+  });
+
   it("uses the configured MiniMax base URL for usage snapshots", async () => {
     const fetchFn = vi.fn(async (input: string | URL | Request) => {
       const url =

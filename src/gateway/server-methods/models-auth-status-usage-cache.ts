@@ -84,6 +84,7 @@ function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUs
       usageByProvider.set(snap.provider, retained);
       continue;
     }
+    const usageSource = snap.authProfileId ? "profile" : snap.usageSource;
     usageByProvider.set(snap.provider, {
       windows: snap.windows,
       ...(snap.summary ? { summary: snap.summary } : {}),
@@ -91,7 +92,7 @@ function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUs
       ...(snap.billing?.length ? { billing: snap.billing } : {}),
       ...(snap.accountEmail ? { accountEmail: snap.accountEmail } : {}),
       ...(snap.authProfileId ? { authProfileId: snap.authProfileId } : {}),
-      ...(snap.usageSource ? { usageSource: snap.usageSource } : {}),
+      ...(usageSource ? { usageSource } : {}),
     });
   }
   return usageByProvider;
