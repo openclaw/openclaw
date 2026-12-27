@@ -169,6 +169,7 @@ it("discovers a handle target, then polls its learned chat without discovery", a
 it.each([
   { name: "own tapback from the approving account", row: {}, settles: true },
   { name: "own tapback reported as the peer", sender: PEER, row: {}, settles: true },
+  { name: "own tapback with an empty history sender", sender: "", row: {}, settles: true },
   {
     name: "own tapback with no recorded account",
     sender: PEER,

@@ -194,16 +194,16 @@ export async function pollPendingIMessageApprovalReactions(params: {
           return;
         }
         const reactionId = normalizeChatId(reaction.id);
-        const ownAccount =
-          reaction.is_from_me === true
-            ? await readOwnReactionAccount(params.client, reactionId, targetGuid)
-            : undefined;
+        const isOwnReaction = reaction.is_from_me === true;
+        const ownAccount = isOwnReaction
+          ? await readOwnReactionAccount(params.client, reactionId, targetGuid)
+          : undefined;
         if (params.signal?.aborted) {
           return;
         }
         const reactionPayload = ((): IMessagePayload | null => {
           const emoji = reaction.emoji?.trim();
-          const sender = reaction.sender?.trim();
+          const sender = (isOwnReaction ? ownAccount : reaction.sender)?.trim();
           const reactionTargetGuid = message.guid?.trim();
           if (!emoji || !sender || !reactionTargetGuid) {
             return null;

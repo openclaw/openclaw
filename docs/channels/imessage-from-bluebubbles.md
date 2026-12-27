@@ -56,7 +56,7 @@ OpenClaw ignores a leftover `channels.bluebubbles` block. Follow this guide to m
    cp ~/.openclaw/openclaw.json ~/.openclaw/openclaw.json.bak
    ```
 
-Linux can inspect a copied `chat.db` but cannot send or watch live messages. Remote `imsg` v0.13.4 has two limits: poll votes must use `pollOptionId`, and attachment replies cannot target a nonzero message part index.
+Linux can inspect a copied `chat.db` but cannot send or watch live messages. Remote `imsg` v0.13.4 has three limits: poll votes must use `pollOptionId`, attachment replies cannot target a nonzero message part index, and your own approval tapback stays pending if live delivery misses it. For the last one, upgrade to `imsg` 0.14.0 or newer, or settle the request on the Gateway with `openclaw approvals resolve <id> allow-once` (or `deny`).
 
 ## Config translation
 
