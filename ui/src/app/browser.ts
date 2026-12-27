@@ -150,10 +150,11 @@ export function createBrowserHistory(): RouterHistory {
     const location = readLocation();
     lastEntry = currentNavigationEntry();
     lastLocation = location;
-    listeners.forEach((subscriber) => subscriber(location));
     if (action) {
       commitWrite(action.mode, action.location);
+      return;
     }
+    listeners.forEach((subscriber) => subscriber(location));
   };
 
   return {
@@ -212,14 +213,10 @@ export function createBrowserHistory(): RouterHistory {
               };
               pendingReturn = pending;
               navDrawerOwner.dismiss(true);
-              try {
-                const result = navigation.traverseTo(pending.key);
-                const onReject = () => settleFailedReturn(pending);
-                void result.committed?.catch(onReject);
-                void result.finished?.catch(onReject);
-              } catch {
-                settleFailedReturn(pending);
-              }
+              const result = navigation.traverseTo(pending.key);
+              const onReject = () => settleFailedReturn(pending);
+              void result.committed?.catch(onReject);
+              void result.finished?.catch(onReject);
               return;
             }
             navDrawerOwner.dismiss(false);

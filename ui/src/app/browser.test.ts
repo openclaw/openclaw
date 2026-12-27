@@ -137,13 +137,6 @@ describe("Mobile drawer browser history", () => {
           const targetJointIndex = jointEntries.findIndex(
             (entry) => !entry.childFrame && entry.key === key,
           );
-          if (targetJointIndex === -1) {
-            const error = new Error("missing entry");
-            return {
-              committed: Promise.reject(error),
-              finished: Promise.reject(error),
-            };
-          }
           const committed = new Promise<void>((resolve) => {
             const previousTop = activeTopLevel();
             queueMicrotask(() => {
@@ -359,37 +352,48 @@ describe("Mobile drawer browser history", () => {
     expect(window.location.pathname).toBe("/usage");
   });
 
-  it("resyncs listeners and applies a queued push when traverseTo rejects", async () => {
+  it("closes the drawer once when history jumps back over several pages", async () => {
+    const controller = setupDrawerHistory();
+    controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    const entryBKey = controller.currentKey();
+    controller.setOpen(true);
+
+    const bounced = waitForPopState(2);
+    window.history.go(-2);
+    await bounced;
+    expect(controller.traverseCalls).toEqual([entryBKey]);
+    expect(controller.dismissCalls).toEqual([true]);
+    expect(window.location.pathname).toBe("/chat/main/b");
+    expect(controller.seenLocations).toEqual([]);
+  });
+
+  it.each([
+    ["shows the page the browser is on", false, "/sessions", ["/sessions"]],
+    ["opens the page that was waiting", true, "/usage", []],
+  ])("%s when traverseTo rejects", async (_name, queued, pathname, seen) => {
     const controller = setupDrawerHistory();
     controller.setOpen(true);
-    let rejectCommitted!: (reason?: unknown) => void;
-    let rejectFinished!: (reason?: unknown) => void;
-    controller.overrideNextTraverseTo(() => ({
-      committed: new Promise((_resolve, reject) => {
-        rejectCommitted = reject;
-      }),
-      finished: new Promise((_resolve, reject) => {
-        rejectFinished = reject;
-      }),
-    }));
+    let reject!: (reason?: unknown) => void;
+    const failure = new Promise((_resolve, rejectFailure) => {
+      reject = rejectFailure;
+    });
+    controller.overrideNextTraverseTo(() => ({ committed: failure, finished: failure }));
 
     const firstPop = waitForPopState(1);
     window.history.back();
     await firstPop;
+    if (queued) {
+      controller.history.push({ pathname: "/usage", search: "", hash: "" });
+    }
     expect(window.location.pathname).toBe("/sessions");
 
-    controller.history.push({ pathname: "/usage", search: "", hash: "" });
-    expect(window.location.pathname).toBe("/sessions");
-
-    const err = new Error("blocked");
-    rejectCommitted(err);
-    rejectFinished(err);
+    reject(new Error("blocked"));
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(controller.seenLocations).toEqual(["/sessions"]);
-    expect(window.location.pathname).toBe("/usage");
-    expect(controller.history.location().pathname).toBe("/usage");
+    expect(controller.seenLocations).toEqual(seen);
+    expect(window.location.pathname).toBe(pathname);
+    expect(controller.history.location().pathname).toBe(pathname);
   });
 
   it("ignores a stale traverseTo rejection after a second Back cancels the pending return", async () => {
