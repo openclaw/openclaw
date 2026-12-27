@@ -4052,13 +4052,15 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       for (const notice of [generationExhausted, wrappedInvalidArgument]) {
         streamMock.consume.mockImplementation(
           async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
-            const say = (text: string) =>
-              params.onOutputEvent?.({
+            const say = async (text: string) => {
+              const event = {
                 type: "text_delta",
                 stream: "output",
                 text,
                 messageId: "m1",
-              });
+              } as const;
+              await params.onOutputEvent?.(event);
+            };
             await params.onPromptStarted?.({ authoritative: true });
             await say(`Checking.\n⚠ ${notice}${before}`);
             await params.onOutputEvent?.({
