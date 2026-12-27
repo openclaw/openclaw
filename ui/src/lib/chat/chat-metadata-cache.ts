@@ -114,7 +114,7 @@ export function invalidateChatMetadataStore(
       catalogChanged: "retire",
     });
   } else if (retireCatalog) {
-    clearModelCatalogCache(client, { requireSnapshot: true });
+    clearModelCatalogCache(client, { requireSnapshot: true, withdraw: true });
   } else if (catalogInvalidation === "pending") {
     matchesCatalog = invalidateModelCatalogCache(
       client,

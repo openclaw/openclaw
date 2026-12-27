@@ -324,6 +324,17 @@ it("accepts usable partial results on reconnect but not after an explicit reset"
   emit("chat.metadata.changed", { modelSelectionChanged: true });
   await expect(loadModelCatalog(client, scope)).rejects.toThrow("Models unavailable");
   expect(readAgentModelCatalog(client, scope.agentId)).toMatchObject({ models: [], retired: true });
+  const chat = { ...scope, sessionKey: "agent:writer:main" };
+  request.mockResolvedValueOnce(result);
+  await loadModelCatalog(client, scope);
+  expect.soft(isModelCatalogRetired(client, chat)).toBe(true);
+  await expect.soft(loadModelCatalog(client, chat)).rejects.toThrow("Models unavailable");
+  current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+  current().testOptions.onHello?.(gatewayHelloForMethods([]));
+  await expect(loadModelCatalog(client, scope)).resolves.toEqual(partial);
+  await expect(loadModelCatalog(client, chat)).rejects.toThrow("Models unavailable");
+  request.mockResolvedValueOnce(result);
+  await expect(loadModelCatalog(client, chat)).resolves.toEqual(result);
 });
 
 it.each([false, true])(

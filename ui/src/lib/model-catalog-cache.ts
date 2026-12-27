@@ -75,10 +75,17 @@ export type ModelCatalogRequest = {
 type ModelCatalogCache = {
   entries: Map<string, ModelCatalogEntry>;
   snapshot?: ModelCatalogRead & { promise: Promise<void>; release: () => void };
-  requiresSnapshot?: boolean | "withdrawn";
-  confirmedAfterWithdrawal?: Map<string | undefined, Set<string>>;
+  requiresSnapshot?: boolean;
+  withdrawal?: { agents: Set<string> | "all"; confirmed: Map<string, string | undefined> };
   requests: Map<string, Set<ModelCatalogRequest>>;
 };
+
+function catalogConfirmations(cache: ModelCatalogCache | undefined, agentId: string | undefined) {
+  const withdrawal = cache?.withdrawal;
+  return withdrawal && (withdrawal.agents === "all" || !agentId || withdrawal.agents.has(agentId))
+    ? withdrawal.confirmed
+    : undefined;
+}
 
 export type ModelCatalogRead = {
   client: ModelCatalogClient;
@@ -216,12 +223,13 @@ export function publishModelCatalogResult(
     result,
   });
   const discoverySucceeded = !result.refreshFailed;
-  const confirmed = cache.confirmedAfterWithdrawal?.get(catalogAgent(params));
+  const agentId = cache.withdrawal && catalogAgent(params);
+  const confirmed = catalogConfirmations(cache, agentId);
   if (confirmed && discoverySucceeded) {
     confirmed.delete(key);
-    confirmed.add(key);
+    confirmed.set(key, agentId);
     if (confirmed.size > MAX_CACHED_MODEL_CATALOGS) {
-      const oldest = confirmed.values().next();
+      const oldest = confirmed.keys().next();
       if (!oldest.done) {
         confirmed.delete(oldest.value);
       }
@@ -307,16 +315,16 @@ export function peekModelCatalogByKey(
 
 export function clearModelCatalogCache(
   client: ModelCatalogClient,
-  options?: { requireSnapshot?: boolean },
+  options?: { requireSnapshot?: boolean; withdraw?: boolean },
 ): void {
   const cache = modelCatalogCache.get(client);
   cache?.snapshot?.release();
   modelCatalogCache.delete(client);
   const next = getModelCatalogCache(client);
-  next.confirmedAfterWithdrawal = cache?.confirmedAfterWithdrawal;
-  next.requiresSnapshot = options?.requireSnapshot
-    ? "withdrawn"
-    : cache?.requiresSnapshot || Boolean(cache?.entries.size);
+  next.withdrawal = options?.withdraw ? { agents: "all", confirmed: new Map() } : cache?.withdrawal;
+  next.requiresSnapshot = Boolean(
+    options?.requireSnapshot || cache?.requiresSnapshot || cache?.entries.size,
+  );
   for (const budgets of cache?.requests.values() ?? []) {
     for (const pending of budgets.values()) {
       const error = new DOMException("Model catalog connection retired", "AbortError");
@@ -333,9 +341,8 @@ export function isModelCatalogRetired(
   reason: "presentation" | "withdrawal" = "presentation",
 ): boolean {
   const cache = modelCatalogCache.get(client);
-  const confirmed = cache?.confirmedAfterWithdrawal?.get(catalogAgent(scope));
-  const required =
-    reason === "withdrawal" ? cache?.requiresSnapshot === "withdrawn" : cache?.requiresSnapshot;
+  const confirmed = catalogConfirmations(cache, catalogAgent(scope));
+  const required = reason === "presentation" && cache?.requiresSnapshot;
   if (!cache || (!required && !confirmed)) {
     return false;
   }
@@ -362,9 +369,15 @@ export function invalidateModelCatalogCache(
   }
   const agentId = catalogAgent(scope);
   if (retire && agentId) {
-    const confirmed = (cache.confirmedAfterWithdrawal ??= new Map());
-    confirmed.set(agentId, new Set());
-    confirmed.set(undefined, new Set());
+    const withdrawal = (cache.withdrawal ??= { agents: new Set<string>(), confirmed: new Map() });
+    if (withdrawal.agents !== "all") {
+      withdrawal.agents.add(agentId);
+    }
+    for (const [key, owner] of withdrawal.confirmed) {
+      if (!owner || owner === agentId) {
+        withdrawal.confirmed.delete(key);
+      }
+    }
   }
   const matchesScope = (readScope: ModelsListParams | undefined) => {
     if (!scope || !readScope) {
