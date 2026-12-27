@@ -81,9 +81,10 @@ optional `resolveDirectoryReadPolicyPath()` after checking the requested path.
 Return a string when one path identifies both the policy target and the physical
 guest directory. Otherwise return `policyPath` and `pinnedPath`, with any other
 visible mappings of the same directory in `additionalPolicyPaths`. Codex requires read
-access to the requested path and `policyPath`. An explicit denial (including a
-deny glob) on an alternate path blocks listing, but an alternate path needs no
-separate grant. Codex verifies the guest working
+access to the requested path and the resolved target. The resolved target is
+`pinnedPath` when exposed as a policy path, otherwise `policyPath`. Explicit
+denials (including deny globs) on any verified name, including the physical
+guest path, block listing. Other names need no separate grant. Codex verifies the guest working
 directory against `pinnedPath` before returning entries.
 
 Return `null` for a final symlink or non-directory that must not be followed.

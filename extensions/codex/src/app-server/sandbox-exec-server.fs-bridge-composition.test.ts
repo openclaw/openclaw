@@ -156,7 +156,7 @@ it.runIf(process.platform !== "win32")(
           sandbox: workspacePolicy,
         }),
       ).rejects.toThrow(
-        /^Sandbox path could not be resolved; cannot list directories: \/workspace\/byte-alias\/child$/,
+        /^Invalid UTF-8 directory identity: \/workspace\/byte-alias\/child\. Choose a directory with a valid UTF-8 name\.$/,
       );
       await fs.mkdir(local("\uFFFD/child"), { recursive: true });
       await fs.writeFile(local("\uFFFD/child/ok"), "ok");

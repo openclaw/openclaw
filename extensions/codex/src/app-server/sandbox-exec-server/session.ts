@@ -95,6 +95,11 @@ async function authorizePhysicalReadPath(
 }
 
 function directoryFailure(message: string, filePath: string): Error {
+  if (message === "Invalid UTF-8 directory identity") {
+    return new Error(
+      `Invalid UTF-8 directory identity: ${filePath}. Choose a directory with a valid UTF-8 name.`,
+    );
+  }
   if (message.startsWith("Sandbox path is container-only:")) {
     return new Error(
       `Sandbox path is container-only: ${filePath}. Use exec to access this mount; file tools require a host-backed bind mount.`,
@@ -136,9 +141,15 @@ async function authorizeDirectoryReadPath(
     typeof target === "string" ? { policyPath: target, pinnedPath: target } : target;
   try {
     const extra = typeof target === "string" ? [] : (target.additionalPolicyPaths ?? []);
-    assertResolvedFsSandboxAccess(policy, [{ path: policyPath, access: "read" }]);
-    if (extra.some((alias) => isExplicitReadDenial(policy, alias))) {
-      throw new Error("Directory alias denied");
+    // Prefer the physical spelling only when the bridge also exposes it as a policy path.
+    const required = extra.includes(pinnedPath) ? pinnedPath : policyPath;
+    assertResolvedFsSandboxAccess(policy, [{ path: required, access: "read" }]);
+    const identities = new Set([policyPath, pinnedPath, ...extra]);
+    identities.delete(required);
+    for (const alias of identities) {
+      if (isExplicitReadDenial(policy, alias)) {
+        throw new Error("Directory alias denied");
+      }
     }
   } catch {
     throw new Error(`Codex fs sandbox denied read access to ${filePath}`);

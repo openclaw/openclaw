@@ -373,6 +373,44 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).toHaveBeenCalledTimes(1);
   });
 
+  it("requires the exposed physical spelling rather than a nested alias", async () => {
+    const socket = await connect({
+      runShellCommand: async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+      resolveDirectoryReadPolicyPath: async () => ({
+        policyPath: "/agent/docs",
+        pinnedPath: "/workspace/public",
+        additionalPolicyPaths: ["/workspace/public"],
+      }),
+    });
+    const sandbox = codexFsSandboxContext({
+      entries: [{ path: specialPath("project_roots"), access: "read" }],
+    });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).resolves.toEqual({
+      entries: [],
+    });
+  });
+
+  it("honors a physical guest denial without disclosing the pinned path", async () => {
+    const runShellCommand = vi.fn();
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => ({
+        policyPath: "/workspace/public",
+        pinnedPath: "/guest/docs",
+      }),
+    });
+    const sandbox = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("project_roots"), access: "read" },
+        { path: globPath("/guest/*"), access: "deny" },
+      ],
+    });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
+      message: "Codex fs sandbox denied read access to /workspace/public",
+    });
+    expect(runShellCommand).not.toHaveBeenCalled();
+  });
+
   it("checks every logical mount spelling before guest enumeration", async () => {
     const runShellCommand = vi.fn(async () => ({
       code: 0,
