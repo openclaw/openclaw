@@ -451,8 +451,8 @@ export function onYieldWaitReleased(
 export function retireExecExitWakes(sessions: readonly ProcessSession[]) {
   const writes: Promise<void>[] = [];
   for (const session of sessions) {
-    releaseYieldWaiter(session);
     session.resumesYieldedRun = false;
+    releaseYieldWaiter(session);
     exitWakeRecorder?.exited(session);
     const write = session.durable?.setWakeRetired?.(true);
     if (write) {
