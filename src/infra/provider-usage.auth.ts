@@ -63,7 +63,7 @@ function projectUsageAuthToken(auth: ProviderUsageAuthToken): ProviderUsageAuthT
 type UsageAuthState = {
   signal?: AbortSignal;
   requiredAuthProfileId?: string;
-  boundApiKey?: string;
+  profileByKey?: Map<string, string>;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentDir?: string;
@@ -248,8 +248,13 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
     }
     const value = normalizeSecretInput(resolved?.apiKey);
     if (value && !isNonSecretApiKeyMarker(value)) {
-      if (params.state.requiredAuthProfileId) {
-        params.state.boundApiKey = value;
+      // Hooks can pick any candidate. Attribute only the key they actually return.
+      if (
+        resolved?.profileId === profileId &&
+        resolved.provider === credential.provider &&
+        !candidates.includes(value)
+      ) {
+        (params.state.profileByKey ??= new Map()).set(value, profileId);
       }
       candidates.push(value);
     }
@@ -543,8 +548,9 @@ export async function resolveProviderAuths(params: {
         if (pluginAuth) {
           if (!("handled" in pluginAuth)) {
             const auth = projectUsageAuthToken(pluginAuth);
-            if (!auth.authProfileId && state.boundApiKey && state.boundApiKey === auth.token) {
-              auth.authProfileId = state.requiredAuthProfileId;
+            const profileId = state.profileByKey?.get(auth.token);
+            if (!auth.authProfileId && profileId) {
+              auth.authProfileId = profileId;
             }
             auths.push({ provider, ...auth });
           }
@@ -560,10 +566,11 @@ export async function resolveProviderAuths(params: {
           })
         )[0];
         if (apiKey) {
+          const profileId = state.profileByKey?.get(apiKey);
           fallbackAuth = {
             provider,
             token: apiKey,
-            ...(state.requiredAuthProfileId ? { authProfileId: state.requiredAuthProfileId } : {}),
+            ...(profileId ? { authProfileId: profileId } : {}),
           };
         }
       }

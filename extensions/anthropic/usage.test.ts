@@ -151,11 +151,7 @@ it("keeps OAuth usage for a configured setup-token-shaped bearer", async () => {
 
 it("routes a stored setup-token profile to the claude.ai web session", async () => {
   const auth = await resolveAuth({ ...setupTokenProfile, env: webSessionEnv });
-  expect(auth).toEqual({
-    token: webSessionToken,
-    authProfileId: "anthropic:setup",
-    email: "setup@example.com",
-  });
+  expect(auth).toEqual({ token: webSessionToken });
 
   const fetchFn = vi.fn(async (input: string | URL | Request) =>
     requestUrl(input).pathname === "/api/organizations"
@@ -165,8 +161,9 @@ it("routes a stored setup-token profile to the claude.ai web session", async () 
   const snapshot = await fetchUsage({ ...auth, fetchFn: fetchFn as typeof fetch });
   expect(snapshot).toMatchObject({
     windows: [{ label: "5h", usedPercent: 12 }],
-    accountEmail: "setup@example.com",
+    usageSource: "provider",
   });
+  expect(snapshot.accountEmail).toBeUndefined();
   expect(fetchFn.mock.calls.map(([input]) => requestUrl(input).href)).toEqual([
     "https://claude.ai/api/organizations",
     "https://claude.ai/api/organizations/org-a/usage",

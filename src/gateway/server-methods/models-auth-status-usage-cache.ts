@@ -265,9 +265,13 @@ export async function readProviderUsage(
 
 export async function loadUsageStatusStaleWhileRevalidate(options: {
   config: OpenClawConfig;
+  agentId?: string;
   coldRead?: "refresh-marker";
 }): Promise<UsageSummary> {
-  const snapshot = await getProviderUsageRuntimeSnapshot({ config: options.config });
+  const snapshot = await getProviderUsageRuntimeSnapshot({
+    config: options.config,
+    agentId: options.agentId,
+  });
   const params: ProviderUsageCacheParams = {
     agentId: snapshot.agentId,
     agentDir: snapshot.agentDir,
@@ -295,8 +299,14 @@ export async function loadUsageStatusStaleWhileRevalidate(options: {
   if (!summary) {
     return { updatedAt: params.now, providers: [], refreshing: true };
   }
-  const providers = summary.providers.map(({ authProfileId, ...usage }) =>
-    authProfileId ? { ...usage, usageSource: "profile" as const } : usage,
-  );
+  const providers = summary.providers.map(({ authProfileId, ...usage }) => {
+    if (options.agentId) {
+      delete usage.accountEmail;
+    }
+    if (authProfileId) {
+      usage.usageSource = "profile";
+    }
+    return usage;
+  });
   return { ...summary, providers };
 }

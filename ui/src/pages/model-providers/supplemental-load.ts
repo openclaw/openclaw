@@ -15,6 +15,7 @@ export class ModelProviderSupplementalLoader {
     private readonly notify: () => void,
     private readonly options: {
       isCoreLoading: () => boolean;
+      getAgentId: () => string;
       getGateway: () => Pick<GatewayPageBinding, "connected" | "client" | "epoch" | "isCurrent">;
       getData: () => ModelProvidersData | null;
       getDataClient: () => GatewayBrowserClient | null;
@@ -153,7 +154,10 @@ export class ModelProviderSupplementalLoader {
     this.request = request;
     this.notify();
     try {
-      const providerUsage = await requestProviderUsage(client, { signal: request.signal });
+      const providerUsage = await requestProviderUsage(client, {
+        agentId: this.options.getAgentId(),
+        signal: request.signal,
+      });
       if (this.request !== request) {
         return;
       }

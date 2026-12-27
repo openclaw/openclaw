@@ -123,6 +123,7 @@ export function createModelProviders(
   });
   const supplemental = new ModelProviderSupplementalLoader(notify, {
     isCoreLoading: () => loaderPending,
+    getAgentId: () => state.selectedAgentId,
     getGateway: () => gateway,
     getData: () => state.data,
     getDataClient: () => dataClient,

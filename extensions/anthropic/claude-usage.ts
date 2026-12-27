@@ -160,6 +160,8 @@ export async function fetchClaudeWebUsage(
   return {
     provider: "anthropic",
     displayName: PROVIDER_LABELS.anthropic,
+    // The web login can belong to a different account than the saved credential.
+    usageSource: "provider",
     windows,
   };
 }
@@ -206,8 +208,7 @@ export async function fetchClaudeUsage(
       if (sessionKey) {
         const web = await fetchClaudeWebUsage(sessionKey, timeoutMs, fetchFn);
         if (web) {
-          // This fallback can belong to a different account than the OAuth login.
-          return { ...web, usageSource: "provider" };
+          return web;
         }
       }
     }

@@ -260,7 +260,6 @@ export async function resolveAnthropicUsageAuth(
     const sessionKey = resolveClaudeWebSessionKey(ctx.env);
     return sessionKey
       ? {
-          ...oauthToken,
           token: encodeProviderUsageAdminToken(CLAUDE_WEB_SESSION_TOKEN_PREFIX, sessionKey),
         }
       : await resolveClaudeNativeLoginUsageAuth(ctx);

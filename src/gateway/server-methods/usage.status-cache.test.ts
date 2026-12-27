@@ -269,6 +269,44 @@ describe("usage.status provider usage cache", () => {
     },
   );
 
+  it("isolates provider summaries and caches by selected agent", async () => {
+    const scoped: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+    const reader: GatewayClient = {
+      ...statusClient,
+      internal: {
+        operatorRoleActor: { kind: "system" },
+        scheduledRequesterCeiling: {
+          profileId: "reader",
+          scopes: ["operator.read"],
+          role: { agents: ["main"], scopes: ["operator.read"], sessions: { others: "none" } },
+        },
+      },
+    };
+    const read = async (agentId: string, client: GatewayClient = statusClient) =>
+      usageReply(
+        await invokeUsage("usage.status", { agentId }, scoped, {
+          client,
+          context: { getRuntimeConfig: () => scoped },
+        }),
+      );
+    const workSummary = usageSummary(now, 42);
+    workSummary.providers[0]!.accountEmail = "work@example.test";
+    mocks.loadSummary.mockResolvedValueOnce(workSummary);
+    const [workOk, work] = await read("work");
+    expect(workOk).toBe(true);
+    expect(work.providers[0]).not.toHaveProperty("accountEmail");
+    expect(mocks.loadSummary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentDir: resolveAgentDir(scoped, "work") }),
+    );
+    const [, main] = await read("main");
+    expect(main).not.toEqual(work);
+    expect((await read("work"))[1]).toEqual(work);
+    expect((await read("missing"))[0]).toBe(false);
+    expect((await read("main", reader))[1]).toEqual(main);
+    expect((await read("work", reader))[2]?.code).toBe("FORBIDDEN");
+    expect(mocks.loadSummary).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps internal quota auth profile identity out of usage.status", async () => {
     const summary = usageSummary(now, 10);
     summary.providers[0]!.authProfileId = "openai:quota";

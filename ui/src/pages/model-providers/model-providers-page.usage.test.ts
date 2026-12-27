@@ -95,6 +95,11 @@ describe("ModelProvidersPage usage convergence", () => {
         first.resolve(usage(74));
         await waitForSolid(() => expect(remaining("first")).toBe("26"));
         expect(remaining("second")).toBe("87");
+        expect(request).toHaveBeenCalledWith(
+          "usage.status",
+          { agentId: "main" },
+          expect.anything(),
+        );
         expect(row.querySelectorAll('[role="meter"]')).toHaveLength(2);
         expect(reads).toEqual([
           { agentId: "main", profileId: `${owner}:first` },

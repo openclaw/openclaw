@@ -323,7 +323,11 @@ describe("provider usage auth boundary", () => {
       { [profileId]: { type: "api_key", provider: "deepseek", key: "saved-deepseek-secret" } },
       { deepseek: [] },
     );
-    resolveKey.mockResolvedValue({ apiKey: "saved-deepseek-secret", provider: "deepseek" });
+    resolveKey.mockResolvedValue({
+      apiKey: "saved-deepseek-secret",
+      provider: "deepseek",
+      profileId,
+    });
     let firstCandidate: string | undefined;
     resolvePlugin.mockImplementationOnce(async ({ context }) => {
       firstCandidate = (await context.resolveApiKeyCandidatesFromConfigAndStore?.({}))?.[0];
@@ -344,7 +348,9 @@ describe("provider usage auth boundary", () => {
     });
 
     expect(firstCandidate).toBe("saved-deepseek-secret");
-    expect(auths).toEqual([{ provider: "deepseek", token: "saved-deepseek-secret" }]);
+    expect(auths).toEqual([
+      { provider: "deepseek", token: "saved-deepseek-secret", authProfileId: profileId },
+    ]);
   });
 
   it.each(["outside rotation", "cooling down", "recovering first", "unavailable"])(
