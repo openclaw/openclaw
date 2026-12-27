@@ -132,9 +132,19 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
                 onConnected: {},
                 onDisconnected: { _ in },
                 onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            let expired = await TalkRealtimeWebRTCSession.replyForEmptyFinal(
+                gateway: gateway,
+                runId: "queued-run",
+                deadline: .now,
+                observedReply: TalkRealtimeWebRTCSession.ObservedConsultReply())
+            XCTAssertEqual(expired, "OpenClaw finished with no text.")
+            let expiredRequests = await requests.count(method: "agent.wait")
+            XCTAssertEqual(expiredRequests, 0)
+
             let reply = await TalkRealtimeWebRTCSession.replyForEmptyFinal(
                 gateway: gateway,
                 runId: "queued-run",
+                deadline: .now.advanced(by: .seconds(2)),
                 observedReply: TalkRealtimeWebRTCSession.ObservedConsultReply())
             await gateway.disconnect()
 
@@ -143,6 +153,8 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
             let wait = try XCTUnwrap(captured)
             let params = try XCTUnwrap(JSONSerialization.jsonObject(with: wait) as? [String: Any])["params"]
             XCTAssertEqual((params as? [String: Any])?["runId"] as? String, "queued-run")
+            let waitMs = try XCTUnwrap((params as? [String: Any])?["timeoutMs"] as? Int)
+            XCTAssertTrue((1...2000).contains(waitMs))
         }
     }
 
@@ -152,6 +164,7 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
         let reply = await TalkRealtimeWebRTCSession.replyForEmptyFinal(
             gateway: GatewayNodeSession(),
             runId: "queued-run",
+            deadline: .now,
             observedReply: observed)
         XCTAssertEqual(reply, "The violet badger is ready.")
     }

@@ -963,14 +963,20 @@ extension RealtimeTalkRelaySession {
                             localized: "Realtime tool call did not return a run id"),
                     ])
                 }
+                let budget = NativeTimeouts.milliseconds("talk.toolChatCompletion", default: 120_000)
+                let deadline = ContinuousClock.now.advanced(by: .milliseconds(budget))
                 let completion = await self.waitForChatCompletion(
                     runId: runId,
-                    stream: completionStream)
+                    stream: completionStream,
+                    deadline: deadline)
                 try await self.ensureCurrentLifecycle(lifecycleGeneration)
                 let text = if completion.failed || completion.text != nil {
                     completion.text
                 } else {
-                    try await self.terminalReplyText(runId: runId, lifecycleGeneration: lifecycleGeneration)
+                    try await self.terminalReplyText(
+                        runId: runId,
+                        deadline: deadline,
+                        lifecycleGeneration: lifecycleGeneration)
                 }
                 result = completion.failed
                     ? ["error": AnyCodable("OpenClaw tool call failed")]
@@ -1048,22 +1054,30 @@ extension RealtimeTalkRelaySession {
             lifecycleGeneration: lifecycleGeneration)
     }
 
-    private func terminalReplyText(runId: String, lifecycleGeneration: UInt64) async throws -> String? {
+    private func terminalReplyText(
+        runId: String,
+        deadline: ContinuousClock.Instant,
+        lifecycleGeneration: UInt64) async throws -> String?
+    {
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        let waitMs = NativeTimeouts.milliseconds("talk.terminalReplyWait", default: 10000)
-        let graceMs = NativeTimeouts.milliseconds("chat.agentWaitGrace", default: 5000)
+        guard let budget = RealtimeTalkTerminalReply.waitBudget(
+            remaining: ContinuousClock.now.duration(to: deadline),
+            waitMs: NativeTimeouts.milliseconds("talk.terminalReplyWait", default: 10000),
+            graceMs: NativeTimeouts.milliseconds("chat.agentWaitGrace", default: 5000))
+        else { return nil }
         let payload: [String: AnyCodable] = [
             "runId": AnyCodable(runId),
-            "timeoutMs": AnyCodable(waitMs),
+            "timeoutMs": AnyCodable(budget.waitMs),
         ]
-        let response = try? await self.transport.request("agent.wait", payload, Double(waitMs + graceMs))
+        let response = try? await self.transport.request("agent.wait", payload, Double(budget.waitMs + budget.graceMs))
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
         return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
     }
 
     private func waitForChatCompletion(
         runId: String,
-        stream: AsyncStream<EventFrame>) async -> ChatCompletionResult
+        stream: AsyncStream<EventFrame>,
+        deadline: ContinuousClock.Instant) async -> ChatCompletionResult
     {
         await withTaskGroup(of: ChatCompletionResult.self) { group in
             group.addTask {
@@ -1088,8 +1102,7 @@ extension RealtimeTalkRelaySession {
                 return ChatCompletionResult(text: nil, failed: true)
             }
             group.addTask {
-                let budget = NativeTimeouts.milliseconds("talk.toolChatCompletion", default: 120_000)
-                try? await Task.sleep(for: .milliseconds(budget))
+                try? await ContinuousClock().sleep(until: deadline)
                 return ChatCompletionResult(text: nil, failed: true)
             }
             let result = await group.next() ?? ChatCompletionResult(text: nil, failed: true)
