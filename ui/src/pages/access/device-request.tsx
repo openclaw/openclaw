@@ -1,4 +1,4 @@
-import { createSignal, latest, Show } from "solid-js";
+import { createSignal, latest, onCleanup, Show } from "solid-js";
 import type { Membership } from "../../lib/openclaw-id/membership.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
 import type { AccessRequest } from "./access-host.ts";
@@ -34,6 +34,17 @@ export function DeviceRequest(props: {
   // The button stays focusable while the code check is open, so focus can return to it.
   const [opening, setOpening] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
+  let button: HTMLButtonElement | undefined;
+  const { home } = props;
+  onCleanup(() => {
+    if (button && document.activeElement === button) {
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) {
+          home()?.focus();
+        }
+      });
+    }
+  });
   const title = () => {
     if (props.device.role === "owner" || props.member) {
       return roleText("deviceRequestOwn");
@@ -47,7 +58,7 @@ export function DeviceRequest(props: {
     if (latest(opening)) {
       return;
     }
-    const { home, refresh } = props;
+    const { refresh } = props;
     setFailed(false);
     setOpening(true);
     try {
@@ -79,6 +90,7 @@ export function DeviceRequest(props: {
           </div>
           <div class="ocid-access__actions">
             <button
+              ref={(element) => (button = element)}
               type="button"
               class="btn btn--sm primary"
               aria-disabled={opening() ? "true" : undefined}

@@ -328,3 +328,18 @@ it("keeps looking for a member whose first inventory never arrives", async () =>
   expect(view.container.textContent).not.toContain(title);
   visibility.mockRestore();
 });
+
+it.each([true, false])(
+  "keeps a keyboard user on the page when the request goes later (focused: %s)",
+  async (focused) => {
+    const view = await setup("owner", waiting("owner"));
+    document.body.append(view.container);
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    (focused ? button(view.container, "Review request")! : elsewhere).focus();
+    view.set(null);
+    await view.changed();
+    expect(view.container.textContent).not.toContain(title);
+    expect(document.activeElement).toBe(focused ? view.container.querySelector("h1") : elsewhere);
+    elsewhere.remove();
+  },
+);
