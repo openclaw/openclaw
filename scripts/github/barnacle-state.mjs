@@ -500,9 +500,10 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   ) {
     return unknown;
   }
-  const latest = candidates
+  const matching = candidates
     .filter((run) => sourceMatches(pr, run))
-    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
+  const [latest] = matching;
   if (!latest) {
     return {};
   }
@@ -513,7 +514,8 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   ) {
     return unknown;
   }
-  if (candidates.every((run) => run.status === "completed" && run.conclusion === "skipped")) {
+  const skipped = (run) => run.status === "completed" && run.conclusion === "skipped";
+  if (matching.every(skipped)) {
     return {};
   }
   if (!latest.pull_requests?.length && !uniqueSource) {
@@ -522,8 +524,17 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false }) {
   if (required(latest)) {
     return { task: "authorize CI", since: time(latest.created_at) };
   }
-  if (latest.status === "completed" && latest.conclusion === "skipped") {
-    return {};
+  if (skipped(latest)) {
+    const index = matching.findIndex((run) => !skipped(run));
+    const prior = matching[index];
+    if (!required(prior)) {
+      return {};
+    }
+    const replacement = matching[index - 1];
+    if (!uniqueSource && (!prior.pull_requests?.length || !replacement.pull_requests?.length)) {
+      return { ...unknown, needsSourceCheck: true };
+    }
+    return { released: time(replacement.created_at), approvalSince: time(prior.created_at) };
   }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
     return { forkRun: latest };

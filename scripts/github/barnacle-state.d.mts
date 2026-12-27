@@ -9,6 +9,8 @@ export function sourceMatches(pr: unknown, run: unknown): boolean;
 export function ciHandoff(snapshot: unknown): {
   protection?: string;
   needsSourceCheck?: boolean;
+  released?: number;
+  approvalSince?: number;
   task?: string;
   since?: number;
   forkRun?: unknown;

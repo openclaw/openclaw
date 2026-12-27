@@ -487,10 +487,11 @@ function labelHandoff(snapshot, witnesses) {
 
 function reminderStart(snapshot, ci, handoff) {
   if (!ci.task) {
-    return snapshot.approvalSince &&
-      snapshot.approvalSince < handoff.since &&
-      snapshot.firstStartedAt >= handoff.since
-      ? snapshot.approvalSince
+    const approval = ci.approvalSince ?? snapshot.approvalSince;
+    return approval &&
+      approval < handoff.since &&
+      (ci.released ?? snapshot.firstStartedAt) >= handoff.since
+      ? approval
       : handoff.since;
   }
   if (handoff.task) {
@@ -614,7 +615,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   if (ci.forkRun && !snapshot.firstStartedAt) {
     return result("preserve", "unknown-ci-authorization");
   }
-  const released = Math.max(snapshot.firstStartedAt ?? 0, handoff.released ?? 0);
+  const released = Math.max(ci.released ?? 0, snapshot.firstStartedAt ?? 0, handoff.released ?? 0);
   const activity = activityAt(snapshot, witnesses, released, ignoredComment);
   const ownClose =
     warning &&

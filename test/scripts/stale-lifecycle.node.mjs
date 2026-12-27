@@ -1284,6 +1284,23 @@ describe("Barnacle maintainer handoffs", () => {
     }
   });
 
+  it("does not reuse old grace or move the release when skipped runs replace approval", async () => {
+    const h = forkRun(null);
+    h.run.conclusion = "action_required";
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(NOW)).task, "authorize CI");
+    const skip = { ...h.run, id: 901, created_at: RECENT, conclusion: "skipped" };
+    h.state.workflowRuns.unshift(skip);
+    const deadline = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
+    h.state.workflowRuns.push({ ...skip, id: 902, created_at: new Date(NOW).toISOString() });
+    assert.equal((await scan(deadline - 1)).action, "unmark");
+    assert.equal((await scan(deadline)).action, "warn");
+    assert.deepEqual(h.reads, []);
+    assert.deepEqual(h.writes, []);
+  });
+
   it("leaves explicitly skipped fork CI on the normal stale path", async () => {
     const h = forkRun(null);
     h.state.pr.draft = true;

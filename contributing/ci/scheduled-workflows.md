@@ -1008,7 +1008,9 @@ an earlier warning can still be visible while the item is protected.
   were explicitly skipped. Ambiguous runs do not establish an approval or a
   release. Failed, queued,
   waiting and skipped runs do not establish an approval block. A completed,
-  deliberately skipped run needs no execution proof. GitHub can update
+  deliberately skipped run needs no execution proof. If a skip supersedes a
+  verified approval wait, the first replacement starts the new window. Later
+  skips do not move it. GitHub can update
   a fork run in place or start a new attempt after approval. Barnacle reads
   [jobs by attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
   in order, skipping empty attempts. The first verified execution bounds the
