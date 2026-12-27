@@ -2,6 +2,7 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const MEMORY_MULTIMODAL_SPECS = {
+  pdf: { labelPrefix: "PDF file", extensions: [".pdf"] },
   image: {
     labelPrefix: "Image file",
     extensions: [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif"],
@@ -13,9 +14,7 @@ const MEMORY_MULTIMODAL_SPECS = {
 } as const;
 
 export type MemoryMultimodalModality = keyof typeof MEMORY_MULTIMODAL_SPECS;
-const MEMORY_MULTIMODAL_MODALITIES = Object.keys(
-  MEMORY_MULTIMODAL_SPECS,
-) as MemoryMultimodalModality[];
+
 type MemoryMultimodalSelection = MemoryMultimodalModality | "all";
 
 export type MemoryMultimodalSettings = {
@@ -30,10 +29,18 @@ const DEFAULT_MEMORY_MULTIMODAL_MAX_FILE_BYTES = 10 * 1024 * 1024;
 function normalizeMemoryMultimodalModalities(
   raw: MemoryMultimodalSelection[] | undefined,
 ): MemoryMultimodalModality[] {
+  // Existing configurations must not start sending documents to a provider.
+  const selected = new Set<MemoryMultimodalModality>();
   if (raw === undefined || raw.includes("all")) {
-    return [...MEMORY_MULTIMODAL_MODALITIES];
+    selected.add("image");
+    selected.add("audio");
   }
-  return [...new Set(raw.filter((value) => value === "image" || value === "audio"))];
+  for (const value of raw ?? []) {
+    if (value !== "all" && Object.hasOwn(MEMORY_MULTIMODAL_SPECS, value)) {
+      selected.add(value);
+    }
+  }
+  return [...selected];
 }
 
 export function normalizeMemoryMultimodalSettings(raw: {

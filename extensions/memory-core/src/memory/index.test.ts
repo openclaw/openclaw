@@ -847,6 +847,9 @@ describe("memory index", () => {
     await fs.mkdir(mediaDir, { recursive: true });
     await fs.writeFile(path.join(mediaDir, "diagram.png"), Buffer.from("png"));
     await fs.writeFile(path.join(mediaDir, "meeting.wav"), Buffer.from("wav"));
+    await fs.writeFile(path.join(mediaDir, "report.PDF"), "%PDF-1.7");
+    await fs.writeFile(path.join(mediaDir, "fake.pdf"), "not a pdf");
+    await fs.writeFile(path.join(fixture.paths.memory, "private.pdf"), "%PDF-1.7");
     await fs.writeFile(path.join(mediaDir, "oversized.png"), Buffer.alloc(32, 1));
     await fs.writeFile(path.join(fixture.paths.memory, "default-diagram.png"), Buffer.from("png"));
 
@@ -854,7 +857,7 @@ describe("memory index", () => {
       provider: "gemini",
       model: "gemini-embedding-2-preview",
       extraPaths: [mediaDir],
-      multimodal: { enabled: true, modalities: ["image", "audio"], maxFileBytes: 16 },
+      multimodal: { enabled: true, modalities: ["image", "audio", "pdf"], maxFileBytes: 16 },
     });
     const manager = await getPersistentManager(cfg);
     await manager.sync({ reason: "test" });
@@ -872,6 +875,9 @@ describe("memory index", () => {
       ).all(),
     ).toEqual([{ path: "media-memory/diagram.png" }]);
 
+    expect(mediaInputs.filter((input) => input.startsWith("application/pdf:"))).toEqual([
+      "application/pdf:JVBERi0xLjc=",
+    ]);
     const imageResults = await manager.search("image");
     expect(imageResults.some((result) => result.path.endsWith("diagram.png"))).toBe(true);
 

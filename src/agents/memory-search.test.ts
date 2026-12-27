@@ -53,7 +53,7 @@ function registerBaseMemoryEmbeddingProviders(options?: { includeGemini?: boolea
           .trim()
           .replace(/^models\//, "")
           .replace(/^(gemini|google)\//, "") === "gemini-embedding-2-preview"
-          ? ["image", "audio"]
+          ? ["image", "audio", "pdf"]
           : [],
       create: async () => ({ provider: null }),
     };
@@ -411,6 +411,15 @@ describe("memory search config", () => {
       { path: "../team-notes", pattern: "decisions/**/*.md" },
     ]);
     expect(resolved?.excludePaths).toEqual(["memory/dreaming/**", "archive/**", "notes/old/**"]);
+  });
+
+  it("only includes PDFs when explicitly selected", () => {
+    const selection = (modalities?: ("pdf" | "all")[]) =>
+      resolve(multimodalSearch({ multimodal: { enabled: true, modalities } }))?.multimodal
+        .modalities;
+    expect(selection()).toEqual(["image", "audio"]);
+    expect(selection(["pdf"])).toEqual(["pdf"]);
+    expect(selection(["all", "pdf"])).toEqual(["image", "audio", "pdf"]);
   });
 
   it("normalizes multimodal settings", () => {

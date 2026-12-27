@@ -244,7 +244,7 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "memory.search.multimodal.allowPartial":
     "Allows indexing to skip media that the embedding model does not support (default: false). Memory status lists skipped modalities; rebuilding removes unsupported media from the index, not from disk.",
   "memory.search.multimodal.modalities":
-    'Selects which multimodal file types are indexed from extraPaths: "image", "audio", or "all". Keep this narrow to avoid indexing large binary corpora unintentionally.',
+    'Selects which multimodal file types are indexed from extraPaths: "image", "audio", or "pdf". Omitted or "all" selects images and audio only; list "pdf" explicitly. Keep this narrow to avoid indexing large binary corpora unintentionally.',
   "memory.search.multimodal.maxFileBytes":
     "Sets the maximum bytes allowed per multimodal file before it is skipped during memory indexing. Use this to cap upload cost and indexing latency, or raise it for short high-quality audio clips.",
   "memory.search.experimental.sessionMemory":

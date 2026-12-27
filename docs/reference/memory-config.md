@@ -484,14 +484,14 @@ If Doctor warns that `events.jsonl.migrated` changed, keep that file: its edited
 
 ## Multimodal memory
 
-Index images and audio with an embedding model that supports them, such as `gemini-embedding-2`. Other providers are text-only unless their plugin supports media.
+Index images, audio, and PDFs with an embedding model that supports them, such as `gemini-embedding-2`. Other providers are text-only unless their plugin supports media.
 
-| Key                       | Type       | Default    | Description                            |
-| ------------------------- | ---------- | ---------- | -------------------------------------- |
-| `multimodal.enabled`      | `boolean`  | `false`    | Enable multimodal indexing             |
-| `multimodal.allowPartial` | `boolean`  | `false`    | Skip unsupported media modalities      |
-| `multimodal.modalities`   | `string[]` | --         | `["image"]`, `["audio"]`, or `["all"]` |
-| `multimodal.maxFileBytes` | `number`   | `10485760` | Max file size for indexing (10 MiB)    |
+| Key                       | Type       | Default    | Description                         |
+| ------------------------- | ---------- | ---------- | ----------------------------------- |
+| `multimodal.enabled`      | `boolean`  | `false`    | Enable multimodal indexing          |
+| `multimodal.allowPartial` | `boolean`  | `false`    | Skip unsupported media modalities   |
+| `multimodal.modalities`   | `string[]` | --         | `image`, `audio`, `pdf`, or `all`   |
+| `multimodal.maxFileBytes` | `number`   | `10485760` | Max file size for indexing (10 MiB) |
 
 <Note>
 Applies only to files in `extraPaths`. Default memory roots stay Markdown-only. `fallback` must be `"none"`.
@@ -503,8 +503,11 @@ If the model cannot embed every configured type, memory search rejects the setti
 | ------ | ---------------------------------------------------------------- |
 | Images | `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.heic`, `.heif`       |
 | Audio  | `.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.m2a`, `.aac`, `.flac` |
+| PDFs   | `.pdf`                                                           |
 
 The provider may reject some of these formats.
+
+Omitting `modalities` or choosing `["all"]` selects images and audio only. To include PDFs, use `["image", "audio", "pdf"]`, or `["pdf"]` for documents alone. Each PDF is sent to the provider as one file. Split documents longer than six pages before indexing to stay within Gemini's PDF limit.
 
 ## Embedding cache
 

@@ -544,7 +544,12 @@ export async function buildFileEntry(
   const { buffer, stat } = read;
   if (modality) {
     const mimeType = await detectMime({ buffer: buffer.subarray(0, 512), filePath: absPath });
-    if (!mimeType || !mimeType.startsWith(`${modality}/`)) {
+    if (
+      !mimeType ||
+      (modality === "pdf"
+        ? mimeType !== "application/pdf" || !buffer.subarray(0, 5).equals(Buffer.from("%PDF-"))
+        : !mimeType.startsWith(`${modality}/`))
+    ) {
       return null;
     }
     const contentText = buildMemoryMultimodalLabel(modality, normalizedPath);
