@@ -194,6 +194,7 @@ export function toToolDefinitions(
                 toolName: name,
                 params: hookParams,
                 ...hookMetadata,
+                sourceTool: tool,
                 toolCallId,
                 ctx: hookContext
                   ? { ...hookContext, toolOwnerPluginId }

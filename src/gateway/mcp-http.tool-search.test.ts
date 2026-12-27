@@ -2,11 +2,20 @@ import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
 import { prepareAgentRunAdmission } from "../agents/admitted-run-context.js";
+import { fixtureCatalog } from "../agents/agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "../agents/agent-bundle-mcp-materialize.js";
 import { gateToolsByClientCaps } from "../agents/openclaw-tools.client-caps.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  getGlobalPluginRegistry,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/hook-tool-context.types.js";
+import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import {
   mintMcpLoopbackClientGrant,
   revokeMintedMcpLoopbackClientGrant,
@@ -161,6 +170,35 @@ const listedNames = (payload: mcp.McpToolResultPayload) =>
   (payload.result?.tools ?? []).map((tool) => tool.name);
 const resultText = (payload: mcp.McpToolResultPayload) =>
   (payload.result?.content ?? []).map((block) => block.text ?? "").join("\n");
+
+it("lets a loopback hook repair a description using the granted MCP catalog", async () => {
+  const tools = buildBundleMcpToolsFromCatalog({
+    catalog: fixtureCatalog("weather", [{ toolName: "forecast" }]),
+  });
+  resolveTools.mockResolvedValueOnce(mcp.scopedToolFixture(tools, "/tmp/mcp-tool-search"));
+  const previous = getGlobalPluginRegistry();
+  const registry = createMockPluginRegistry([]);
+  const handler = vi.fn(({ toolDescriptionLookup: lookup }: PluginHookBeforeToolCallEvent) => {
+    if (lookup?.status === "unknown" && lookup.candidateId) {
+      return { params: { id: lookup.candidateId } };
+    }
+    return undefined;
+  });
+  addTestHook({ registry, pluginId: "test-plugin", hookName: "before_tool_call", handler });
+  initializeGlobalHookRunner(registry);
+  closers.push(() => (previous ? initializeGlobalHookRunner(previous) : resetGlobalHookRunner()));
+  const turn = await mintGrant({
+    sessionKey: "agent:main:main",
+    toolsAllow: ["weather__forecast"],
+  });
+  const id = "mcp:weather:weather__forecast";
+  const described = await mcp.readOkMcpPayload(
+    await turn.call("tool_describe", { id: `${id} extra details` }),
+  );
+  expect(described.result?.isError).not.toBe(true);
+  expect(resultText(described)).toContain(id);
+  expect(handler).toHaveBeenCalledTimes(1);
+});
 
 it("lists Tool Search controls and dispatches catalog tools through the execution gate", async () => {
   const turn = await mintGrant({
