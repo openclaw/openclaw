@@ -578,7 +578,7 @@ describe("agent file requests", () => {
     ]);
   });
 
-  it.each(["returns to", "skips"])(
+  it.each(["returns to", "skips", "undoes"])(
     "preserves textarea line endings after a pending edit %s saved content",
     async (step) => {
       const name = "AGENTS.md";
@@ -594,17 +594,20 @@ describe("agent file requests", () => {
       await actions.onSelectFile(name);
       actions.onFileDraftChange(name, "xa\nb\nc");
       const save = actions.onFileSave(name);
-      actions.onFileDraftChange(name, "yxa\nb\nc");
+      const undoBeforeAck = step === "undoes";
+      actions.onFileDraftChange(name, undoBeforeAck ? "a\nb\nc" : "yxa\nb\nc");
       saved.resolve({ ok: true, ...fileResult(submitted, writtenHash) });
       expect(await save).toBe(true);
-      expect(editor()).toMatchObject({ content: submitted, draft: "yxa\r\nb\r\nc" });
-      expect(isAgentFileDirty(editor())).toBe(true);
 
-      if (step === "returns to") {
-        actions.onFileDraftChange(name, "xa\nb\nc");
-        expect(isAgentFileDirty(editor())).toBe(false);
+      if (!undoBeforeAck) {
+        expect(editor()).toMatchObject({ content: submitted, draft: "yxa\r\nb\r\nc" });
+        expect(isAgentFileDirty(editor())).toBe(true);
+        if (step === "returns to") {
+          actions.onFileDraftChange(name, "xa\nb\nc");
+          expect(isAgentFileDirty(editor())).toBe(false);
+        }
+        actions.onFileDraftChange(name, "a\nb\nc");
       }
-      actions.onFileDraftChange(name, "a\nb\nc");
       expect(isAgentFileDirty(editor())).toBe(true);
       expect(await actions.onFileSave(name)).toBe(true);
       expect(request.mock.calls.slice(1)).toEqual([

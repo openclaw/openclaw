@@ -222,20 +222,22 @@ async function requestAgentFile(
         (file.workspace === res.workspace && file.draft === content) ||
         (!saving && !isAgentFileDirty(file));
       const rebasesVersion = saving || resolution !== undefined || rebasesDraft;
+      const draftSource =
+        rebasesDraft || saving
+          ? agentFileDraftSource(content, rebasesDraft ? undefined : file.draftSource?.separator)
+          : file.draftSource;
+      let draft = rebasesDraft ? content : file.draft;
+      if (saving && !rebasesDraft && draft !== undefined) {
+        draft = agentFileDraftFromInput(draft.replace(/\r\n?/g, "\n"), draftSource);
+      }
       state.agentFileEditors = {
         ...state.agentFileEditors,
         [name]: {
           content,
           baseWorkspace: res.workspace,
           workspace: rebasesVersion ? res.workspace : file.workspace,
-          draft: rebasesDraft ? content : file.draft,
-          draftSource:
-            rebasesDraft || saving
-              ? agentFileDraftSource(
-                  content,
-                  rebasesDraft ? undefined : file.draftSource?.separator,
-                )
-              : file.draftSource,
+          draft,
+          draftSource,
           baseVersion: nextVersion,
           version: rebasesVersion ? nextVersion : file.version,
         },
