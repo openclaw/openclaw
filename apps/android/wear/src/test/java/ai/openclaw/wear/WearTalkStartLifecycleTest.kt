@@ -14,10 +14,12 @@ import android.provider.Settings
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,6 +36,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import java.time.Duration
 import kotlin.coroutines.Continuation
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
@@ -161,16 +164,28 @@ class WearTalkStartLifecycleTest {
 
   @Test
   @Config(qualifiers = "de-rDE")
-  fun anUnansweredStartAfterChannelOpenShowsPhoneRecovery() = assertRefusedStart("timeout", "Paired phone did not respond", RuntimeEnvironment.getApplication().getString(R.string.phone_unavailable))
+  fun anUnansweredStartAfterChannelOpenShowsTimeout() = assertRefusedStart("timeout", "Paired phone did not respond", RuntimeEnvironment.getApplication().getString(R.string.live_start_timeout))
 
   @Test
-  fun lostPhoneDuringStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(duringCleanup = true)
+  fun silenceBeforeRouteInvalidationRestoresTimeout() = assertTalkRediscovery(StartFailure.Silence, ErrorOrder.DuringStop)
 
   @Test
-  fun lostPhoneAfterStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(duringCleanup = false)
+  fun silenceAfterStopRestoresTimeout() = assertTalkRediscovery(StartFailure.Silence, ErrorOrder.AfterReply)
 
   @Test
-  fun confirmedRefusalSurvivesPhoneLossWhileStopIsPending() = assertTalkRediscovery(duringCleanup = true, refused = true)
+  fun timeoutInvalidationBeforeStartResumesRestoresTimeout() = assertTalkRediscovery(StartFailure.Silence, ErrorOrder.BeforeReply)
+
+  @Test
+  fun phoneLossBeforeStartResumesRestoresPhoneRecovery() = assertTalkRediscovery(StartFailure.PhoneLoss, ErrorOrder.BeforeReply)
+
+  @Test
+  fun lostPhoneDuringStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(StartFailure.PhoneLoss, ErrorOrder.DuringStop)
+
+  @Test
+  fun lostPhoneAfterStopKeepsRecoveryOnlyForTheSameChat() = assertTalkRediscovery(StartFailure.PhoneLoss, ErrorOrder.AfterReply)
+
+  @Test
+  fun confirmedRefusalSurvivesPhoneLossWhileStopIsPending() = assertTalkRediscovery(StartFailure.Refusal, ErrorOrder.DuringStop)
 
   @Test
   fun pausingDuringStopKeepsTheConfirmedRefusalAndEarlierReply() {
@@ -203,7 +218,7 @@ class WearTalkStartLifecycleTest {
   }
 
   @Test
-  fun relayErrorBeforePhoneTimeoutStillExplainsTheFailedStart() = assertTalkRediscovery(duringCleanup = true, earlyError = true)
+  fun relayErrorBeforePhoneTimeoutStillExplainsTheFailedStart() = assertTalkRediscovery(StartFailure.Silence, ErrorOrder.DuringStop, earlyError = true)
 
   @Test
   fun aGatewayTimeoutReplyDoesNotSayThePhoneIsMissing() =
@@ -217,25 +232,39 @@ class WearTalkStartLifecycleTest {
       assertEquals(0, CountingTalkStartAudioRecord.starts)
     }
 
+  private enum class StartFailure(
+    val code: String,
+    val expected: Int,
+  ) {
+    Silence("timeout", R.string.live_start_timeout),
+    PhoneLoss("phone_unavailable", R.string.phone_unavailable),
+    Refusal("talk_provider_missing", R.string.live_provider_missing),
+  }
+
   private fun assertTalkRediscovery(
-    duringCleanup: Boolean,
+    failure: StartFailure,
+    order: ErrorOrder,
     earlyError: Boolean = false,
-    refused: Boolean = false,
   ) {
     val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
     withPendingStart(WearRealtimeTalkSnapshot(conversation = earlier)) { vm, fixture, id, reply ->
       val selected = checkNotNull(vm.state.value.selectedSession)
       if (earlyError) vm.receiveTalkError(id, "Relay stopped")
-      val cause = if (refused) WearProxyException("talk_provider_missing", "Phone fallback", fromPhone = true) else WearProxyException("timeout", "Paired phone did not respond")
+      val cause = WearProxyException(failure.code, "Phone fallback", fromPhone = failure == StartFailure.Refusal)
+
+      fun invalidateRoute() {
+        vm.callTalkTestMethod("reloadForPreferredPhone", null, id.takeIf { failure == StartFailure.Silence })
+        (vm.talkTestField("loadJob") as? Job)?.cancel()
+      }
+      if (order == ErrorOrder.BeforeReply) invalidateRoute()
       reply.resumeWith(Result.failure(cause))
       idle()
       assertTrue(fixture.rpcEntered.isCompleted)
-      if (!duringCleanup) {
+      if (order == ErrorOrder.AfterReply) {
         fixture.rpcReply.complete(Unit)
         idle()
       }
-      vm.callTalkTestMethod("reloadForPreferredPhone", null, id.takeUnless { refused })
-      (vm.talkTestField("loadJob") as? Job)?.cancel()
+      if (order != ErrorOrder.BeforeReply) invalidateRoute()
       fixture.rpcReply.complete(Unit)
       idle()
       val rediscovery = vm.state.value
@@ -243,8 +272,7 @@ class WearTalkStartLifecycleTest {
       assertEquals(selected, rediscovery.sessionToRestore)
       val same = rediscovery.retainTalkStartFor(selected, selected.phoneNodeId)
       assertTrue(same.talkStartFailed)
-      val expected = if (refused) R.string.live_provider_missing else R.string.phone_unavailable
-      assertEquals(RuntimeEnvironment.getApplication().getString(expected), same.realtimeTalk.statusText)
+      assertEquals(RuntimeEnvironment.getApplication().getString(failure.expected), same.realtimeTalk.statusText)
       assertEquals(WearRealtimeTalkStatus.ERROR, same.realtimeTalk.status)
       assertEquals(earlier, same.realtimeTalk.conversation)
       assertFalse(same.talkBusy)
@@ -374,6 +402,32 @@ class WearTalkStartLifecycleTest {
       assertFalse(vm.state.value.talkBusy)
       assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
       assertEquals("", vm.state.value.realtimeTalk.statusText)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun channelEofBeforeRemoteErrorKeepsTheEstablishedThread() =
+    withPendingStart { vm, fixture, attemptId, reply ->
+      val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+      fixture.rpcReply.complete(Unit)
+      reply.resume(WearRealtimeTalkSnapshot(attemptId = attemptId, active = true, conversation = earlier))
+      idle()
+      assertTrue(fixture.client.isCapturing.value)
+      assertEquals(earlier, vm.state.value.realtimeTalk.conversation)
+      fixture.input.released.countDown()
+      val audio = fixture.client.talkTestField("scope") as CoroutineScope
+      (audio.coroutineContext[ContinuationInterceptor] as TestDispatcher).scheduler.runCurrent()
+      idle()
+      assertTrue(fixture.rpcEntered.isCompleted)
+      assertEquals(1, fixture.channelCloses.get())
+      assertFalse(fixture.client.isCapturing.value)
+      val closed = vm.state.value.realtimeTalk
+      assertFalse(closed.active)
+      assertEquals(earlier, closed.conversation)
+      assertFalse(vm.state.value.talkStartFailed)
+      vm.receiveTalkError(attemptId, "Relay closed")
+      assertEquals(closed, vm.state.value.realtimeTalk)
+      assertFalse(vm.state.value.talkStartFailed)
     }
 
   @Test

@@ -585,8 +585,9 @@ internal class WearViewModel(
               realtimePlaybackFailure = failure,
               realtimeTalk =
                 when {
-                  it.talkStartFailed -> it.realtimeTalk
+                  it.talkStartFailed || it.realtimeTalk.status == WearRealtimeTalkStatus.ERROR -> it.realtimeTalk
                   starting -> it.realtimeTalk.startFailure(attemptId)
+                  it.realtimeTalk.active && it.realtimeTalk.attemptId == attemptId -> WearRealtimeTalkSnapshot(conversation = it.realtimeTalk.conversation)
                   else -> WearRealtimeTalkSnapshot()
                 },
               talkStartFailed = starting || it.talkStartFailed,
@@ -814,14 +815,20 @@ internal class WearViewModel(
         "talk_phone_active" -> app.getString(R.string.live_phone_active)
         "talk_provider_missing" -> app.getString(R.string.live_provider_missing)
         "talk_start_timeout" -> app.getString(R.string.live_start_timeout)
-        "phone_unavailable", "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
+        "timeout" -> if (proxy.fromPhone) null else app.getString(R.string.live_start_timeout)
+        "phone_unavailable" -> if (proxy.fromPhone) null else app.getString(R.string.phone_unavailable)
         "action_rejected" -> proxy.message.takeUnless { it == "Real-Time Talk is unavailable" }
         else -> null
       }
     mutableState.update {
       it.copy(
         talkStartFailed = true,
-        failure = if (proxy?.fromPhone == true && failure == WearConversationFailure.PHONE_UNAVAILABLE) WearConversationFailure.INTERNAL_ERROR else failure,
+        failure =
+          when {
+            proxy?.fromPhone == true && failure == WearConversationFailure.PHONE_UNAVAILABLE -> WearConversationFailure.INTERNAL_ERROR
+            proxy?.code == "timeout" -> WearConversationFailure.ACTION_REJECTED
+            else -> failure
+          },
         realtimeTalk = it.realtimeTalk.startFailure(attemptId, recovery),
       )
     }
@@ -1896,21 +1903,20 @@ internal class WearViewModel(
     nodeId: String?,
     unansweredTalkStart: String? = null,
   ) {
-    val current = mutableState.value
     val starting = talkAttemptId.takeIf { talkStartJob?.isActive == true }
-    val missed =
-      when {
-        unansweredTalkStart == null -> starting.takeIf { nodeId == null }
-        unansweredTalkStart == starting -> starting
-        current.talkStartFailed && unansweredTalkStart == current.realtimeTalk.attemptId -> unansweredTalkStart
-        else -> null
+    val recovery =
+      if (nodeId == null && starting != null && (unansweredTalkStart == null || unansweredTalkStart == starting)) {
+        val message = if (unansweredTalkStart == null) R.string.phone_unavailable else R.string.live_start_timeout
+        mutableState.value.realtimeTalk.startFailure(starting, app.getString(message))
+      } else {
+        null
       }
     disconnectRealtimeTalk()
     cancelLoad()
     eventSequenceTracker.requireSnapshot()
     resyncEventBuffer.begin()
     eventSourceTracker.adopt(nodeId)
-    resetForPhoneRouteChange(nodeId, missed)
+    resetForPhoneRouteChange(nodeId, recovery)
     loadSessions(nodeId)
   }
 
@@ -1922,15 +1928,12 @@ internal class WearViewModel(
 
   private fun resetForPhoneRouteChange(
     nodeId: String?,
-    unansweredTalkStart: String? = null,
+    recovery: WearRealtimeTalkSnapshot? = null,
   ) {
     invalidateAgentPulse(clearSnapshot = true)
     markDisconnectedContext(nodeId)
     controlBusyOwner.reset()
-    mutableState.update { current ->
-      val recovery = unansweredTalkStart?.let { current.realtimeTalk.startFailure(it, app.getString(R.string.phone_unavailable)) }
-      current.resetForPhoneChange(nodeId, recovery)
-    }
+    mutableState.update { it.resetForPhoneChange(nodeId, recovery) }
   }
 
   private fun finishSequenceSnapshot(

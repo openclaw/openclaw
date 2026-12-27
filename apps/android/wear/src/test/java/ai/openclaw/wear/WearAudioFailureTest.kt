@@ -1,5 +1,7 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.WearEventType
+import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkEntry
 import ai.openclaw.wear.shared.WearRealtimeTalkRole
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -93,6 +95,31 @@ class WearAudioFailureTest {
       assertEquals(2, FailingRestartAudioRecord.releases)
       assertEquals(0, FailingRestartAudioRecord.reads)
       assertClosed(fixture)
+    }
+
+  @Test
+  fun delayedChannelFailureDoesNotEraseTheRelayErrorTranscript() =
+    withViewModel { vm, fixture, audioScheduler ->
+      val id = fixture.attempt.attemptId
+      fixture.activate()
+      vm.setTalkTestField("talkAttemptId", id)
+      (vm.talkTestField("eventSourceTracker") as WearEventSourceTracker).adopt("phone-a")
+      (vm.talkTestField("eventSequenceTracker") as WearEventSequenceTracker).adoptSnapshot(null, 0L)
+      fixture.client.callTalkTestMethod("startReader", fixture.attempt)
+      fixture.input.released.countDown()
+      audioScheduler.runCurrent()
+      assertClosed(fixture)
+      assertEquals(WearTalkAudioFailure.AUDIO, fixture.client.channelFailure.value)
+      assertNull(vm.state.value.realtimePlaybackFailure)
+
+      val earlier = listOf(WearRealtimeTalkEntry("earlier", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+      val error = WearRealtimeTalkSnapshot(attemptId = id, status = WearRealtimeTalkStatus.ERROR, statusText = "", conversation = earlier)
+      vm.callTalkTestMethod("handleEvent", WearInboundEvent(sourceNodeId = "phone-a", sequence = 1L, event = WearEventType.Talk, payload = WearRealtimeTalkCodec.encode(error)))
+      assertEquals(error, vm.state.value.realtimeTalk)
+      testScheduler.runCurrent()
+      assertEquals(WearTalkAudioFailure.AUDIO, vm.state.value.realtimePlaybackFailure)
+      assertEquals(error, vm.state.value.realtimeTalk)
+      assertFalse(vm.state.value.talkStartFailed)
     }
 
   @Test

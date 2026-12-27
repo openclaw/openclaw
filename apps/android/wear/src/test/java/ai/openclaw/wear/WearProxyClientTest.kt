@@ -438,6 +438,20 @@ class WearProxyClientTest {
     }
 
   @Test
+  fun failedStartSendInvalidatesThePhoneWithoutReportingSilence() =
+    runTest {
+      val client = testProxyClient(nodeResolver = { "phone-a" }, transport = { _, _, _ -> error("Disconnected") })
+      val changed = async { client.preferredPhoneChanges.first() }
+      runCurrent()
+      val failure =
+        runCatching {
+          client.request(WearRpcMethod.TalkStart, buildJsonObject { put("attemptId", JsonPrimitive("start")) }, "phone-a", requirePreferredNode = true)
+        }.exceptionOrNull()
+      assertEquals("phone_unavailable", (failure as WearProxyException).code)
+      assertEquals(WearPhoneChange(null), changed.await())
+    }
+
+  @Test
   fun staleSendFailureDoesNotInvalidateNewerSamePhoneGeneration() =
     runTest {
       var discoveries = 0

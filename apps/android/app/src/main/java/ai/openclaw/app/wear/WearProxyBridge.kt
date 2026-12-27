@@ -1,5 +1,6 @@
 package ai.openclaw.app.wear
 
+import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.wear.shared.WearConnectionFailure
 import ai.openclaw.wear.shared.WearDecodeResult
 import ai.openclaw.wear.shared.WearEventType
@@ -7,6 +8,7 @@ import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearRpcError
+import ai.openclaw.wear.shared.WearRpcMethod
 import android.content.Context
 import android.os.SystemClock
 import com.google.android.gms.tasks.Task
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -128,7 +131,7 @@ internal class WearProxyBridge(
       is WearBridgeOperation.Request -> {
         try {
           val response =
-            handleRequest(operation.sourcePeer, operation.message).copy(
+            dispatchRequest(operation).copy(
               eventStreamId = eventStreamId,
               eventSequence = lastDeliveredSequence,
             )
@@ -158,6 +161,17 @@ internal class WearProxyBridge(
       }
     }
 
+  private suspend fun dispatchRequest(operation: WearBridgeOperation.Request): WearMessage.Response {
+    val deadline = operation.talkStartDeadlineMillis ?: return handleRequest(operation.sourcePeer, operation.message)
+    return withTimeoutOrNull(deadline - monotonicMillis()) {
+      handleRequest(operation.sourcePeer, operation.message)
+    } ?: WearMessage.Response(
+      requestId = operation.message.requestId,
+      ok = false,
+      error = WearRpcError("talk_start_timeout", nativeString("Live timed out. Try again.")),
+    )
+  }
+
   suspend fun handleMessage(
     sourceNodeId: String,
     data: ByteArray,
@@ -166,10 +180,11 @@ internal class WearProxyBridge(
     val request =
       (WearProtocolCodec.decode(data) as? WearDecodeResult.Success)
         ?.message as? WearMessage.Request ?: return false
+    val deadline = if (request.method == WearRpcMethod.TalkStart) monotonicMillis() + WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS else null
     val peer = rememberPeer(sourceNodeId)
     return requestPermits.withPermit {
       val completion = CompletableDeferred<Boolean>()
-      operations.send(WearBridgeOperation.Request(peer, request, completion))
+      operations.send(WearBridgeOperation.Request(peer, request, completion, deadline))
       completion.await()
     }
   }
@@ -281,6 +296,7 @@ internal class WearProxyBridge(
       val sourcePeer: String,
       val message: WearMessage.Request,
       val completion: CompletableDeferred<Boolean>,
+      val talkStartDeadlineMillis: Long?,
     ) : WearBridgeOperation
 
     data class Event(

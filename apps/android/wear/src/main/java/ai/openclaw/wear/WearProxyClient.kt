@@ -142,7 +142,7 @@ internal class WearProxyClient(
             )
           } catch (error: Throwable) {
             if (error is CancellationException) currentCoroutineContext().ensureActive()
-            invalidatePreferredPhone(attemptedPhone, talkStart)
+            invalidatePreferredPhone(attemptedPhone, unansweredTalkStart = null)
             throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
           }
           val envelope = response.await()

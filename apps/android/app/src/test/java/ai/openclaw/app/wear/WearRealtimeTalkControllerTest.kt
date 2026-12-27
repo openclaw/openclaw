@@ -263,45 +263,97 @@ class WearRealtimeTalkControllerTest {
   }
 
   @Test
-  fun stalledGatewayReturnsGuidanceBeforeTheWatchDeadline() =
-    runTest {
-      val relay =
-        testTalkController(
-          requestGateway = { method, _, timeout ->
-            assertEquals("talk.session.create", method)
-            delay(timeout)
-            error("Gateway request timed out")
+  fun legacyWatchCanStartLiveAfterNineSeconds() = checkWatchStart(relayMillis = 9_000L, expectSuccess = true)
+
+  @Test
+  fun stalledGatewayUsesTheFullWatchDeadline() = checkWatchStart(relayMillis = 11_000L, expectSuccess = false)
+
+  @Test
+  fun queuedStartCannotActivateAfterTheWatchDeadline() = checkWatchStart(relayMillis = 7_500L, expectSuccess = false, queueMillis = 3_000L)
+
+  private fun checkWatchStart(
+    relayMillis: Long,
+    expectSuccess: Boolean,
+    queueMillis: Long = 0L,
+  ) = runTest {
+    val calls = mutableListOf<String>()
+    val lease =
+      GatewaySession.RequestLease("gateway-a") { method, params, timeout, withEnqueue ->
+        withEnqueue { calls += if (method == "talk.session.create") "$method:$timeout" else "$method:$params" }
+        if (method == "talk.session.create") delay(relayMillis)
+        """{"relaySessionId":"relay-a"}"""
+      }
+    val relay =
+      backgroundScope.testTalkController(
+        requestGateway = { method, _, _ ->
+          calls += "replacement:$method"
+          "{}"
+        },
+      )
+    val phone =
+      WearProxyController(
+        requestGateway = { _, _, _ -> error("Unexpected Gateway request") },
+        isGatewayConnected = { true },
+        gatewayStatusText = { "Connected" },
+        startRealtimeTalk = { node, key, id, language, _ ->
+          val started = relay.start(testWearRealtimeOwner(node, id), key, language, lease) { calls += "activated" }
+          relay.snapshot.value.takeIf { started }
+        },
+      )
+    val request =
+      WearMessage.Request(
+        requestId = "start",
+        method = WearRpcMethod.TalkStart,
+        params =
+          buildJsonObject {
+            put("sessionKey", "agent:main:voice")
+            put("attemptId", "attempt-a")
           },
-        )
-      val phone =
-        WearProxyController(
-          requestGateway = { _, _, _ -> error("Unexpected Gateway request") },
-          isGatewayConnected = { true },
-          gatewayStatusText = { "Connected" },
-          startRealtimeTalk = { node, key, id, language, _ ->
-            if (relay.start(node, key, id, language)) relay.snapshot.value else null
-          },
-        )
-      val request =
-        WearMessage.Request(
-          requestId = "start",
-          method = WearRpcMethod.TalkStart,
-          params =
-            buildJsonObject {
-              put("sessionKey", "agent:main:voice")
-              put("attemptId", "attempt-a")
-            },
-        )
-      val reply = async { phone.handle(request, sourceNodeId = "watch-a") }
+      )
+    val replies = mutableListOf<WearMessage.Response>()
+    val bridge =
+      WearProxyBridge(
+        scope = backgroundScope,
+        sender = WearMessageSender { _, _, bytes -> replies += (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Response },
+        monotonicMillis = { testScheduler.currentTime },
+        handleRequest = { node, message ->
+          if (message.method == WearRpcMethod.ProxyStatus) {
+            delay(queueMillis)
+            WearMessage.Response(requestId = message.requestId, ok = true)
+          } else {
+            phone.handle(message, node)
+          }
+        },
+      )
+    if (queueMillis > 0) {
+      async { bridge.handleMessage("watch-a", WearProtocolCodec.encode(WearMessage.Request(requestId = "status", method = WearRpcMethod.ProxyStatus))) }
+    }
+    val reply = async { bridge.handleMessage("watch-a", WearProtocolCodec.encode(request)) }
+    advanceTimeBy(queueMillis)
+    runCurrent()
+    assertEquals(WearRealtimeTalkStatus.CONNECTING, relay.snapshot.value.status)
+    assertEquals(listOf("talk.session.create:15000"), calls)
+    advanceTimeBy(if (expectSuccess) relayMillis else WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS - queueMillis)
+    if (!expectSuccess) assertFalse("the bridge must not shorten the watch budget", reply.isCompleted)
+    runCurrent()
+    assertTrue("the bridge must finish within the watch budget", reply.isCompleted)
+    val response = replies.single { it.requestId == "start" }
+    if (expectSuccess) {
+      assertTrue(response.ok)
+      val snapshot = WearRealtimeTalkCodec.decode(checkNotNull(response.result))
+      assertTrue(snapshot.active)
+      assertEquals("attempt-a", snapshot.attemptId)
+      assertEquals(listOf("talk.session.create:15000", "activated"), calls)
+    } else {
+      assertEquals("talk_start_timeout", response.error?.code)
+      assertEquals("Live timed out. Try again.", response.error?.message)
+      assertFalse(relay.snapshot.value.active)
+      advanceTimeBy(queueMillis + relayMillis - WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS)
       runCurrent()
-      assertEquals(WearRealtimeTalkStatus.CONNECTING, relay.snapshot.value.status)
-      advanceTimeBy(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS)
-      assertTrue("phone must reply before the watch gives up", reply.isCompleted)
-      val failure = reply.await().error
-      assertEquals("talk_start_timeout", failure?.code)
-      assertEquals("Live timed out. Try again.", failure?.message)
+      assertEquals(listOf("talk.session.create:15000", """talk.session.close:{"sessionId":"relay-a"}"""), calls)
       assertFalse(relay.snapshot.value.active)
     }
+  }
 
   @Test
   fun canceledStartClosesOnlyTheLateRelayOnItsOriginalConnection() =
