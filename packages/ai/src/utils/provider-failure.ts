@@ -184,7 +184,13 @@ export function apiErrorInfo(
     message !== undefined ||
     (purpose === "rejection" &&
       field !== undefined &&
-      (error?.code !== undefined || errorType !== undefined));
+      (error?.code !== undefined ||
+        errorType !== undefined ||
+        // Detail or body can identify a rejected field without a message.
+        // Never pair that field with a wrapper message or infer a retry offer.
+        (payload.message === undefined &&
+          payload.param === undefined &&
+          (typeof error?.detail === "string" || typeof error?.body === "string"))));
   const param = nested ? field : readStringField(payload, "param");
   return {
     httpCode,

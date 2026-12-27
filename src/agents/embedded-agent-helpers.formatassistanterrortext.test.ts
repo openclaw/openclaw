@@ -960,6 +960,35 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each(["detail", "body"])("keeps a rejected field with its nested %s on a 503", (key) => {
+    const errorType = "invalid_request_error";
+    const text = 'Invalid request: "ultra". Supported values are: low.';
+    const details = { error: { param: "mode", [key]: text } };
+    const prior = { status: 422, details };
+    for (const [payload, rejected] of [
+      [details, true],
+      [{ attempts: [{ status: 503, details }] }, true],
+      [{ attempts: [prior, { status: 503, details: { error: { [key]: text } } }] }, false],
+    ] as const) {
+      const errorBody = JSON.stringify(payload);
+      const errorMessage = "503 " + errorBody;
+      const assistant = makeAssistantMessageFixture({
+        errorMessage,
+        errorBody,
+        errorType,
+        stopReason: "error",
+      });
+      for (const signal of [
+        { status: 503, errorType, message: errorMessage },
+        buildAssistantFailoverSignal(assistant),
+      ]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: rejected ? "format" : "server_error" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(!rejected);
+      }
+    }
+  });
+
   it("preserves specific validation evidence and independent provider verdicts on a final 503", () => {
     const signal = {
       status: 503,
