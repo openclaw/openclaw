@@ -46,6 +46,21 @@ function attachHost(host: MessagePort) {
 const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
+// Lets the server end sessions of a vanished Gateway in about 3 minutes. A server
+// reports 0 for an option its platform cannot set and logs an error when asked to
+// set it, so such options stay 0.
+const SERVER_KEEPALIVES = (
+  [
+    ["tcp_keepalives_idle", 60],
+    ["tcp_keepalives_interval", 30],
+    ["tcp_keepalives_count", 4],
+  ] as const
+)
+  .map(
+    ([name, value]) =>
+      `set_config('${name}', CASE current_setting('${name}') WHEN '0' THEN '0' ELSE '${value}' END, false)`,
+  )
+  .join(", ");
 
 function createStatementCache(client: pg.Client) {
   // SAFETY: pinned pg 8.23.1 records each ParseComplete name here; the PostgreSQL test proves it.
@@ -171,7 +186,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     const setup = {
       text:
         "SELECT set_config('lock_timeout', $1, false), " +
-        "set_config('statement_timeout', $2, false), set_config('search_path', $3, false)",
+        "set_config('statement_timeout', $2, false), set_config('search_path', $3, false), " +
+        SERVER_KEEPALIVES,
       values: [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`, searchPath],
       query_timeout: TRANSPORT_TIMEOUT_MS,
     };

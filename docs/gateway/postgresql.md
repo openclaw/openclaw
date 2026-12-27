@@ -646,17 +646,18 @@ With `database.postgres.recoveryCaptures: "server"`, rows are copied into a froz
 
 These bounds are fixed:
 
-| Bound                                            | Value                    |
-| ------------------------------------------------ | ------------------------ |
-| Connection wait                                  | 60 seconds               |
-| Runtime `lock_timeout` (session level)           | 60 seconds               |
-| Runtime `statement_timeout` (session level)      | 90 seconds               |
-| Synchronous bridge deadline, runtime requests    | 120 seconds              |
-| Schema admission, migrations and search rebuilds | 1-hour statement timeout |
-| Bridge deadline for that maintenance work        | 1 hour plus 30 seconds   |
-| Offline port and restore materialization         | 1-hour statement timeout |
-| Connection setup and idle validation queries     | 10 seconds               |
-| TCP keepalive initial delay                      | 10 seconds               |
+| Bound                                                | Value                    |
+| ---------------------------------------------------- | ------------------------ |
+| Connection wait                                      | 60 seconds               |
+| Runtime `lock_timeout` (session level)               | 60 seconds               |
+| Runtime `statement_timeout` (session level)          | 90 seconds               |
+| Synchronous bridge deadline, runtime requests        | 120 seconds              |
+| Schema admission, migrations and search rebuilds     | 1-hour statement timeout |
+| Bridge deadline for that maintenance work            | 1 hour plus 30 seconds   |
+| Offline port and restore materialization             | 1-hour statement timeout |
+| Connection setup and idle validation queries         | 10 seconds               |
+| Supported `tcp_keepalives_idle`/`_interval`/`_count` | 60s/30s/4                |
+| TCP keepalive initial delay                          | 10 seconds               |
 
 They override role, database, and DSN settings. After a timeout, inspect server load,
 locks, network, and storage before retrying. Do not delete recovery state.
