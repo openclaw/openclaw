@@ -250,7 +250,8 @@ class WearChatEventFlowTest {
         }
         assertEquals(chatB, flow.state.selectedSession?.key)
         assertFalse(flow.state.loading)
-        assertEquals(if (warm) "Earlier draft\n\nMy reply" else null, flow.vm.drafts.value[flow.state.draftTarget]?.text)
+        val draft = flow.vm.drafts.value[flow.state.draftTarget]
+        assertEquals(if (warm) "Earlier draft\n\nMy reply" else null, draft?.text)
         flow.send()
         assertEquals(listOf(chatB), flow.sentSessionKeys)
         assertEquals("gateway-a", flow.sentGatewayRoute)
