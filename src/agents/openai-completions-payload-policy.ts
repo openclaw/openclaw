@@ -153,21 +153,40 @@ function completeCopiedValue(
   return true;
 }
 
-// A detached edit must supply a value. Getters count toward the shape of
-// a copy but can depend on configuration that has not been assigned yet.
-function copiedValues(source: Record<string, unknown>, saved: object): Record<string, unknown> {
-  const entries: [string, unknown][] = [];
-  for (const key of Object.keys(source)) {
-    const field = Object.getOwnPropertyDescriptor(source, key);
+// Preserve live response options only on controls issued to this hook.
+// A detached replacement must supply data, and neither path may change
+// the mode used for replay or the provider's generation settings.
+function copiedControl(
+  kind: "thinking" | "reasoning",
+  saved: object,
+  issued: object,
+  returned: Record<string, unknown> | undefined,
+) {
+  const next = structuredClone(saved);
+  if (!returned || !retainsConfiguredKeys(saved, returned)) {
+    return next;
+  }
+  const fields = Object.getOwnPropertyDescriptors(returned);
+  const options = kind === "reasoning" ? reasoningResponseOptions(fields) : fields;
+  for (const key of Object.keys(options)) {
+    const field = fields[key];
+    if (!field?.enumerable || (kind === "thinking" && key === "type")) {
+      continue;
+    }
     if (
-      field &&
       "value" in field &&
       completeCopiedValue(Object.getOwnPropertyDescriptor(saved, key)?.value, field.value)
     ) {
-      entries.push([key, field.value]);
+      Object.defineProperty(next, key, { ...field, value: structuredClone(field.value) });
+    } else if (returned === issued && field.get) {
+      Object.defineProperty(next, key, {
+        enumerable: true,
+        configurable: true,
+        get: field.get.bind(issued),
+      });
     }
   }
-  return Object.fromEntries(entries);
+  return next;
 }
 
 // Only data copies can retain a configured clear. Running a switch on an
@@ -210,27 +229,23 @@ function captureCopiedEdits(
 
   const writableRecord = (key: string) =>
     Object.getOwnPropertyDescriptor(merged, key)?.writable ? copiedRecord(merged, key) : undefined;
-  // A shallow copy can share the control the hook just edited. Rebuild
-  // from saved settings so sharing cannot bypass the provider's validation.
-  const edits = (returned: Record<string, unknown> | undefined, saved: object) =>
-    returned && retainsConfiguredKeys(saved, returned) ? copiedValues(returned, saved) : {};
 
   return () => {
     const issued = thinking && writableRecord("thinking");
     const saved = issued && thinking?.get(issued);
-    if (thinking && saved) {
-      const options = edits(returnedThinking, saved);
-      // The provider decided replay from this mode before invoking the hook.
-      delete options.type;
-      const next = { ...structuredClone(saved), ...options };
+    if (thinking && issued && saved) {
+      const next = copiedControl("thinking", saved, issued, returnedThinking);
       thinking.set(next, saved);
       merged.thinking = next;
     }
-    if (configuredReasoning && writableRecord("reasoning")) {
-      merged.reasoning = {
-        ...structuredClone(configuredReasoning),
-        ...reasoningResponseOptions(edits(returnedReasoning, configuredReasoning)),
-      };
+    const reasoning = configuredReasoning && writableRecord("reasoning");
+    if (configuredReasoning && reasoning) {
+      merged.reasoning = copiedControl(
+        "reasoning",
+        configuredReasoning,
+        reasoning,
+        returnedReasoning,
+      );
     }
     const prior = Object.getOwnPropertyDescriptor(original, "chat_template_kwargs");
     if (!configured || (prior && !("value" in prior))) {
@@ -245,22 +260,31 @@ function captureCopiedEdits(
       for (const [key, option] of Object.entries(configured)) {
         const returned: unknown = Object.getOwnPropertyDescriptor(input, key)?.value;
         if (option && typeof option === "object" && completeCopiedValue(option, returned)) {
-          settings[key] = returned;
+          settings[key] = structuredClone(returned);
         }
       }
     }
-    // A live getter may look up metadata by receiver. Preserve the issued
-    // template unless only a fresh data record can restore a missing key.
+    // Keep getters on the issued receiver. A sealed writable field can
+    // still accept a value, but redefining its flags would throw.
     const fields = Object.getOwnPropertyDescriptors(mergedTemplate);
-    const values = Object.getOwnPropertyDescriptors(settings);
-    const editable = Object.keys(values).every((key) => {
+    for (const [key, value] of Object.entries(settings)) {
       const field = Object.getOwnPropertyDescriptor(mergedTemplate, key);
-      return field ? field.configurable && "value" in field : Object.isExtensible(mergedTemplate);
-    });
-    if (editable) {
-      Object.defineProperties(mergedTemplate, values);
-    } else if (Object.values(fields).every((field) => "value" in field)) {
-      merged.chat_template_kwargs = Object.defineProperties({}, { ...fields, ...values });
+      if (field && !("value" in field)) {
+        continue;
+      }
+      const update = field?.writable
+        ? { value }
+        : { value, writable: true, enumerable: true, configurable: true };
+      if (
+        !Reflect.defineProperty(mergedTemplate, key, update) &&
+        Object.values(fields).every((item) => "value" in item)
+      ) {
+        merged.chat_template_kwargs = Object.defineProperties(
+          {},
+          { ...fields, ...Object.getOwnPropertyDescriptors(settings) },
+        );
+        break;
+      }
     }
   };
 }
@@ -281,6 +305,25 @@ function createCopiedClearPolicy(
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const state = { copies, thinking, enabled: false };
   return {
+    // The standalone merge normally spreads both records. Preserve a live
+    // template until provider validation instead of evaluating its getters here.
+    liveTemplate(payload: object, existing: object, issued: Record<string, unknown>) {
+      if (copies.has(payload) && isDataContainer(existing)) {
+        if (existing === issued) {
+          return issued;
+        }
+        const fields = Object.getOwnPropertyDescriptors(issued);
+        if (Object.values(fields).some((field) => field.get)) {
+          for (const [key, field] of Object.entries(Object.getOwnPropertyDescriptors(existing))) {
+            if (field.enumerable && "value" in field && !Object.hasOwn(issued, key)) {
+              Reflect.defineProperty(issued, key, field);
+            }
+          }
+          return issued;
+        }
+      }
+      return undefined;
+    },
     // Keep the issued controls local to both merges. Validated copies
     // recover their edits once, just before the first provider patch.
     controlsFor(payload: Record<string, unknown>) {
@@ -384,7 +427,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           const existing = payload.chat_template_kwargs;
           payload.chat_template_kwargs =
             existing && typeof existing === "object" && !Array.isArray(existing)
-              ? { ...existing, ...template }
+              ? (policy?.liveTemplate(payload, existing, template) ?? { ...existing, ...template })
               : template;
         }
         if (extraBody) {

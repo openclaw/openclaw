@@ -1785,6 +1785,26 @@ it.each([
     [key]: getter === "enabled" ? { enabled: true, exclude: false } : control,
   });
   expect(await send(stream)).toMatchObject({ [key]: control });
+  if (getter === "clear_thinking" || getter === "exclude") {
+    let reads = 0;
+    const shared = await send(stream, (body) => {
+      assert(body && typeof body === "object");
+      const issued: unknown = Object.getOwnPropertyDescriptor(body, key)?.value;
+      assert(issued && typeof issued === "object");
+      Object.defineProperty(issued, getter, {
+        enumerable: true,
+        get() {
+          reads += 1;
+          expect(this).toBe(issued);
+          return false;
+        },
+      });
+      return { ...body };
+    });
+    expect(shared).toMatchObject({ ...clearEffort, [key]: { ...control, [getter]: false } });
+    expect(reads).toBe(1);
+    expect(await send(stream)).toMatchObject({ [key]: control });
+  }
 });
 
 it.each([true, false])(
@@ -1835,43 +1855,59 @@ it.each([true, false])(
   },
 );
 
-it("serializes a shared template getter after DeepSeek validates the copied switch", async () => {
-  const model = makeProviderModelFixture<"openai-completions">({
-    id: "deepseek-v4-pro",
-    provider: "deepseek",
-    api: "openai-completions",
-    baseUrl: "https://example.invalid/v1",
-    reasoning: true,
-  });
-  const stream = configuredTransport(model, "high", {
-    extra_body: {
-      ...clearEffort,
-      chat_template_kwargs: { formatting: { compact: true } },
-    },
-  });
-  const { send } = captureCompletion(model, "high");
-  const sent = await send(stream, (source) => {
-    assert(source && typeof source === "object" && "chat_template_kwargs" in source);
-    const args = source.chat_template_kwargs;
-    assert(args && typeof args === "object");
-    source.chat_template_kwargs = { formatting: { compact: false } };
-    const copy = { ...source, thinking: { type: "disabled" } };
-    Object.defineProperty(args, "mode", { enumerable: true, get: () => copy.thinking.type });
-    const metadata = new WeakMap([[args, "original"]]);
-    Object.defineProperty(args, "owner", {
-      enumerable: true,
-      get() {
-        return metadata.get(this);
-      },
+it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
+  "serializes shared %s getters after DeepSeek validates the copied switch",
+  async (key) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: "deepseek",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
     });
-    return copy;
-  });
-  expect(sent).toMatchObject({
-    ...clearEffort,
-    thinking: { type: "enabled" },
-    chat_template_kwargs: { formatting: { compact: false }, mode: "enabled", owner: "original" },
-  });
-});
+    const template = { formatting: { compact: true } };
+    const params =
+      key === "extra_body"
+        ? { extra_body: { ...clearEffort, chat_template_kwargs: template } }
+        : { extra_body: clearEffort, [key]: template };
+    const stream = configuredTransport(model, "high", params);
+    const { send } = captureCompletion(model, "high");
+    for (const sealed of [false, true]) {
+      let reads = 0;
+      const sent = await send(stream, (source) => {
+        assert(source && typeof source === "object" && "chat_template_kwargs" in source);
+        const args = source.chat_template_kwargs;
+        assert(args && typeof args === "object");
+        source.chat_template_kwargs = { formatting: { compact: false } };
+        const copy = { ...source, thinking: { type: "disabled" } };
+        Object.defineProperty(args, "mode", { enumerable: true, get: () => copy.thinking.type });
+        const metadata = new WeakMap([[args, "original"]]);
+        Object.defineProperty(args, "owner", {
+          enumerable: true,
+          get() {
+            reads += 1;
+            return metadata.get(this);
+          },
+        });
+        if (sealed) {
+          Object.seal(args);
+        }
+        return copy;
+      });
+      expect(sent).toMatchObject({
+        ...clearEffort,
+        thinking: { type: "enabled" },
+        chat_template_kwargs: {
+          formatting: { compact: false },
+          mode: "enabled",
+          owner: "original",
+        },
+      });
+      expect(reads).toBe(1);
+      expect(await send(stream)).toMatchObject({ chat_template_kwargs: template });
+    }
+  },
+);
 
 it.each(["full", "partial", "getter", "list", "discarded", "shared", "hidden-index"])(
   "only accepts complete data in detached formatting (%s)",
