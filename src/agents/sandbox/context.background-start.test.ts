@@ -1,14 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
+import { registerSandboxBackend } from "./backend.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
 import { isSandboxContainerInUse } from "./container-usage.js";
 import { createConfig } from "./context-custody.test-support.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandboxFsBridge, resolveSandboxReferencePath } from "./fs-bridge.js";
 import { isSandboxProvisioningError } from "./provisioning-error.js";
+import { getSandboxStart } from "./starting-context.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const createBackend = vi.hoisted(() =>
@@ -21,7 +23,7 @@ vi.mock("./docker-backend.js", async (importOriginal) => ({
   createPodmanSandboxBackend: createBackend,
 }));
 
-const { resolveSandboxContext } = await import("./context.js");
+const { resolveSandboxContext, resolveSandboxContextBeforeStart } = await import("./context.js");
 let start = Promise.withResolvers<SandboxBackendHandle>();
 let requested = Promise.withResolvers<void>();
 beforeEach(() => {
@@ -67,11 +69,12 @@ function startedBackend(overrides: Partial<SandboxBackendHandle> = {}): SandboxB
 
 async function open(startInBackground = true, assertCurrent?: () => void) {
   const workspaceDir = await fs.realpath(tempDirs.make("openclaw-background-start-"));
-  const sandbox = await resolveSandboxContext({
+  const sandbox = await (
+    startInBackground ? resolveSandboxContextBeforeStart : resolveSandboxContext
+  )({
     config: createConfig({ backend: "podman", scope: "session", workspaceAccess: "rw" }),
     sessionKey: "agent:main:main",
     workspaceDir,
-    startInBackground,
     ...(assertCurrent ? { assertCurrent } : {}),
   });
   if (!sandbox?.backend || !sandbox.fsBridge) {
@@ -103,7 +106,7 @@ it("returns before the container runs, and commands wait for it", async () => {
   start.resolve(startedBackend());
   expect((await command).stdout.toString()).toBe("ran");
   expect((await spec).argv).toEqual(["podman", "ls"]);
-  await backend.ready?.();
+  await getSandboxStart(backend)!();
   expect(backend.prepareProcessCleanup!({}).env).toEqual({ MARK: "1" });
   expect(() => bridge.resolvePath({ filePath: "masked/a" })).toThrow("container-only");
 });
@@ -150,7 +153,6 @@ it("reports a failed start to every operation that needed the container", async 
   expect(isSandboxProvisioningError(error)).toBe(true);
   expect(error).toMatchObject({ message: "no space left on device" });
   await expect(bridge.readFile({ filePath: "a" })).rejects.toThrow("no space left on device");
-  expect(sandbox.readStartFailure?.()).toBe(error);
   sandbox[Symbol.dispose]?.();
 });
 
@@ -160,9 +162,9 @@ it("lets a cancelled command stop waiting while the container still starts", asy
   const command = backend.runShellCommand({ script: "true", signal: controller.signal });
   controller.abort(new Error("stopped"));
   await expect(command).rejects.toThrow("stopped");
-  await expect(backend.ready?.(controller.signal)).rejects.toThrow("stopped");
+  await expect(getSandboxStart(backend)!(controller.signal)).rejects.toThrow("stopped");
   start.resolve(startedBackend());
-  await backend.ready?.();
+  await getSandboxStart(backend)!();
 });
 
 it("drops a start whose turn lost its access", async () => {
@@ -185,9 +187,19 @@ it("keeps an ended turn's container in use until its start settles", async () =>
   sandbox[Symbol.dispose]?.();
   expect(isSandboxContainerInUse(scopeKey)).toBe(true);
   start.resolve(startedBackend());
-  await backend.ready?.();
+  await getSandboxStart(backend)!();
   await new Promise((resolve) => setImmediate(resolve));
   expect(isSandboxContainerInUse(scopeKey)).toBe(false);
+});
+
+it("still waits when a plugin replaced the container backend", async () => {
+  const unregister = registerSandboxBackend("podman", createBackend);
+  onTestFinished(unregister);
+  const opened = open();
+  await requested.promise;
+  expect(await pending(opened)).toBe(true);
+  start.resolve(startedBackend());
+  expect((await opened).sandbox.runtimeId).toBe("started");
 });
 
 it("still waits for the container when a caller does not opt in", async () => {

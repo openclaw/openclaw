@@ -778,7 +778,6 @@ const prProtectedRuntimeTestFiles: readonly string[] = [
   "src/agents/embedded-agent-runner/run/attempt.exec-review-transcript.test.ts",
   "src/agents/embedded-agent-runner/run/attempt.media-hint-cache-boundary.test.ts",
   "src/agents/embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.test.ts",
-  "src/agents/embedded-agent-runner/run/attempt.sandbox-start.test.ts",
   "src/agents/embedded-agent-runner/run/attempt.settled-turn-finalization-context.test.ts",
   "src/agents/embedded-agent-runner/run/attempt.subagent-runtime-facts.test.ts",
   "src/agents/embedded-agent-runner/run/attempt.test.ts",

@@ -14,6 +14,14 @@ const CONFIGURED_PATH_LOOKUPS: ReadonlySet<PropertyKey> = new Set([
   "resolvePathInWorker",
 ]);
 
+type SandboxStart = (signal?: AbortSignal) => Promise<void>;
+const sandboxStarts = new WeakMap<SandboxBackendHandle, SandboxStart>();
+
+/** Waits for the container of a backend whose sandbox may still be starting. */
+export function getSandboxStart(backend: SandboxBackendHandle): SandboxStart | undefined {
+  return sandboxStarts.get(backend);
+}
+
 type StartedSandbox = SandboxContext & {
   backend: SandboxBackendHandle;
   fsBridge: SandboxFsBridge;
@@ -28,7 +36,6 @@ export function createStartingSandboxContext(
   start: Promise<StartedSandbox>,
 ): SandboxContext {
   let started: StartedSandbox | undefined;
-  let startFailure: unknown;
   const ready = async (signal?: AbortSignal) =>
     started ?? (await racePromiseWithAbortSignal(start, signal, (aborted) => aborted.reason));
 
@@ -43,7 +50,6 @@ export function createStartingSandboxContext(
     configLabel,
     configLabelKind,
     capabilities,
-    ready: async (signal) => void (await ready(signal)),
     buildExecSpec: async (params) => (await ready()).backend.buildExecSpec(params),
     finalizeExec: async (params) => (await ready()).backend.finalizeExec?.(params),
     runShellCommand: async (params) => (await ready(params.signal)).backend.runShellCommand(params),
@@ -55,6 +61,8 @@ export function createStartingSandboxContext(
       return prepare(processEnv);
     },
   };
+
+  sandboxStarts.set(backend, async (signal) => void (await ready(signal)));
 
   // The started bridge owns staging; this makes the proxy offer it before then.
   bindSandboxInputStager(planned.fsBridge, async () => {
@@ -85,15 +93,12 @@ export function createStartingSandboxContext(
         bindSandboxPersistentExecCapability(backend, persistent);
       }
     },
-    (error: unknown) => {
-      startFailure = error;
-    },
+    () => undefined,
   );
   return {
     ...planned,
     backend,
     fsBridge,
-    readStartFailure: () => startFailure,
     [Symbol.dispose]: () =>
       void start.then(
         (sandbox) => sandbox[Symbol.dispose]?.(),

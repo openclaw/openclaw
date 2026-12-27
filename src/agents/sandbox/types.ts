@@ -156,8 +156,6 @@ export type SandboxContext = {
   browser?: SandboxBrowserContext;
   fsBridge?: SandboxFsBridge;
   backend?: SandboxBackendHandle;
-  /** Why the container that started alongside the turn could not run. */
-  readStartFailure?: () => unknown;
   placement?: true;
   /** Paired node hosting a placed session; its commands are reviewed as host=node commands. */
   placementNodeId?: string;

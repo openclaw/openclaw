@@ -25,6 +25,7 @@ import {
 } from "../exec-defaults.js";
 import { captureSandboxConfig, resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { withSandboxRuntimeStatusInWorker } from "../sandbox/runtime-status.js";
+import { getSandboxStart } from "../sandbox/starting-context.js";
 import { readStreamSandboxContext } from "../sandbox/stream-context.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { projectEffectiveExecPolicy } from "../session-permission-exec-mode.js";
@@ -147,8 +148,9 @@ export async function prepareCronStreamExecPolicy(input: {
   };
   assertCurrentSource();
   const sandboxBackend = opts?.sandboxContext?.backend;
-  if (sandboxBackend?.ready) {
-    await sandboxBackend.ready(operationSignal);
+  const sandboxStart = sandboxBackend && getSandboxStart(sandboxBackend);
+  if (sandboxStart) {
+    await sandboxStart(operationSignal);
     assertCurrentSource();
   }
   const params = {

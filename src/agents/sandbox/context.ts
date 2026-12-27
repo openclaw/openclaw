@@ -35,7 +35,11 @@ import {
   withWorktreePreparationTiming,
 } from "../worktrees/preparation-timing.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
-import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
+import {
+  createSandboxBackend,
+  getSandboxBackendWorkdirResolver,
+  usesBuiltinSandboxBackend,
+} from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxDependencyStore } from "./config-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
@@ -73,7 +77,6 @@ export type ResolveSandboxContextParams = {
   assertCurrent?: () => void;
   abortSignal?: AbortSignal;
   /** Return before a container backend runs; operations that need it wait for the start. */
-  startInBackground?: boolean;
   admittedRunContext?: AdmittedRunContext;
   sessionKey?: string;
   skillsSnapshot?: SkillSnapshot;
@@ -169,6 +172,18 @@ export async function resolveSandboxContext(
   );
 }
 
+/** Returns once the sandbox is configured; operations that need its container wait for it. */
+export async function resolveSandboxContextBeforeStart(
+  params: ResolveSandboxContextParams,
+): Promise<SandboxContext | null> {
+  return await resolveSandboxContextWithAuthority(
+    params,
+    readAdmittedRunOperatorAuthority(params.admittedRunContext),
+    false,
+    true,
+  );
+}
+
 export async function resolveSandboxContextForPersistentExecution(
   params: ResolveSandboxContextParams,
   operatorAuthority: AdmittedRunOperatorAuthority | undefined,
@@ -180,6 +195,7 @@ async function resolveSandboxContextWithAuthority(
   params: ResolveSandboxContextParams,
   operatorAuthority: AdmittedRunOperatorAuthority | undefined,
   persistentExecution: boolean,
+  startInBackground = false,
 ): Promise<SandboxContext | null> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.selection");
   const preparedRuntimeStatus =
@@ -496,9 +512,10 @@ async function resolveSandboxContextWithAuthority(
           };
           phases[Symbol.dispose]();
           if (
-            !ownedParams.startInBackground ||
+            !startInBackground ||
             resolvedCfg.browser.enabled ||
-            (cfg.backend !== "docker" && cfg.backend !== "podman")
+            (cfg.backend !== "docker" && cfg.backend !== "podman") ||
+            !usesBuiltinSandboxBackend(cfg.backend)
           ) {
             return await start();
           }

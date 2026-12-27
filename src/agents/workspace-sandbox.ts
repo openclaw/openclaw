@@ -251,7 +251,11 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
               }
             : params.nativePlacementSandbox)) ??
         (sandboxRuntime && sandboxRuntimeStatus
-          ? await sandboxRuntime.resolveSandboxContext({
+          ? await sandboxRuntime[
+              params.startSandboxInBackground
+                ? "resolveSandboxContextBeforeStart"
+                : "resolveSandboxContext"
+            ]({
               config: params.config,
               agentId: sandboxRuntimeStatus.agentId,
               execOverrides: params.execOverrides,
@@ -260,7 +264,6 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
               workspaceDir: resolvedWorkspace,
               assertCurrent,
               abortSignal: params.abortSignal,
-              startInBackground: params.startSandboxInBackground,
               admittedRunContext: params.admittedRunContext,
               preparedRuntimeStatus: sandboxRuntimeStatus,
             })
