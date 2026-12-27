@@ -110,6 +110,18 @@ describe("modelsAuthListCommand", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  it.each(["", "   "])(
+    "rejects blank --provider %j before loading config or auth profiles",
+    async (provider) => {
+      await expect(list({ provider })).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--provider must not be blank",
+      });
+      expect(mocks.loadModelsConfig).not.toHaveBeenCalled();
+      expect(mocks.ensureAuthProfileStore).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([NOW - 1, NOW])(
     "omits expired cooldown and disabled diagnostics (until=%s)",
     async (until) => {

@@ -12,16 +12,24 @@ import {
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
 import { loadModelsConfig } from "./load-config.js";
 import { resolveModelsTargetAgent } from "./shared.js";
 
+function assertProviderFilterNotBlank(provider: string | undefined): void {
+  if (provider !== undefined && !provider.trim()) {
+    throwExpectedCliError("--provider must not be blank");
+  }
+}
+
 export async function modelsAuthListCommand(
   opts: { provider?: string; agent?: string; json?: boolean },
   runtime: RuntimeEnv,
 ) {
+  assertProviderFilterNotBlank(opts.provider);
   const cfg = await loadModelsConfig({ commandName: "models auth list", runtime });
   const { agentId, agentDir } = resolveModelsTargetAgent(cfg, opts.agent, { kind: "read" });
   const provider = opts.provider?.trim()
@@ -159,6 +167,7 @@ export function renderGatewayModelsAuthList(
   opts: { provider?: string; agent?: string; json?: boolean },
   runtime: RuntimeEnv,
 ): void {
+  assertProviderFilterNotBlank(opts.provider);
   if (status.unavailable) {
     throw new Error(status.unavailable.message);
   }
