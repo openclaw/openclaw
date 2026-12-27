@@ -264,6 +264,9 @@ struct MacNodeRuntimeTests {
                 hasAudio: false)
         }
 
+        var locationFix = CLLocation(latitude: 0, longitude: 0)
+        var onLocationRequest: (() -> Void)?
+
         func locationAuthorizationStatus() -> CLAuthorizationStatus {
             self.locationStatus
         }
@@ -280,7 +283,8 @@ struct MacNodeRuntimeTests {
             _ = desiredAccuracy
             _ = maxAgeMs
             _ = timeoutMs
-            return CLLocation(latitude: 0, longitude: 0)
+            self.onLocationRequest?()
+            return self.locationFix
         }
 
         func performComputerAct(
@@ -580,6 +584,51 @@ struct MacNodeRuntimeTests {
                     #expect(response.error?.details == .init(capabilities: ["location"], state: .disabledInOpenClaw))
                 }
             }
+        }
+    }
+
+    @Test(arguments: [
+        (enabled: true, turnedOffWhileWaiting: false),
+        (enabled: false, turnedOffWhileWaiting: false),
+        (enabled: true, turnedOffWhileWaiting: true),
+    ])
+    func `location get shares an exact fix only while precise location is on`(
+        enabled: Bool,
+        turnedOffWhileWaiting: Bool) async throws
+    {
+        try await TestIsolation.withUserDefaultsValues([
+            locationModeKey: OpenClawLocationMode.whileUsing.rawValue,
+            locationPreciseKey: enabled,
+        ]) {
+            let fix = CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: 48.2085, longitude: 16.3721),
+                altitude: 182, horizontalAccuracy: 5, verticalAccuracy: 3, course: 90, speed: 1, timestamp: Date())
+            let services = await MainActor.run {
+                let services = MainActorServicesProbe()
+                services.locationFix = fix
+                if turnedOffWhileWaiting {
+                    services.onLocationRequest = { AppDefaults.standard.set(false, forKey: locationPreciseKey) }
+                }
+                return services
+            }
+            let runtime = await MacNodeRuntime(
+                desktopAvailability: services.desktopAvailability,
+                makeMainActorServices: { services })
+
+            let response = await self.invoke(
+                runtime, "req-location", OpenClawLocationCommand.get.rawValue, #"{"desiredAccuracy":"precise"}"#)
+            let payload = try JSONDecoder().decode(
+                OpenClawLocationPayload.self,
+                from: Data(#require(response.payloadJSON).utf8))
+
+            let exact = enabled && !turnedOffWhileWaiting
+            let distance = CLLocation(latitude: payload.lat, longitude: payload.lon).distance(from: fix)
+            #expect(payload.isPrecise == exact)
+            #expect(payload.accuracyMeters == (exact ? 5 : 2000))
+            #expect(exact ? distance == 0 : (500...2000).contains(distance))
+            #expect(payload.altitudeMeters == (exact ? 182 : nil))
+            #expect(payload.speedMps == (exact ? 1 : nil))
+            #expect(payload.headingDeg == (exact ? 90 : nil))
         }
     }
 

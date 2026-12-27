@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import OpenClawIPC
 import OpenClawKit
@@ -591,11 +592,13 @@ extension MacNodeRuntime {
             ])!
         }
         do {
-            let location = try await services.currentLocation(
+            let fix = try await services.currentLocation(
                 desiredAccuracy: desired,
                 maxAgeMs: params.maxAgeMs,
                 timeoutMs: params.timeoutMs)
-            let isPrecise = await services.locationAccuracyAuthorization() == .fullAccuracy
+            let fullAccuracy = await services.locationAccuracyAuthorization() == .fullAccuracy
+            let preciseEnabled = Self.locationPreciseEnabled()
+            let location = preciseEnabled ? fix : Self.approximateLocation(fix)
             let payload = OpenClawLocationPayload(
                 lat: location.coordinate.latitude,
                 lon: location.coordinate.longitude,
@@ -604,7 +607,7 @@ extension MacNodeRuntime {
                 speedMps: location.speed >= 0 ? location.speed : nil,
                 headingDeg: location.course >= 0 ? location.course : nil,
                 timestamp: ISO8601DateFormatter().string(from: location.timestamp),
-                isPrecise: isPrecise,
+                isPrecise: preciseEnabled && fullAccuracy,
                 source: nil)
             let json = try Self.encodePayload(payload)
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: json)
@@ -934,6 +937,19 @@ extension MacNodeRuntime {
             return true
         }
         return AppDefaults.standard.bool(forKey: locationPreciseKey)
+    }
+
+    private nonisolated static func approximateLocation(_ fix: CLLocation) -> CLLocation {
+        let latitudeStep = 0.02
+        let latitude = (fix.coordinate.latitude / latitudeStep).rounded() * latitudeStep
+        let longitudeStep = latitudeStep / max(cos(latitude * .pi / 180), latitudeStep)
+        let longitude = (fix.coordinate.longitude / longitudeStep).rounded() * longitudeStep
+        return CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: min(180, max(-180, longitude))),
+            altitude: 0,
+            horizontalAccuracy: max(fix.horizontalAccuracy, 2000),
+            verticalAccuracy: -1,
+            timestamp: fix.timestamp)
     }
 
     private static func errorResponse(
