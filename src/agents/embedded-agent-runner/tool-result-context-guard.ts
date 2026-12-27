@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
@@ -219,7 +220,7 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
   });
 }
 
-function matchesRetryInput(original: AgentMessage, imported: AgentMessage, latest: boolean) {
+function matchesRetryInput(original: AgentMessage, imported: AgentMessage) {
   if (original.role !== "user" || imported.role !== "user") {
     return false;
   }
@@ -227,48 +228,46 @@ function matchesRetryInput(original: AgentMessage, imported: AgentMessage, lates
   if (key) {
     return key === Reflect.get(original, "idempotencyKey");
   }
-  const source = extractTextFromChatContent(original.content, { normalizeText: (s) => s.trim() });
+  const source = extractTextFromChatContent(original.content);
   const text = extractTextFromChatContent(imported.content);
   if (!source || !text) {
     return isDeepStrictEqual(original.content, imported.content);
   }
-  const normalized = source.replace(/\s+/g, " ");
   const hasImage =
     Array.isArray(original.content) && original.content.some((part) => part.type === "image");
-  if (text === normalized || (hasImage && text.startsWith(`${normalized} `))) {
-    return true;
-  }
-  if (!latest || text.length >= source.length) {
-    return false;
-  }
-  const lines = source.split(/\r?\n/);
-  return (
-    lines.length > 2 &&
-    text.includes(lines.slice(0, 2).join(" ")) &&
-    text.includes(lines.slice(-2).join(" "))
-  );
+  return text === source || (hasImage && text.startsWith(`${source} `));
+}
+
+function callArguments(message: AgentMessage | undefined) {
+  return message?.role === "assistant"
+    ? message.content.filter((part) => part.type === "toolCall").map((call) => call.arguments)
+    : [];
 }
 
 export function resolveAssembledRetryTurn(
   messages: AgentMessage[],
-  key: string | undefined,
+  admission: UserTurnTranscriptAdmissionReceipt | undefined,
   activeTurn: AgentMessage[] | undefined,
 ) {
-  if (!key || !activeTurn) {
+  if (!admission?.idempotencyKey || !activeTurn) {
     return { start: messages.length };
   }
-  const keyed = historyLengthBeforeUser(messages, key);
+  const keyed = historyLengthBeforeUser(messages, admission.idempotencyKey);
   const last = messages.at(-1);
   if (last?.role !== "toolResult" || activeTurn.at(-1)?.role !== "toolResult") {
     return { start: keyed };
   }
   const matchesLast = (message: AgentMessage) => matchesRecordedToolResult(message, last);
   const tail = activeTurn.findLastIndex(matchesLast);
-  if (tail < 0 || activeTurn.findIndex(matchesLast) !== tail) {
+  if (
+    tail < 0 ||
+    activeTurn.findIndex(matchesLast) !== tail ||
+    activeTurn[tail + 1]?.role === "toolResult" ||
+    !isDeepStrictEqual(callArguments(activeTurn[tail - 1]), callArguments(messages.at(-2)))
+  ) {
     return { start: keyed };
   }
 
-  const lastUser = activeTurn.findLastIndex((message) => message.role === "user");
   const reversed: AgentMessage[] = [];
   let start = messages.length;
   let retained = 0;
@@ -303,10 +302,14 @@ export function resolveAssembledRetryTurn(
         reversed.push(resume ? call : messages[i]!);
       }
     } else if (message.role === "user") {
-      if (i === keyed) {
+      const entry: unknown = Reflect.get(message, Symbol.for("lossless-claw.transcriptEntryMeta"));
+      if (
+        i === keyed ||
+        (admission.entryId && isRecord(entry) && entry.entryId === admission.entryId)
+      ) {
         index = 0;
       } else {
-        while (index >= 0 && !matchesRetryInput(activeTurn[index]!, message, index === lastUser)) {
+        while (index >= 0 && !matchesRetryInput(activeTurn[index]!, message)) {
           index--;
         }
       }
@@ -526,7 +529,7 @@ export function installContextEngineLoopHook(params: {
       if (restored) {
         const { start } = resolveAssembledRetryTurn(
           history,
-          retryKey,
+          params.retryAdmission,
           providerMessages.slice(retryStart, restoredCount),
         );
         history = history.slice(0, start);

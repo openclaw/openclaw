@@ -39,9 +39,9 @@ import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.j
 import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import {
+  collectMessageTokenPressureFact,
   createFixedRequestTokenEstimator,
   createFreshLlmBoundaryTokenEstimator,
-  estimateMessageTokenPressure,
   type FixedRequestTokenPressure,
 } from "../sessions/context-token-pressure.js";
 import {
@@ -390,7 +390,7 @@ export async function prepareHarnessContextEnginePrompt(
     const prepareAssembly = (assembled: AssembleResult) => {
       const { start, compacted } = resolveAssembledRetryTurn(
         assembled.messages,
-        params.transcriptReadFence?.idempotencyKey,
+        params.transcriptReadFence,
         activeTurn,
       );
       const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
@@ -409,10 +409,10 @@ export async function prepareHarnessContextEnginePrompt(
         });
         const remaining =
           (contextTokens ?? DEFAULT_CONTEXT_TOKENS) - estimate({ messages: turn, prompt });
-        cut = selectBoundedContextStart(history, undefined, remaining, (index) => ({
-          bytes: 0,
-          tokens: estimateMessageTokenPressure(history[index]!),
-        }));
+        cut = selectBoundedContextStart(history, undefined, remaining, (index) => {
+          const fact = collectMessageTokenPressureFact(history[index]!, true);
+          return { bytes: 0, tokens: Math.max(fact.tokens, fact.completionTokens ?? 0) };
+        });
       }
       const bounded = boundContextEngineAssembly(
         { ...assembled, messages: repair(cut ? history.slice(cut) : history) },
