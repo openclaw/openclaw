@@ -48,7 +48,10 @@ it.each([
       const host = getAiTransportHost();
       const requests: Array<{ label: string; payload: Payload }> = [];
       let mainRequests = 0;
-      const corrections = ["Use the South warehouse figures.", "Round to whole units."];
+      const corrections: [string, string] = [
+        "Use the South warehouse figures.",
+        "Round to whole units.",
+      ];
       const sent: Array<Awaited<ReturnType<typeof trySessionsSendActiveRunDelivery>>> = [];
       const send = async () => {
         for (const [index, message] of corrections.entries()) {
@@ -173,8 +176,7 @@ it.each([
             message.role === "user" &&
             corrections.some((text) => JSON.stringify(message.content).includes(text)),
         );
-        expect(saved, "accepted message is not in the transcript").toHaveLength(2);
-        expect(saved).toMatchObject(
+        expect(saved, "accepted message is not in the transcript").toMatchObject(
           corrections.map((text, index) => ({
             content: expect.stringContaining(text),
             idempotencyKey: `peer-correction-${index}:user`,
