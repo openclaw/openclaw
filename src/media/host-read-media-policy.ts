@@ -7,7 +7,7 @@ import {
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
 import { HostReadMediaTypeError } from "./local-media-access.js";
-import { PATCH_MIME } from "./patch-media.js";
+import { confirmPatchMime, PATCH_MIME } from "./patch-media.js";
 
 const HOST_READ_TEXT_PLAIN_ALIASES = new Set([
   "text/csv",
@@ -175,7 +175,7 @@ export function assertHostReadMediaAllowed(params: {
     normalizedMime === PATCH_MIME &&
     !params.sniffedContentType &&
     params.buffer &&
-    getValidatedHostReadText(params.buffer) !== undefined
+    confirmPatchMime(params.filePath, params.buffer) === PATCH_MIME
   ) {
     return;
   }

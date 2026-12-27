@@ -776,6 +776,55 @@ describe("createManagedOutgoingImageBlocks", () => {
     },
   );
 
+  it.each([
+    [
+      "fix.diff",
+      "review.patch",
+      "diff --git a/a.ts b/a.ts\n-old\n+new\n",
+      "review.patch",
+      "text/x-diff",
+    ],
+    ["doc.pdf", "doc.patch", "%PDF-1.4\n% test\n", "doc.pdf", undefined],
+  ] as const)(
+    "names %s sent as %s by its confirmed type",
+    async (source, filename, body, title, mimeType) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, source), Buffer.from(body));
+      await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, source), filename, mimeType, trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+      });
+
+      const entries = await listManagedImageRecordEntries({ stateDir });
+      expect(entries.map((entry) => entry.record.original.filename)).toEqual([title]);
+    },
+  );
+
+  it("refuses binary bytes sent with an explicit .patch filename", async () => {
+    const dir = path.join(stateDir, "workspace");
+    await writeSource(path.join(dir, "blob.patch"), Buffer.from([0x9f, 0x10, 0x80, 0xfe]));
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [
+        {
+          url: path.join(dir, "blob.patch"),
+          filename: "review.patch",
+          mimeType: "text/x-diff",
+          trustedLocal: true,
+        },
+      ],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
   it("refuses a remote text/x-diff header on non-text bytes", async () => {
     const upstream = http.createServer((_req, res) => {
       res.statusCode = 200;

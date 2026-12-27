@@ -430,6 +430,9 @@ describe("loadWebMedia", () => {
     ["report.html", "<!doctype html><title>Report</title><h1>Report</h1>\n", "text/html"],
     ["fix.diff", GIT_DIFF, "text/x-diff"],
     ["0001-fix.patch", `${FORMAT_PATCH_HEADER}${GIT_DIFF}`, "text/x-diff"],
+    ["color.diff", "\u001b[32m+a\u001b[m\n\u001b[31m-b\u001b[m\n".repeat(40), "text/x-diff"],
+    ["feed.diff", `${GIT_DIFF}${"+\f\n-\f\n".repeat(40)}`, "text/x-diff"],
+    ["crlf.PATCH", `\ufeff${GIT_DIFF.replaceAll("\n", "\r\n")}`, "text/x-diff"],
   ] as const)("allows validated host-read %s", async (name, body, contentType) => {
     const result = await loadWithHostRead(await writeFile(name, body));
     expect(result).toMatchObject({ kind: "document", contentType });

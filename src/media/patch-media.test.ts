@@ -15,6 +15,9 @@ describe("confirmPatchMime", () => {
     ["latin1.diff", Buffer.from("caf\u00e9\n", "latin1"), undefined],
     ["control.diff", Buffer.from("diff\u0000\n"), undefined],
     ["notes.txt", Buffer.from("diff --git a/a.ts b/a.ts\n"), undefined],
+    ["FIX.PATCH", Buffer.from("\ufeffdiff\r\n\u001b[32m+a\u001b[m\f\r\n"), "text/x-diff"],
+    ["empty.diff", Buffer.alloc(0), "text/x-diff"],
+    ["fix.diff.gz", Buffer.from("diff --git a/a.ts b/a.ts\n"), undefined],
   ] as const)("checks %s from its complete bytes", (name, bytes, expected) => {
     expect(confirmPatchMime(name, bytes)).toBe(expected);
   });
