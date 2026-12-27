@@ -181,10 +181,13 @@ class ChatControllerStreamReplayTest {
   fun textBeforeAToolStaysAboveAMessageSentLater() =
     runTest {
       withPendingRunReplay {
-        fun assistant(text: String) {
+        fun assistant(
+          text: String,
+          replace: Boolean = false,
+        ) {
           controller.handleGatewayEvent(
             "agent",
-            """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","text":${JsonPrimitive(text)}}}""",
+            """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","replace":$replace,"text":${JsonPrimitive(text)}}}""",
           )
         }
 
@@ -216,7 +219,7 @@ class ChatControllerStreamReplayTest {
         val preview = full.take(8000) + CHAT_HISTORY_TRUNCATION_SUFFIX
         gateway.respondWith(
           "chat.history",
-          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","text":""},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","textFromMessage":1,"text":"\n\nHalfway."},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
             {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
             {"role":"assistant","runId":"first","timestamp":1001,"__openclaw":{"truncated":true},"content":[
               {"type":"text","text":${JsonPrimitive(preview)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
@@ -228,6 +231,11 @@ class ChatControllerStreamReplayTest {
         runCurrent()
         val expected = listOf("first", preview, "followup", "Halfway.")
         assertEquals(expected, visible())
+        assistant("$full\n\nHalfway. More.")
+        assertEquals(expected.dropLast(1) + "Halfway. More.", visible())
+        assistant(full, replace = true)
+        assertEquals(expected.dropLast(1), visible())
+        assistant("$full\n\nHalfway.")
         tool("first", "edit-2")
         assistant("$full\n\nHalfway.\n\n$full")
         assertEquals(expected + full, visible())

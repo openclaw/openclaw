@@ -7561,7 +7561,12 @@ class ChatController internal constructor(
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
         if (text != null) {
-          updateStreamingAssistantText(runId, text, cumulative = runId != null && data["itemId"].asStringOrNull() == "cli-assistant:$runId")
+          updateStreamingAssistantText(
+            runId,
+            text,
+            cumulative = runId != null && data["itemId"].asStringOrNull() == "cli-assistant:$runId",
+            replace = data["replace"].asBooleanOrNull() == true,
+          )
         }
       }
 
@@ -7758,12 +7763,18 @@ class ChatController internal constructor(
     runId: String?,
     text: String,
     cumulative: Boolean = false,
+    replace: Boolean = false,
+    historyTail: Boolean = false,
   ) {
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
       val previous = streamingAssistantState.value?.takeIf { it.owner == owner }
       val prefix = previous?.sealedPrefix ?: if (cumulative) "" else null
-      if (!prefix.isNullOrEmpty() && prefix.startsWith(text)) return
+      if (historyTail && previous != null) {
+        streamingAssistantState.value = previous.copy(text = text)
+        return
+      }
+      if (!replace && !prefix.isNullOrEmpty() && prefix.startsWith(text)) return
       streamingAssistantState.value =
         StreamingAssistant(
           owner = owner,
@@ -8075,7 +8086,7 @@ class ChatController internal constructor(
     runLifecycleOwner = currentChatComposerRoutingOwner()?.let { RunLifecycleOwner(ChatRunOwner(it, runId)) }
     armPendingRunTimeout(runId)
     if (run.text.isNotEmpty()) {
-      updateStreamingAssistantText(runId, run.text)
+      updateStreamingAssistantText(runId, run.text, historyTail = run.textFromMessage)
     }
   }
 
@@ -8863,6 +8874,7 @@ class ChatController internal constructor(
     val runId = obj.nonBlankString("runId") ?: return null
     return ChatInFlightRun(
       runId = runId,
+      textFromMessage = obj["textFromMessage"]?.let { it !is JsonNull } == true,
       text = obj["text"].asStringOrNull().orEmpty(),
     )
   }

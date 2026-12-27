@@ -460,7 +460,7 @@ internal fun rememberChatCodeReaderForRow(
 ): (ChatTimelineItem) -> ChatCodeReaderRow? {
   val runs = remember(owner) { linkedMapOf<String, ChatCodeReaderHandoff>() }
   val identity = stream?.owner?.takeIf { it.owner == owner }
-  val readerKey = stream?.readerKey?.takeIf { identity != null }
+  val readerKey = stream?.readerKey?.takeIf { identity != null }?.let { "${stream.notes.size}:$it" }
   val live =
     remember(runs, readerKey) {
       readerKey?.let { runs[it] ?: ChatCodeReaderHandoff(owner, it, checkNotNull(identity).runId, messages) }
@@ -483,7 +483,7 @@ internal fun rememberChatCodeReaderForRow(
     runs.values.removeAll(expired)
     if (live != null && identity != null) {
       live.runId = identity.runId
-      live.liveText = stream.text
+      live.liveText = stream.text.trim()
       if (runs.values.lastOrNull() !== live) {
         runs.remove(live.key)
         runs[live.key] = live

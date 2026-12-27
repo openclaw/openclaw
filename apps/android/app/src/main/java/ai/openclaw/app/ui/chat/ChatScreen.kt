@@ -1945,10 +1945,8 @@ private fun ChatMessageList(
 ) {
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val notes = streamingAssistant?.notes.orEmpty()
-  val history =
-    remember(messages, notes, sessionKey, mainSessionKey) {
-      prepareChatHistory(withStreamingNotes(messages, notes), sessionKey, mainSessionKey)
-    }
+  val transcript = remember(messages, notes) { withStreamingNotes(messages, notes) }
+  val history = remember(transcript, sessionKey, mainSessionKey) { prepareChatHistory(transcript, sessionKey, mainSessionKey) }
   val anchors = rememberChatReaderAnchors(readerKey)
   val reply =
     key(fullMessageOwner, selectionGeneration) {
@@ -2041,7 +2039,7 @@ private fun ChatMessageList(
         ) { visibleContent, disclosure ->
           val codeReaderFor =
             key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
+              rememberChatCodeReaderForRow(transcript, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(

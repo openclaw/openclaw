@@ -110,10 +110,15 @@ class ChatCodeBlockLayoutTest {
     val history = mutableStateOf(listOf(older))
     val row = mutableStateOf<ChatTimelineItem?>(live)
     val concurrentHistory = mutableStateOf<ChatTimelineItem.Message?>(null)
+    val sealed = mutableStateOf<ChatMessage?>(null)
     show(height = 2400.dp) {
       val rows = listOfNotNull(row.value, concurrentHistory.value)
       val owner = ChatComposerOwner("gateway", "main", session.value)
-      val stream = if (live in rows) ChatController.StreamingAssistant(ChatController.ChatRunOwner(owner, run.value), text) else null
+      val identity = ChatController.ChatRunOwner(owner, run.value)
+      val stream =
+        sealed.value?.let {
+          ChatController.StreamingAssistant(identity, "", notes = mapOf("call" to ChatController.StreamingNote(null, it)))
+        } ?: if (live in rows) ChatController.StreamingAssistant(identity, text) else null
       val forRow = key(session.value) { rememberChatCodeReaderForRow(history.value, stream, owner, if (stream == null) 0 else 2, ChatMessage::content) }
       LazyColumn {
         rows.forEach { item ->
@@ -234,6 +239,19 @@ class ChatCodeBlockLayoutTest {
       row.value = ChatTimelineItem.Message(refreshed)
     }
     assertEquals("Refreshing must keep the user's newer position", afterReading, offsets())
+
+    composeRule.runOnIdle {
+      run.value = "cli"
+      row.value = live
+    }
+    read(1, 420f)
+    composeRule.runOnIdle {
+      val part = message("cli-note").copy(runId = "cli", phase = "commentary", entryId = null)
+      history.value += part
+      sealed.value = part
+      row.value = ChatTimelineItem.Message(part)
+    }
+    assertEquals("Tool start keeps the second fence scrolled", listOf(0f, 420f), offsets())
   }
 
   @Test
