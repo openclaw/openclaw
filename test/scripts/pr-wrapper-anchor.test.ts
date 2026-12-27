@@ -117,6 +117,35 @@ exec "$anchor/scripts/pr" "$@"
     },
   );
 
+  itPosix("keeps literal paths and empty fields in distinct wrapper inventories", () => {
+    const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+    const inventory = "scripts/pr-lib/wrapper-components.txt";
+    const literal = "scripts/a [1].txt";
+    fixture.write(literal, "literal", fixture.linked);
+    fixture.write(inventory, `${literal}\npackage.json\n`, fixture.linked);
+    fixture.commit([inventory, literal], false, fixture.linked);
+    fixture.write("scripts/a 1.txt", "glob match", fixture.linked);
+    fixture.write(inventory, "package.json\n\nscripts/lib/plain-gh.sh\n");
+    fixture.commit([inventory], true);
+
+    const trace = join(fixture.root, "inventory.trace");
+    const result = runWrapper(fixture, ["--dev-wrapper", "workspace", "123"], "linked", {
+      env: { ...fixture.env, GIT_TRACE2_EVENT: trace },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const scans = jsonLines(trace).filter(
+      ({ event, argv }) =>
+        event === "start" &&
+        argv.includes("ls-tree") &&
+        argv.includes("-t") &&
+        argv.includes(join(fixture.linked, "scripts")),
+    );
+    expect(scans.map(({ argv }) => argv.slice(argv.indexOf("--") + 1))).toEqual([
+      ["scripts/pr", "scripts/pr-lib", literal, "package.json"],
+      ["scripts/pr", "scripts/pr-lib", "package.json", "", "scripts/lib/plain-gh.sh"],
+    ]);
+  });
+
   it("runs a mismatched advisory wrapper locally with an explicit developer opt-in", () => {
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
     const cliResult = runWrapper(fixture, ["--dev-wrapper", "ci-dispatch", "123"], "linked");
@@ -166,7 +195,9 @@ exec "$anchor/scripts/pr" "$@"
       expect(canonicalScans).toHaveLength(1);
       const scansAt = (dir: string) =>
         scans.filter(({ argv }) => argv.includes(join(dir, "scripts")));
-      expect(scansAt(fixture.linked)).toHaveLength(2);
+      const anchor = fixture.gitText(["rev-parse", "refs/remotes/origin/main"]);
+      const revisions = scansAt(fixture.linked).map(({ argv }) => argv[argv.indexOf("--") - 1]);
+      expect(revisions).toEqual([fixture.localRevision, anchor]);
       expect(scansAt(canonical)).toHaveLength(parked ? 0 : 2);
       expect(result.stderr).toContain(
         parked
@@ -1202,14 +1233,17 @@ node "$script_parent_dir/verify-pr-hosted-gates.mjs" --anchor-proof;`,
     expect(existsSync(join(repo, "src"))).toBe(false);
     expect(git(repo, ["worktree", "add", "-b", "feature", linked]).status).toBe(0);
 
+    const refusal = "scripts/pr wrapper files have uncommitted changes";
     for (const component of ["scripts/pr-lib/merge.sh", "scripts/lib/local-check-runtime.mts"]) {
       writeFileSync(join(linked, component), "# dirty linked\n");
       const dirtyResult = run();
       expect(dirtyResult.status, component).toBe(1);
-      expect(dirtyResult.stderr, component).toContain(
-        "scripts/pr wrapper files have uncommitted changes",
-      );
-      expect(git(linked, ["restore", component]).status).toBe(0);
+      expect(dirtyResult.stderr, component).toContain(refusal);
+      expect(git(linked, ["add", "--", component]).status).toBe(0);
+      const staged = run();
+      expect(staged.status, component).toBe(1);
+      expect(staged.stderr, component).toContain(refusal);
+      expect(git(linked, ["restore", "--staged", "--worktree", "--", component]).status).toBe(0);
     }
 
     writeFileSync(join(repo, "scripts", "pr-lib", "merge.sh"), "# dirty canonical\n");
