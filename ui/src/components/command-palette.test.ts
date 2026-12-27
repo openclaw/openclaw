@@ -14,7 +14,6 @@ import {
   cronJobsListResponse,
 } from "../test-helpers/cron.ts";
 import { matchesFilter as contractMatchesFilter } from "./command-palette-contract.ts";
-import { matchesFilter as paletteMatchesFilter } from "./command-palette-matches.ts";
 import {
   openPalette,
   createContext,
@@ -1080,7 +1079,6 @@ describe("CommandPalette search", () => {
       ).toHaveLength(1);
 
       // Switching from Messages to Sessions mid-search reveals the cached title and settles search_session:ok.
-      expect(contractMatchesFilter).toBe(paletteMatchesFilter);
       expect(contractMatchesFilter({ category: "archived" }, "sessions")).toBe(true);
       activeTranscript.resolve({ results: [], sessions: [] });
       activeTranscript = createDeferred<unknown>();

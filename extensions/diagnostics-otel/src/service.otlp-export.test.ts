@@ -21,6 +21,10 @@ import {
   setLoggerOverride,
 } from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
+import {
+  runOtelObserverCompletion,
+  sendOtelCronAnnouncement,
+} from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
 import { createControlUiTelemetryRelay } from "./service-control-ui-relay.js";
@@ -509,6 +513,65 @@ test.each(["completed", "error"] as const)(
   },
   30_000,
 );
+
+test("exports independent observer roots and a cron announcement under its ended harness", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+    await runOtelObserverCompletion(purpose);
+  }
+  expect(await sendOtelCronAnnouncement()).toMatchObject([{ messageId: "msg-test" }]);
+  await service.stop?.(ctx);
+
+  const spans = receiver.capturedSpans;
+  const roots = spans.filter((span) => !span.parentSpanId);
+  expect
+    .soft(roots.map((span) => span.name).toSorted())
+    .toEqual([
+      "openclaw.message.processed",
+      "openclaw.session_observer.run",
+      "openclaw.session_observer.run",
+    ]);
+  expect(new Set(roots.map((span) => span.traceId)).size).toBe(3);
+  for (const root of roots.filter((span) => span.name === "openclaw.session_observer.run")) {
+    const calls = spans.filter((span) => span.parentSpanId === root.spanId);
+    expect(calls).toHaveLength(2);
+    expect(new Set(calls.map((span) => span.attributes["openclaw.model"]))).toEqual(
+      new Set(["primary", "backup"]),
+    );
+    for (const call of calls) {
+      expect(call).toMatchObject({
+        name: "openclaw.model.usage",
+        traceId: root.traceId,
+        attributes: { "openclaw.purpose": root.attributes["openclaw.purpose"] },
+      });
+    }
+  }
+  const find = (name: string) => spans.find((span) => span.name === name);
+  const processed = find("openclaw.message.processed");
+  const ran = find("openclaw.harness.run");
+  for (const span of [processed, ran]) {
+    expect.soft(span?.attributes).toMatchObject({
+      "openclaw.cron.job_id": "test-job",
+      "openclaw.cron.job_name": "Daily report",
+    });
+  }
+  expect(ran).toMatchObject({ traceId: processed?.traceId, parentSpanId: processed?.spanId });
+  const deliveries = spans.filter((span) => span.name === "openclaw.message.delivery");
+  expect(deliveries).toHaveLength(2);
+  expect(deliveries).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ traceId: ran?.traceId, parentSpanId: ran?.spanId }),
+      expect.objectContaining({ traceId: processed?.traceId, parentSpanId: processed?.spanId }),
+    ]),
+  );
+});
 
 test("exports cache-write TTL facts without duplicate generic usage", async () => {
   await startOtelService({ traces: true });
