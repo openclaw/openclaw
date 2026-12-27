@@ -81,6 +81,10 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       maxBuffer: 128_000,
       env: {
         ...process.env,
+        NODE_ENV: undefined,
+        VITEST: undefined,
+        VITEST_POOL_ID: undefined,
+        VITEST_WORKER_ID: undefined,
         OPENCLAW_STATE_DIR: state,
         OPENCLAW_CONFIG_PATH: configFile,
         TMPDIR: temp,
@@ -134,6 +138,10 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
           ...args,
         ]);
       const { stdout } = await review();
+      expect(
+        stdout,
+        `reviewer returned empty stdout after ${requests.length} model requests`,
+      ).not.toBe("");
       expect(JSON.parse(stdout)).toMatchObject({
         ok: true,
         status: "ok",

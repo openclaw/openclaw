@@ -321,6 +321,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     }
     expect(await resolve(new AbortController(), new AbortController(), true)).toBeUndefined();
     expect(specs).not.toHaveBeenCalled();
+    vi.stubEnv("VITEST", undefined);
     for (const next of ["allowed", "denied", "revoked", "interrupted"] as const) {
       phase = next;
       const caller = new AbortController();

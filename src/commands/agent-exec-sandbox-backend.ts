@@ -3,6 +3,7 @@ import {
   requireSandboxBackendFactory,
   withOneShotSandboxBackendFactories,
 } from "../agents/sandbox/backend.js";
+import { waitForLocalBackgroundWork } from "../cli/local-state-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { runPluginHostLifecycleCleanup } from "../plugins/host-hook-cleanup.js";
@@ -10,7 +11,6 @@ import { acquirePluginRegistryForInspection } from "../plugins/loader.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import { buildPluginRuntimeLoadOptions } from "../plugins/runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
-import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 
 export async function withAgentExecSandboxBackend<T>(
   params: {
@@ -69,7 +69,7 @@ export async function withAgentExecSandboxBackend<T>(
           `Sandbox backend "${id}" requires persistent runtime state. Pass --state-dir with an existing directory.`,
         );
       }
-      lifetime.defer(() => waitForGatewayRootWorkIdle({ signal: params.signal }));
+      lifetime.defer(() => waitForLocalBackgroundWork(params.signal));
       return await invoke();
     } finally {
       await lifetime.disposeAsync().catch(params.onCleanupError);

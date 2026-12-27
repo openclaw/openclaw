@@ -12,7 +12,10 @@ vi.mock(import("../plugins/loader.js"), async (original) => ({
   ...(await original()),
   acquirePluginRegistryForInspection: acquired,
 }));
-afterEach(() => acquired.mockReset());
+afterEach(() => {
+  acquired.mockReset();
+  vi.restoreAllMocks();
+});
 
 it("keeps only the invocation factory visible to admitted work until it settles", async () => {
   const factory = vi.fn();
@@ -26,6 +29,7 @@ it("keeps only the invocation factory visible to admitted work until it settles"
   let observed: ReturnType<typeof getSandboxBackendFactory> = null;
   let detached: Promise<void> | undefined;
   const onCleanupError = vi.fn();
+  const notice = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const previous = getSandboxBackendFactory(id);
   const plugin = fileURLToPath(new URL("../../extensions/mxc", import.meta.url));
   const owner = withAgentExecSandboxBackend(
@@ -56,6 +60,9 @@ it("keeps only the invocation factory visible to admitted work until it settles"
     await nextEventLoopTurn();
     expect(getSandboxBackendFactory(id)).toBe(previous);
     expect(release).not.toHaveBeenCalled();
+    expect(notice.mock.calls.filter(([line]) => String(line).startsWith("Waiting for "))).toEqual([
+      ["Waiting for 1 background task to finish. Press Ctrl-C to stop.\n"],
+    ]);
   } finally {
     allowRead.resolve();
     await detached;
