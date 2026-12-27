@@ -6,6 +6,7 @@ import * as conversationRegistry from "../config/sessions/conversation-registry.
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as contextReader from "../config/sessions/session-transcript-read-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as cliBackends from "../plugins/cli-backends.runtime.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { recordSessionParticipantBestEffort } from "../sessions/session-participant-recording.js";
@@ -26,6 +27,7 @@ import { forkSessionLatestTurn, prepareSessionFork, runSessionFork } from "./ses
 import { prepareSessionForkContext } from "./sessions/session-fork-context.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 let state: OpenClawTestState;
@@ -203,6 +205,112 @@ it("forks on the caller's current model with the session's selected auth profile
     });
     await fork("resolved-no-auth-fork-run", {});
     expect(spy.mock.calls[2]?.[0]?.authProfileId).toBeUndefined();
+  });
+});
+
+describe("model ref a session fork takes its settings from", () => {
+  const sonnet = "claude-sonnet-5-5";
+  it.each([
+    { name: "a chat's own ref", chat: "anthropic", turn: "claude-cli", expected: "anthropic" },
+    { name: "a legacy chat's ref", chat: "claude-cli", turn: "claude-cli", expected: "claude-cli" },
+    {
+      name: "a selected ref",
+      chat: "claude-cli",
+      turn: "claude-cli",
+      select: "anthropic",
+      expected: "anthropic",
+    },
+    {
+      name: "a selected legacy ref",
+      chat: "anthropic",
+      turn: "claude-cli",
+      select: "claude-cli",
+      expected: "claude-cli",
+    },
+    {
+      name: "the turn's model after a switch to another model",
+      chat: "claude-cli",
+      chatModel: "claude-opus-5-5",
+      turn: "claude-cli",
+      expected: "anthropic",
+    },
+    {
+      name: "the turn's provider after a switch to the same model elsewhere",
+      chat: "proxy",
+      turn: "claude-cli",
+      expected: "anthropic",
+    },
+    {
+      name: "another provider's turn after a switch to the CLI",
+      chat: "anthropic",
+      turn: "proxy",
+      expected: "proxy",
+    },
+  ])("is $name", async ({ chat, chatModel, turn, select, expected }) => {
+    onTestFinished(() => void vi.restoreAllMocks());
+    vi.spyOn(cliBackends, "resolveRuntimeCliBackends").mockReturnValue([
+      {
+        id: "claude-cli",
+        modelProvider: "anthropic",
+        pluginId: "anthropic",
+        subscriptionAuthDispatch: true,
+        config: { command: "claude" },
+      },
+    ]);
+    const run = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+      payloads: [{ text: "answer" }],
+      meta: { durationMs: 1, agentMeta: { sessionId: "fork", provider: turn, model: sonnet } },
+    });
+    await withSessionState("fork-model-ref", async ({ scope }) => {
+      const entry = {
+        sessionId: scope.sessionId,
+        updatedAt: 1,
+        providerOverride: chat,
+        modelOverride: chatModel ?? sonnet,
+      };
+      await upsertSessionEntryCore(scope, entry);
+      const manager = SessionManager.open(scope);
+      await manager.appendMessageAsync({ role: "user", content: "hello", timestamp: 100 });
+      await manager.appendMessageAsync(
+        makeAgentAssistantMessage({
+          provider: turn,
+          model: sonnet,
+          content: [{ type: "text", text: "ok" }],
+        }),
+      );
+      await forkSessionLatestTurn({
+        cfg: {
+          models: {
+            providers: {
+              proxy: { baseUrl: "http://127.0.0.1:1", api: "anthropic-messages", models: [] },
+            },
+          },
+        },
+        agentId: scope.agentId,
+        owner: "plugin:advisor",
+        session: {
+          key: scope.sessionKey,
+          storePath: scope.storePath,
+          sessionId: scope.sessionId,
+          entry,
+        },
+        prompt: "review",
+        tools: [],
+        ...(select
+          ? { override: { provider: select, model: sonnet }, authorizeModelOverride: () => {} }
+          : {}),
+        operatorAuthority: undefined,
+        runId: "fork-model-ref-run",
+        timeoutMs: 30_000,
+        abortSignal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: (work) => work(),
+        onSettled: (outcome) => outcome,
+      });
+      const input = run.mock.calls[0]?.[0];
+      expect(input?.sessionForkRequest?.modelRef).toEqual({ provider: expected, model: sonnet });
+      expect(input?.thinkLevel).toBeUndefined();
+    });
   });
 });
 

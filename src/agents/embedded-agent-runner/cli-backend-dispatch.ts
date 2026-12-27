@@ -15,6 +15,8 @@ import {
   resolveCliRuntimeCanonicalProvider,
 } from "../cli-backends.js";
 import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
+import { findModelInCatalog } from "../model-catalog-lookup.js";
+import { resolveThinkingDefault } from "../model-thinking-default.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -25,6 +27,20 @@ import type { RunEmbeddedAgentInternalParams } from "./run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
+
+/** The default level a chat turn on the fork's ref runs at; the CLI would otherwise use its own. */
+async function resolveForkThinkingDefault(params: CliBackendDispatchParams, agentRuntime: string) {
+  const ref = params.sessionForkRequest?.modelRef;
+  if (!ref) {
+    return undefined;
+  }
+  const turn = { ...ref, agentId: params.agentId, agentRuntime };
+  const cfg = params.config ?? {};
+  const { loadProviderScopedThinkingCatalog } = await import("../model-catalog.runtime.js");
+  const catalog = await loadProviderScopedThinkingCatalog({ ...turn, config: cfg });
+  const listed = findModelInCatalog(catalog, ref.provider, ref.model);
+  return resolveThinkingDefault({ ...turn, cfg, catalog: listed && catalog });
+}
 
 type CliBackendDispatchParams = RunEmbeddedAgentInternalParams & {
   sessionTarget: SessionTranscriptRuntimeTarget;
@@ -77,6 +93,8 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   const { runCliAgent } = await import("../cli-runner.runtime.js");
   const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
     await import("../cli-execution-auth.js");
+  const thinkLevel =
+    params.thinkLevel ?? (await resolveForkThinkingDefault(params, eligibility.provider));
   const { config, agentDir } = params;
   const { storePath, expectedLifecycleRevision, expectedWriterRunId } = params.sessionTarget;
   const policySessionKey =
@@ -262,7 +280,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       authProfileId,
       modelHasVision: params.modelHasVision,
       contextWindow: params.contextWindow,
-      thinkLevel: params.thinkLevel,
+      thinkLevel,
       fastMode: params.fastMode,
       fastModeStartedAtMs: params.fastModeStartedAtMs,
       fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,
