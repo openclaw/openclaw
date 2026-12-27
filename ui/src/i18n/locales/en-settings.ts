@@ -1469,7 +1469,7 @@ const enSettings = {
       unavailable: "Update OpenClaw to test provider access.",
       failed: "Couldn’t verify chat access to {provider}.",
       embeddingHint:
-        "This check tests chat access only. To check configured embeddings for {agent}, use Test on the Embeddings row when shown.",
+        "This check tests chat access only. To check configured embeddings, make sure {agent} is selected in Memory, then use Test on the Embeddings row when shown.",
       embeddingLink: "Open Memory → Overview",
       latency: "Request round-trip: {ms} ms",
       status: {

@@ -1,16 +1,20 @@
 /* @vitest-environment jsdom */
 
+import { createComponent } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { SelectPicker } from "../../components/select-picker.ts";
+import { agentRoster } from "../../e2e/agent-roster.test-support.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { loginOption } from "../../test-helpers/model-providers.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -31,6 +35,7 @@ import {
   openApiKeyProvider,
   expandProvider,
 } from "./model-providers-page.test-support.tsx";
+import { ModelProvidersPage } from "./model-providers-page.tsx";
 
 function createProviderAddHarness() {
   const harness = createHarness("main");
@@ -1271,7 +1276,7 @@ describe("ModelProvidersPage agent scope", () => {
       if (showsEmbeddingHint) {
         expect(note?.textContent).toContain("This check tests chat access only.");
         expect(note?.textContent).toContain(
-          "To check configured embeddings for Main, use Test on the Embeddings row when shown.",
+          "To check configured embeddings, make sure Main is selected in Memory, then use Test on the Embeddings row when shown.",
         );
         expect(link?.textContent).toBe("Open Memory → Overview");
       } else {
@@ -1290,6 +1295,97 @@ describe("ModelProvidersPage agent scope", () => {
       }
     },
   );
+
+  it("tells first-run users to select the app agent in Memory when it differs from the Settings agent", async () => {
+    const { context, request } = createHarness("main");
+    context.agents.state.agentsList = agentRoster(
+      { main: "Main", research: "Research" },
+      "main",
+      "project",
+    );
+    Object.assign(context, {
+      agentSelection: {
+        intentRevision: 0,
+        state: { selectedId: "research", scopeId: "research" },
+        set: vi.fn(),
+        setScope: vi.fn(),
+        subscribe: () => () => undefined,
+      },
+    });
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [{ id: "embed-model", name: "Embed", provider: "openai", available: true }],
+          providerOutcomes: [{ provider: "openai", status: "ready" }],
+          providerPresentations: { openai: { providerName: "Studio Models" } },
+        };
+      }
+      if (method === "models.probe") {
+        return {
+          provider: "openai",
+          status: "unknown",
+          error: "Provider diagnostic.",
+          results: [{ label: "Configured credential", status: "unknown" }],
+        };
+      }
+      return originalRequest(method);
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const mounted = mountSolid(
+      () =>
+        createComponent(ApplicationProvider, {
+          value: context,
+          get children() {
+            return createComponent(ModelProvidersPage, {
+              routeData: {
+                gateway: context.gateway,
+                gatewaySnapshot: context.gateway.snapshot,
+                client: context.gateway.snapshot.client,
+                agentId: "research",
+                selectionIntentRevision: 0,
+                firstRun: true,
+                data: createApiKeyProviderData(),
+              },
+            });
+          },
+        }),
+      { container: root },
+    );
+    try {
+      await context.runtimeConfig.ensureLoaded();
+      await waitForSolid(() =>
+        expect(root.querySelector('li.provider-row[data-provider-id="openai"]')).not.toBeNull(),
+      );
+      const row = await expandProvider(root, "openai");
+      const testAccess = Array.from(row.querySelectorAll("button")).find(
+        (button) => button.textContent === "Test access",
+      )!;
+      await waitForSolid(() => expect(testAccess.disabled).toBe(false));
+      testAccess.click();
+      await waitForSolid(() =>
+        expect(row.querySelector(".model-providers__probe-note")).not.toBeNull(),
+      );
+
+      expect(request).toHaveBeenCalledWith("models.probe", {
+        provider: "openai",
+        agentId: "research",
+      });
+      const note = row.querySelector(".model-providers__probe-note");
+      const link = note?.querySelector<HTMLAnchorElement>(
+        'a[data-app-route][href="/settings/memory"]',
+      );
+      expect(note?.textContent).toContain("This check tests chat access only.");
+      expect(note?.textContent).toContain(
+        "To check configured embeddings, make sure Research is selected in Memory, then use Test on the Embeddings row when shown.",
+      );
+      expect(link?.textContent).toBe("Open Memory → Overview");
+    } finally {
+      mounted.unmount();
+      root.remove();
+    }
+  });
 
   it("stops queued provider probes after switching away from and back to the selected agent", async () => {
     const { settingsAgentSelection, context, notifySelection, request } = createHarness("main");
