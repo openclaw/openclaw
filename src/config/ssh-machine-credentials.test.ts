@@ -57,6 +57,17 @@ describe("SSH credential binding", () => {
     expect(check(edit)).toBe("Lab");
   });
 
+  it("keeps an unchanged environment substitution outside the SecretRef name grammar bound", () => {
+    const password = "${_LAB_PASSWORD}";
+    const authoredConfig = { gateway: { nodes: { ssh: { Lab: { ...lab, password } } } } };
+    expect(
+      findSshMachineWithMovedCredential({
+        snapshot: { config: saved, sourceConfig: saved, authoredConfig },
+        submitted: { gateway: { nodes: { ssh: { Lab: { ...lab, ...moved, password } } } } },
+      }),
+    ).toBe("Lab");
+  });
+
   it("allows rotating or removing every credential on a move", () => {
     expect(
       check({ ...moved, password: null, identityData: "${OTHER_KEY}", identityPassphrase: null }),

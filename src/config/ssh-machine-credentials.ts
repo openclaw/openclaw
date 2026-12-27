@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { containsEnvVarReference } from "./env-substitution.js";
 import { REDACTED_SENTINEL } from "./redact-sentinel.js";
 import type { ConfigFileSnapshot } from "./types.openclaw.js";
 import { coerceSecretRef, type SecretInput } from "./types.secrets.js";
@@ -15,6 +16,7 @@ function retainsCredential(saved: SecretInput, next: unknown, partial: boolean):
   const ref = asNullableRecord(next);
   if (
     next === REDACTED_SENTINEL ||
+    (typeof next === "string" && next === saved && containsEnvVarReference(next)) ||
     (ref && (typeof ref.id !== "string" || ref.id === REDACTED_SENTINEL))
   ) {
     return true;
