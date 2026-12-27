@@ -153,7 +153,7 @@ export function registerBackupCommand(program: Command) {
             await run(defaultRuntime, { ...opts, archive });
             return;
           }
-          if (opts.namespace) {
+          if (opts.namespace !== undefined) {
             throwExpectedCliError("--namespace requires --from <location>.");
           }
           const run = restore
