@@ -16,6 +16,7 @@ import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-supp
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { agentFileValues, setAgentFileValues } from "./agent-file-state.test-helpers.ts";
 import { createAgentFilePanel, isAgentFileDirty } from "./files.ts";
+import { createAgentSelectionDrafts } from "./selection-drafts.ts";
 
 vi.mock(import("../../lib/toast.ts"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -68,7 +69,7 @@ function createFixture(request: Parameters<typeof createTestGatewayClient>[0]) {
     };
   }
   const editor = () => state.agentFileEditors["AGENTS.md"];
-  return { state, actions, startRefresh, editor };
+  return { state, actions, startRefresh, editor, files };
 }
 
 function fileResult(content: string, hash?: string, missing = false): AgentsFilesGetResult {
@@ -135,6 +136,67 @@ describe("agent file requests", () => {
     expect(await actions.onFileSave(name)).toBe(true);
     expect(request.mock.calls.slice(1)).toEqual([setCall(expected)]);
   });
+
+  it.each([
+    ["a refresh", "workspace", "one\r\ntwo\nthree", "draft\r\nline"],
+    ["selection re-entry", "other", "one\rtwo\r\nthree", "draft\rline"],
+  ])(
+    "preserves textarea line endings across %s with a dirty draft",
+    async (_, workspace, raw, expected) => {
+      const name = "AGENTS.md";
+      const refreshed = { ...fileResult("new\nsource", currentHash), workspace };
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(fileResult(raw, loadedHash))
+        .mockResolvedValueOnce(refreshed)
+        .mockRejectedValueOnce(conflict());
+      const { actions, state, files, startRefresh, editor } = createFixture(request);
+      await actions.onSelectFile(name);
+      actions.onFileDraftChange(name, "draft");
+
+      if (workspace === "workspace") {
+        expect(await (await startRefresh()).completion).toBe(true);
+      } else {
+        const selection = createAgentSelectionDrafts(
+          Object.assign(state, {
+            identityDraft: { name: null, emoji: null, avatar: null },
+            identitySaving: false,
+            identityOutcome: null,
+          }),
+          files.reset,
+        );
+        selection.select({ selectedId: "research", profileId: null });
+        expect(editor()).toBeUndefined();
+        selection.select({ selectedId: "main", profileId: null });
+        expect(editor()?.draft).toBe("draft");
+        expect(editor()?.content).toBeUndefined();
+        expect(await actions.onSelectFile(name)).toBe(true);
+      }
+
+      expect(editor()).toMatchObject({ content: "new\nsource", draft: "draft" });
+      actions.onFileDraftChange(name, "draft\nline");
+      expect(await actions.onFileSave(name)).toBe(false);
+      expect(request.mock.calls.at(-1)).toEqual(setCall(expected));
+      expect(state.agentFileConflict).toBe(name);
+
+      actions.onFileDraftChange(name, "one\ntwo\nthree");
+      expect(editor()?.draft).toBe(raw);
+      if (workspace === "workspace") {
+        actions.onFileReset(name);
+      } else {
+        request.mockResolvedValueOnce(refreshed);
+        expect(await actions.onFileReload(name)).toBe(true);
+      }
+      expect(isAgentFileDirty(editor())).toBe(false);
+      expect(state.agentFileConflict).toBeNull();
+      actions.onFileDraftChange(name, "after\nrecovery");
+      expect(editor()).toMatchObject({
+        draft: "after\nrecovery",
+        version: { hash: currentHash },
+        workspace,
+      });
+    },
+  );
 
   it.each([false, true])("refreshes inactive files (dirty: %s)", async (dirty) => {
     const name = "SOUL.md";
@@ -485,21 +547,28 @@ describe("agent file requests", () => {
     expect(state.agents.recordFile).not.toHaveBeenCalled();
   });
 
-  it("preserves edits made while a save is pending", async () => {
+  it("preserves textarea line endings for edits made while a save is pending", async () => {
+    const name = "AGENTS.md";
     const saved = createDeferred<AgentsFilesSetResult>();
-    const request = vi.fn(() => saved.promise);
-    const { state, actions } = createFixture(request);
-    setAgentFileValues(state, "content", { "AGENTS.md": "original" });
-    setAgentFileValues(state, "draft", { "AGENTS.md": "submitted" });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult("original\r\nfile", loadedHash))
+      .mockReturnValueOnce(saved.promise);
+    const { state, actions, editor } = createFixture(request);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, "submitted");
 
-    const save = actions.onFileSave("AGENTS.md");
-    setAgentFileValues(state, "draft", { "AGENTS.md": "typed while saving" });
-    saved.resolve({ ok: true, ...fileResult("submitted") });
-    await save;
+    const save = actions.onFileSave(name);
+    actions.onFileDraftChange(name, "typed\nwhile saving");
+    saved.resolve({ ok: true, ...fileResult("submitted", writtenHash) });
+    expect(await save).toBe(true);
 
-    expect(agentFileValues(state, "content")).toEqual({ "AGENTS.md": "submitted" });
-    expect(agentFileValues(state, "draft")).toEqual({ "AGENTS.md": "typed while saving" });
+    expect(agentFileValues(state, "content")).toEqual({ [name]: "submitted" });
+    expect(agentFileValues(state, "draft")).toEqual({ [name]: "typed\r\nwhile saving" });
+    expect(editor()?.version).toEqual({ hash: writtenHash });
     expect(state.agentFileSaving).toBe(false);
+    actions.onFileDraftChange(name, "typed\nwhile saving\nagain");
+    expect(editor()?.draft).toBe("typed\nwhile saving\nagain");
   });
 
   it.each(["success", "refusal"])("keeps edits during conflict Reload %s", async (outcome) => {

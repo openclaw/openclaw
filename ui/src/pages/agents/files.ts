@@ -24,6 +24,7 @@ type AgentFileEditor = {
   baseWorkspace?: string;
   content?: string;
   draft?: string;
+  draftSource?: string;
   baseVersion?: AgentFileVersion;
   version?: AgentFileVersion;
 };
@@ -98,7 +99,7 @@ export function isAgentFileDirty(file: AgentFileEditor | undefined): boolean {
 }
 
 export type RetainedAgentFileDrafts = {
-  editors: Record<string, Pick<AgentFileEditor, "draft" | "version" | "workspace">>;
+  editors: Record<string, Pick<AgentFileEditor, "draft" | "draftSource" | "version" | "workspace">>;
   active: string | null;
   conflict: string | null;
 };
@@ -114,7 +115,10 @@ export function retainAgentFileDrafts(
   }
   return {
     editors: Object.fromEntries(
-      entries.map(([name, { draft, version, workspace }]) => [name, { draft, version, workspace }]),
+      entries.map(([name, { draft, draftSource, version, workspace }]) => [
+        name,
+        { draft, draftSource, version, workspace },
+      ]),
     ),
     active: state.agentFileActive,
     conflict: state.agentFileConflict,
@@ -215,6 +219,7 @@ async function requestAgentFile(
           baseWorkspace: res.workspace,
           workspace: rebasesVersion ? res.workspace : file.workspace,
           draft: rebasesDraft ? content : file.draft,
+          draftSource: saving || rebasesDraft ? content : file.draftSource,
           baseVersion: nextVersion,
           version: rebasesVersion ? nextVersion : file.version,
         },
@@ -288,6 +293,7 @@ function resetAgentFile(state: AgentFilesState, name: string): void {
     [name]: {
       ...file,
       draft: file.content ?? "",
+      draftSource: file.content,
       version: file.baseVersion,
       workspace: file.baseWorkspace,
     },
@@ -468,7 +474,7 @@ export function createAgentFilePanel(
             ...state.agentFileEditors,
             [name]: {
               ...file,
-              draft: agentFileDraftFromInput(content, file?.content ?? file?.draft),
+              draft: agentFileDraftFromInput(content, file?.draftSource),
             },
           };
         },
