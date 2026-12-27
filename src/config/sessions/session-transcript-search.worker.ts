@@ -607,6 +607,7 @@ function* readSessionTranscriptSearch(
       const rowId = fullText.identity(textIndex);
       const recentWindow = params.recentWindow === true && !recent;
       const scanWindowed = recentWindow && substringTerms.length > 0;
+      const refine = scanWindowed && substringTerms.length > 1;
       const windowedCandidates = candidates.$if(scanWindowed, (builder) => {
         const newestIds = (terms: typeof indexedMatch, count: number) =>
           executeSqliteQuerySync(
@@ -619,7 +620,7 @@ function* readSessionTranscriptSearch(
         const scannedIds = newestIds(indexedMatch, SESSION_SEARCH_SCAN_WINDOW + 1);
         scanTruncated = scannedIds.length > SESSION_SEARCH_SCAN_WINDOW;
         const windowIds = scannedIds.slice(0, SESSION_SEARCH_SCAN_WINDOW);
-        if (scanTruncated && substringTerms.length > 1) {
+        if (scanTruncated && refine) {
           for (const clause of fullQuery.clauses) {
             if (substringTerms.includes(clause.text)) {
               const terms = [...indexedMatch, fullText.match(textIndex, clause)];
@@ -630,16 +631,14 @@ function* readSessionTranscriptSearch(
         return builder.where("mapped.id", "in", sqliteNumberSet(windowIds));
       });
       const selectedHits =
-        recent || !useFts
+        recent || (!useFts && !refine)
           ? windowedCandidates.orderBy(order).limit(limit + 1)
           : db
               .with(
                 (cte) => cte("scores").materialized(),
                 () =>
                   windowedCandidates.$if(recentWindow, (builder) =>
-                    builder
-                      .orderBy(fullText.identity(textIndex), "desc")
-                      .limit(SESSION_SEARCH_SCAN_WINDOW),
+                    builder.orderBy(rowId, "desc").limit(SESSION_SEARCH_SCAN_WINDOW),
                   ),
               )
               .selectFrom("scores")

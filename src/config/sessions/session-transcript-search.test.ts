@@ -47,7 +47,7 @@ import {
   searchSessionTranscriptsFiltered,
   searchSessionTranscriptsReadOnlySync,
 } from "./session-transcript-search.worker.js";
-import { messageEvent } from "./transcript-message.test-support.js";
+import { messageEvent, timedMessageEvent } from "./transcript-message.test-support.js";
 
 vi.mock("../config.js", async () => ({
   ...(await vi.importActual<typeof import("../config.js")>("../config.js")),
@@ -785,17 +785,17 @@ describe("searchSessionTranscripts", () => {
   it("ranks and scans only the newest window of visible transcript rows", async () => {
     const filler = "routine status update ".repeat(40);
     await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
-      messageEvent("best", null, {
+      timedMessageEvent("best", null, 1720000000000, {
         role: "user",
-        content: [{ type: "text", text: "needle needle 明天开会" }],
+        content: [{ type: "text", text: "needle needle 明天开会 京都駅 事前予約" }],
       }),
     ] as unknown as TranscriptEvent[]);
     await replaceTranscriptEvents(
       transcriptScope("recent", "agent:main:recent"),
       Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
-        messageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, {
+        timedMessageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, 1720000000000, {
           role: "user",
-          content: [{ type: "text", text: `${filler} needle ${index}` }],
+          content: [{ type: "text", text: `${filler} needle 京都駅で 予約 ${index}` }],
         }),
       ) as unknown as TranscriptEvent[],
     );
@@ -827,6 +827,8 @@ describe("searchSessionTranscripts", () => {
     expect(search("needle 开会", { sessionKeys, recentWindow })).toEqual(
       expect.objectContaining({ hits: [], truncated: true }),
     );
+    const refined = search("京都駅 予約", { match: "prefix", limit: 1, sessionKeys, recentWindow });
+    expect(refined.hits[0]?.sessionKey).toBe("agent:main:recent");
   });
 
   it("reaches an older substring match through an indexed word in the same conversation", async () => {
