@@ -448,16 +448,36 @@ impl QuickChatState {
             messages = older;
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => {
-                    return Ok(
-                        if recovered
-                            .last()
-                            .is_some_and(|message| is_source_reply_history_message(message, run_id))
+                    let source_reply = recovered
+                        .last()
+                        .is_some_and(|message| is_source_reply_history_message(message, run_id));
+                    if source_reply && result.aborted_run() {
+                        if run_receipt.is_none() {
+                            run_receipt = Some(
+                                tokio::time::timeout_at(
+                                    deadline.into(),
+                                    gateway.chat_run_result(
+                                        run_id.to_owned(),
+                                        result.gateway_generation,
+                                        0,
+                                    ),
+                                )
+                                .await
+                                .map_err(|_| "Reply recovery timed out.")??,
+                            );
+                        }
+                        if !run_receipt
+                            .as_ref()
+                            .is_some_and(|receipt| receipt["status"] == "error")
                         {
-                            source_reply_with_outcome(recovered, run_receipt.as_ref())
-                        } else {
-                            recovered
-                        },
-                    );
+                            break;
+                        }
+                    }
+                    return Ok(if source_reply {
+                        source_reply_with_outcome(recovered, run_receipt.as_ref())
+                    } else {
+                        recovered
+                    });
                 }
                 Some(HistoryRecovery::CheckSourceReplyReceipt(recovered)) => {
                     let receipt = match run_receipt.take() {
@@ -2099,12 +2119,14 @@ mod tests {
 
     #[tokio::test]
     async fn retry_after_reconnect_recovers_a_stopped_send_without_resending() {
-        assert_stopped_retry("same draft", true).await;
-        assert_stopped_retry("/btw question", false).await;
-        assert_stopped_retry("/SIDE: question", false).await;
+        assert_stopped_retry("same draft", "empty").await;
+        assert_stopped_retry("same draft", "source").await;
+        assert_stopped_retry("same draft", "unconfirmed-source").await;
+        assert_stopped_retry("/btw question", "none").await;
+        assert_stopped_retry("/SIDE: question", "none").await;
     }
 
-    async fn assert_stopped_retry(draft: &str, expect_history: bool) {
+    async fn assert_stopped_retry(draft: &str, history: &str) {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
         let first = start_send(&state, &fixture, draft);
@@ -2116,7 +2138,7 @@ mod tests {
         assert!(first.await.unwrap().is_err());
         fixture.reconnect().await;
 
-        let retry = start_send(&state, &fixture, draft);
+        let mut retry = start_send(&state, &fixture, draft);
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"], original);
@@ -2125,8 +2147,19 @@ mod tests {
                 "runId": run, "status": "timeout", "summary": "aborted",
             })))
             .unwrap();
-        if expect_history {
-            let page = history_page(json!([history_anchor(run, 1)]), "physical", false, None);
+        let source_reply = matches!(history, "source" | "unconfirmed-source");
+        if history != "none" {
+            let mut messages = vec![history_anchor(run, 1)];
+            if source_reply {
+                messages.push(history_record(json!({
+                    "role": "assistant", "content": "Saved source answer", "stopReason": "stop",
+                    "api": "openclaw-transcript", "provider": "openclaw", "model": "delivery-mirror",
+                    "idempotencyKey": "stable-retry-key",
+                    "__openclaw": {"runId": run, "idempotencyKey": "stable-retry-key"},
+                    "openclawDeliveryMirror": {"kind": "message-tool-source-reply", "final": true, "sourceTurnId": run},
+                }), 2));
+            }
+            let page = history_page(json!(messages), "physical", false, None);
             fixture
                 .request("chat.history")
                 .await
@@ -2134,19 +2167,32 @@ mod tests {
                 .send(Ok(page))
                 .unwrap();
         }
-        let (request, reply) = fixture.request("agent.wait").await;
+        let (request, reply) = tokio::select! {
+            request = fixture.request("agent.wait") => request,
+            result = &mut retry => panic!("{history}: aborted replay skipped outcome confirmation: {result:?}"),
+        };
         assert_eq!(request["params"]["runId"], run);
         reply
-            .send(Ok(json!({
-                "runId": run, "status": "error", "stopReason": "rpc",
-            })))
+            .send(Ok(if history == "unconfirmed-source" {
+                json!({"runId": run, "status": "timeout"})
+            } else {
+                json!({"runId": run, "status": "error", "stopReason": "rpc"})
+            }))
             .unwrap();
-        let recovered = retry.await.unwrap().unwrap().recovered_messages.unwrap();
-        assert_eq!(
-            recovered[0]["openclawAbort"],
-            json!({"aborted": true, "runId": run})
-        );
-        assert!(state.retry_identity.lock().unwrap().is_none());
+        let result = retry.await.unwrap();
+        if history == "unconfirmed-source" {
+            assert!(result.is_err());
+        } else {
+            let recovered = result.unwrap().recovered_messages.unwrap();
+            assert_eq!(
+                recovered[0]["openclawAbort"],
+                json!({"aborted": true, "runId": run})
+            );
+            if source_reply {
+                assert_eq!(recovered[0]["content"], "Saved source answer");
+            }
+            assert!(state.retry_identity.lock().unwrap().is_none());
+        }
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 2);
     }
