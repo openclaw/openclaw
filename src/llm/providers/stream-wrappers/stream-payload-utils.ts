@@ -110,7 +110,10 @@ export function copyWithClearedEffort(target: Record<string, unknown>): Record<s
   const owner = (key: PropertyKey) => (key === effort ? scalar : target);
   return new Proxy(scalar, {
     get(_object, key) {
-      return Reflect.get(owner(key), key);
+      const value: unknown = Reflect.get(owner(key), key);
+      // A switch setter can install a serializer after the hook returned.
+      // JSON calls it on the proxy, which cannot access the instance's private fields.
+      return key === "toJSON" && typeof value === "function" ? value.bind(target) : value;
     },
     set(_object, key, value: unknown) {
       return Reflect.set(owner(key), key, value);

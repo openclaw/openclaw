@@ -97,11 +97,11 @@ function captureCopiedEdits(
   const configuredReasoning = asOptionalRecord(body.reasoning);
   // A replacement getter may require the configured assignment first.
   // Only own data fields can carry detached edits across that assignment.
-  const data = (key: string) =>
-    asOptionalRecord(Object.getOwnPropertyDescriptor(merged, key)?.value);
-  const input = configured && data("chat_template_kwargs");
-  const returnedThinking = thinking && data("thinking");
-  const returnedReasoning = configuredReasoning && data("reasoning");
+  const copiedRecord = (owner: object, key: string) =>
+    asOptionalRecord(Object.getOwnPropertyDescriptor(owner, key)?.value);
+  const input = configured && copiedRecord(merged, "chat_template_kwargs");
+  const returnedThinking = thinking && copiedRecord(merged, "thinking");
+  const returnedReasoning = configuredReasoning && copiedRecord(merged, "reasoning");
 
   // Capture the returned fields before reapplying extra_body. Prepare their
   // detached edits once, before a provider validates the merged request.
@@ -149,7 +149,7 @@ function captureCopiedEdits(
         if (!option || prior[key] !== mergedTemplate[key]) {
           continue;
         }
-        const returned = asOptionalRecord(input[key]);
+        const returned = copiedRecord(input, key);
         if (returned && retainsConfiguredKeys(option, returned)) {
           edited[key] = returned;
         }

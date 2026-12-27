@@ -688,6 +688,43 @@ it("handles ordinary JSON with a non-callable toJSON key as data", async () => {
   expect(sent).toMatchObject({ toJSON: null, reasoning_effort: null });
 });
 
+it("keeps the receiver of a serializer installed by a provider switch", async () => {
+  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", "high", {});
+  class Replacement {
+    #note = "preserved";
+    #effort: unknown = null;
+    constructor(input: object) {
+      Object.assign(this, input);
+      Object.defineProperty(this, "reasoning_effort", {
+        enumerable: true,
+        get: () => this.#effort,
+        set: (value) => {
+          this.#effort = value;
+        },
+      });
+    }
+    set thinking(value: unknown) {
+      Object.assign(this, {
+        mode: value,
+        toJSON(this: Replacement) {
+          return Object.assign({ note: this.#note }, this);
+        },
+      });
+    }
+  }
+  const sent = await send((input) => {
+    assert(input && typeof input === "object");
+    const copy = { ...input };
+    Reflect.deleteProperty(copy, "thinking");
+    return new Replacement(copy);
+  });
+  expect(sent).toMatchObject({
+    note: "preserved",
+    mode: { type: "enabled" },
+    reasoning_effort: null,
+  });
+});
+
 it("keeps a copied clear with inherited non-callable toJSON data", async () => {
   const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const sent = await send((input) => {
@@ -1353,6 +1390,19 @@ it("skips a copied template getter when the configured value wins", async () => 
     enable_thinking: true,
   });
   expect(template.formatting.compact).toBe(true);
+  const discarded = await send(stream, async (input) => {
+    assert(input && typeof input === "object");
+    return {
+      ...input,
+      chat_template_kwargs: {
+        language: "en",
+        get formatting() {
+          throw new Error("discarded formatting");
+        },
+      },
+    };
+  });
+  expect(discarded).toHaveProperty("chat_template_kwargs.formatting.compact", true);
 });
 
 it.each(["glm-5.2", "glm-5.3"])(
