@@ -1,25 +1,26 @@
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { SessionWorkspaceStatResult } from "../../../api/types.ts";
-import { readOfflineStorageScope } from "../../../app/boot-record.ts";
 import {
   markdownFileLinkFromAnchor,
   type MarkdownFileLinkTarget,
 } from "../../../components/markdown-file-links.ts";
-import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
+import {
+  fileLinkAgentId,
+  fileLinkOwnerScope,
+  rememberFileLinks,
+  rememberedFileLinkKey,
+  unavailableFileLinks,
+  unlinkFile,
+} from "./chat-missing-file-links.ts";
 import type {
   SessionWorkspaceHost,
   SessionWorkspaceState,
 } from "./chat-session-workspace-types.ts";
 
-type StatStatus = SessionWorkspaceStatResult["files"][number]["status"];
-type Availability = StatStatus | "pending";
+type Availability = SessionWorkspaceStatResult["files"][number]["status"] | "pending";
 type Reference = { path: string; messageEntryId?: string };
 
 const MAX_FILES_PER_REQUEST = 64;
-const CACHE_STORAGE_KEY = "openclaw:file-link-availability:v2";
-const CACHE_MAX_ENTRIES = 512;
-const CACHED_UNLINK_CHECKS = {};
 
 const checksByWorkspace = new WeakMap<
   SessionWorkspaceState,
@@ -33,169 +34,8 @@ const checksByWorkspace = new WeakMap<
   }
 >();
 
-const persistedCaches = new WeakMap<
-  Storage,
-  { raw: string | null; map: Map<string, StatStatus> }
->();
-
-function readSessionStorage(): Storage | null {
-  try {
-    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-function resolveFileLinkOwnerScope(
-  state: Pick<SessionWorkspaceHost, "settings" | "client" | "connected">,
-): string | null {
-  const gateway = state.settings?.gatewayUrl?.trim();
-  const account = readOfflineStorageScope({ client: state.client, connected: state.connected });
-  if (!gateway || !account) {
-    return null;
-  }
-  return JSON.stringify([gatewayCredentialScope(gateway), account]);
-}
-
-function readPersistedCache(): Map<string, StatStatus> | null {
-  const storage = readSessionStorage();
-  if (!storage) {
-    return null;
-  }
-  let raw: string | null;
-  try {
-    raw = storage.getItem(CACHE_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-  const cached = persistedCaches.get(storage);
-  if (cached && cached.raw === raw) {
-    return cached.map;
-  }
-  const map = new Map<string, StatStatus>();
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        for (const entry of parsed) {
-          if (
-            Array.isArray(entry) &&
-            typeof entry[0] === "string" &&
-            (entry[1] === "missing" || entry[1] === "file" || entry[1] === "directory")
-          ) {
-            map.set(entry[0], entry[1]);
-          }
-        }
-      }
-    } catch {
-      // Ignore storage parse failures in restricted environments.
-    }
-  }
-  persistedCaches.set(storage, { raw, map });
-  return map;
-}
-
-function recordPersistedStatus(key: string, status: StatStatus): void {
-  const storage = readSessionStorage();
-  const cache = readPersistedCache();
-  if (!storage || !cache) {
-    return;
-  }
-  cache.delete(key);
-  cache.set(key, status);
-  while (cache.size > CACHE_MAX_ENTRIES) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    cache.delete(oldest);
-  }
-  try {
-    const serialized = JSON.stringify([...cache.entries()]);
-    storage.setItem(CACHE_STORAGE_KEY, serialized);
-    persistedCaches.set(storage, { raw: serialized, map: cache });
-  } catch {
-    // Ignore quota/storage errors.
-  }
-}
-
 function fileLinkKey(sessionKey: string, messageEntryId: string | undefined, path: string): string {
   return JSON.stringify([sessionKey, messageEntryId ?? null, path]);
-}
-
-function persistedFileLinkKey(
-  ownerScope: string,
-  agentId: string | undefined,
-  sessionKey: string,
-  messageEntryId: string | undefined,
-  path: string,
-  scope: string,
-): string {
-  return JSON.stringify([
-    ownerScope,
-    agentId ?? null,
-    sessionKey,
-    messageEntryId ?? null,
-    path,
-    scope,
-  ]);
-}
-
-export function applyCachedFileLinkAvailability(
-  state: Pick<
-    SessionWorkspaceHost,
-    "sessionWorkspaceReadDisabledReason" | "settings" | "client" | "connected"
-  >,
-  workspace: Pick<SessionWorkspaceState, "sessionKey" | "agentId">,
-  links: HTMLElement[],
-  scope = "",
-): HTMLElement[] {
-  if (!state.connected || !state.client) {
-    return links;
-  }
-  const ownerScope = resolveFileLinkOwnerScope(state);
-  if (!ownerScope) {
-    return links;
-  }
-  const cache = readPersistedCache();
-  if (!cache || cache.size === 0) {
-    return links;
-  }
-  return links.map((element) => {
-    if (!(element instanceof HTMLAnchorElement) || unavailableFileLinks.has(element)) {
-      return element;
-    }
-    const target = markdownFileLinkFromAnchor(element);
-    if (!target || target.documentRelative) {
-      return element;
-    }
-    const sessionKey = target.sessionKey ?? workspace.sessionKey;
-    if (sessionKey === workspace.sessionKey && state.sessionWorkspaceReadDisabledReason) {
-      return element;
-    }
-    const agentId =
-      sessionKey === workspace.sessionKey
-        ? workspace.agentId
-        : parseAgentSessionKey(sessionKey)?.agentId;
-    const status =
-      cache.get(
-        persistedFileLinkKey(
-          ownerScope,
-          agentId,
-          sessionKey,
-          target.messageEntryId,
-          target.path,
-          scope,
-        ),
-      ) ??
-      cache.get(
-        persistedFileLinkKey(ownerScope, agentId, sessionKey, undefined, target.path, scope),
-      );
-    if (status === "missing") {
-      return unlink(element, CACHED_UNLINK_CHECKS) ?? element;
-    }
-    return element;
-  });
 }
 
 export async function checkFileLinkAvailability(
@@ -206,7 +46,7 @@ export async function checkFileLinkAvailability(
 ) {
   const client = state.client;
   const connectionEpoch = state.connectionEpoch;
-  const ownerScope = resolveFileLinkOwnerScope(state);
+  const ownerScope = fileLinkOwnerScope(state);
   let checks = checksByWorkspace.get(workspace);
   if (
     !checks ||
@@ -257,7 +97,7 @@ export async function checkFileLinkAvailability(
       if (previous) {
         unavailableFileLinks.set(element, { anchor: previous.anchor, target, checks });
       } else {
-        unlink(anchor, checks, target);
+        unlinkFile(anchor, checks, target);
       }
     } else if (known === "pending") {
       waiting.get(key)?.add(element);
@@ -279,10 +119,7 @@ export async function checkFileLinkAvailability(
   }
   const batches: Promise<void>[] = [];
   for (const [sessionKey, { files, keys }] of requests) {
-    const agentId =
-      sessionKey === workspace.sessionKey
-        ? workspace.agentId
-        : parseAgentSessionKey(sessionKey)?.agentId;
+    const agentId = fileLinkAgentId(workspace, sessionKey);
     for (let start = 0; start < files.length; start += MAX_FILES_PER_REQUEST) {
       const batch = files.slice(start, start + MAX_FILES_PER_REQUEST);
       const batchKeys = keys.slice(start, start + MAX_FILES_PER_REQUEST);
@@ -292,6 +129,7 @@ export async function checkFileLinkAvailability(
           state.connectionEpoch !== connectionEpoch ||
           state.sessionWorkspaceState !== currentWorkspace ||
           checksByWorkspace.get(workspace) !== checks;
+        const answers = new Map<string, boolean>();
         for (const [index, key] of batchKeys.entries()) {
           const targets = waiting.get(key);
           waiting.delete(key);
@@ -312,16 +150,9 @@ export async function checkFileLinkAvailability(
           } else {
             availability.set(key, status);
             if (ownerScope && ref) {
-              recordPersistedStatus(
-                persistedFileLinkKey(
-                  ownerScope,
-                  agentId,
-                  sessionKey,
-                  ref.messageEntryId,
-                  ref.path,
-                  scope,
-                ),
-                status,
+              answers.set(
+                rememberedFileLinkKey(ownerScope, workspace, sessionKey, ref, scope),
+                status === "missing",
               );
             }
             if (status === "missing") {
@@ -334,7 +165,7 @@ export async function checkFileLinkAvailability(
                     checks,
                   });
                 } else if (node instanceof HTMLAnchorElement) {
-                  unlink(node, checks);
+                  unlinkFile(node, checks);
                 }
               });
             } else {
@@ -347,6 +178,9 @@ export async function checkFileLinkAvailability(
             }
           }
         }
+        if (answers.size) {
+          rememberFileLinks(answers);
+        }
       };
       batches.push(
         state.sessions.statFiles(sessionKey, batch, { agentId }).then(settle, () => settle(null)),
@@ -355,11 +189,6 @@ export async function checkFileLinkAvailability(
   }
   await Promise.all(batches);
 }
-
-const unavailableFileLinks = new WeakMap<
-  HTMLElement,
-  { anchor: HTMLAnchorElement; target: MarkdownFileLinkTarget | null; checks: object }
->();
 
 function resolveFileLinkTarget(
   element: HTMLElement,
@@ -398,27 +227,4 @@ function relink(element: HTMLElement, anchor: HTMLAnchorElement) {
   if (focused) {
     anchor.focus({ preventScroll: true });
   }
-}
-
-function unlink(
-  anchor: HTMLAnchorElement,
-  checks: object,
-  target: MarkdownFileLinkTarget | null = markdownFileLinkFromAnchor(anchor),
-): HTMLElement | undefined {
-  if (!anchor.isConnected) {
-    return undefined;
-  }
-  const text = document.createElement("span");
-  text.dataset.filePath = anchor.dataset.filePath;
-  text.append(...anchor.childNodes);
-  const focused = anchor.ownerDocument.activeElement === anchor;
-  if (focused) {
-    text.tabIndex = -1;
-  }
-  unavailableFileLinks.set(text, { anchor, target, checks });
-  anchor.replaceWith(text);
-  if (focused) {
-    text.focus({ preventScroll: true });
-  }
-  return text;
 }

@@ -1,10 +1,8 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
 import type { SessionWorkspaceStatResult } from "../../../api/types.ts";
-import {
-  applyCachedFileLinkAvailability,
-  checkFileLinkAvailability,
-} from "./chat-file-link-availability.ts";
+import { checkFileLinkAvailability } from "./chat-file-link-availability.ts";
+import { unlinkRememberedFileLinks } from "./chat-missing-file-links.ts";
 import type {
   SessionWorkspaceHost,
   SessionWorkspaceState,
@@ -146,12 +144,17 @@ it("pre-unlinks cached missing links synchronously and re-links only if later fo
   const freshLinks = render(
     '<a data-file-path="missing.ts"><code>missing.ts</code></a><a data-file-path="new.ts"><code>new.ts</code></a>',
   );
-  const current = applyCachedFileLinkAvailability(state2, workspace2, freshLinks);
+  vi.resetModules();
+  const [remembered, availability] = await Promise.all([
+    import("./chat-missing-file-links.ts"),
+    import("./chat-file-link-availability.ts"),
+  ]);
+  const current = remembered.unlinkRememberedFileLinks(state2, workspace2, freshLinks);
   // Cached missing link is unlinked synchronously before statFiles runs.
   expect(document.body.querySelector('span[data-file-path="missing.ts"]')).not.toBeNull();
   expect(document.body.querySelector('a[data-file-path="new.ts"]')).not.toBeNull();
 
-  const pending = checkFileLinkAvailability(state2, workspace2, current);
+  const pending = availability.checkFileLinkAvailability(state2, workspace2, current);
   // Still unlinked (no red flash while pending).
   expect(document.body.querySelector('span[data-file-path="missing.ts"]')).not.toBeNull();
 
@@ -189,7 +192,7 @@ it("scopes persisted file-link results to Gateway, viewer, agent, and active con
 
   const cases: Array<{
     name: string;
-    state: Partial<SessionWorkspaceHost>;
+    state: Record<string, unknown>;
     workspace?: Pick<SessionWorkspaceState, "sessionKey" | "agentId">;
   }> = [
     {
@@ -200,7 +203,7 @@ it("scopes persisted file-link results to Gateway, viewer, agent, and active con
         client: {
           recoveryScope: "viewer-a",
           recoveryScopeReady: true,
-        } as SessionWorkspaceHost["client"],
+        },
       },
     },
     {
@@ -211,7 +214,7 @@ it("scopes persisted file-link results to Gateway, viewer, agent, and active con
         client: {
           recoveryScope: "viewer-b",
           recoveryScopeReady: true,
-        } as SessionWorkspaceHost["client"],
+        },
       },
     },
     {
@@ -222,7 +225,7 @@ it("scopes persisted file-link results to Gateway, viewer, agent, and active con
         client: {
           recoveryScope: "viewer-a",
           recoveryScopeReady: true,
-        } as SessionWorkspaceHost["client"],
+        },
       },
       workspace: { sessionKey: "agent:main:shared-session", agentId: "research" },
     },
@@ -234,7 +237,7 @@ it("scopes persisted file-link results to Gateway, viewer, agent, and active con
         client: {
           recoveryScope: "viewer-a",
           recoveryScopeReady: true,
-        } as SessionWorkspaceHost["client"],
+        },
       },
     },
     {
@@ -245,15 +248,15 @@ it("scopes persisted file-link results to Gateway, viewer, agent, and active con
         client: {
           recoveryScope: "viewer-a",
           recoveryScopeReady: false,
-        } as SessionWorkspaceHost["client"],
+        },
       },
     },
   ];
 
   for (const testCase of cases) {
     const links = render('<a data-file-path="secret.ts">secret.ts</a>');
-    const result = applyCachedFileLinkAvailability(
-      testCase.state as SessionWorkspaceHost,
+    const result = unlinkRememberedFileLinks(
+      testCase.state as unknown as SessionWorkspaceHost,
       testCase.workspace ?? workspace,
       links,
     );
@@ -307,7 +310,7 @@ it("preserves ancestor session and message context when revalidating cached-miss
 
   // 2. Fresh render on session A pre-unlinks from persisted cache, then revalidates against session B + entry-b (not session A).
   const freshWorkspaceA = { sessionKey: "agent:main:a", agentId: "main" } as SessionWorkspaceState;
-  const preUnlinked = applyCachedFileLinkAvailability(
+  const preUnlinked = unlinkRememberedFileLinks(
     state,
     freshWorkspaceA,
     render(

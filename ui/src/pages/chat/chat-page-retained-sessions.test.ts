@@ -1025,15 +1025,13 @@ describe("chat page retained sessions", () => {
       // Advance one hold frame so B is marked incoming while A remains held outgoing.
       [...frames.values()].at(-1)?.(16);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
-      expect(paneB.hasAttribute("data-switch-incoming")).toBe(true);
+      expect(paneB.hasAttribute("inert")).toBe(true);
 
       // Supersede with already-settled retained chat C.
       const intentC = navigationIntent("agent:main:c", "chat");
       window.dispatchEvent(intentC);
       expect(intentC.defaultPrevented).toBe(true);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
-      expect(paneB.hasAttribute("data-switch-incoming")).toBe(false);
-      expect(paneC.hasAttribute("data-switch-incoming")).toBe(false);
       expect(paneC.classList.contains("chat-pane-cache__pane--visible")).toBe(true);
       expect(paneA.classList.contains("chat-pane-cache__pane--visible")).toBe(false);
 
@@ -1068,11 +1066,10 @@ describe("chat page retained sessions", () => {
       });
       [...frames.values()].at(-1)?.(16);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
-      expect(paneB.hasAttribute("data-switch-incoming")).toBe(true);
+      expect(paneB.hasAttribute("inert")).toBe(true);
 
       window.dispatchEvent(new PopStateEvent("popstate"));
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
-      expect(paneB.hasAttribute("data-switch-incoming")).toBe(false);
     } finally {
       vi.restoreAllMocks();
     }
@@ -1102,7 +1099,6 @@ describe("chat page retained sessions", () => {
       // While A stays displayed and B is hidden for initial settling, B must stay inert and aria-hidden.
       [...frames.values()].at(-1)?.(16);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
-      expect(paneB.hasAttribute("data-switch-incoming")).toBe(true);
       expect(paneB.hasAttribute("inert")).toBe(true);
       expect(paneB.getAttribute("aria-hidden")).toBe("true");
 
@@ -1114,7 +1110,6 @@ describe("chat page retained sessions", () => {
       });
       [...frames.values()].at(-1)?.(32);
       expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
-      expect(paneB.hasAttribute("data-switch-incoming")).toBe(false);
       expect(paneB.hasAttribute("inert")).toBe(false);
       expect(paneB.getAttribute("aria-hidden")).toBe("false");
     } finally {

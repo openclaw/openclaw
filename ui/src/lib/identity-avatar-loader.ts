@@ -17,7 +17,7 @@ const IDENTITY_AVATAR_CACHE_MAX_ENTRIES = 128;
 const IDENTITY_AVATAR_FETCH_TIMEOUT_MS = 30_000;
 const IDENTITY_AVATAR_FAILURE_TTL_MS = 60_000;
 const KNOWN_AVATAR_STORAGE_PREFIX = "openclaw.identityAvatars.v1:";
-const MISSING_AVATAR_STORAGE_PREFIX = "openclaw.missingIdentityAvatars.v1:";
+const FAILED_AVATAR_STORAGE_PREFIX = "openclaw.failedIdentityAvatars.v1:";
 const KNOWN_AVATAR_STORAGE_MAX_BYTES = 64 * 1024;
 
 type CachedIdentityAvatar = {
@@ -25,13 +25,14 @@ type CachedIdentityAvatar = {
   references: number;
   settled: boolean;
   retryAt?: number;
+  notFound?: boolean;
   promise: Promise<string | null>;
 };
 
 const identityAvatarCache = new Map<string, CachedIdentityAvatar>();
 let identityAvatarGeneration = 0;
 let knownAvatarUrls: Set<string> | undefined;
-let missingAvatarUrls: Map<string, number> | undefined;
+let failedAvatarsRestored = false;
 let pendingAvatarTurn: Promise<void> | undefined;
 
 function nextAvatarTurn(): Promise<void> {
@@ -50,90 +51,47 @@ function knownAvatarStorageKey(): string | null {
     : null;
 }
 
-function missingAvatarStorageKey(): string | null {
+function failedAvatar(retryAt: number): CachedIdentityAvatar {
+  return {
+    blobUrl: null,
+    references: 0,
+    settled: true,
+    retryAt,
+    promise: Promise.resolve(null),
+  };
+}
+
+function failedAvatarStorageKey(): string {
   const { origin, resourceBasePath } = readAvatarGatewayContext();
-  const scopeOrigin = origin ?? globalThis.location?.origin ?? null;
-  return scopeOrigin
-    ? MISSING_AVATAR_STORAGE_PREFIX + JSON.stringify([scopeOrigin, resourceBasePath])
-    : null;
+  return FAILED_AVATAR_STORAGE_PREFIX + JSON.stringify([origin, resourceBasePath]);
 }
 
-function getSafeSessionStorage(): Storage | null {
-  try {
-    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-function readMissingAvatarUrls(): Map<string, number> {
-  if (missingAvatarUrls) {
-    return missingAvatarUrls;
-  }
-  missingAvatarUrls = new Map();
-  const key = missingAvatarStorageKey();
-  if (key) {
-    try {
-      const storage = getSafeSessionStorage();
-      const raw = storage?.getItem(key);
-      const parsed: unknown =
-        raw && raw.length <= KNOWN_AVATAR_STORAGE_MAX_BYTES ? JSON.parse(raw) : null;
-      if (Array.isArray(parsed) && parsed.length <= IDENTITY_AVATAR_CACHE_MAX_ENTRIES) {
-        const now = Date.now();
-        for (const item of parsed) {
-          if (
-            Array.isArray(item) &&
-            typeof item[0] === "string" &&
-            typeof item[1] === "number" &&
-            item[1] > now
-          ) {
-            missingAvatarUrls.set(item[0], item[1]);
-          }
-        }
-      } else if (raw) {
-        storage?.removeItem(key);
-      }
-    } catch {}
-  }
-  return missingAvatarUrls;
-}
-
-function persistMissingAvatarUrls(): void {
-  const key = missingAvatarStorageKey();
-  if (!key || !missingAvatarUrls) {
+function restoreFailedAvatars(): void {
+  if (failedAvatarsRestored) {
     return;
   }
+  failedAvatarsRestored = true;
   try {
-    const now = Date.now();
-    const active = [...missingAvatarUrls.entries()]
-      .filter(([, retryAt]) => retryAt > now)
-      .slice(-IDENTITY_AVATAR_CACHE_MAX_ENTRIES);
-    const storage = getSafeSessionStorage();
-    if (!active.length) {
-      storage?.removeItem(key);
-      return;
-    }
-    const json = JSON.stringify(active);
-    if (json.length <= KNOWN_AVATAR_STORAGE_MAX_BYTES) {
-      storage?.setItem(key, json);
-    } else {
-      storage?.removeItem(key);
+    const stored: unknown = JSON.parse(sessionStorage.getItem(failedAvatarStorageKey()) ?? "[]");
+    for (const [url, retryAt] of Array.isArray(stored) ? stored : []) {
+      if (typeof url === "string" && typeof retryAt === "number" && !identityAvatarCache.has(url)) {
+        identityAvatarCache.set(url, { ...failedAvatar(retryAt), notFound: true });
+      }
     }
   } catch {}
 }
 
-function recordMissingAvatarUrl(url: string, retryAt: number): void {
-  const urls = readMissingAvatarUrls();
-  urls.delete(url);
-  urls.set(url, retryAt);
-  while (urls.size > IDENTITY_AVATAR_CACHE_MAX_ENTRIES) {
-    const oldest = urls.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    urls.delete(oldest);
-  }
-  persistMissingAvatarUrls();
+function persistFailedAvatars(): void {
+  try {
+    sessionStorage.setItem(
+      failedAvatarStorageKey(),
+      JSON.stringify(
+        [...identityAvatarCache].flatMap(([url, { notFound, retryAt }]) =>
+          notFound ? [[url, retryAt]] : [],
+        ),
+      ),
+    );
+  } catch {}
 }
 
 function readKnownAvatarUrls(): Set<string> {
@@ -175,26 +133,24 @@ function persistKnownAvatarUrls(): void {
 }
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  listen(window, "pagehide", persistKnownAvatarUrls);
+  listen(window, "pagehide", () => {
+    persistKnownAvatarUrls();
+    persistFailedAvatars();
+  });
 }
 
 function clearIdentityAvatarCache(): void {
   identityAvatarGeneration += 1;
   knownAvatarUrls = undefined;
-  missingAvatarUrls = undefined;
+  failedAvatarsRestored = false;
+  try {
+    sessionStorage.removeItem(failedAvatarStorageKey());
+  } catch {}
   const key = knownAvatarStorageKey();
   if (key) {
     try {
       getSafeLocalStorage()?.removeItem(key);
     } catch {}
-  }
-  if (readAvatarGatewayContext().origin !== null) {
-    const missingKey = missingAvatarStorageKey();
-    if (missingKey) {
-      try {
-        getSafeSessionStorage()?.removeItem(missingKey);
-      } catch {}
-    }
   }
   for (const entry of identityAvatarCache.values()) {
     if (entry.blobUrl) {
@@ -225,6 +181,7 @@ function loadIdentityAvatar(
   url: string,
   directImage: boolean,
 ): string | Promise<string | null> | null {
+  restoreFailedAvatars();
   const cached = identityAvatarCache.get(url);
   identityAvatarCache.delete(url);
   if (cached && (cached.retryAt === undefined || Date.now() < cached.retryAt)) {
@@ -233,13 +190,6 @@ function loadIdentityAvatar(
   }
   if (directImage && readAvatarGatewayContext().storageScope && readKnownAvatarUrls().has(url)) {
     return url;
-  }
-  const missingRetryAt = readMissingAvatarUrls().get(url);
-  if (missingRetryAt !== undefined) {
-    if (Date.now() < missingRetryAt) {
-      return null;
-    }
-    readMissingAvatarUrls().delete(url);
   }
 
   const entry: CachedIdentityAvatar = {
@@ -256,6 +206,7 @@ function loadIdentityAvatar(
       }
       const response = await fetchGatewayContextResource(url, IDENTITY_AVATAR_FETCH_TIMEOUT_MS);
       if (!response.ok) {
+        entry.notFound = response.status === 404;
         return null;
       }
       const blob = await response.blob();
@@ -268,9 +219,6 @@ function loadIdentityAvatar(
         return null;
       }
       entry.blobUrl = blobUrl;
-      if (missingAvatarUrls?.delete(url)) {
-        persistMissingAvatarUrls();
-      }
       if (directImage) {
         const urls = readKnownAvatarUrls();
         urls.add(url);
@@ -287,7 +235,6 @@ function loadIdentityAvatar(
       if (!entry.blobUrl && identityAvatarCache.get(url) === entry) {
         entry.settled = true;
         entry.retryAt = Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS;
-        recordMissingAvatarUrl(url, entry.retryAt);
         trimIdentityAvatarCache();
       }
     }
@@ -358,15 +305,7 @@ export function recordAvatarImageError(value: string | Promise<string | null> | 
   if (!url || !knownAvatarUrls?.delete(url) || identityAvatarCache.has(url)) {
     return;
   }
-  const retryAt = Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS;
-  identityAvatarCache.set(url, {
-    blobUrl: null,
-    references: 0,
-    settled: true,
-    retryAt,
-    promise: Promise.resolve(null),
-  });
-  recordMissingAvatarUrl(url, retryAt);
+  identityAvatarCache.set(url, failedAvatar(Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS));
   trimIdentityAvatarCache();
 }
 

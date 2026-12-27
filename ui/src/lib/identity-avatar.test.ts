@@ -334,6 +334,38 @@ describe("authenticated profile avatar cache", () => {
   });
 
   it.each([
+    [404, 1],
+    [503, 2],
+  ])("remembers across a reload that an avatar returned %s", async (status, requests) => {
+    const origin = "https://gateway.example.test";
+    const data = new Map<string, string>();
+    vi.stubGlobal("location", { origin });
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => data.delete(key),
+    });
+    const fetchAvatar = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status }));
+    for (let load = 0; load < 2; load += 1) {
+      vi.resetModules();
+      const window = new EventTarget();
+      vi.stubGlobal("window", window);
+      const owner = await import("./identity-avatar-loader.ts");
+      const context = await import("./identity-avatar-context.ts");
+      context.setAvatarGatewayOrigin(origin, ["profile-token"]);
+      await owner.resolveAvatarImageUrl("/api/users/profile-ada/avatar");
+      window.dispatchEvent(new Event("pagehide"));
+      if (load) {
+        context.setAvatarGatewayOrigin(null);
+      }
+    }
+    expect(fetchAvatar).toHaveBeenCalledTimes(requests);
+    expect([...data.values()].join()).not.toContain("profile-ada");
+  });
+
+  it.each([
     ["/api/users/profile-ada/avatar?v=7", "image/png"],
     ["/avatar/research", "image/svg+xml"],
     ["/avatar/research?v=7", "image/avif"],
