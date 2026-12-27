@@ -341,6 +341,7 @@ class ChatCompletedWorkLayoutTest {
     composeRule.waitUntil { composeRule.runOnIdle { !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
     output.assertIsDisplayed()
     composeRule.runOnIdle {
+      historyResponse = """{"sessionId":"replacement","messages":[],"sessionInfo":{"key":"$SESSION","sessionId":"replacement","agentId":"main"}}"""
       controller.handleGatewayEvent("sessions.changed", """{"reason":"reset","session":{"key":"$SESSION","sessionId":"replacement","agentId":"main"}}""")
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatSessions.value.any { it.key == SESSION && it.sessionId == "replacement" } } }

@@ -41,6 +41,7 @@ private fun ChatPendingToolCall.presentationKey(): Pair<String, String?> = (pres
 internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
   live: List<ChatPendingToolCall>,
+  activeRunCount: Int,
 ): List<ChatTimelineItem> {
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
@@ -60,10 +61,10 @@ internal fun PreparedChatHistory.projectToolActivity(
   val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
 
   fun ChatPendingToolCall.historyScope() = runId?.let(toolScopesByRun::get) ?: toolScope
-  val claimCounts = if (live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
+  val claimCounts = if (activeRunCount <= 1 && live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.historyScope()
-    val uniqueClaim = claimCounts == null || claimCounts[scope to call.toolCallId] == 1
+    val uniqueClaim = activeRunCount <= 1 && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
     val qualifiedKey = "${call.runId.orEmpty()}:${call.toolCallId}"
     val matches =
       durable.filter { it.toolScope == scope }.flatMap { group ->

@@ -7397,6 +7397,12 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         if (reason == "reset" || phase == "reset") {
           clearLiveTools()
+          val history = historyWindow?.takeIf { it.owner == currentHistoryOwner() }?.history
+          val replacement = entry?.sessionId ?: payload.nonBlankString("sessionId")
+          val changed = replacement != null && replacement != history?.sessionId
+          if (history != null && (changed || history.deltaCursor != null || history.olderCursor != null || history.newerCursor != null)) {
+            refreshHistoryForRecovery(reopenWindow = true)
+          }
         } else if (entry?.hasActiveRun == false || entry?.activeRunIds?.isEmpty() == true) {
           toolsAwaitingRun.clear()
         } else if (phase == "end" || phase == "error") {
@@ -7410,16 +7416,6 @@ class ChatController internal constructor(
       // than treating those omissions as a patch or inferring usage from the transcript.
       if (eventKey == _sessionKey.value) refreshHistoryForRecovery(reopenWindow = true) else refreshSessionsForCurrentWindow()
       return
-    }
-    if (eventKey == _sessionKey.value && (reason == "reset" || phase == "reset")) {
-      synchronized(gatewayScopeApplyLock) {
-        val history = historyWindow?.takeIf { it.owner == currentHistoryOwner() }?.history
-        if (history != null && (history.deltaCursor != null || history.olderCursor != null || history.newerCursor != null)) {
-          refreshHistoryForRecovery(reopenWindow = true)
-        }
-      }
-      // Reset metadata must still reach the session settings owner below so queued
-      // writes observe the new session identity. Snapshot-only reads stay unchanged.
     }
     // Durable transcript invalidations need no session snapshot or chat terminal event.
     if (eventKey == _sessionKey.value && (payload["message"] is JsonObject || phase == "message")) {

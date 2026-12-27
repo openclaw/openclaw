@@ -264,6 +264,15 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf(null, one, two), group.tools.map { group.liveTools[it.identity] })
   }
 
+  @Test fun ownerlessInvocationCannotClaimTheOnlyVisibleParallelResult() {
+    val invocation = ChatToolActivity("exec", "exec", "command: printf one", null, false)
+    val command = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = invocation)), 1)
+    val live = second.copy(runId = "other", result = "two", isComplete = true)
+    val group = timeline(listOf(user, command), listOf(live), runs = 2).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(listOf("printf one" to null, null to "two"), group.tools.map { completedCommandText(it.activity) to it.activity.result })
+    assertEquals(listOf(null, live), group.tools.map { group.liveTools[it.identity] })
+  }
+
   @Test fun terminalBeforeHistoryKeepsTheRowWithoutClaimingItIsRunning() {
     val bridge = LiveToolActivityBridge()
     val before = bridge.update("turn", listOf(first))

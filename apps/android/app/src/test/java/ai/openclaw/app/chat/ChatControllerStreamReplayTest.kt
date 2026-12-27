@@ -1217,41 +1217,46 @@ class ChatControllerStreamReplayTest {
   @Test
   fun resetDoesNotStampAnEarlySessionToolWithTheOldSessionId() = assertToolResultDuringReset("session.tool")
 
+  @Test
+  fun snapshotOnlyResetConfirmsTheReplacementBeforeShowingItsToolResult() = assertToolResultDuringReset("agent", cursor = false)
+
   @OptIn(ExperimentalCoroutinesApi::class)
-  private fun assertToolResultDuringReset(event: String) =
-    runTest {
-      val gateway = ScriptedGateway(json)
-      gateway.respondWith("sessions.messages.subscribe", "{}")
-      gateway.respondWith("chat.history", """{"sessionId":"old","messages":[],"deltaCursor":"cursor"}""")
-      val controller = newController(gateway)
-      controller.load("main")
-      runCurrent()
-      val session = """{"key":"main","agentId":"main","sessionId":"new","hasActiveRun":true,"activeRunIds":["remote"]}"""
-      val history = CompletableDeferred<String>()
-      gateway.respond("chat.history") { history.await() }
-      gateway.respondWith("sessions.list", """{"sessions":[$session]}""")
-      controller.handleGatewayEvent("sessions.changed", """{"reason":"reset","session":$session}""")
-      runCurrent()
-      assertTrue(controller.historyLoading.value)
-      assertEquals("old", controller.sessionId.value)
-      val fields = json.parseToJsonElement(remoteResult).jsonObject
-      for (id in listOf("old", "new")) {
-        val tool = JsonObject(fields.getValue("data").jsonObject + ("toolCallId" to JsonPrimitive(id)))
-        val addressed = if (id == "new" && event == "session.tool") fields else fields + ("sessionId" to JsonPrimitive(id))
-        controller.handleGatewayEvent(event, JsonObject(addressed + ("data" to tool)).toString())
-      }
-      assertTrue(controller.toolActivities.value.isEmpty())
-      history.complete("""{"sessionId":"new","messages":[],"sessionInfo":$session}""")
-      runCurrent()
-      assertEquals("new", controller.sessionId.value)
-      assertRemoteResult(controller)
-      assertEquals(
-        "new",
-        controller.toolActivities.value
-          .single()
-          .toolCallId,
-      )
+  private fun assertToolResultDuringReset(
+    event: String,
+    cursor: Boolean = true,
+  ) = runTest {
+    val gateway = ScriptedGateway(json)
+    gateway.respondWith("sessions.messages.subscribe", "{}")
+    gateway.respondWith("chat.history", if (cursor) """{"sessionId":"old","messages":[],"deltaCursor":"cursor"}""" else historyResponse("old", emptyList()))
+    val controller = newController(gateway)
+    controller.load("main")
+    runCurrent()
+    val session = """{"key":"main","agentId":"main","sessionId":"new","hasActiveRun":true,"activeRunIds":["remote"]}"""
+    val history = CompletableDeferred<String>()
+    gateway.respond("chat.history") { history.await() }
+    gateway.respondWith("sessions.list", """{"sessions":[$session]}""")
+    controller.handleGatewayEvent("sessions.changed", """{"reason":"reset","session":$session}""")
+    runCurrent()
+    assertTrue(controller.historyLoading.value)
+    assertEquals("old", controller.sessionId.value)
+    val fields = json.parseToJsonElement(remoteResult).jsonObject
+    for (id in listOf("old", "new")) {
+      val tool = JsonObject(fields.getValue("data").jsonObject + ("toolCallId" to JsonPrimitive(id)))
+      val addressed = if (id == "new" && event == "session.tool") fields else fields + ("sessionId" to JsonPrimitive(id))
+      controller.handleGatewayEvent(event, JsonObject(addressed + ("data" to tool)).toString())
     }
+    assertTrue(controller.toolActivities.value.isEmpty())
+    history.complete("""{"sessionId":"new","messages":[],"sessionInfo":$session}""")
+    runCurrent()
+    assertEquals("new", controller.sessionId.value)
+    assertRemoteResult(controller)
+    assertEquals(
+      "new",
+      controller.toolActivities.value
+        .single()
+        .toolCallId,
+    )
+  }
 
   @Test
   fun unconfirmedToolsCannotOutliveTheirRunOrSelection() =
