@@ -109,7 +109,7 @@ private final class TalkEndpointAudioSink: PCMStreamingAudioPlaying, StreamingAu
                 audio.append(chunk)
             }
             self.playedAudio.append(audio)
-            return StreamingPlaybackResult(finished: !audio.isEmpty, interruptedAt: nil)
+            return StreamingPlaybackResult(finished: audio.count > 3, interruptedAt: nil)
         } catch {
             return StreamingPlaybackResult(finished: false, interruptedAt: nil)
         }
@@ -190,6 +190,9 @@ struct TalkModeManagerTests {
             if request.target.contains("model_id=rejectedModel") {
                 return .init(status: 400)
             }
+            if request.target.contains("model_id=silentModel") {
+                return .init(headers: ["Content-Type": "audio/mpeg"], body: Data([0xFF, 0xFB, 0x90]))
+            }
             let mp3 = request.target.contains("output_format=mp3_")
             return .init(
                 headers: ["Content-Type": mp3 ? "audio/mpeg" : "application/octet-stream"],
@@ -237,12 +240,20 @@ struct TalkModeManagerTests {
             _ = await manager._test_handleIncrementalAssistantFinal(
                 text: #"{"voice":"revisedVoice","once":true}"# + "\nFirst sentence.", speechGeneration: revised)
             await manager._test_playAssistant(text: "Continue.")
-            await manager._test_playAssistant(text: #"{"model":"acceptedModel"}"# + "\nModel.")
+            let modelSwitch = manager._test_beginIncrementalSpeechOwnership()
+            await manager._test_playIncrementalDelta(#"{"model":"acceptedModel"}"# + "\nOne.")
+            await manager._test_playIncrementalDelta(#"{"model":"otherModel"}"# + "\nOne. Two.")
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"model":"acceptedModel"}"# + "\nOne. Two.", speechGeneration: modelSwitch)
+            await manager._test_playAssistant(text: "Continue.")
             await manager._test_playAssistant(text: #"{"model":"rejectedModel"}"# + "\nTry model.")
             await manager._test_playAssistant(text: "Continue.")
             let modelStream = manager._test_beginIncrementalSpeechOwnership()
             _ = await manager._test_handleIncrementalAssistantFinal(
                 text: #"{"model":"rejectedModel"}"# + "\nTry streamed model.", speechGeneration: modelStream)
+            await manager._test_playAssistant(text: "Continue.")
+            await manager._test_playAssistant(
+                text: #"{"model":"silentModel","output_format":"mp3_44100_128"}"# + "\nSilent.")
             await manager._test_playAssistant(text: "Continue.")
         }
         if mode == 0 {
@@ -271,12 +282,15 @@ struct TalkModeManagerTests {
                 "acceptedVoice", "deletedVoice", "acceptedVoice",
                 "deletedVoice", "acceptedVoice",
                 "streamVoice", "revisedVoice", "streamVoice",
-            ] + Array(repeating: "streamVoice", count: 5))
-            let models = speech.suffix(5).map {
+            ] + Array(repeating: "streamVoice", count: 8))
+            let models = speech.suffix(8).map {
                 URLComponents(url: $0, resolvingAgainstBaseURL: false)?
                     .queryItems?.first { $0.name == "model_id" }?.value
             }
-            #expect(models == ["acceptedModel", "rejectedModel", "acceptedModel", "rejectedModel", "acceptedModel"])
+            #expect(models == [
+                "acceptedModel", "otherModel", "acceptedModel", "rejectedModel",
+                "acceptedModel", "rejectedModel", "acceptedModel", "acceptedModel",
+            ])
         }
         if mode == 2 {
             #expect(targets.contains { $0.contains("output_format=mp3_44100_128") })
