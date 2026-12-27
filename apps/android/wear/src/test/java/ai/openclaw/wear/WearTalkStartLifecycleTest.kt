@@ -602,9 +602,7 @@ class WearTalkStartLifecycleTest {
           realtimeTalk = initial,
         )
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
-      (client.talkTestField("scope") as CoroutineScope).cancel()
-      // Audio workers do not race lifecycle assertions; real startCapture still owns AudioRecord.
-      client.setTalkTestField("scope", CoroutineScope(SupervisorJob() + StandardTestDispatcher()))
+      client.deferTalkAudioWorkers()
       idle()
       assertEquals(Lifecycle.State.RESUMED, controller.get().lifecycle.currentState)
       test(controller, vm)
@@ -624,6 +622,11 @@ class WearTalkStartLifecycleTest {
   }
 
   private fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+}
+
+internal fun WearRealtimeTalkClient.deferTalkAudioWorkers() {
+  (talkTestField("scope") as CoroutineScope).cancel()
+  setTalkTestField("scope", CoroutineScope(SupervisorJob() + StandardTestDispatcher()))
 }
 
 @Implements(AudioRecord::class)

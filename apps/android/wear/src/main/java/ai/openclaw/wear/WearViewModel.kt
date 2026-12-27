@@ -838,7 +838,6 @@ internal class WearViewModel(
   ) {
     talkAttemptId = null
     val proxy = err as? WearProxyException
-    val failure = err.toWearConversationFailure()
     val recovery =
       when (proxy?.code) {
         "talk_phone_active" -> app.getString(R.string.live_phone_active)
@@ -856,12 +855,7 @@ internal class WearViewModel(
     mutableState.update {
       it.copy(
         talkStartFailed = true,
-        failure =
-          when {
-            proxy?.fromPhone == true && failure == WearConversationFailure.PHONE_UNAVAILABLE -> WearConversationFailure.INTERNAL_ERROR
-            proxy?.code == "timeout" -> WearConversationFailure.ACTION_REJECTED
-            else -> failure
-          },
+        failure = err.toWearTalkFailure(),
         realtimeTalk = it.realtimeTalk.startFailure(attemptId, recovery),
       )
     }
@@ -1390,8 +1384,11 @@ internal class WearViewModel(
     loadJob =
       viewModelScope.launch {
         mutableState.update { it.copy(loading = true, failure = null) }
+        var selectionChanged = false
         try {
           val status = repository.status(if (requestedSession == null) expectedNodeId else null)
+          val current = mutableState.value
+          selectionChanged = !status.connected || status.phoneNodeId != current.phoneNodeId || status.gatewayRoute != current.gatewayRoute
           if (requestedSession != null &&
             (requestedSession.phoneNodeId != status.phoneNodeId || (status.connected && requestedSession.gatewayRoute != status.gatewayRoute))
           ) {
@@ -1491,6 +1488,8 @@ internal class WearViewModel(
                 ?: projectedSessions.firstOrNull { session -> session.key == phoneActiveKey }
                 ?: projectedSessions.firstOrNull()
             }
+          selectionChanged =
+            if (previousSession == null) selectedSession != null else !wearTranscriptRequestIsCurrent(previousSession, selectedSession, sessionList.phoneNodeId)
           val selectedModelRef =
             selectedSession?.modelRef
               ?: wearSelectedModelRef(selectedSession?.key, statusActiveKey, status.selectedModelRef)
@@ -1527,8 +1526,6 @@ internal class WearViewModel(
             return@launch
           }
           if (mutableState.value.selectedSession != previousSession) return@launch
-          val selectionChanged =
-            if (previousSession == null) selectedSession != null else !wearTranscriptRequestIsCurrent(previousSession, selectedSession, sessionList.phoneNodeId)
           if (selectionChanged) disconnectRealtimeTalk()
           if (status.connected) {
             sendAttemptTracker.retainForTarget(selectedSession?.key, sessionList.phoneNodeId, selectedSession?.gatewayRoute)
@@ -1582,6 +1579,12 @@ internal class WearViewModel(
           if (requestedSession == null && err is WearProxyException && err.code == "phone_changed") {
             loadJob = null
             reloadForPreferredPhone(WearPhoneChange.Uncertain)
+            return@launch
+          }
+          val current = mutableState.value
+          if (!selectionChanged && !err.invalidatesTalkRoute() && talkStartJob?.isActive != true && (current.realtimeTalk.active || current.talkStopping)) {
+            loadJob = null
+            mutableState.update { it.copy(loading = false, failure = err.toWearTalkFailure()) }
             return@launch
           }
           disconnectRealtimeTalk()
@@ -2659,6 +2662,23 @@ internal fun wearConversationFailureForConnection(payload: JsonObject?): WearCon
 }
 
 private fun Throwable.isConnectivityFailure(): Boolean = toWearConversationFailure() == WearConversationFailure.PHONE_UNAVAILABLE
+
+private fun Throwable.toWearTalkFailure(): WearConversationFailure {
+  val failure = toWearConversationFailure()
+  return when {
+    this !is WearProxyException -> failure
+    fromPhone && failure == WearConversationFailure.PHONE_UNAVAILABLE -> WearConversationFailure.INTERNAL_ERROR
+    code == "timeout" -> WearConversationFailure.ACTION_REJECTED
+    else -> failure
+  }
+}
+
+private fun Throwable.invalidatesTalkRoute(): Boolean =
+  this is WearProxyException &&
+    when (code) {
+      "gateway_changed", "gateway_offline", "phone_changed", "phone_ambiguous" -> true
+      else -> !fromPhone && isConnectivityFailure()
+    }
 
 private const val MAX_TRANSCRIPT_MESSAGES = 20
 private const val MAX_STREAM_CODE_POINTS = 2_000

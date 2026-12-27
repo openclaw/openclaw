@@ -582,6 +582,54 @@ class WearChatEventFlowTest {
   fun failedRosterRefreshRevokesPendingLiveBeforeLateSuccess() = assertPendingLiveRevoked(failedRefresh = true)
 
   @Test
+  @Config(shadows = [CountingTalkStartAudioRecord::class])
+  fun failedRosterRefreshPreservesAnEstablishedLiveCallUntilTheGatewayChanges() =
+    withFlow { flow ->
+      val app = RuntimeEnvironment.getApplication() as WearApplication
+      shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+      val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      client.deferTalkAudioWorkers()
+      val conversation = listOf(WearRealtimeTalkEntry("answer", WearRealtimeTalkRole.ASSISTANT, "Still here"))
+      val fixture =
+        WearTalkTestFixture(app, client) { id ->
+          WearRealtimeTalkSnapshot(attemptId = id, active = true, status = WearRealtimeTalkStatus.LISTENING, conversation = conversation)
+        }
+      fixture.rpcReply.complete(Unit)
+      flow.vm.startRealtimeTalk()
+      flow.idle()
+      val call = flow.state.realtimeTalk
+      assertTrue(call.active)
+      assertEquals(conversation, call.conversation)
+      assertTrue(client.isCapturing.value)
+
+      flow.sessionsFails = true
+      for (code in listOf("internal_error", "unavailable")) {
+        flow.sessionsErrorCode = code
+        flow.vm.refresh()
+        flow.idle()
+        assertEquals(code, WearConversationFailure.INTERNAL_ERROR, flow.state.failure)
+        assertEquals(0, fixture.channelCloses.get())
+        assertTrue(client.isCapturing.value)
+        assertEquals(call, flow.state.realtimeTalk)
+      }
+
+      flow.sessionsFails = false
+      flow.vm.refresh()
+      flow.idle()
+      assertNull(flow.state.failure)
+      assertEquals(call, flow.state.realtimeTalk)
+      assertTrue(client.isCapturing.value)
+
+      flow.gatewayRoute = "gateway-b"
+      flow.sessionsFails = true
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(1, fixture.channelCloses.get())
+      assertFalse(client.isCapturing.value)
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+    }
+
+  @Test
   fun phoneLossDuringLiveStartRestoresGuidanceOnlyAfterTheOriginalRosterReturns() = assertPendingLiveRevoked(failedRefresh = false, phoneLost = true)
 
   @Test
@@ -4686,6 +4734,7 @@ class WearChatEventFlowTest {
     var statusGate: CompletableDeferred<Unit>? = null
     var statusFails = false
     var sessionsFails = false
+    var sessionsErrorCode = "internal_error"
     var sessionsGate: CompletableDeferred<Unit>? = null
     var rejectAgentSelection = false
     var offListSessionKey: String? = null
@@ -5060,7 +5109,7 @@ class WearChatEventFlowTest {
           WearRpcMethod.ChatSend -> WearRpcError(sendErrorCode, "Send result unavailable").takeIf { sendFails || request.params["idempotencyKey"]?.jsonPrimitive?.content == failedSendRunId }
           WearRpcMethod.ChatAbort -> unavailable.takeIf { abortFails }
           WearRpcMethod.ProxyStatus -> unavailable.takeIf { statusFails }
-          WearRpcMethod.SessionsList -> (if (lookupKey == null) unavailable else WearRpcError("gateway_changed", "Chat's Gateway is offline")).takeIf { sessionsFails }
+          WearRpcMethod.SessionsList -> (if (lookupKey == null) unavailable.copy(code = sessionsErrorCode) else WearRpcError("gateway_changed", "Chat's Gateway is offline")).takeIf { sessionsFails }
           WearRpcMethod.AgentsSelect -> WearRpcError("not_found", "Agent is no longer available").takeIf { rejectAgentSelection }
           else -> null
         }
