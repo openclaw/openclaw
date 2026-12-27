@@ -84,6 +84,97 @@ function fixtureCard(id: string, overrides: Partial<WorkboardCard> = {}): Workbo
   };
 }
 
+async function captureWrite<T>(write: () => Promise<T>) {
+  const cardIds = new Set<unknown>();
+  const childCardIds = new Set<unknown>();
+  let cardSelects = 0;
+  const { value } = await captureRead(write, (sql, rows) => {
+    if (/^select\b.*\bfrom "?workboard_cards"?\b/isu.test(sql)) {
+      cardSelects++;
+    }
+    for (const row of rows) {
+      if ("card_id" in row) {
+        childCardIds.add(row.card_id);
+      } else if (/\bfrom "?workboard_cards"?\b/iu.test(sql) && "id" in row) {
+        cardIds.add(row.id);
+      }
+    }
+  });
+  return { value, cardIds, childCardIds, cardSelects };
+}
+
+describe("Workboard scoped write reads", () => {
+  test("creates at the column maximum and reuses only the matching board and tenant", async () => {
+    const { store } = setup();
+    const input = { boardId: "ops", title: "Scoped", idempotencyKey: "same" };
+    await store.create({ ...input, boardId: "other", position: 9000 });
+    await store.create({ ...input, tenant: "other", position: 327 });
+    await store.create({ ...input, idempotencyKey: "other", status: "done", position: 7000 });
+
+    const created = await captureWrite(() => store.create(input));
+    expect(created.value.position).toBe(1327);
+    expect(created.cardIds).toEqual(new Set());
+    expect(created.childCardIds).toEqual(new Set());
+
+    const expected = await store.addComment(created.value.id, { body: "Retain on retry" });
+    const reused = await captureWrite(() => store.create({ ...input, status: "done" }));
+    expect(reused.value).toEqual(expected);
+    expect(reused.cardIds).toEqual(new Set([expected.id]));
+    expect(reused.childCardIds).toEqual(new Set([expected.id]));
+  });
+
+  test("checks escaped candidates in one replay query without loading their children", async () => {
+    const { store } = setup();
+    const input = { title: "Replay", boardId: "ops", tenant: "ours", idempotencyKey: "same" };
+    const otherTenant = await store.create({ ...input, tenant: "other\0tenant" });
+    const otherKey = await store.create({ ...input, idempotencyKey: "other\0key" });
+    const original = await store.create(input);
+    expect(new Set([original.id, otherTenant.id, otherKey.id]).size).toBe(3);
+    const expected = await store.addComment(original.id, { body: "Keep on replay" });
+    const replay = await captureWrite(() => store.create(input));
+    expect(replay.value).toEqual(expected);
+    expect(replay.childCardIds).toEqual(new Set([original.id]));
+    expect(replay.cardSelects).toBe(1);
+  });
+
+  test("deletes incoming links across boards without reading unrelated cards or children", async () => {
+    const { store } = setup();
+    const target = await store.create({ title: "Target" });
+    const unrelated = await store.create({ title: "Unrelated" });
+    await store.addComment(unrelated.id, { body: "Unrelated payload" });
+    const link = (id: string, targetCardId: string) => ({
+      id,
+      targetCardId,
+      type: "relates_to" as const,
+      createdAt: 1,
+    });
+    const keep = link("keep", unrelated.id);
+    const source = await store.create({
+      boardId: "other",
+      title: "Cross-board source",
+      metadata: { links: [link("first", target.id), keep, link("second", target.id)] },
+    });
+    const changes = vi.fn();
+    store.onChange = changes;
+    const removed = await captureWrite(() => store.delete(target.id));
+    const after = await store.get(source.id);
+    expect(after?.metadata?.links).toEqual([keep]);
+    expect(removed.value).toEqual({
+      deleted: true,
+      referenceUpdates: [
+        {
+          id: source.id,
+          previousUpdatedAt: source.updatedAt,
+          updatedAt: after?.updatedAt,
+        },
+      ],
+    });
+    expect(changes).toHaveBeenCalledOnce();
+    expect(removed.cardIds).toEqual(new Set([source.id]));
+    expect(removed.childCardIds).toEqual(new Set([source.id]));
+  });
+});
+
 describe("Workboard context and session-scoped reads", () => {
   test("normalizes structural session casing without hydrating colliding opaque identities", async () => {
     const { store, stores, dbPath } = setup();
