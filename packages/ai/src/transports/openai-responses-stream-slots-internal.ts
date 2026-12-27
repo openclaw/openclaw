@@ -86,26 +86,43 @@ function sourcePart(value: unknown, index: number): SnapshotPart {
 type TextRange = { candidate: Snapshot; start: number; end: number };
 type TextVisibility = Map<Snapshot, "visible" | "ambiguous">;
 
+function latestTextParts(entries: Snapshot[], content: readonly unknown[] = []) {
+  const parts = new Map(content.map(sourcePart).entries());
+  for (const { part } of entries) {
+    if (part) {
+      parts.set(part.index, part);
+    }
+  }
+  return { parts, ordered: [...parts.values()].toSorted((a, b) => a.index - b.index) };
+}
+
+function firstVisibleSnapshot(candidates: Iterable<Snapshot>, visibility: TextVisibility) {
+  let first: Snapshot | undefined;
+  let uncertain: Snapshot | undefined;
+  for (const candidate of candidates) {
+    if (candidate.confirmed || visibility.get(candidate) === "visible") {
+      first = candidate;
+      break;
+    }
+    if (visibility.get(candidate) === "ambiguous") {
+      uncertain ??= candidate;
+    }
+  }
+
+  return { first, uncertain };
+}
+
 function recoverTrimmedSeeds(
   entries: Snapshot[],
   project: NonNullable<ResponsesStreamOptions["projectSnapshotText"]>,
 ) {
-  const revisions = new Map<number, number>();
-  const batches: SnapshotPart[][] = [];
-  for (const { part } of entries) {
-    if (part) {
-      const revision = revisions.get(part.index) ?? 0;
-      (batches[revision] ??= []).push(part);
-      revisions.set(part.index, revision + 1);
-    }
-  }
+  const { parts, ordered } = latestTextParts(entries);
   const recovered = new Map<SnapshotPart, string>();
-  for (const batch of batches) {
-    recoverTrimmedParts(
-      batch.toSorted((a, b) => a.index - b.index),
-      project,
-      recovered,
-    );
+  recoverTrimmedParts(ordered, project, recovered);
+  for (const { part } of entries) {
+    if (part && parts.get(part.index) !== part) {
+      recoverTrimmedParts([part], project, recovered);
+    }
   }
   return recovered;
 }
@@ -338,15 +355,9 @@ export function createResponsesOutputTracker(
       if (!entries || entries[0] !== snapshot) {
         return;
       }
-      const parts = new Map(content.map(sourcePart).entries());
-      for (const { part } of entries) {
-        if (part && !parts.get(part.index)?.text.includes(part.text)) {
-          parts.set(part.index, part);
-        }
-      }
+      const { parts, ordered } = latestTextParts(entries, content);
       const ranges: TextRange[] = [];
       const offsets = new Map<number, number>();
-      const ordered = [...parts.values()].toSorted((a, b) => a.index - b.index);
       let offset = 0;
       for (const part of ordered) {
         offsets.set(part.index, offset);
@@ -366,7 +377,8 @@ export function createResponsesOutputTracker(
         (text, ends) => project(text, ends),
         previews,
       );
-      snapshot.previewAt = entries.find((candidate) => previews.has(candidate))?.timestamp ?? null;
+      const { first, uncertain } = firstVisibleSnapshot(entries, previews);
+      snapshot.previewAt = first?.timestamp ?? uncertain?.timestamp ?? null;
     },
     observeTextSnapshot(
       item: ResponsesOutputIdentityItem,
@@ -479,17 +491,7 @@ export function createResponsesOutputTracker(
             }
           }
         }
-        let first: Snapshot | undefined;
-        let uncertain: Snapshot | undefined;
-        for (const candidate of candidates) {
-          if (candidate.confirmed || visibility.get(candidate) === "visible") {
-            first = candidate;
-            break;
-          }
-          if (visibility.get(candidate) === "ambiguous") {
-            uncertain ??= candidate;
-          }
-        }
+        const { first, uncertain } = firstVisibleSnapshot(candidates, visibility);
         if (uncertain) {
           selectSnapshot({
             timestamp: first?.timestamp ?? Date.now(),

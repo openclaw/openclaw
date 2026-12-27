@@ -325,6 +325,30 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
             : []),
           ...(kind === "text" && seed === "output_item.added"
             ? [
+                {
+                  outcome: "trimmed revision spanning unchanged neighbor",
+                  initialParts: ["Draft:", " obsolete"],
+                  later: true,
+                  revision: " answer",
+                  revisionIndex: 1,
+                  parts: ["", "answer"],
+                  raw: "answer",
+                  id: "m",
+                  bound: 70,
+                  transforms: [{ from: "Draft: ", to: "" }],
+                },
+                {
+                  outcome: "shortened revision before delta preview",
+                  initial: "Draft: obsolete",
+                  frame: { type: "response.output_text.done", text: "Draft: " },
+                  preview: 60,
+                  raw: "Draft: answer!",
+                  parts: ["Draft: ", "answer!"],
+                  visible: "answer!",
+                  id: "m",
+                  bound: 60,
+                  transforms: [{ from: "Draft: ", to: "" }],
+                },
                 ...["x", "kept"].map((initial) => ({
                   outcome: "delta preview after " + initial,
                   initial,
@@ -536,6 +560,7 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           sequential: "sequential" in row ? row.sequential : undefined,
           preview: "preview" in row ? row.preview : undefined,
           revision: "revision" in row ? row.revision : undefined,
+          revisionIndex: "revisionIndex" in row ? row.revisionIndex : 0,
           disabled: "disabled" in row && row.disabled,
           interrupt: "interrupt" in row,
           measure: "measure" in row,
@@ -571,6 +596,7 @@ it.each(matrix)(
     sequential,
     preview,
     revision,
+    revisionIndex,
     disabled,
     interrupt,
     measure,
@@ -733,7 +759,7 @@ it.each(matrix)(
           type: text ? "response.output_text.done" : "response.reasoning_text.done",
           item_id: "m",
           output_index: 0,
-          content_index: 0,
+          content_index: revisionIndex,
           text: revision ?? (otherIndex ? "final draft" : "later"),
         };
       }
