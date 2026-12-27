@@ -373,7 +373,7 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
       return false;
     }
     const bash = /(?:^|\/)bash$/u.test(name);
-    const options = bash ? /^-[cabelufhkmprtvxBCEHPT]*o?$/u : /^-[ceux]*o?$/u;
+    const options = bash ? /^-[celux]*o?$/u : /^-[ceux]*o?$/u;
     let commandString = false;
     for (let i = 0; i < flags.length; i++) {
       const flag = flags[i]!;

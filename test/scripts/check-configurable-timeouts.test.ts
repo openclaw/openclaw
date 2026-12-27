@@ -830,6 +830,10 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ["#!/usr/bin/env -S bash -e", null],
     ["curl --max-time=30 example.test", true],
     ["EXEC", null],
+    ["RUN bash -t <<'SCRIPT'", null],
+    [":", null],
+    ["curl --max-time=30 example.test", false],
+    ["SCRIPT", null],
     ...shellExamples,
   ] as const;
   write("Dockerfile", dockerfile.map(([line]) => line).join("\n"));
