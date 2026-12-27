@@ -708,6 +708,7 @@ export function createSessionCapability(
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
     setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    setBackgroundLists: roster.setBackgroundLists,
     subscribeList: (scope, listener) => {
       if (!roster.isPrimaryList(scope)) {
         return roster.subscribeList(scope, listener);
