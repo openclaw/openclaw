@@ -56,6 +56,7 @@ import * as gatewayLock from "../infra/gateway-lock.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { defaultRuntime } from "../runtime.js";
 import { prepareSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
 import { withOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -1284,6 +1285,13 @@ const missingSecret = `Set the missing environment variable ${secretRef.id}`;
 
 type SecretSource = "env" | "exec";
 
+const secretProviderScript = `
+import { appendFileSync, readFileSync } from "node:fs";
+const [reads, answer] = process.argv.slice(2);
+appendFileSync(reads, "x\\n");
+process.stdin.resume().on("end", () => process.stdout.write(readFileSync(answer)));
+`;
+
 async function withRegisteredOfflineSignIn(
   source: SecretSource,
   run: (offline: {
@@ -1298,79 +1306,83 @@ async function withRegisteredOfflineSignIn(
     signInUrl: () => Promise<string>;
   }) => Promise<void>,
 ) {
-  await withTempHome("openclaw-mcp-offline-secret-", async (home) => {
-    const fixture = await startOAuthFixture({ registered: true });
-    const { issuer } = fixture;
-    const port = await getFreePort();
-    const reads = join(home, "secret-reads.log");
-    const answer = join(home, "secret-answer.json");
-    const command = join(home, "secret-provider.sh");
-    const execRef = { source: "exec", provider: "fixture", id: "mcp/fixture" } as const;
-    const server = {
-      enabled: false,
-      url: `${issuer}/mcp`,
-      transport: "streamable-http",
-      auth: "oauth",
-      oauth: {
-        clientId,
-        issuer,
-        clientSecret: source === "env" ? secretRef : execRef,
-        redirectUrl: `http://127.0.0.1:${port}/oauth/mcp/callback`,
-      },
-    } as const;
-    const cfg: OpenClawConfig = {
-      gateway: { port },
-      mcp: { servers: { fixture: server } },
-      ...(source === "exec"
-        ? { secrets: { providers: { fixture: { source, command, jsonOnly: true } } } }
-        : {}),
-    };
-    const setSecret = async (available: boolean) => {
-      vi.stubEnv(secretRef.id, available ? clientSecret : undefined);
-      const values = available ? { [execRef.id]: clientSecret } : {};
-      await fs.writeFile(answer, JSON.stringify({ protocolVersion: 1, values }));
-    };
-    const configPath = resolveConfigPath();
-    await fs.mkdir(dirname(configPath), { recursive: true });
-    await fs.writeFile(configPath, JSON.stringify(cfg));
-    await fs.writeFile(
-      command,
-      `#!/bin/sh\nprintf 'x\\n' >> '${reads}'\ncat > /dev/null\ncat '${answer}'\n`,
-      { mode: 0o700 },
-    );
-    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-    const cli = createCli();
-    try {
-      await setSecret(true);
-      await run({
-        fixture,
-        cfg,
-        server,
-        storeKey: operatorMcpOAuthIdentity("fixture", server.url).storeKey,
-        cli,
-        setSecret,
-        secretReads: async () =>
-          (await fs.readFile(reads, "utf8").catch(() => "")).split("\n").length - 1,
-        refusal: async (...args) => {
-          error.mockClear();
-          await expect(cli.run(...args)).rejects.toMatchObject({ code: 1 });
-          return error.mock.calls.map(([line]) => String(line)).join("\n");
+  await withSecureTestNodeCommand((command) =>
+    withTempHome("openclaw-mcp-offline-secret-", async (home) => {
+      const fixture = await startOAuthFixture({ registered: true });
+      const { issuer } = fixture;
+      const port = await getFreePort();
+      const reads = join(home, "secret-reads.log");
+      const answer = join(home, "secret-answer.json");
+      const script = join(home, "secret-provider.mjs");
+      const execRef = { source: "exec", provider: "fixture", id: "mcp/fixture" } as const;
+      const server = {
+        enabled: false,
+        url: `${issuer}/mcp`,
+        transport: "streamable-http",
+        auth: "oauth",
+        oauth: {
+          clientId,
+          issuer,
+          clientSecret: source === "env" ? secretRef : execRef,
+          redirectUrl: `http://127.0.0.1:${port}/oauth/mcp/callback`,
         },
-        signInUrl: () =>
-          vi.waitFor(() => {
-            const lines = log.mock.calls.map(([line]) => String(line));
-            return (
-              lines.findLast((line) => line.startsWith(`${issuer}/authorize`)) ??
-              expect.fail("Missing sign-in URL")
-            );
-          }),
-      });
-    } finally {
-      vi.unstubAllEnvs();
-      await fixture.close();
-    }
-  });
+      } as const;
+      const cfg: OpenClawConfig = {
+        gateway: { port },
+        mcp: { servers: { fixture: server } },
+        ...(source === "exec"
+          ? {
+              secrets: {
+                providers: {
+                  fixture: { source, command, args: [script, reads, answer], jsonOnly: true },
+                },
+              },
+            }
+          : {}),
+      };
+      const setSecret = async (available: boolean) => {
+        vi.stubEnv(secretRef.id, available ? clientSecret : undefined);
+        const values = available ? { [execRef.id]: clientSecret } : {};
+        await fs.writeFile(answer, JSON.stringify({ protocolVersion: 1, values }));
+      };
+      const configPath = resolveConfigPath();
+      await fs.mkdir(dirname(configPath), { recursive: true });
+      await fs.writeFile(configPath, JSON.stringify(cfg));
+      await fs.writeFile(script, secretProviderScript);
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      const cli = createCli();
+      try {
+        await setSecret(true);
+        await run({
+          fixture,
+          cfg,
+          server,
+          storeKey: operatorMcpOAuthIdentity("fixture", server.url).storeKey,
+          cli,
+          setSecret,
+          secretReads: async () =>
+            (await fs.readFile(reads, "utf8").catch(() => "")).split("\n").length - 1,
+          refusal: async (...args) => {
+            error.mockClear();
+            await expect(cli.run(...args)).rejects.toMatchObject({ code: 1 });
+            return error.mock.calls.map(([line]) => String(line)).join("\n");
+          },
+          signInUrl: () =>
+            vi.waitFor(() => {
+              const lines = log.mock.calls.map(([line]) => String(line));
+              return (
+                lines.findLast((line) => line.startsWith(`${issuer}/authorize`)) ??
+                expect.fail("Missing sign-in URL")
+              );
+            }),
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        await fixture.close();
+      }
+    }),
+  );
 }
 
 const offlineCode = ["login", "fixture", "--code", "fixture-code"];
